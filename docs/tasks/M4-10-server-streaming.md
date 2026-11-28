@@ -1,9 +1,11 @@
 # M4-10 — Local server (`ds ui`): WebSocket streaming runs & row-limit helper
 
-**Status:** todo
+**Status:** done
 **Depends on:** M4-01, M4-20
 **Crates:** `datascript-server`, `datascript-engine`, `datascript-diagnostics`
 **Diagnostic codes:** DS4060–DS4064 (`DS4060` results truncated per D-066) (D-018)
+
+**Summary:** Extracted `LimitedBatchStream`/`LimitedQueryStream` + `DS4060` (`truncation_diagnostic`) in `datascript-engine` and `QueryPlan::source_count` in `datascript-compiler`, added multiplexed `WS /api/ws` streaming execution/cancellation (`CellRunPlan::CheckOnly` + `DS1085` + `DS0004` suppression + Arrow IPC binary framing) and debounced workspace file watching with server-save suppression in `datascript-server`, and documented the shared wire contract in `docs/WEB_UI_WIRE.md`.
 
 ## Goal
 Add streaming query execution (`WS /api/ws`), a reusable streaming row-limit helper in
@@ -45,9 +47,9 @@ Add streaming query execution (`WS /api/ws`), a reusable streaming row-limit hel
     not broadcast, so auto-save never shows the "changed on disk" banner for its own writes.
 
 ## Acceptance criteria
-- [ ] Unit tests for `datascript-engine`'s streaming row-limit helper (exact limit, slice across
+- [x] Unit tests for `datascript-engine`'s streaming row-limit helper (exact limit, slice across
       batch boundary, cancellation on next row).
-- [ ] API/WS integration tests covering:
+- [x] API/WS integration tests covering:
   - WS cookie + `Origin` auth, streaming batches, cancellation, `sourceCount`/`rowLimit`, `DS4060`
     truncation (default & custom `row_limit`), per-result `sourceCount` in a multi-statement
     cell, `DS1085` propagation (one `DS1085` for a broken upstream `let` even when the target does not
@@ -56,12 +58,12 @@ Add streaming query execution (`WS /api/ws`), a reusable streaming row-limit hel
     `mode: "bindings"` validating a `let` while a half-typed query in the same cell is ignored,
     `DS0004` suppression on `let`-only cells, workspace file-watch invalidation,
     and **no** change notification after the server's own `PUT`.
-- [ ] Exact JSON/WebSocket wire contract documented alongside [WEB_UI.md](../WEB_UI.md) (shared
+- [x] Exact JSON/WebSocket wire contract documented alongside [WEB_UI.md](../WEB_UI.md) (shared
       with M5 WASM).
 
 ## Carried over
-- [ ] (from M2-11) The streaming API exists: `Session::start` returns a `RunStream` (`Send`, owns its engine and context) whose `next_query()` yields a `QueryStream` per query, batches arriving as they are produced, behind the panic boundary (D-055). Use it for streaming and cancellation over WebSocket (dropping it cancels the query) instead of building another.
-- [ ] (from M1-07) `ExecContext::row_limit` is enforced by `collect` and sets `QueryResult::truncated` (D-043). Extend it with the streaming-limit helper above, implement D-066's `DS4060` truncation info diagnostic (from this task's block, DS4060–DS4064), and show it. Invalidate the session's schema cache when files under the root change, since failed lookups are cached too.
-- [ ] (from M4-08) Branch on `stitched.into_run_plan()` (`CellRunPlan::Execute` vs `CellRunPlan::CheckOnly`, D-067) before calling `Session::start` on a cell `StitchedProgram`: on `CheckOnly` (an upstream cell could not be split into statements, or an upstream `let` missed `;`), run `Session::check` instead of `Session::start` and pass its diagnostics to `map_cell_diagnostics(...)` so no query executes while `DS1085` still reports the earliest broken upstream statement.
+- [x] (from M2-11) The streaming API exists: `Session::start` returns a `RunStream` (`Send`, owns its engine and context) whose `next_query()` yields a `QueryStream` per query, batches arriving as they are produced, behind the panic boundary (D-055). Use it for streaming and cancellation over WebSocket (dropping it cancels the query) instead of building another.
+- [x] (from M1-07) `ExecContext::row_limit` is enforced by `collect` and sets `QueryResult::truncated` (D-043). Extend it with the streaming-limit helper above, implement D-066's `DS4060` truncation info diagnostic (from this task's block, DS4060–DS4064), and show it. Invalidate the session's schema cache when files under the root change, since failed lookups are cached too.
+- [x] (from M4-08) Branch on `stitched.into_run_plan()` (`CellRunPlan::Execute` vs `CellRunPlan::CheckOnly`, D-067) before calling `Session::start` on a cell `StitchedProgram`: on `CheckOnly` (an upstream cell could not be split into statements, or an upstream `let` missed `;`), run `Session::check` instead of `Session::start` and pass its diagnostics to `map_cell_diagnostics(...)` so no query executes while `DS1085` still reports the earliest broken upstream statement.
 
 ## Follow-ups

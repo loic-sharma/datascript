@@ -46,15 +46,17 @@ futures = { version = "0.3", default-features = false, features = ["std", "async
 tokio = { version = "1", default-features = false, features = ["rt"] }
 # The language server (M3-01). Only `datascript-lsp` uses it; it re-exports `ls-types`.
 tower-lsp-server = "0.23"
-# Local web UI server (M4-01, M4-20). Only `datascript-server` and `datascript-cli` use these.
+# Local web UI server (M4-01, M4-20, M4-10). Only `datascript-server` and `datascript-cli` use these.
 axum = "0.8"
 getrandom = "0.4"
 hex = "0.4"
 libc = "0.2"
+notify = "8"
 open = "5"
 rust-embed = "8"
 sha2 = "0.11"
 reqwest = { version = "0.12", default-features = false, features = ["cookies", "json"] }
+tokio-tungstenite = "0.29"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

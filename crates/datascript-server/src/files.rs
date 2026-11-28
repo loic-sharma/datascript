@@ -248,15 +248,14 @@ impl WorkspaceFiles {
         }
     }
 
-    /// Removes any recorded version for `rel_posix` (used by M4-16 on file deletion/rename).
-    #[allow(dead_code)] // Consumed by M4-16; unit-tested below.
+    /// Removes any recorded version for `rel_posix` (used by the file watcher on deletion and by
+    /// M4-16 on file deletion/rename).
     pub(crate) fn remove_written(&self, rel_posix: &str) {
         self.restore_written(rel_posix, None);
     }
 
     /// Returns whether `version` matches the last version written by the server for `rel_posix`
-    /// (used by M4-10's watcher to drop events caused by the server's own saves).
-    #[allow(dead_code)] // Consumed by M4-10's file watcher; unit-tested below.
+    /// (used by the file watcher to drop events caused by the server's own saves).
     pub(crate) fn is_last_written(&self, rel_posix: &str, version: &str) -> bool {
         let guard = self.last_written.lock().unwrap_or_else(|e| e.into_inner());
         guard

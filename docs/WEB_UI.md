@@ -6,7 +6,8 @@ result grid and chart components (`web/src/components/results/`) with the VS Cod
 (M3-06), and is structured so a native desktop shell (Tauri) can wrap it later without
 rewriting the UI.
 
-Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [LANGUAGE.md §2.1](LANGUAGE.md#21-notebooks-dsnb),
+Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [WEB_UI_WIRE.md](WEB_UI_WIRE.md),
+[LANGUAGE.md §2.1](LANGUAGE.md#21-notebooks-dsnb),
 [DECISIONS.md](DECISIONS.md) (D-063–D-066), [DIAGNOSTICS.md](DIAGNOSTICS.md), and
 [tasks/README.md](tasks/README.md).
 

@@ -13,6 +13,8 @@ mod auth;
 mod files;
 mod path_guard;
 mod prefs;
+mod watcher;
+mod ws;
 
 use std::future::Future;
 use std::io;
@@ -25,6 +27,7 @@ use axum::middleware;
 use axum::routing::{get, patch, post};
 use datascript_engine::Session;
 use tokio::net::TcpListener;
+use tokio::sync::broadcast;
 
 pub use api::{
     ApiError, CellCheckResult, CheckRequest, CheckResponse, SchemaColumn, SchemaKind,
@@ -37,6 +40,11 @@ pub use files::{
 };
 pub use path_guard::{FileEntryKind, WorkspaceFileKind};
 pub use prefs::{DEFAULT_ROW_LIMIT, PrefsPatch, Theme, WorkspacePrefs};
+pub use watcher::{FileChangeKind, WorkspaceChangedEvent, WorkspaceFileChange};
+pub use ws::{
+    RunMode, WsBatchHeader, WsClientMessage, WsRunRequest, WsServerMessage, decode_batch_frame,
+    encode_batch_frame,
+};
 
 /// Server capabilities reported by `GET /api/info` (WEB_UI.md §6).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -103,6 +111,7 @@ pub(crate) struct AppState {
     pub(crate) auth: auth::AuthState,
     pub(crate) prefs: prefs::PrefsStore,
     pub(crate) files: files::WorkspaceFiles,
+    pub(crate) workspace_events: broadcast::Sender<WorkspaceChangedEvent>,
 }
 
 /// A server bound to a `127.0.0.1` TCP socket, ready to serve requests.
@@ -111,6 +120,7 @@ pub struct BoundServer {
     listener: TcpListener,
     addr: SocketAddr,
     state: Arc<AppState>,
+    _watcher: watcher::WorkspaceWatcher,
 }
 
 impl BoundServer {
@@ -148,12 +158,15 @@ impl BoundServer {
             auth,
             prefs,
             files: files::WorkspaceFiles::new(),
+            workspace_events: watcher::channel(),
         });
+        let watcher_handle = watcher::start(Arc::clone(&state));
 
         Ok(BoundServer {
             listener,
             addr,
             state,
+            _watcher: watcher_handle,
         })
     }
 
@@ -205,6 +218,7 @@ impl BoundServer {
                     .post(files::post_file)
                     .put(files::put_file),
             )
+            .route("/ws", get(ws::ws_handler))
             .fallback(api::api_not_found)
             .layer(middleware::from_fn_with_state(
                 state.clone(),
@@ -220,6 +234,7 @@ impl BoundServer {
 
     /// Serves requests until the listener fails.
     pub async fn serve(self) -> io::Result<()> {
+        let _watcher = self._watcher;
         let router = Self::router(self.state);
         axum::serve(self.listener, router).await
     }
@@ -229,6 +244,7 @@ impl BoundServer {
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        let _watcher = self._watcher;
         let router = Self::router(self.state);
         axum::serve(self.listener, router)
             .with_graceful_shutdown(shutdown)

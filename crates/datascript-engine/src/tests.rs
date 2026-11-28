@@ -220,6 +220,8 @@ fn native_session_and_its_futures_are_send() {
     assert_send::<QueryResult>();
     fn assert_send_only<T: Send>() {}
     assert_send_only::<ResultStream>();
+    assert_send_only::<LimitedBatchStream>();
+    assert_send_only::<LimitedQueryStream>();
     assert_send_only::<RunStream>();
     assert_send_only::<QueryStream>();
     let (session, _) = session();
@@ -814,7 +816,51 @@ fn query_stream_collect_keeps_the_plan_details() {
     let src = source("from 'orders.csv' | render barchart");
     let mut run = block_on(session.start(&src, FileId(0), &ctx(&session)));
     let query = block_on(run.next_query()).unwrap().unwrap();
+    assert_eq!(query.source_count, 1);
     let result = block_on(query.collect(None)).unwrap();
     assert!(result.render.is_some() && result.render_span.is_some());
     assert_eq!(result.statement.map(|s| s.start), Some(0));
+}
+
+#[test]
+fn limited_query_stream_cancels_engine_and_emits_ds4060() {
+    let mut engine = FakeEngine::new();
+    engine.batches = 50;
+    engine.rows_per_batch = 2;
+    let (session, engine) = session_with(engine);
+    let src = source("from 'orders.csv' | join kind=inner 'customers.csv' on name");
+    let mut run = block_on(session.start(&src, FileId(0), &ctx(&session)));
+    let query = block_on(run.next_query()).unwrap().unwrap();
+    assert_eq!(query.source_count, 2);
+
+    let mut limited = query.limit(Some(4));
+    assert_eq!(
+        block_on(limited.next_batch()).unwrap().unwrap().num_rows(),
+        2
+    );
+    assert_eq!(
+        block_on(limited.next_batch()).unwrap().unwrap().num_rows(),
+        2
+    );
+    assert!(!limited.is_truncated());
+    assert!(limited.truncation_diagnostic().is_none());
+    assert!(!engine.stream_dropped.load(Ordering::SeqCst));
+
+    // Next poll sees row 5, drops the engine stream immediately, and reports DS4060.
+    assert!(block_on(limited.next_batch()).is_none());
+    assert!(limited.is_truncated());
+    assert_eq!(limited.rows(), 4);
+    assert!(engine.stream_dropped.load(Ordering::SeqCst));
+    assert_eq!(engine.polled.load(Ordering::SeqCst), 3);
+
+    let diag = limited
+        .truncation_diagnostic()
+        .expect("DS4060 truncation diagnostic");
+    assert_eq!(diag.code, datascript_diagnostics::codes::DS4060);
+    assert_eq!(diag.severity, Severity::Info);
+    assert_eq!(diag.message, "result truncated to the first 4 rows");
+    assert_eq!(
+        diag.primary.as_ref().map(|l| (l.span.start, l.span.end)),
+        Some((0, src.text().len() as u32))
+    );
 }
