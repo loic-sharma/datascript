@@ -137,16 +137,17 @@ Two shared files are touched by many tasks:
 | [M4-08](M4-08-notebook-stitcher.md) | Notebook `StitchedProgram` & `DS1085` | M1-13, M2-13 | done |
 | [M4-13](M4-13-notebook-parser-serializer.md) | `.dsnb` notebook parser & lossless serializer | M1-13, M2-13 | done |
 | [M4-12](M4-12-sandbox-hardening.md) | Path sandbox hardening & `DS3007` | M1-13, M2-13 | done |
-| [M4-01](M4-01-server-api.md) | Local server (`ds ui`): cookie auth, CSP, files API & check | M4-08, M4-12, M4-13 | todo |
-| [M4-10](M4-10-server-streaming.md) | Local server (`ds ui`): WS streaming runs & row-limit helper | M4-01 | todo |
-| [M4-02](M4-02-web-frontend.md) | Web UI: scaffold, `Runtime`, notebook shell & auto-save (v1) | M4-01, M2-13 | todo |
+| [M4-01](M4-01-server-api.md) | Local server foundation (`ds ui`): sign-in, CSP, prefs, check & schema | M4-08, M4-12 | todo |
+| [M4-20](M4-20-workspace-files-api.md) | Local server (`ds ui`): workspace files API (list, read, create, atomic save) | M4-01, M4-13 | todo |
+| [M4-10](M4-10-server-streaming.md) | Local server (`ds ui`): WS streaming runs & row-limit helper | M4-01, M4-20 | todo |
+| [M4-02](M4-02-web-frontend.md) | Web UI: scaffold, `Runtime`, notebook shell & auto-save (v1) | M4-01, M4-20, M2-13 | todo |
 | [M4-15](M4-15-web-cell-editing.md) | Web UI: cell editing & live checking (v1) | M4-02 | todo |
 | [M4-09](M4-09-web-results-grid.md) | Web UI: cell execution, virtualized Arrow grid & multi-result tabs | M4-15, M4-10 | todo |
 | [M4-14](M4-14-export-full-result.md) | Export full result (server & UI) | M4-09 | todo |
 | [M4-03](M4-03-web-charts.md) | Charts from `RenderSpec` (Apache ECharts) | M4-09, M1-10 | todo |
 | [M4-04](M4-04-web-schema-completion.md) | Result profiler, source schema inspector & IDE completion | M4-09, M3-02, M2-13 | todo |
 | [M4-05](M4-05-web-shortcuts-polish.md) | Web UI: Command Mode, Command Palette & Quick Open | M4-09, M4-03, M4-04, M4-16, M4-17 | todo |
-| [M4-16](M4-16-web-file-management.md) | Web UI: safe file & folder management | M4-02, M4-10 | todo |
+| [M4-16](M4-16-web-file-management.md) | Web UI: safe file & folder management | M4-02, M4-10, M4-20 | todo |
 | [M4-17](M4-17-web-tabs-outline.md) | Web UI: multi-file tabs, Outline & Scope | M4-09, M4-04 | todo |
 | [M4-06](M4-06-notebook-cli-lsp.md) | `.dsnb` notebooks in CLI (`ds run`/`ds check`) and LSP / VS Code | M4-08, M4-13, M3-01, M3-02 | todo |
 | [M4-07](M4-07-web-output-cache.md) | Web UI: local output cache across reloads *(optional for M4 "done")* | M4-09, M4-03 | todo |
@@ -208,6 +209,12 @@ M2-03 was split into M2-03 (the type), M2-35 (functions) and M2-36 (`mv-expand`)
 M2-36 both wait for M2-03 and can run in parallel with each other: M2-35 touches the catalog and
 DataFusion UDFs, M2-36 the parser, binder operators, plan and lowering. M2-03 also edits
 `sources.rs` (`Merged`), so run it one at a time with the reader tasks listed above.
+
+M4-01 was split into M4-01 (the server, sign-in, CSP, preferences, `POST /api/check` and
+`GET /api/schema`) and M4-20 (the workspace files API: `/api/files` and `/api/file` with atomic,
+lossless saves). M4-01 no longer waits for M4-13; M4-20 waits for M4-01 and M4-13. M4-10 and
+M4-02 wait for M4-20 (the watcher ignores the server's own saves; the UI opens and auto-saves
+files), and M4-16 reuses M4-20's path checks.
 
 M2-29, M2-31, M2-32 and M3-10 can run in parallel: they touch `datascript-datafusion`/
 `datascript-engine` tests; `datascript-cli`; `datascript-compiler`/`datascript-diagnostics` (and

@@ -1,7 +1,7 @@
 # M4-10 — Local server (`ds ui`): WebSocket streaming runs & row-limit helper
 
 **Status:** todo
-**Depends on:** M4-01
+**Depends on:** M4-01, M4-20
 **Crates:** `datascript-server`, `datascript-engine`, `datascript-diagnostics`
 **Diagnostic codes:** DS4060–DS4064 (`DS4060` results truncated per D-066) (D-018)
 
@@ -40,7 +40,7 @@ Add streaming query execution (`WS /api/ws`), a reusable streaming row-limit hel
     `let`-only cell).
   - Dropping/cancelling the run drops `RunStream` immediately (D-055).
   - Watches the workspace root, notifies connected clients of file changes, and invalidates
-    `Session`'s schema cache. **Drops watch events caused by the server's own saves**: M4-01's
+    `Session`'s schema cache. **Drops watch events caused by the server's own saves**: M4-20's
     `PUT` records the `version` it wrote per path, and an event whose resulting `version` matches is
     not broadcast, so auto-save never shows the "changed on disk" banner for its own writes.
 
