@@ -16,7 +16,6 @@ error[DS3007]: `/etc/passwd` is outside the allowed root directory
 1 | from '/etc/passwd' | take 1;
   |      ^^^^^^^^^^^^^ path resolves outside the root
   |
-  = help: use a path inside the allowed root directory
   = note: only files inside `<test>` can be read
 
 error[DS3007]: `../../data/orders.csv` is outside the allowed root directory
@@ -25,7 +24,6 @@ error[DS3007]: `../../data/orders.csv` is outside the allowed root directory
 2 | from '../../data/orders.csv' | take 1;
   |      ^^^^^^^^^^^^^^^^^^^^^^^ path resolves outside the root
   |
-  = help: use a path inside the allowed root directory
   = note: only files inside `<test>` can be read
 
 error[DS3007]: `../../data/missing.csv` is outside the allowed root directory
@@ -34,7 +32,6 @@ error[DS3007]: `../../data/missing.csv` is outside the allowed root directory
 3 | from '../../data/missing.csv' | take 1;
   |      ^^^^^^^^^^^^^^^^^^^^^^^^ path resolves outside the root
   |
-  = help: use a path inside the allowed root directory
   = note: only files inside `<test>` can be read
 
 error[DS3007]: `../../data/nope*.csv` is outside the allowed root directory
@@ -43,7 +40,6 @@ error[DS3007]: `../../data/nope*.csv` is outside the allowed root directory
 4 | from '../../data/nope*.csv' | take 1;
   |      ^^^^^^^^^^^^^^^^^^^^^^ path resolves outside the root
   |
-  = help: use a path inside the allowed root directory
   = note: only files inside `<test>` can be read
 
 error[DS3007]: `../../data/orders.csv` is outside the allowed root directory
@@ -52,7 +48,6 @@ error[DS3007]: `../../data/orders.csv` is outside the allowed root directory
 5 | from read_csv('../../data/orders.csv') | take 1;
   |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ path resolves outside the root
   |
-  = help: use a path inside the allowed root directory
   = note: only files inside `<test>` can be read
 
 error[DS3007]: table `outside` is outside the allowed root directory
@@ -61,5 +56,4 @@ error[DS3007]: table `outside` is outside the allowed root directory
 6 | from outside | take 1
   |      ^^^^^^^ table resolves outside the root
   |
-  = help: register a file inside the allowed root directory
   = note: only files inside `<test>` can be read

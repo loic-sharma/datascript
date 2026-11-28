@@ -323,14 +323,7 @@ async fn read(
     let options = reader.listing_options();
     let mut files = Vec::with_capacity(paths.len());
     for (path, shown) in paths {
-        // ASCII-only characters with a meaning in URLs are escaped by `ListingTableUrl` itself;
-        // a path it cannot turn into a URL is unreadable.
-        let url = ListingTableUrl::parse(strip_verbatim(&path).to_string_lossy()).map_err(|e| {
-            SourceError::Unreadable {
-                file: shown.clone(),
-                problem: ReadProblem::Io(e.strip_backtrace()),
-            }
-        })?;
+        let url = file_url(&path, &shown)?;
         let raw =
             options
                 .infer_schema(&state, &url)
@@ -682,11 +675,11 @@ fn glob_files_sandboxed(
         base_dir: &base_dir,
         relative,
         segments,
+        visited: HashSet::new(),
         seen_files: HashSet::new(),
         files: Vec::new(),
     };
-    let mut visited_recursive = HashSet::new();
-    walker.walk(&start, 0, &mut visited_recursive)?;
+    walker.walk(&start, 0)?;
     if walker.files.is_empty() {
         return Err(SourceError::NoMatches);
     }
@@ -711,6 +704,9 @@ struct SandboxedGlob<'a> {
     base_dir: &'a Path,
     relative: bool,
     segments: Vec<GlobSegment>,
+    /// Memoized `(canonical_dir, segment_index)` states already explored, preventing both symlink
+    /// cycles and polynomial blowup on repeated `**` segments (e.g. `**/**/**/**/*.csv`).
+    visited: HashSet<(PathBuf, usize)>,
     seen_files: HashSet<PathBuf>,
     files: Vec<(PathBuf, String)>,
 }
@@ -736,12 +732,7 @@ impl SandboxedGlob<'_> {
         }
     }
 
-    fn walk(
-        &mut self,
-        dir: &Path,
-        idx: usize,
-        visited_recursive: &mut HashSet<PathBuf>,
-    ) -> Result<(), SourceError> {
+    fn walk(&mut self, dir: &Path, idx: usize) -> Result<(), SourceError> {
         let dir_canon = self.check_path(dir)?;
         if idx == self.segments.len() {
             if dir.is_file() {
@@ -749,19 +740,22 @@ impl SandboxedGlob<'_> {
             }
             return Ok(());
         }
+        if !self.visited.insert((dir_canon, idx)) {
+            return Ok(());
+        }
         let is_last = idx + 1 == self.segments.len();
         match &self.segments[idx] {
-            GlobSegment::CurDir => self.walk(dir, idx + 1, visited_recursive),
+            GlobSegment::CurDir => self.walk(dir, idx + 1),
             GlobSegment::ParentDir => {
                 let next = dir.join("..");
                 self.check_path(&next)?;
-                self.walk(&next, idx + 1, visited_recursive)
+                self.walk(&next, idx + 1)
             }
             GlobSegment::Literal(name) => {
                 let next = dir.join(name);
                 if std::fs::symlink_metadata(&next).is_ok() {
                     self.check_path(&next)?;
-                    self.walk(&next, idx + 1, visited_recursive)?;
+                    self.walk(&next, idx + 1)?;
                 }
                 Ok(())
             }
@@ -775,10 +769,10 @@ impl SandboxedGlob<'_> {
                     if pattern.matches_with("..", GLOB_OPTIONS) {
                         let next = dir.join("..");
                         self.check_path(&next)?;
-                        self.walk(&next, idx + 1, visited_recursive)?;
+                        self.walk(&next, idx + 1)?;
                     }
                     if pattern.matches_with(".", GLOB_OPTIONS) {
-                        self.walk(dir, idx + 1, visited_recursive)?;
+                        self.walk(dir, idx + 1)?;
                     }
                 }
                 for name in sorted_dir_entries(dir) {
@@ -802,7 +796,7 @@ impl SandboxedGlob<'_> {
                             self.check_path(&next)?;
                         }
                         if is_dir {
-                            self.walk(&next, idx + 1, visited_recursive)?;
+                            self.walk(&next, idx + 1)?;
                         }
                     }
                 }
@@ -810,33 +804,26 @@ impl SandboxedGlob<'_> {
             }
             GlobSegment::Recursive => {
                 // Match zero directory levels.
-                self.walk(dir, idx + 1, visited_recursive)?;
-                if !visited_recursive.insert(dir_canon.clone()) {
-                    return Ok(());
-                }
-                let result = (|| {
-                    for name in sorted_dir_entries(dir) {
-                        let next = dir.join(&name);
-                        let is_dir = next.is_dir();
-                        if is_dir {
-                            self.check_path(&next)?;
-                            self.walk(&next, idx, visited_recursive)?;
-                        } else if is_last {
-                            let is_file = next.is_file();
-                            let is_symlink = std::fs::symlink_metadata(&next)
-                                .is_ok_and(|m| m.file_type().is_symlink());
-                            if is_file || is_symlink {
-                                let canon = self.check_path(&next)?;
-                                if is_file {
-                                    self.record_file(&next, canon);
-                                }
+                self.walk(dir, idx + 1)?;
+                for name in sorted_dir_entries(dir) {
+                    let next = dir.join(&name);
+                    let is_dir = next.is_dir();
+                    if is_dir {
+                        self.check_path(&next)?;
+                        self.walk(&next, idx)?;
+                    } else if is_last {
+                        let is_file = next.is_file();
+                        let is_symlink = std::fs::symlink_metadata(&next)
+                            .is_ok_and(|m| m.file_type().is_symlink());
+                        if is_file || is_symlink {
+                            let canon = self.check_path(&next)?;
+                            if is_file {
+                                self.record_file(&next, canon);
                             }
                         }
                     }
-                    Ok(())
-                })();
-                visited_recursive.remove(&dir_canon);
-                result
+                }
+                Ok(())
             }
         }
     }

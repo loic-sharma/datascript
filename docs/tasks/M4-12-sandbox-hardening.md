@@ -3,7 +3,7 @@
 **Status:** done — Hardened path and glob sandbox enforcement (including dangling/intermediate symlinks, leading-dot/wildcard escapes, and execute-time symlink re-checks), finalized and activated `DS3007`, added `sandbox:` golden test support, and added a comprehensive `TempDir` integration suite.
 **Depends on:** M1-13, M2-13
 **Crates:** `datascript-datafusion`, `datascript-engine`, `datascript-diagnostics`
-**Diagnostic codes:** DS3007 (planned, D-016), DS3065–DS3069 (sources) (D-018)
+**Diagnostic codes:** DS3007 (active, D-016), DS3065–DS3069 (sources) (D-018)
 
 ## Goal
 Make D-016's path sandbox trustworthy before `ds ui` (M4-01) relies on it: fix the two verified
@@ -31,3 +31,4 @@ parallel with M4-08 and M4-13.
 
 ## Follow-ups
 - Handed off to [M2-25](M2-25-output-operator.md): apply `sources::check_sandbox` / `datascript_compiler::source::outside_sandbox_diagnostic` to `output` paths once the `output` operator is implemented.
+- Tracked as [M4-19](M4-19-sandbox-fd-object-store.md): handle-based sandboxed `ObjectStore` to close the post-check TOCTOU window in DataFusion's `LocalFileSystem`.

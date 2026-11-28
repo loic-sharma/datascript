@@ -791,7 +791,6 @@ fn sandbox_rejects_paths_outside_root_and_allows_inside() {
              1 | from '../x.csv' | take 1\n\
              \x20 |      ^^^^^^^^^^ path resolves outside the root\n\
              \x20 |\n\
-             \x20 = help: use a path inside the allowed root directory\n\
              \x20 = note: only files inside `{}` can be read\n",
             root.display()
         )
@@ -1087,4 +1086,76 @@ fn sandbox_host_tables_inside_vs_outside() {
             format!("table `{table}` is outside the allowed root directory")
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn sandbox_literal_glob_filename_does_not_reglob_outside_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    let d = root.join("d");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+
+    // A file literally named `*.csv`, a sibling inside `d/`, and a symlink pointing outside.
+    std::fs::write(d.join("*.csv"), "n\n1\n").unwrap();
+    std::fs::write(d.join("zz.csv"), "n\n5\n").unwrap();
+    std::fs::write(outside.join("secret.csv"), "n\n999\n").unwrap();
+    symlink(outside.join("secret.csv"), d.join("ls.csv")).unwrap();
+
+    let session = session();
+    let ctx = sandboxed(&root, &root);
+
+    // Matching the literal `d/*.csv` via `[ * ]` must read only `d/*.csv` (row 1) and must never
+    // let DataFusion re-glob `d/*.csv` into `zz.csv` (row 5) or `ls.csv` -> `secret.csv` (row 999).
+    for query in [
+        "from 'd/[*].csv' | sort by n asc",
+        "from read_csv('d/[*].csv') | sort by n asc",
+    ] {
+        assert_eq!(run_ok(&session, query, &ctx), ["n\nlong\n----\n   1\n"]);
+    }
+}
+
+#[test]
+fn csv_filename_with_brackets_reads_itself_not_glob_match() {
+    let dir = TempDir::new().unwrap();
+    write(&dir, "a[1].csv", "n\n42\n");
+    write(&dir, "a1.csv", "n\n7\n");
+
+    let session = session();
+    let ctx = ctx(dir.path());
+    // Escaping `[` with `[[]` resolves to the literal file `a[1].csv`; DataFusion must not
+    // re-interpret `[1]` in that resolved path as a glob matching `a1.csv`.
+    for query in ["from 'a[[]1].csv'", "from read_csv('a[[]1].csv')"] {
+        assert_eq!(run_ok(&session, query, &ctx), ["n\nlong\n----\n  42\n"]);
+    }
+}
+
+#[test]
+fn sandbox_repeated_double_star_does_not_blow_up() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    let mut deep = root.clone();
+    for i in 0..8 {
+        deep = deep.join(format!("d{i}"));
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(root.join("top.csv"), "n\n1\n").unwrap();
+    std::fs::write(deep.join("leaf.csv"), "n\n2\n").unwrap();
+
+    let session = session();
+    let ctx = sandboxed(&root, &root);
+    // Without `(canonical_dir, segment_index)` memoization, 8 repeated `**` segments over an
+    // 8-level tree explodes combinatorially (`C(16, 8)`+ visits).
+    assert_eq!(
+        run_ok(
+            &session,
+            "from '**/**/**/**/**/**/**/**/*.csv' | sort by n asc",
+            &ctx,
+        ),
+        ["n\nlong\n----\n   1\n   2\n"]
+    );
 }

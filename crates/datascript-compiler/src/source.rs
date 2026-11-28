@@ -356,7 +356,6 @@ pub fn outside_sandbox_diagnostic(span: Span, source: &SourceRef, root: &str) ->
             format!("table `{name}` is outside the allowed root directory"),
         )
         .primary(span, "table resolves outside the root")
-        .help("register a file inside the allowed root directory")
         .note(format!("only files inside `{root}` can be read")),
         _ => {
             let path = source.path().unwrap_or_default();
@@ -365,7 +364,6 @@ pub fn outside_sandbox_diagnostic(span: Span, source: &SourceRef, root: &str) ->
                 format!("`{path}` is outside the allowed root directory"),
             )
             .primary(span, "path resolves outside the root")
-            .help("use a path inside the allowed root directory")
             .note(format!("only files inside `{root}` can be read"))
         }
     }
