@@ -136,7 +136,7 @@ Two shared files are touched by many tasks:
 |---|---|---|---|
 | [M4-08](M4-08-notebook-stitcher.md) | Notebook `StitchedProgram` & `DS1085` | M1-13, M2-13 | done |
 | [M4-13](M4-13-notebook-parser-serializer.md) | `.dsnb` notebook parser & lossless serializer | M1-13, M2-13 | done |
-| [M4-12](M4-12-sandbox-hardening.md) | Path sandbox hardening & `DS3007` | M1-13, M2-13 | todo |
+| [M4-12](M4-12-sandbox-hardening.md) | Path sandbox hardening & `DS3007` | M1-13, M2-13 | done |
 | [M4-01](M4-01-server-api.md) | Local server (`ds ui`): cookie auth, CSP, files API & check | M4-08, M4-12, M4-13 | todo |
 | [M4-10](M4-10-server-streaming.md) | Local server (`ds ui`): WS streaming runs & row-limit helper | M4-01 | todo |
 | [M4-02](M4-02-web-frontend.md) | Web UI: scaffold, `Runtime`, notebook shell & auto-save (v1) | M4-01, M2-13 | todo |
@@ -152,6 +152,7 @@ Two shared files are touched by many tasks:
 | [M4-07](M4-07-web-output-cache.md) | Web UI: local output cache across reloads *(optional for M4 "done")* | M4-09, M4-03 | todo |
 | [M4-11](M4-11-precise-upstream-blocking.md) | Notebooks: block a cell run only on the upstream `let`s it uses | M4-08, M4-10 | todo |
 | [M4-18](M4-18-notebook-commonmark-blocks.md) | `.dsnb` scanner: lazy list continuation and multi-line HTML blocks | M4-13 | todo |
+| [M4-19](M4-19-sandbox-fd-object-store.md) | Handle-based sandboxed `ObjectStore` (TOCTOU defense) | M4-12 | todo |
 
 ## M5 — In-browser runtime (WASM)
 

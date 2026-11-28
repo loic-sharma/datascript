@@ -70,6 +70,7 @@ error[DS1001]: unknown column `amout`
 | `engine` | `datafusion`, … | `datafusion` | Backend under test. A comma-separated list runs the case on each (see "Several engines") |
 | `tables` | `name=path, ...` | | Host-registered tables (simulates `--table`/drag-drop) |
 | `schema` | `name(col: type, ...); ...` | | Schemas for a mock `SchemaProvider`, for `check`/`explain` cases before a real backend exists (M1-05). With `schema`, no files are read |
+| `sandbox` | path | | Sandbox root directory (`ExecContext::sandbox`, D-016), resolved relative to the `.dstest` file's directory; cannot be used with `schema` or `mode: syntax` |
 | `without` | `function <name>, join <kind>, format <name>, operator <name>, ...` | | With `schema` only: the mock engine supports everything except these (a restricted `Capabilities`), to test `DS4001` (M1-17) |
 | `show` | `schema` | | `check` cases only: after the diagnostics, print each query's output schema under a `query N columns:` header (1-based) with `  name: type` indented two spaces (`(error)` for a column whose type is an error), or `query N columns: unknown` when an error or pending source hides the columns. Used to test operator schemas (M1-16) |
 | `skip` | reason | | Skip with a reason (e.g. known bug, links a task) |
