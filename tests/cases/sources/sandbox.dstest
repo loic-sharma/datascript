@@ -1,0 +1,59 @@
+# DS3007: paths, globs, readers and host tables outside the sandbox root (D-016).
+mode: check
+sandbox: .
+tables: outside=../../data/orders.csv
+---- query
+from '/etc/passwd' | take 1;
+from '../../data/orders.csv' | take 1;
+from '../../data/missing.csv' | take 1;
+from '../../data/nope*.csv' | take 1;
+from read_csv('../../data/orders.csv') | take 1;
+from outside | take 1
+---- expected
+error[DS3007]: `/etc/passwd` is outside the allowed root directory
+  --> query:1:6
+  |
+1 | from '/etc/passwd' | take 1;
+  |      ^^^^^^^^^^^^^ path resolves outside the root
+  |
+  = note: only files inside `<test>` can be read
+
+error[DS3007]: `../../data/orders.csv` is outside the allowed root directory
+  --> query:2:6
+  |
+2 | from '../../data/orders.csv' | take 1;
+  |      ^^^^^^^^^^^^^^^^^^^^^^^ path resolves outside the root
+  |
+  = note: only files inside `<test>` can be read
+
+error[DS3007]: `../../data/missing.csv` is outside the allowed root directory
+  --> query:3:6
+  |
+3 | from '../../data/missing.csv' | take 1;
+  |      ^^^^^^^^^^^^^^^^^^^^^^^^ path resolves outside the root
+  |
+  = note: only files inside `<test>` can be read
+
+error[DS3007]: `../../data/nope*.csv` is outside the allowed root directory
+  --> query:4:6
+  |
+4 | from '../../data/nope*.csv' | take 1;
+  |      ^^^^^^^^^^^^^^^^^^^^^^ path resolves outside the root
+  |
+  = note: only files inside `<test>` can be read
+
+error[DS3007]: `../../data/orders.csv` is outside the allowed root directory
+  --> query:5:6
+  |
+5 | from read_csv('../../data/orders.csv') | take 1;
+  |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ path resolves outside the root
+  |
+  = note: only files inside `<test>` can be read
+
+error[DS3007]: table `outside` is outside the allowed root directory
+  --> query:6:6
+  |
+6 | from outside | take 1
+  |      ^^^^^^^ table resolves outside the root
+  |
+  = note: only files inside `<test>` can be read

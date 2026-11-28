@@ -312,6 +312,18 @@ fn a_program_without_sources_needs_one_pass() {
 }
 
 #[test]
+fn unsandboxed_unknown_format_needs_one_pass_and_no_engine_lookup() {
+    let (session, engine) = session();
+    let analysis = block_on(session.check(&source("from 'notes.txt'"), FileId(0), &ctx(&session)));
+    assert_eq!(
+        codes(&analysis.diagnostics),
+        [datascript_diagnostics::codes::DS3002]
+    );
+    assert_eq!(session.passes(), 1);
+    assert_eq!(engine.total_lookups(), 0);
+}
+
+#[test]
 fn cached_schemas_are_not_fetched_again() {
     let (session, engine) = session();
     let ctx = ctx(&session);

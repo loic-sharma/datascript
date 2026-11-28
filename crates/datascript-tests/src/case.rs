@@ -23,7 +23,8 @@ pub const DEFAULT_NOW: &str = "2024-06-01T00:00:00Z";
 pub const DEFAULT_ENGINE: &str = "datafusion";
 
 const HEADER_KEYS: &[&str] = &[
-    "mode", "order", "now", "engine", "tables", "schema", "skip", "eol", "show", "without",
+    "mode", "order", "now", "engine", "tables", "schema", "sandbox", "skip", "eol", "show",
+    "without",
 ];
 const SECTION_NAMES: &[&str] = &["query", "expected"];
 
@@ -124,6 +125,8 @@ pub struct TestCase {
     pub tables: Vec<(String, String)>,
     /// Schemas from `schema:`.
     pub schema: Option<MockSchemaProvider>,
+    /// Sandbox root directory from `sandbox:` (relative to the `.dstest` file's directory).
+    pub sandbox: Option<String>,
     /// `without:`: the capabilities `check` and `explain` use with `schema:`, everything but
     /// the listed functions, `join` kinds and formats. `None` means everything.
     pub capabilities: Option<Capabilities>,
@@ -329,7 +332,7 @@ impl Parser {
             }
         };
         if mode == Mode::Syntax {
-            for key in ["schema", "tables", "now"] {
+            for key in ["schema", "tables", "sandbox", "now"] {
                 if let Some(v) = header(key) {
                     return Err(err(
                         v.line,
@@ -340,10 +343,17 @@ impl Parser {
         }
         let tables_header = header("tables");
         let schema_header = header("schema");
+        let sandbox_header = header("sandbox");
         if let (Some(t), Some(s)) = (tables_header, schema_header) {
             return Err(err(
                 t.line.max(s.line),
                 "`schema` and `tables` cannot be used together (`schema` reads no files)",
+            ));
+        }
+        if let (Some(b), Some(s)) = (sandbox_header, schema_header) {
+            return Err(err(
+                b.line.max(s.line),
+                "`schema` and `sandbox` cannot be used together (`schema` reads no files)",
             ));
         }
         let tables = match tables_header {
@@ -354,6 +364,7 @@ impl Parser {
             None => None,
             Some(v) => Some(schema::parse(&v.value).map_err(|m| err(v.line, m))?),
         };
+        let sandbox = sandbox_header.map(|v| v.value.clone());
         let capabilities = match header("without") {
             None => None,
             Some(v) if schema.is_none() => {
@@ -444,6 +455,7 @@ impl Parser {
             engines,
             tables,
             schema,
+            sandbox,
             capabilities,
             skip,
             show_schema,
@@ -840,6 +852,18 @@ mod tests {
         assert_eq!(
             parse_err("mode: syntax\norder: any\n---- query\nx\n"),
             "line 2: `order` is only for `mode: run` cases"
+        );
+        assert_eq!(
+            parse_err("mode: syntax\nsandbox: .\n---- query\nx\n"),
+            "line 2: `sandbox` is not used in `mode: syntax` cases"
+        );
+        assert_eq!(
+            parse_err("schema: t(a: long)\nsandbox: .\n---- query\nx\n"),
+            "line 2: `schema` and `sandbox` cannot be used together (`schema` reads no files)"
+        );
+        assert_eq!(
+            parse_err("sandbox: \n---- query\nx\n"),
+            "line 1: header key `sandbox` has no value"
         );
     }
 

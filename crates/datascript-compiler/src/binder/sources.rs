@@ -18,7 +18,7 @@ use std::collections::HashSet;
 
 use datascript_diagnostics::codes::{
     DS1002, DS2006, DS2040, DS2041, DS2042, DS2043, DS3001, DS3002, DS3003, DS3004, DS3005, DS3006,
-    DS3007, DS3008, DS3009, DS4001,
+    DS3008, DS3009, DS4001,
 };
 use datascript_diagnostics::{Applicability, Diagnostic, Span, Suggestion, TextEdit, did_you_mean};
 use datascript_syntax::ast::{self, AstNode};
@@ -149,16 +149,23 @@ impl Binder<'_> {
         match const_value(expr) {
             Some(Value::String(path)) => {
                 let path = path.clone();
+                let source = SourceRef::for_path(path.clone());
                 match format_of_path(&path) {
                     None => {
+                        if self.sandbox_rejects_or_pending(&source, span) {
+                            return error;
+                        }
                         self.unknown_format(span, &path);
                         error
                     }
                     Some(format) if !self.caps.supports_format(format) => {
+                        if self.sandbox_rejects_or_pending(&source, span) {
+                            return error;
+                        }
                         self.format_unsupported(span, format);
                         error
                     }
-                    Some(_) => self.lookup(SourceRef::for_path(path), span),
+                    Some(_) => self.lookup(source, span),
                 }
             }
             _ if expr.ty == Type::String => {
@@ -404,6 +411,27 @@ impl Binder<'_> {
         None
     }
 
+    /// When the host enforces a sandbox, checks `source` against the provider before reporting
+    /// `DS3002`/`DS4001`, so paths outside the allowed root (such as `'/etc/passwd'`) report
+    /// `DS3007` instead (D-016). Returns `true` if `source` was deferred as pending or rejected
+    /// with `DS3007`.
+    fn sandbox_rejects_or_pending(&mut self, source: &SourceRef, span: Span) -> bool {
+        if !self.schemas.is_sandboxed() {
+            return false;
+        }
+        match self.schemas.schema_of(source) {
+            SchemaLookup::Pending => {
+                self.pending.insert(source.clone());
+                true
+            }
+            SchemaLookup::Failed(err @ SourceError::OutsideSandbox { .. }) => {
+                self.source_error(span, source, &err);
+                true
+            }
+            SchemaLookup::Ready(_) | SchemaLookup::Failed(_) => false,
+        }
+    }
+
     /// Asks the provider for the schema of `source`, which appears at `span`.
     fn lookup(&mut self, source: SourceRef, span: Span) -> (Source, Option<Vec<Column>>) {
         match self.schemas.schema_of(&source) {
@@ -587,15 +615,8 @@ impl Binder<'_> {
                 );
             }
             (_, SourceError::OutsideSandbox { root }) => {
-                let path = source.path().unwrap_or_default();
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        DS3007,
-                        format!("`{path}` is outside the directory that can be read"),
-                    )
-                    .primary(span, "this path leads outside it")
-                    .note(format!("only files inside `{root}` can be read")),
-                );
+                self.diagnostics
+                    .push(source::outside_sandbox_diagnostic(span, source, root));
             }
             (_, SourceError::Unreadable { file, problem }) => {
                 self.unreadable(span, source, file, problem)

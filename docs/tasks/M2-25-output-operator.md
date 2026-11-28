@@ -122,4 +122,7 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
 - [ ] A test that `check` and the LSP never create the file.
 - [ ] `ds run --format csv` and `output 'x.csv'` produce identical bytes for the fixtures.
 
+## Carried over
+- [ ] (from M4-12) Apply D-016's sandbox (`sources::check_sandbox` / `datascript_compiler::source::outside_sandbox_diagnostic`) to `output` paths so writes outside `ExecContext::sandbox` fail with `DS3007`, with a test.
+
 ## Follow-ups

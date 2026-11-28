@@ -93,6 +93,16 @@ location under the root; anything else is `DS3007`. `--allow-outside-root` lifts
 want it. The CLI and REPL are not sandboxed (the user runs them on their own files).
 *(Design review, 2026-11-20.)*
 
+*Enforcement notes (M4-12):*
+- **Fail-closed glob walks:** When a sandboxed glob encounters a directory symlink pointing outside
+  the root during a `**` or intermediate wildcard walk, the glob fails closed with `DS3007` rather
+  than listing or skipping the outside directory, even if no files inside it would have matched.
+- **TOCTOU and hard links:** Sandbox checks validate resolved paths before DataFusion opens the
+  files (and re-check cached paths at execution time), which leaves an inherent time-of-check to
+  time-of-use window if a file inside the root is swapped for an escaping symlink during execution,
+  and cannot detect hard links to files outside the root. Handle-based opening (`O_NOFOLLOW` /
+  descriptor verification in a sandboxed `ObjectStore`) is tracked as M4-19.
+
 ### D-017 — Golden tests run single-partition and order-insensitive by default
 DataFusion returns rows in no fixed order without a `sort`, and parallel float aggregation can
 change the last digits. The test driver runs with `target_partitions = 1`, and `order` defaults to
