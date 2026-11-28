@@ -1045,7 +1045,7 @@ fn sandbox_host_tables_inside_vs_outside() {
         symlink(dir.path().join("out.csv"), root.join("link.csv")).unwrap();
     }
 
-    let mut engine = DataFusionEngine::default()
+    let engine = DataFusionEngine::default()
         .with_table("inside_rel", SourceRef::Path("in.csv".into()))
         .with_table("inside_abs", SourceRef::Path(ds_path(&root.join("in.csv"))))
         .with_table("outside_rel", SourceRef::Path("../out.csv".into()))
@@ -1056,9 +1056,7 @@ fn sandbox_host_tables_inside_vs_outside() {
         .with_table("outside_glob", SourceRef::Glob("../*.nope".into()))
         .with_table("outside_noext", SourceRef::Path("/etc/passwd".into()));
     #[cfg(unix)]
-    {
-        engine = engine.with_table("outside_link", SourceRef::Path("link.csv".into()));
-    }
+    let engine = engine.with_table("outside_link", SourceRef::Path("link.csv".into()));
 
     let session = Session::new(Arc::new(engine), Arc::new(FixedClock(0)));
     let ctx = sandboxed(&root, &root);
@@ -1072,14 +1070,14 @@ fn sandbox_host_tables_inside_vs_outside() {
         ["a\nlong\n----\n   1\n"]
     );
 
-    let mut outside_tables = vec![
+    let outside_tables: &[&str] = &[
         "outside_rel",
         "outside_abs",
         "outside_glob",
         "outside_noext",
+        #[cfg(unix)]
+        "outside_link",
     ];
-    #[cfg(unix)]
-    outside_tables.push("outside_link");
 
     for table in outside_tables {
         let output = run(&session, &format!("from {table} | take 1"), &ctx);
