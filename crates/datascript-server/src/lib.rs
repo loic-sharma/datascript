@@ -10,6 +10,8 @@
 mod api;
 mod assets;
 mod auth;
+mod files;
+mod path_guard;
 mod prefs;
 
 use std::future::Future;
@@ -29,6 +31,11 @@ pub use api::{
     SchemaResponse,
 };
 pub use assets::CONTENT_SECURITY_POLICY;
+pub use files::{
+    CreateFileRequest, FileDocument, FileEntry, FileListResponse, WriteFileRequest, WriteResult,
+    compute_file_version,
+};
+pub use path_guard::{FileEntryKind, WorkspaceFileKind};
 pub use prefs::{DEFAULT_ROW_LIMIT, PrefsPatch, Theme, WorkspacePrefs};
 
 /// Server capabilities reported by `GET /api/info` (WEB_UI.md §6).
@@ -95,6 +102,7 @@ pub(crate) struct AppState {
     pub(crate) host_tables: Vec<String>,
     pub(crate) auth: auth::AuthState,
     pub(crate) prefs: prefs::PrefsStore,
+    pub(crate) files: files::WorkspaceFiles,
 }
 
 /// A server bound to a `127.0.0.1` TCP socket, ready to serve requests.
@@ -139,6 +147,7 @@ impl BoundServer {
             host_tables,
             auth,
             prefs,
+            files: files::WorkspaceFiles::new(),
         });
 
         Ok(BoundServer {
@@ -189,6 +198,13 @@ impl BoundServer {
             .route("/prefs", patch(api::patch_prefs))
             .route("/check", post(api::post_check))
             .route("/schema", get(api::get_schema))
+            .route("/files", get(files::get_files))
+            .route(
+                "/file",
+                get(files::get_file)
+                    .post(files::post_file)
+                    .put(files::put_file),
+            )
             .fallback(api::api_not_found)
             .layer(middleware::from_fn_with_state(
                 state.clone(),

@@ -5,7 +5,6 @@
 //! - `POST /api/check` — check a `.ds` script or whole `.dsnb` notebook via [`StitchedProgram`].
 //! - `GET /api/schema?source=` — inspect the schema of a file or host table via [`Session`].
 
-use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Json;
@@ -19,11 +18,13 @@ use datascript_diagnostics::json::JSON_VERSION;
 use datascript_diagnostics::{JsonReport, SourceMap};
 use serde::{Deserialize, Serialize};
 
+use crate::path_guard::{PathError, resolve_notebook_base_dir};
 use crate::prefs::{PrefsError, PrefsPatch, WorkspacePrefs};
 use crate::{AppState, ServerCapabilities, WorkspaceInfo};
 
-/// Plain JSON error envelope for HTTP-level errors (400/401/403/404/500) that have no
-/// DataScript program span. Program/source errors return [`JsonReport`] diagnostics instead.
+/// Plain JSON error envelope for HTTP-level errors (`400`/`401`/`403`/`404`/`409`/`422`/`428`/`500`)
+/// that have no DataScript program span. Program/source errors return [`JsonReport`] diagnostics
+/// instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiError {
     /// Human-readable one-line explanation.
@@ -34,28 +35,6 @@ impl ApiError {
     pub(crate) fn new(error: impl Into<String>) -> Self {
         ApiError {
             error: error.into(),
-        }
-    }
-}
-
-/// Why a workspace-relative notebook/script `path` was rejected.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PathError {
-    /// Malformed request path (`400 Bad Request`): NUL byte, trailing slash, or non-directory parent.
-    Invalid(String),
-    /// Sandbox escape attempt (`403 Forbidden`): absolute path, `..`, or symlink traversal.
-    OutsideSandbox(String),
-}
-
-impl PathError {
-    pub(crate) fn into_response(self) -> Response {
-        match self {
-            PathError::Invalid(msg) => {
-                (StatusCode::BAD_REQUEST, Json(ApiError::new(msg))).into_response()
-            }
-            PathError::OutsideSandbox(msg) => {
-                (StatusCode::FORBIDDEN, Json(ApiError::new(msg))).into_response()
-            }
         }
     }
 }
@@ -158,7 +137,7 @@ pub(crate) async fn get_info(State(state): State<Arc<AppState>>) -> Json<Workspa
     Json(WorkspaceInfo {
         root_name: state.root_name.clone(),
         capabilities: ServerCapabilities {
-            workspace_files: false,
+            workspace_files: true,
             streaming_export: false,
             export_formats: Vec::new(),
             host_tables: true,
@@ -210,8 +189,20 @@ pub(crate) async fn post_check(
         }
     };
 
-    let base_dir = resolve_notebook_base_dir(&state.root, req.path.as_deref())
-        .map_err(PathError::into_response)?;
+    let root_for_path = state.root.clone();
+    let path_for_check = req.path.clone();
+    let base_dir = tokio::task::spawn_blocking(move || {
+        resolve_notebook_base_dir(&root_for_path, path_for_check.as_deref())
+    })
+    .await
+    .map_err(|err| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiError::new(format!("internal path check failed: {err}"))),
+        )
+            .into_response()
+    })?
+    .map_err(PathError::into_response)?;
 
     let display_name = req
         .path
@@ -375,91 +366,6 @@ pub(crate) async fn api_not_found() -> Response {
         Json(ApiError::new("unknown API endpoint")),
     )
         .into_response()
-}
-
-/// Resolves the base directory for a workspace-relative notebook/script `path` inside canonical
-/// `root`. Rejects malformed paths (trailing directory separators, NUL bytes, non-directory
-/// parents) with [`PathError::Invalid`] (`400`) and absolute paths, `..` traversal, or any
-/// symlink component (including dangling symlinks) under `root` with [`PathError::OutsideSandbox`]
-/// (`403`, D-016).
-pub(crate) fn resolve_notebook_base_dir(
-    root: &Path,
-    path: Option<&str>,
-) -> Result<PathBuf, PathError> {
-    let Some(raw) = path.filter(|p| !p.is_empty()) else {
-        return Ok(root.to_path_buf());
-    };
-    if raw.contains('\0') {
-        return Err(PathError::Invalid(
-            "workspace path must not contain NUL bytes".into(),
-        ));
-    }
-    if raw.ends_with('/') || raw.ends_with('\\') {
-        return Err(PathError::Invalid(
-            "workspace path must name a file, not a directory".into(),
-        ));
-    }
-    let rel = Path::new(raw);
-    let mut normalized = PathBuf::new();
-    for component in rel.components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(part) => normalized.push(part),
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(PathError::OutsideSandbox(
-                    "workspace path must be relative and stay inside the workspace root".into(),
-                ));
-            }
-        }
-    }
-
-    let parent_rel = normalized.parent().unwrap_or(Path::new(""));
-    let mut cur = root.to_path_buf();
-    for component in parent_rel.components() {
-        let Component::Normal(part) = component else {
-            return Err(PathError::OutsideSandbox(
-                "workspace path must be relative and stay inside the workspace root".into(),
-            ));
-        };
-        cur.push(part);
-        match std::fs::symlink_metadata(&cur) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(PathError::OutsideSandbox(
-                    "workspace path must not traverse symlinks".into(),
-                ));
-            }
-            Ok(meta) if !meta.is_dir() => {
-                return Err(PathError::Invalid(
-                    "workspace path parent is not a directory".into(),
-                ));
-            }
-            Ok(_) => {
-                let canonical =
-                    crate::strip_verbatim(&std::fs::canonicalize(&cur).map_err(|_| {
-                        PathError::OutsideSandbox(
-                            "workspace path could not be resolved inside the root".to_string(),
-                        )
-                    })?);
-                if !canonical.starts_with(root) {
-                    return Err(PathError::OutsideSandbox(
-                        "workspace path resolves outside the workspace root".into(),
-                    ));
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // Remaining parent directories do not exist yet (e.g. an unsaved notebook); append
-                // the rest without touching disk and stop checking.
-                return Ok(root.join(parent_rel));
-            }
-            Err(_) => {
-                return Err(PathError::OutsideSandbox(
-                    "workspace path could not be verified inside the root".into(),
-                ));
-            }
-        }
-    }
-
-    Ok(cur)
 }
 
 /// Encodes `s` as a single-quoted DataScript string literal using the escapes supported by

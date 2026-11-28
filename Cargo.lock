@@ -1604,10 +1604,12 @@ dependencies = [
  "dirs",
  "getrandom 0.4.3",
  "hex",
+ "libc",
  "reqwest",
  "rust-embed",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
 ]
