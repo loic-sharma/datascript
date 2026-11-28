@@ -25,45 +25,7 @@ use datascript_syntax::{SyntaxKind, SyntaxNode, literal};
 use serde::{Deserialize, Serialize};
 
 use crate::binder::{property_takes_columns, property_words};
-
-/// The kind of a notebook cell (WEB_UI.md §2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CellKind {
-    /// A DataScript code cell.
-    DataScript,
-    /// A Markdown prose cell (ignored when stitching, counted in cell indexes).
-    Markdown,
-}
-
-/// One cell of a notebook passed to [`StitchedProgram`].
-///
-/// Cell indexes count every cell in document order, Markdown cells included (WEB_UI.md §2).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NotebookCell {
-    /// Whether this cell contains DataScript code or Markdown prose.
-    pub kind: CellKind,
-    /// The cell's text.
-    pub text: String,
-}
-
-impl NotebookCell {
-    /// Creates a DataScript cell.
-    pub fn datascript(text: impl Into<String>) -> Self {
-        NotebookCell {
-            kind: CellKind::DataScript,
-            text: text.into(),
-        }
-    }
-
-    /// Creates a Markdown prose cell.
-    pub fn markdown(text: impl Into<String>) -> Self {
-        NotebookCell {
-            kind: CellKind::Markdown,
-            text: text.into(),
-        }
-    }
-}
+use crate::notebook::{Cell, CellKind};
 
 /// Which part of the target cell [`StitchedProgram::for_cell`] includes (WEB_UI.md §3, D-067).
 ///
@@ -433,7 +395,7 @@ impl StitchedProgram {
     ///
     /// Pass this map to `Renderer::render_all` to render cell-mapped diagnostics, or to
     /// [`CellDiagnostic::from_diagnostic`] to convert them to UTF-16 JSON form.
-    pub fn cell_source_map(cells: &[NotebookCell]) -> SourceMap {
+    pub fn cell_source_map(cells: &[Cell]) -> SourceMap {
         let mut map = SourceMap::new();
         for (i, cell) in cells.iter().enumerate() {
             let id = map.add(format!("cell {}", i + 1), cell.text.as_str());
@@ -447,7 +409,7 @@ impl StitchedProgram {
     ///
     /// Markdown cells are skipped in the stitched text while keeping their 0-based cell indexes
     /// in the resulting [`FileId`]s (`FileId(cell_index as u32)`).
-    pub fn whole_notebook(cells: &[NotebookCell]) -> Self {
+    pub fn whole_notebook(cells: &[Cell]) -> Self {
         let default_file = cells
             .iter()
             .position(|c| c.kind == CellKind::DataScript)
@@ -482,7 +444,7 @@ impl StitchedProgram {
     /// [`into_run_plan`](Self::into_run_plan) so unsplit upstream cells are checked rather than
     /// executed.
     pub fn for_cell(
-        cells: &[NotebookCell],
+        cells: &[Cell],
         target_cell_index: usize,
         mode: CellMode,
     ) -> Result<Self, StitchError> {
@@ -866,7 +828,7 @@ impl StitchedProgram {
     pub fn map_diagnostics_utf16(
         &self,
         diagnostics: Vec<Diagnostic>,
-        cells: &[NotebookCell],
+        cells: &[Cell],
     ) -> Vec<CellDiagnostic> {
         let sources = Self::cell_source_map(cells);
         self.map_diagnostics(diagnostics)
@@ -969,7 +931,7 @@ impl StitchedProgram {
     pub fn map_cell_diagnostics_utf16(
         &self,
         diagnostics: Vec<Diagnostic>,
-        cells: &[NotebookCell],
+        cells: &[Cell],
     ) -> Vec<CellDiagnostic> {
         let sources = Self::cell_source_map(cells);
         self.map_cell_diagnostics(diagnostics)

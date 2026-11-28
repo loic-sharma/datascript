@@ -1379,6 +1379,7 @@ dependencies = [
  "arrow-schema",
  "datascript-diagnostics",
  "datascript-syntax",
+ "proptest",
  "regex-syntax",
  "serde",
  "serde_json",
