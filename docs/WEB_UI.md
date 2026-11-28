@@ -268,9 +268,11 @@ restating it.
   - **Run cell** (`mode: "cell"`) includes every statement of cell $k$. An error in any of them
     blocks the whole cell run (no partial results), reported on that statement.
   - **Run statement at cursor** (`mode: "statement"`) and **Export full result** include cell
-    $k$'s `let` statements and only the target query statement, so a half-typed neighbouring query
-    never blocks running or exporting a working one. The target is then the only query in the
-    program, so no `RunStream::select` is needed.
+    $k$'s preceding `let` statements and only the target query statement (omitting other queries
+    and any `let` statements written after the target query, which cannot be in scope for it;
+    D-067), so a half-typed neighbouring query or trailing `let` never blocks running or exporting
+    a working one. The target is then the only query in the program, so no `RunStream::select` is
+    needed.
   - **Validating bindings** (`mode: "bindings"`: Run statement at cursor on a `let`, or running a
     `let`-only cell) includes only cell $k$'s `let` statements, with `DS0004` suppressed.
   - **IDE requests** (completion, hover, signature help) include all of cell $k$, so completion

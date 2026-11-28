@@ -1,0 +1,26 @@
+{
+  "mode": {
+    "kind": "cell",
+    "targetCellIndex": 2
+  },
+  "schemas": {
+    "orders.csv": [
+      { "name": "orderId", "type": "string" },
+      { "name": "amount", "type": "real" }
+    ]
+  },
+  "cells": [
+    {
+      "kind": "markdown",
+      "text": "# Monthly Revenue"
+    },
+    {
+      "kind": "datascript",
+      "text": "let orders = from 'orders.csv'\n| where amount > \"not a number\";"
+    },
+    {
+      "kind": "datascript",
+      "text": "from orders\n| take 5"
+    }
+  ]
+}

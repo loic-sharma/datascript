@@ -1,0 +1,11 @@
+error[DS1085]: cannot run this cell because cell 2 has a syntax error
+  --> cell 3:1:1
+  |
+1 | from 'orders.csv' | take 5
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^ blocked by upstream error
+  --> cell 2:1:1
+  |
+1 | )))
+  | --- syntax error here
+  |
+  = help: fix the error in cell 2, then run this cell again

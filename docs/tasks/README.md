@@ -134,7 +134,7 @@ Two shared files are touched by many tasks:
 
 | ID | Task | Depends on | Status |
 |---|---|---|---|
-| [M4-08](M4-08-notebook-stitcher.md) | Notebook `StitchedProgram` & `DS1085` | M1-13, M2-13 | todo |
+| [M4-08](M4-08-notebook-stitcher.md) | Notebook `StitchedProgram` & `DS1085` | M1-13, M2-13 | done |
 | [M4-13](M4-13-notebook-parser-serializer.md) | `.dsnb` notebook parser & lossless serializer | M1-13, M2-13 | todo |
 | [M4-12](M4-12-sandbox-hardening.md) | Path sandbox hardening & `DS3007` | M1-13, M2-13 | todo |
 | [M4-01](M4-01-server-api.md) | Local server (`ds ui`): cookie auth, CSP, files API & check | M4-08, M4-12, M4-13 | todo |

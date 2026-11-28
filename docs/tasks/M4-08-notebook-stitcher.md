@@ -1,6 +1,6 @@
 # M4-08 — Notebook `StitchedProgram` & `DS1085`
 
-**Status:** todo
+**Status:** done — implemented pure `StitchedProgram` (whole-notebook & `Cell`/`Statement`/`Bindings` cell stitching, UTF-16 cell diagnostic mapping, and `DS1085`), delegated REPL `ReplProgram` to it, activated `DS1085`, and added unit and rendered snapshot tests.
 **Depends on:** M1-13, M2-13
 **Crates:** `datascript-compiler`, `datascript-diagnostics`, `datascript-cli`
 **Diagnostic codes:** DS1085–DS1089 (`DS1085` upstream cell has errors, D-064) (D-018)
@@ -36,7 +36,7 @@ tasks can run in parallel
   - Have `datascript-cli`'s `ReplProgram` delegate to `datascript_compiler::StitchedProgram`.
 
 ## Acceptance criteria
-- [ ] Unit tests for `StitchedProgram` whole-notebook and cell stitching (each `mode`), span
+- [x] Unit tests for `StitchedProgram` whole-notebook and cell stitching (each `mode`), span
       mapping (multi-byte UTF-8/UTF-16), and `DS1085`: fires once for an upstream `let` with a type
       error, for a name declared twice upstream (`DS1003`), and for an upstream cell that cannot
       be split into statements, naming the first broken statement; does *not* fire for an
@@ -44,14 +44,19 @@ tasks can run in parallel
       `mode: "statement"` leaves out a broken neighbouring query in the target cell, `mode:
       "bindings"` leaves out a half-typed query, and IDE stitching includes an upstream `let` the
       target does not reference.
-- [ ] Rendered-output snapshot tests (error output is first-class behaviour, AGENTS.md): cell-list
+- [x] Rendered-output snapshot tests (error output is first-class behaviour, AGENTS.md): cell-list
       fixtures under `crates/datascript-compiler/tests/notebooks/` whose expected output is the
       rendered diagnostic text (code, message, primary span, secondary label, help, cell index and
       cell-local line and column) for `DS1085` and for cross-cell `DS1003`. `.dstest` is not used
       because its `---- query` section models one snippet, not a multi-cell file; M4-06 adds the
       cross-cell `DS1003` case end to end through `ds check` with real `.dsnb` line numbers (`ds check` checks the whole
       notebook, so it never emits `DS1085`; M4-10 covers `DS1085` end to end over `WS /api/ws`).
-- [ ] `datascript-cli` REPL tests pass unchanged, and `datascript-compiler` still passes
+- [x] `datascript-cli` REPL tests pass unchanged, and `datascript-compiler` still passes
       `cargo check --target wasm32-unknown-unknown`.
 
 ## Follow-ups
+- Callers executing or exporting a cell `StitchedProgram` must branch via
+  `stitched.into_run_plan()` (`CellRunPlan::Execute` vs `CellRunPlan::CheckOnly`, D-067) so an
+  unsplit upstream cell (or upstream `let` boundary error) runs `Session::check` instead of
+  `Session::start` while IDE requests keep working. Handed off as Carried over items in M4-10,
+  M4-11, M4-14, and M5-02.

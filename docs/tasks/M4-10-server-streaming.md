@@ -62,5 +62,6 @@ Add streaming query execution (`WS /api/ws`), a reusable streaming row-limit hel
 ## Carried over
 - [ ] (from M2-11) The streaming API exists: `Session::start` returns a `RunStream` (`Send`, owns its engine and context) whose `next_query()` yields a `QueryStream` per query, batches arriving as they are produced, behind the panic boundary (D-055). Use it for streaming and cancellation over WebSocket (dropping it cancels the query) instead of building another.
 - [ ] (from M1-07) `ExecContext::row_limit` is enforced by `collect` and sets `QueryResult::truncated` (D-043). Extend it with the streaming-limit helper above, implement D-066's `DS4060` truncation info diagnostic (from this task's block, DS4060–DS4064), and show it. Invalidate the session's schema cache when files under the root change, since failed lookups are cached too.
+- [ ] (from M4-08) Branch on `stitched.into_run_plan()` (`CellRunPlan::Execute` vs `CellRunPlan::CheckOnly`, D-067) before calling `Session::start` on a cell `StitchedProgram`: on `CheckOnly` (an upstream cell could not be split into statements, or an upstream `let` missed `;`), run `Session::check` instead of `Session::start` and pass its diagnostics to `map_cell_diagnostics(...)` so no query executes while `DS1085` still reports the earliest broken upstream statement.
 
 ## Follow-ups

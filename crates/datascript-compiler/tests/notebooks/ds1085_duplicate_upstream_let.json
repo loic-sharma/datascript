@@ -1,0 +1,30 @@
+{
+  "mode": {
+    "kind": "cell",
+    "targetCellIndex": 3
+  },
+  "schemas": {
+    "orders.csv": [
+      { "name": "orderId", "type": "string" },
+      { "name": "amount", "type": "real" }
+    ]
+  },
+  "cells": [
+    {
+      "kind": "markdown",
+      "text": "# Duplicate Upstream Binding"
+    },
+    {
+      "kind": "datascript",
+      "text": "let threshold = 100;"
+    },
+    {
+      "kind": "datascript",
+      "text": "let threshold = 200;"
+    },
+    {
+      "kind": "datascript",
+      "text": "from 'orders.csv'\n| where amount > threshold"
+    }
+  ]
+}

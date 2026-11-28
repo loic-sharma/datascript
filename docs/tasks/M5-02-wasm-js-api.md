@@ -44,5 +44,6 @@ Write the final API into ARCHITECTURE.md § WASM constraints and [WEB_UI.md §6]
 ## Carried over
 - [ ] (from planning, 2026-11-24) If M7-01 is done, URL sources are allowed natively (`ExecContext::allow_remote`). In the browser, fetch them with `fetch` (CORS permitting) instead of needing `registerFile`, honour `allow_remote`, and turn fetch failures into M7-01's errors, with a Vitest test. (If M7-01 lands after this task, M7-01 adds this item's work to M5-03 or a new task.)
 - [ ] (from planning, 2026-11-24) If M2-25 is done, `output` writes into the registered-file store; report written files from `run` (path, format, rows) so the UI can offer a download, with a Vitest test. (If M2-25 lands after this task, M2-25 does it.)
+- [ ] (from M4-08) In `runCell`, branch on `stitched.into_run_plan()` (`CellRunPlan::Execute` vs `CellRunPlan::CheckOnly`, D-067): on `CheckOnly`, run `check` instead of executing and pass its diagnostics to `map_cell_diagnostics(...)` so no query executes when an upstream cell cannot be split into statements.
 
 ## Follow-ups

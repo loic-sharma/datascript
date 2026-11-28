@@ -1,0 +1,11 @@
+error[DS1003]: `threshold` is already defined
+  --> cell 4:2:5
+  |
+2 | let threshold = 200;
+  |     ^^^^^^^^^ defined again here
+  --> cell 2:1:5
+  |
+1 | let threshold = 100;
+  |     --------- first defined here
+  |
+  = help: a `let` name cannot be reused; give this one another name, such as `threshold2`

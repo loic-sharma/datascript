@@ -1,0 +1,26 @@
+{
+  "mode": {
+    "kind": "cell",
+    "targetCellIndex": 2
+  },
+  "schemas": {
+    "orders.csv": [
+      { "name": "orderId", "type": "string" },
+      { "name": "amount", "type": "real" }
+    ]
+  },
+  "cells": [
+    {
+      "kind": "markdown",
+      "text": "# Independent Cell"
+    },
+    {
+      "kind": "datascript",
+      "text": "let broken = 1 + \"x\";"
+    },
+    {
+      "kind": "datascript",
+      "text": "from 'orders.csv' | take 5"
+    }
+  ]
+}

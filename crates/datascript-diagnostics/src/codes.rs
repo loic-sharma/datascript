@@ -143,7 +143,7 @@ pub const DS1030: Code = Code::new(1030);
 pub const DS1031: Code = Code::new(1031);
 /// `distinct` given an expression instead of a column name
 pub const DS1032: Code = Code::new(1032);
-/// cannot run notebook cell because an upstream `let` has errors (planned, M4-08, D-064)
+/// cannot run notebook cell because an upstream `let` has errors (D-064)
 pub const DS1085: Code = Code::new(1085);
 /// predicate is not `bool`
 pub const DS2001: Code = Code::new(2001);
@@ -523,8 +523,8 @@ pub const REGISTRY: &[CodeInfo] = &[
     CodeInfo {
         code: DS1085,
         severity: Some(Severity::Error),
-        summary: "cannot run notebook cell because an upstream `let` has errors *(planned, M4-08, D-064)*",
-        status: CodeStatus::Planned,
+        summary: "cannot run notebook cell because an upstream `let` has errors (D-064)",
+        status: CodeStatus::Active,
     },
     CodeInfo {
         code: DS2001,

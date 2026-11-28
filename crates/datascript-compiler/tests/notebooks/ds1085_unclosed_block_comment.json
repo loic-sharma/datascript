@@ -1,0 +1,22 @@
+{
+  "mode": {
+    "kind": "cell",
+    "targetCellIndex": 1
+  },
+  "schemas": {
+    "orders.csv": [
+      { "name": "orderId", "type": "string" },
+      { "name": "amount", "type": "real" }
+    ]
+  },
+  "cells": [
+    {
+      "kind": "datascript",
+      "text": "/* unclosed comment\nlet hidden = 1;"
+    },
+    {
+      "kind": "datascript",
+      "text": "from 'orders.csv' | take 5"
+    }
+  ]
+}
