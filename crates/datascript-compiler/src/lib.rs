@@ -12,6 +12,8 @@
 //! - [`check`] and [`compile`]: the entry points that parse, bind and plan a program.
 //! - [`ide`]: completion, hover, signature help, `let` navigation/rename, document symbols and
 //!   semantic tokens (M3-02, M3-03).
+//! - [`notebook`]: `.dsnb` Markdown notebook parser, lossless serializer and position mapping
+//!   (M4-13).
 //! - [`stitch`]: [`StitchedProgram`] segment stitching, span mapping, and notebook `DS1085`
 //!   diagnostics (M4-08).
 //!
@@ -28,6 +30,7 @@ pub mod hir;
 pub mod ide;
 pub mod ir;
 pub mod lints;
+pub mod notebook;
 pub mod operators;
 mod plan;
 mod render;

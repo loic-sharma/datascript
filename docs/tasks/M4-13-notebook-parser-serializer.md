@@ -1,6 +1,6 @@
 # M4-13 — `.dsnb` notebook parser & lossless serializer
 
-**Status:** todo
+**Status:** done — landed `datascript_compiler::notebook` (CommonMark fence/list scanner, `.dsnb` parser, lossless content-diff serializer, and UTF-8/UTF-16 cell-to-file position mapping) with 31 fixture, boundary, and property tests.
 **Depends on:** M1-13, M2-13
 **Crates:** `datascript-compiler`
 **Diagnostic codes:** none
@@ -50,7 +50,7 @@ builds `StitchedProgram`; the two can run in parallel.
   (M4-06) use it to point diagnostics at exact `.dsnb` lines.
 
 ## Acceptance criteria
-- [ ] Fixture-driven round-trip tests in `datascript-compiler` covering: YAML frontmatter, CRLF and
+- [x] Fixture-driven round-trip tests in `datascript-compiler` covering: YAML frontmatter, CRLF and
       LF preservation on untouched cells, whitespace-only gaps and empty Markdown drop, top-level
       0–3 space indent stripping, `ds` fence inside a blockquote/list staying Markdown,
       `datascript` and `~~~ds` fences, extra info tokens, DataScript cells containing ```` ``` ````,
@@ -60,25 +60,25 @@ builds `StitchedProgram`; the two can run in parallel.
       a Markdown cell ending in an unclosed ```` ```json ```` fence followed by a DataScript cell, a
       first Markdown cell starting with `---`, and content-diff
       preservation across partial edits, duplicate identical cells, and reorders.
-- [ ] Serialize-with-base boundary tests where only neighbours change: deleting the DataScript
+- [x] Serialize-with-base boundary tests where only neighbours change: deleting the DataScript
       cell between two untouched Markdown cells (they stay two cells, joined by
       `<!-- ds:cell -->`), appending a cell after an untouched last cell with an unclosed
       DataScript or Markdown fence (not swallowed), moving an untouched Markdown cell starting with
       `---` to the top of a file without frontmatter (not read as frontmatter).
-- [ ] Property test: `parse(serialize(cells)) == normalize(cells)` (empty Markdown cells dropped,
+- [x] Property test: `parse(serialize(cells)) == normalize(cells)` (empty Markdown cells dropped,
       Markdown cells' leading/trailing blank lines trimmed) for generated cell lists (random
       Markdown and DataScript text including fences, `---`, and `ds:cell` lines), apart from
       appended closing fences; also for serialize-with-base after random deletes, reorders, and
       inserts.
-- [ ] Repeated-save test: parse, edit cell A, serialize with base, then edit cell B and serialize
+- [x] Repeated-save test: parse, edit cell A, serialize with base, then edit cell B and serialize
       again against the first save's output. Every untouched cell (one with CRLF and a
       `~~~datascript` fence) keeps its bytes after both saves.
-- [ ] CRLF test: parse a CRLF file, convert every cell's text to LF as an editor would, edit one
+- [x] CRLF test: parse a CRLF file, convert every cell's text to LF as an editor would, edit one
       cell, and serialize with base: every other cell keeps its CRLF bytes and fence style.
-- [ ] Position-mapping tests: a diagnostic offset inside a cell maps to the right file line,
+- [x] Position-mapping tests: a diagnostic offset inside a cell maps to the right file line,
       column, and UTF-16 offset for an indented fence, a `~~~` fence, CRLF line endings, and a
       line with multi-byte characters.
-- [ ] `datascript-compiler` still passes `cargo check --target wasm32-unknown-unknown`, with no new
+- [x] `datascript-compiler` still passes `cargo check --target wasm32-unknown-unknown`, with no new
       crate dependencies.
 
 ## Follow-ups
