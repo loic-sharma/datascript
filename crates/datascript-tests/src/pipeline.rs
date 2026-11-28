@@ -1,5 +1,6 @@
 //! The driver that runs cases through the real pipeline, as far as it exists.
 
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use datascript_compiler::source::format_of_path;
@@ -87,6 +88,35 @@ fn session(input: &CaseInput<'_>) -> Result<Session, DriverError> {
     ))
 }
 
+fn exec_context(session: &Session, input: &CaseInput<'_>) -> datascript_engine::ExecContext {
+    let mut ctx = session.exec_context(input.base_dir());
+    ctx.sandbox = input.sandbox.map(|s| resolve_sandbox(input.base_dir(), s));
+    ctx
+}
+
+fn resolve_sandbox(base_dir: &Path, sandbox: &str) -> PathBuf {
+    let raw = if Path::new(sandbox).is_absolute() {
+        PathBuf::from(sandbox)
+    } else {
+        base_dir.join(sandbox)
+    };
+    let mut out = PathBuf::new();
+    for component in raw.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                None | Some(Component::ParentDir | Component::CurDir) => out.push(component),
+            },
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 fn block_on<F: std::future::Future>(future: F) -> Result<F::Output, DriverError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -156,7 +186,7 @@ impl Driver for PipelineDriver {
                     let session = live_session
                         .as_ref()
                         .expect("session built when schema is None");
-                    let ctx = session.exec_context(input.base_dir());
+                    let ctx = exec_context(session, input);
                     block_on(session.check(&q.src, q.file, &ctx))
                 }
             }
@@ -183,7 +213,7 @@ impl Driver for PipelineDriver {
             Some(mock) => datascript_compiler::compile(&query.src, query.file, mock, &caps),
             None => {
                 let session = session(input)?;
-                let ctx = session.exec_context(input.base_dir());
+                let ctx = exec_context(&session, input);
                 block_on(session.compile(&query.src, query.file, &ctx))?
             }
         };
@@ -201,7 +231,7 @@ impl Driver for PipelineDriver {
         }
         let query = Query::new(input);
         let session = session(input)?;
-        let ctx = session.exec_context(input.base_dir());
+        let ctx = exec_context(&session, input);
         let output = block_on(session.run(&query.src, query.file, &ctx))?;
         let mut out = query.render(&output.diagnostics);
         for (i, result) in output.results.iter().enumerate() {
@@ -448,6 +478,7 @@ mod tests {
             now_micros: 0,
             tables: &[],
             schema: Some(mock),
+            sandbox: None,
             capabilities: None,
             show_schema: false,
             config,

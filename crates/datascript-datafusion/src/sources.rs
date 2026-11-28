@@ -10,7 +10,8 @@
 //! The scan (in `lib.rs`) reads each file with its own schema and casts every column to the
 //! merged type, so it never depends on DataFusion applying one table schema to every file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -164,12 +165,22 @@ pub(crate) async fn resolve(
         other => (other, false),
     };
     let request = match source {
-        SourceRef::Path(path) | SourceRef::Glob(path) => Request {
-            path,
-            glob: matches!(source, SourceRef::Glob(_)),
-            format: format_of_path(path).ok_or_else(|| unknown_format(path))?,
-            options: &[],
-        },
+        SourceRef::Path(path) | SourceRef::Glob(path) => {
+            let glob = matches!(source, SourceRef::Glob(_));
+            // Enforce the sandbox before rejecting an unknown extension so paths such as
+            // `'/etc/passwd'` fail with DS3007 instead of DS3002 (D-016).
+            if glob {
+                check_glob_sandbox(path, ctx)?;
+            } else {
+                check_sandbox(&resolve_path(path, &ctx.base_dir), ctx)?;
+            }
+            Request {
+                path,
+                glob,
+                format: format_of_path(path).ok_or_else(|| unknown_format(path))?,
+                options: &[],
+            }
+        }
         SourceRef::Reader(call) => Request {
             path: &call.path,
             glob: datascript_compiler::source::is_glob(&call.path),
@@ -557,25 +568,17 @@ fn single_file(path: &str, ctx: &ExecContext) -> Result<(PathBuf, String), Sourc
     }
 }
 
+const GLOB_OPTIONS: glob::MatchOptions = glob::MatchOptions {
+    case_sensitive: true,
+    require_literal_separator: true,
+    require_literal_leading_dot: false,
+};
+
 /// The files matching `pattern`, sorted by path, with the names to show for them: as the
 /// pattern spells them (relative to the base directory when the pattern is relative), with `/`
 /// as the separator.
 fn glob_files(pattern: &str, ctx: &ExecContext) -> Result<Vec<(PathBuf, String)>, SourceError> {
-    let relative = !Path::new(pattern).is_absolute();
-    // A verbatim prefix (`\\?\C:\`, from `canonicalize` on Windows) would be escaped to `\\[?]\`,
-    // which `glob` no longer reads as a prefix, so nothing would match.
-    let base_dir = strip_verbatim(&ctx.base_dir);
-    let full = if relative {
-        let base = glob::Pattern::escape(&base_dir.to_string_lossy());
-        format!("{base}/{pattern}")
-    } else {
-        pattern.to_string()
-    };
-    let options = glob::MatchOptions {
-        case_sensitive: true,
-        require_literal_separator: true,
-        require_literal_leading_dot: false,
-    };
+    check_glob_sandbox(pattern, ctx)?;
     // Check the pattern as written, so the position the error names is in the user's text.
     if let Err(e) = glob::Pattern::new(pattern) {
         return Err(SourceError::BadPattern {
@@ -583,7 +586,31 @@ fn glob_files(pattern: &str, ctx: &ExecContext) -> Result<Vec<(PathBuf, String)>
             position: e.pos,
         });
     }
-    let matches = glob::glob_with(&full, options).map_err(|e| SourceError::BadPattern {
+    if let Some(root) = &ctx.sandbox {
+        return glob_files_sandboxed(pattern, ctx, root);
+    }
+    let pattern_path = Path::new(pattern);
+    let has_root = pattern_path.has_root();
+    let relative = !has_root;
+    // A verbatim prefix (`\\?\C:\`, from `canonicalize` on Windows) would be escaped to `\\[?]\`,
+    // which `glob` no longer reads as a prefix, so nothing would match.
+    let base_dir = strip_verbatim(&ctx.base_dir);
+    let full = if relative {
+        let base = glob::Pattern::escape(&base_dir.to_string_lossy());
+        format!("{base}/{pattern}")
+    } else if !pattern_path.is_absolute() {
+        // Windows root-relative pattern such as `/outside/*.csv`: prepend `base_dir`'s drive.
+        match base_dir.components().next() {
+            Some(Component::Prefix(p)) => {
+                let prefix = glob::Pattern::escape(&p.as_os_str().to_string_lossy());
+                format!("{prefix}{pattern}")
+            }
+            _ => pattern.to_string(),
+        }
+    } else {
+        pattern.to_string()
+    };
+    let matches = glob::glob_with(&full, GLOB_OPTIONS).map_err(|e| SourceError::BadPattern {
         reason: e.msg.to_string(),
         position: e.pos,
     })?;
@@ -594,7 +621,6 @@ fn glob_files(pattern: &str, ctx: &ExecContext) -> Result<Vec<(PathBuf, String)>
         if !path.is_file() {
             continue;
         }
-        check_sandbox(&path, ctx)?;
         let shown = match path.strip_prefix(&base_dir) {
             Ok(rest) if relative => rest.to_string_lossy().into_owned(),
             _ => path.to_string_lossy().into_owned(),
@@ -608,6 +634,226 @@ fn glob_files(pattern: &str, ctx: &ExecContext) -> Result<Vec<(PathBuf, String)>
     Ok(files)
 }
 
+/// Walks a glob pattern while enforcing `root` before descending into any directory or symlink, so
+/// wildcards before an escaping directory symlink (`*/nope*.csv`, `**/*.nope`) fail with `DS3007`
+/// without ever listing directories outside `root`.
+fn glob_files_sandboxed(
+    pattern: &str,
+    ctx: &ExecContext,
+    root: &Path,
+) -> Result<Vec<(PathBuf, String)>, SourceError> {
+    let (prefix, rest) = split_glob_pattern(pattern);
+    let relative = !Path::new(pattern).has_root();
+    let base_dir = strip_verbatim(&ctx.base_dir);
+    let start = if prefix.as_os_str().is_empty() {
+        base_dir.clone()
+    } else if prefix.is_absolute() {
+        strip_verbatim(&prefix)
+    } else {
+        base_dir.join(&prefix)
+    };
+    let root_real = resolve_real(root).map_err(|()| outside_sandbox(root))?;
+
+    let mut segments = Vec::with_capacity(rest.len());
+    for component in rest {
+        match component {
+            Component::CurDir => segments.push(GlobSegment::CurDir),
+            Component::ParentDir => segments.push(GlobSegment::ParentDir),
+            Component::Normal(s) if s == "**" => segments.push(GlobSegment::Recursive),
+            Component::Normal(s) if is_glob_component(s) => {
+                let s_str = s.to_string_lossy();
+                let compiled = glob::Pattern::new(&s_str).map_err(|e| SourceError::BadPattern {
+                    reason: e.msg.to_string(),
+                    position: e.pos,
+                })?;
+                segments.push(GlobSegment::Pattern {
+                    pattern: compiled,
+                    leading_dot: s_str.starts_with('.'),
+                });
+            }
+            Component::Normal(s) => segments.push(GlobSegment::Literal(s.to_os_string())),
+            Component::Prefix(_) | Component::RootDir => {}
+        }
+    }
+
+    let mut walker = SandboxedGlob {
+        root,
+        root_real: &root_real,
+        base_dir: &base_dir,
+        relative,
+        segments,
+        seen_files: HashSet::new(),
+        files: Vec::new(),
+    };
+    let mut visited_recursive = HashSet::new();
+    walker.walk(&start, 0, &mut visited_recursive)?;
+    if walker.files.is_empty() {
+        return Err(SourceError::NoMatches);
+    }
+    walker.files.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(walker.files)
+}
+
+enum GlobSegment {
+    CurDir,
+    ParentDir,
+    Recursive,
+    Literal(OsString),
+    Pattern {
+        pattern: glob::Pattern,
+        leading_dot: bool,
+    },
+}
+
+struct SandboxedGlob<'a> {
+    root: &'a Path,
+    root_real: &'a Path,
+    base_dir: &'a Path,
+    relative: bool,
+    segments: Vec<GlobSegment>,
+    seen_files: HashSet<PathBuf>,
+    files: Vec<(PathBuf, String)>,
+}
+
+impl SandboxedGlob<'_> {
+    fn check_path(&self, path: &Path) -> Result<PathBuf, SourceError> {
+        let real = resolve_real(path).map_err(|()| outside_sandbox(self.root))?;
+        if real.starts_with(self.root_real) {
+            Ok(real)
+        } else {
+            Err(outside_sandbox(self.root))
+        }
+    }
+
+    fn record_file(&mut self, path: &Path, canon: PathBuf) {
+        if self.seen_files.insert(canon) {
+            let shown = match path.strip_prefix(self.base_dir) {
+                Ok(rest) if self.relative => rest.to_string_lossy().into_owned(),
+                _ => path.to_string_lossy().into_owned(),
+            };
+            self.files
+                .push((path.to_path_buf(), shown.replace('\\', "/")));
+        }
+    }
+
+    fn walk(
+        &mut self,
+        dir: &Path,
+        idx: usize,
+        visited_recursive: &mut HashSet<PathBuf>,
+    ) -> Result<(), SourceError> {
+        let dir_canon = self.check_path(dir)?;
+        if idx == self.segments.len() {
+            if dir.is_file() {
+                self.record_file(dir, dir_canon);
+            }
+            return Ok(());
+        }
+        let is_last = idx + 1 == self.segments.len();
+        match &self.segments[idx] {
+            GlobSegment::CurDir => self.walk(dir, idx + 1, visited_recursive),
+            GlobSegment::ParentDir => {
+                let next = dir.join("..");
+                self.check_path(&next)?;
+                self.walk(&next, idx + 1, visited_recursive)
+            }
+            GlobSegment::Literal(name) => {
+                let next = dir.join(name);
+                if std::fs::symlink_metadata(&next).is_ok() {
+                    self.check_path(&next)?;
+                    self.walk(&next, idx + 1, visited_recursive)?;
+                }
+                Ok(())
+            }
+            GlobSegment::Pattern {
+                pattern,
+                leading_dot,
+            } => {
+                let pattern = pattern.clone();
+                let leading_dot = *leading_dot;
+                if leading_dot {
+                    if pattern.matches_with("..", GLOB_OPTIONS) {
+                        let next = dir.join("..");
+                        self.check_path(&next)?;
+                        self.walk(&next, idx + 1, visited_recursive)?;
+                    }
+                    if pattern.matches_with(".", GLOB_OPTIONS) {
+                        self.walk(dir, idx + 1, visited_recursive)?;
+                    }
+                }
+                for name in sorted_dir_entries(dir) {
+                    if !pattern.matches_with(&name.to_string_lossy(), GLOB_OPTIONS) {
+                        continue;
+                    }
+                    let next = dir.join(&name);
+                    let is_symlink =
+                        std::fs::symlink_metadata(&next).is_ok_and(|m| m.file_type().is_symlink());
+                    if is_last {
+                        let is_file = next.is_file();
+                        if is_file || is_symlink {
+                            let canon = self.check_path(&next)?;
+                            if is_file {
+                                self.record_file(&next, canon);
+                            }
+                        }
+                    } else {
+                        let is_dir = next.is_dir();
+                        if is_dir || is_symlink {
+                            self.check_path(&next)?;
+                        }
+                        if is_dir {
+                            self.walk(&next, idx + 1, visited_recursive)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            GlobSegment::Recursive => {
+                // Match zero directory levels.
+                self.walk(dir, idx + 1, visited_recursive)?;
+                if !visited_recursive.insert(dir_canon.clone()) {
+                    return Ok(());
+                }
+                let result = (|| {
+                    for name in sorted_dir_entries(dir) {
+                        let next = dir.join(&name);
+                        let is_dir = next.is_dir();
+                        if is_dir {
+                            self.check_path(&next)?;
+                            self.walk(&next, idx, visited_recursive)?;
+                        } else if is_last {
+                            let is_file = next.is_file();
+                            let is_symlink = std::fs::symlink_metadata(&next)
+                                .is_ok_and(|m| m.file_type().is_symlink());
+                            if is_file || is_symlink {
+                                let canon = self.check_path(&next)?;
+                                if is_file {
+                                    self.record_file(&next, canon);
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                })();
+                visited_recursive.remove(&dir_canon);
+                result
+            }
+        }
+    }
+}
+
+fn sorted_dir_entries(dir: &Path) -> Vec<OsString> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<OsString> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .collect();
+    names.sort();
+    names
+}
+
 pub(crate) fn resolve_path(path: &str, base_dir: &Path) -> PathBuf {
     let path = Path::new(path);
     if path.is_absolute() {
@@ -617,35 +863,252 @@ pub(crate) fn resolve_path(path: &str, base_dir: &Path) -> PathBuf {
     }
 }
 
+/// Maximum number of symbolic links followed while resolving a path (exceeds POSIX 40 and
+/// Windows's 63-hop reparse limit).
+const MAX_SYMLINK_HOPS: usize = 64;
+
 /// `OutsideSandbox` if `ctx` has a sandbox and `path` is not inside it (D-016). Paths are
-/// compared after resolving symbolic links where the file exists, and `..` otherwise.
-fn check_sandbox(path: &Path, ctx: &ExecContext) -> Result<(), SourceError> {
+/// compared after resolving symbolic links (including intermediate and dangling ones) and `..`.
+pub(crate) fn check_sandbox(path: &Path, ctx: &ExecContext) -> Result<(), SourceError> {
     let Some(root) = &ctx.sandbox else {
         return Ok(());
     };
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| normalize(p));
-    if real(path).starts_with(real(root)) {
+    let Ok(root_real) = resolve_real(root) else {
+        return Err(outside_sandbox(root));
+    };
+    let Ok(path_real) = resolve_real(path) else {
+        return Err(outside_sandbox(root));
+    };
+    if path_real.starts_with(&root_real) {
         Ok(())
     } else {
-        Err(SourceError::OutsideSandbox {
-            root: root.display().to_string(),
-        })
+        Err(outside_sandbox(root))
     }
 }
 
-/// `path` with `.` and `..` components removed lexically.
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
+/// Splits a glob pattern at the first component containing a wildcard (`*`, `?`, `[`).
+fn split_glob_pattern(pattern: &str) -> (PathBuf, Vec<Component<'_>>) {
+    let mut prefix = PathBuf::new();
+    let mut rest = Vec::new();
+    let mut in_wildcard = false;
+    for component in Path::new(pattern).components() {
+        if !in_wildcard && matches!(component, Component::Normal(s) if is_glob_component(s)) {
+            in_wildcard = true;
+        }
+        if in_wildcard {
+            rest.push(component);
+        } else {
+            prefix.push(component);
         }
     }
-    out
+    (prefix, rest)
+}
+
+/// Rejects a glob pattern whose non-wildcard prefix resolves outside the sandbox, or whose `..`
+/// (or leading-dot wildcard that can match `..`, such as `.?` or `.*`) after a wildcard could
+/// traverse above the sandbox root (D-016).
+///
+/// Checked before any directory traversal so an escaping glob that matches nothing still fails
+/// with `DS3007` instead of `DS3004` and never lists directories outside the root.
+fn check_glob_sandbox(pattern: &str, ctx: &ExecContext) -> Result<(), SourceError> {
+    let Some(root) = &ctx.sandbox else {
+        return Ok(());
+    };
+    let (prefix, rest) = split_glob_pattern(pattern);
+    let resolved_prefix = if prefix.as_os_str().is_empty() {
+        ctx.base_dir.clone()
+    } else if prefix.is_absolute() {
+        prefix
+    } else {
+        ctx.base_dir.join(&prefix)
+    };
+    let Ok(root_real) = resolve_real(root) else {
+        return Err(outside_sandbox(root));
+    };
+    let Ok(prefix_real) = resolve_real(&resolved_prefix) else {
+        return Err(outside_sandbox(root));
+    };
+    let Ok(rel) = prefix_real.strip_prefix(&root_real) else {
+        return Err(outside_sandbox(root));
+    };
+    // Track minimum possible depth below the sandbox root across wildcards (`**` can match zero
+    // segments, and a leading-dot pattern like `.?` or `.*` can match `.` or `..`).
+    let mut min_depth = rel.components().count();
+    for component in rest {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(s) if s == "**" => {}
+            Component::Normal(s) => {
+                let s_str = s.to_string_lossy();
+                if s_str.starts_with('.')
+                    && let Ok(pat) = glob::Pattern::new(&s_str)
+                {
+                    if pat.matches_with("..", GLOB_OPTIONS) {
+                        if min_depth == 0 {
+                            return Err(outside_sandbox(root));
+                        }
+                        min_depth -= 1;
+                    } else if !pat.matches_with(".", GLOB_OPTIONS) {
+                        min_depth += 1;
+                    }
+                } else {
+                    min_depth += 1;
+                }
+            }
+            Component::ParentDir => {
+                if min_depth == 0 {
+                    return Err(outside_sandbox(root));
+                }
+                min_depth -= 1;
+            }
+            Component::Prefix(_) | Component::RootDir => {}
+        }
+    }
+    Ok(())
+}
+
+fn is_glob_component(s: &OsStr) -> bool {
+    s.to_string_lossy().contains(['*', '?', '['])
+}
+
+fn outside_sandbox(root: &Path) -> SourceError {
+    let shown = if root.is_absolute() {
+        strip_verbatim(root)
+    } else {
+        resolve_real(root).unwrap_or_else(|()| strip_verbatim(root))
+    };
+    SourceError::OutsideSandbox {
+        root: shown.display().to_string(),
+    }
+}
+
+/// One owned path component for left-to-right symlink expansion.
+enum Step {
+    Prefix(OsString),
+    RootDir,
+    ParentDir,
+    Normal(OsString),
+}
+
+fn push_components_front(queue: &mut VecDeque<Step>, path: &Path) {
+    let steps: Vec<Step> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Prefix(p) => Some(Step::Prefix(p.as_os_str().to_os_string())),
+            Component::RootDir => Some(Step::RootDir),
+            Component::CurDir => None,
+            Component::ParentDir => Some(Step::ParentDir),
+            Component::Normal(s) => Some(Step::Normal(s.to_os_string())),
+        })
+        .collect();
+    for step in steps.into_iter().rev() {
+        queue.push_front(step);
+    }
+}
+
+/// Resolves `path` as far as the filesystem allows:
+///
+/// 1. Makes relative paths absolute against the current directory.
+/// 2. When the target exists, `std::fs::canonicalize` resolves every symlink, `..`, and platform
+///    casing in one call.
+/// 3. Otherwise (missing file, missing ancestor, or dangling symlink), walks components
+///    left-to-right following symlinks (including dangling ones via `read_link`) before applying
+///    `..`, then canonicalizes the deepest existing ancestor and appends the remaining tail.
+///
+/// Returns `Err(())` if symlink expansion hits [`MAX_SYMLINK_HOPS`] with further path components
+/// still pending (so `..` can never pop an unfollowed symlink).
+fn resolve_real(path: &Path) -> Result<PathBuf, ()> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+
+    if let Ok(canon) = std::fs::canonicalize(&abs) {
+        return Ok(strip_verbatim(&canon));
+    }
+
+    let mut current = PathBuf::new();
+    let mut pending = VecDeque::new();
+    push_components_front(&mut pending, &abs);
+    let mut hops = 0usize;
+
+    while let Some(step) = pending.pop_front() {
+        match step {
+            Step::Prefix(p) => {
+                // On Windows, a drive-relative path (`D:../outside.csv`) has a `Prefix` without a
+                // following `RootDir`. Resolve the drive's current directory before processing any
+                // subsequent `..` so `ParentDir` pops real components instead of being a no-op.
+                if !matches!(pending.front(), Some(Step::RootDir))
+                    && let Ok(canon) = std::fs::canonicalize(Path::new(&p))
+                {
+                    current.push(strip_verbatim(&canon));
+                } else {
+                    current.push(p);
+                }
+            }
+            Step::RootDir => current.push(Component::RootDir.as_os_str()),
+            Step::ParentDir => {
+                current.pop();
+            }
+            Step::Normal(name) => {
+                current.push(&name);
+                if let Ok(meta) = std::fs::symlink_metadata(&current)
+                    && meta.file_type().is_symlink()
+                {
+                    if hops >= MAX_SYMLINK_HOPS {
+                        if pending.iter().any(|s| matches!(s, Step::ParentDir)) {
+                            return Err(());
+                        }
+                        continue;
+                    }
+                    if let Ok(raw_target) = std::fs::read_link(&current) {
+                        let target = strip_verbatim(&raw_target);
+                        hops += 1;
+                        if target.is_absolute() {
+                            current.clear();
+                        } else if target.has_root() {
+                            // Windows root-relative target (`\foo`): keep only the drive/UNC prefix.
+                            let prefix = current.components().next().and_then(|c| match c {
+                                Component::Prefix(p) => Some(p.as_os_str().to_os_string()),
+                                _ => None,
+                            });
+                            current.clear();
+                            if let Some(p) = prefix {
+                                current.push(p);
+                            }
+                        } else {
+                            current.pop();
+                        }
+                        push_components_front(&mut pending, &target);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(canonicalize_deepest_ancestor(&current))
+}
+
+/// Canonicalizes the deepest existing ancestor of `path` and appends the non-existent tail, so
+/// platform aliases (such as macOS `/var` -> `/private/var`) and filesystem casing match
+/// `canonicalize(root)`.
+fn canonicalize_deepest_ancestor(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(canon) = std::fs::canonicalize(ancestor) {
+            let mut out = strip_verbatim(&canon);
+            if let Ok(tail) = path.strip_prefix(ancestor) {
+                out.push(tail);
+            }
+            return out;
+        }
+    }
+    strip_verbatim(path)
 }
 
 /// `path` without a Windows verbatim prefix: `\\?\C:\x` becomes `C:\x` and

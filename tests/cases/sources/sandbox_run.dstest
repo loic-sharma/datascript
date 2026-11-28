@@ -1,0 +1,17 @@
+# Reading a file inside the sandbox root succeeds.
+mode: run
+sandbox: ../../data
+tables: orders=../../data/orders.csv
+---- query
+from '../../data/orders.csv' | count;
+from orders | count
+---- expected
+Count
+long
+-----
+   50
+
+Count
+long
+-----
+   50

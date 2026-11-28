@@ -210,6 +210,10 @@ impl Engine for DataFusionEngine {
             // an empty result instead of saying the file is gone. This runs before planning, so
             // a file deleted after it, before DataFusion opens it, still reads as no rows.
             for file in &r.files {
+                // Re-check the sandbox in case a file was swapped for an escaping symlink after
+                // its schema was cached (D-016).
+                sources::check_sandbox(&file.path, ctx)
+                    .map_err(|e| source_failed(scan.span, source, e))?;
                 if let Err(e) = std::fs::metadata(&file.path) {
                     return Err(match e.kind() {
                         std::io::ErrorKind::NotFound => file_gone(scan.span, &file.shown),
@@ -251,6 +255,9 @@ fn source_failed(span: Span, source: &SourceRef, error: SourceError) -> Diagnost
     match error {
         SourceError::NotFound { .. } | SourceError::NoMatches => {
             file_gone(span, &lower::source_name(source))
+        }
+        SourceError::OutsideSandbox { root } => {
+            datascript_compiler::source::outside_sandbox_diagnostic(span, source, &root)
         }
         SourceError::Unreadable { file, problem } => unreadable(span, &file, &problem),
         other => internal(

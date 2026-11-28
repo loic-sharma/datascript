@@ -10,6 +10,8 @@
 use std::fmt;
 
 use arrow_schema::SchemaRef;
+use datascript_diagnostics::codes::DS3007;
+use datascript_diagnostics::{Diagnostic, Span};
 
 use crate::capabilities::SourceFormat;
 
@@ -320,6 +322,15 @@ pub enum SchemaLookup {
 pub trait SchemaProvider {
     /// The schema of `source`, or [`SchemaLookup::Pending`] if it has not been fetched yet.
     fn schema_of(&self, source: &SourceRef) -> SchemaLookup;
+
+    /// Whether the host enforces a path sandbox (D-016).
+    ///
+    /// When `true`, paths without a known extension or unsupported formats still query the
+    /// provider before reporting `DS3002`/`DS4001`, so paths outside the allowed root fail with
+    /// `DS3007`. Defaults to `false` so unsandboxed hosts and [`NoSchemas`] keep one-pass checking.
+    fn is_sandboxed(&self) -> bool {
+        false
+    }
 }
 
 /// A provider that knows nothing: every source is pending. A first binding pass with it finds
@@ -330,6 +341,33 @@ pub struct NoSchemas;
 impl SchemaProvider for NoSchemas {
     fn schema_of(&self, _source: &SourceRef) -> SchemaLookup {
         SchemaLookup::Pending
+    }
+}
+
+/// Builds the `DS3007` diagnostic for a source that resolves outside the allowed root directory
+/// (D-016).
+///
+/// Shared between the binder and execution backends so check-time and execution-time rejections
+/// render the same diagnostic.
+pub fn outside_sandbox_diagnostic(span: Span, source: &SourceRef, root: &str) -> Diagnostic {
+    match source {
+        SourceRef::Table(name) => Diagnostic::error(
+            DS3007,
+            format!("table `{name}` is outside the allowed root directory"),
+        )
+        .primary(span, "table resolves outside the root")
+        .help("register a file inside the allowed root directory")
+        .note(format!("only files inside `{root}` can be read")),
+        _ => {
+            let path = source.path().unwrap_or_default();
+            Diagnostic::error(
+                DS3007,
+                format!("`{path}` is outside the allowed root directory"),
+            )
+            .primary(span, "path resolves outside the root")
+            .help("use a path inside the allowed root directory")
+            .note(format!("only files inside `{root}` can be read"))
+        }
     }
 }
 

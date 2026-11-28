@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use datascript_compiler::SourceRef;
 use datascript_datafusion::{DataFusionConfig, DataFusionEngine};
-use datascript_diagnostics::codes::{DS3001, DS3008, DS4003};
-use datascript_diagnostics::{Code, Diagnostic, FileId, SourceFile};
+use datascript_diagnostics::codes::{DS3001, DS3002, DS3004, DS3007, DS3008, DS4003};
+use datascript_diagnostics::{Code, Diagnostic, FileId, Renderer, SourceFile, SourceMap};
 use datascript_engine::table::format_table;
 use datascript_engine::{Engine, ExecContext, FixedClock, QueryResult, RunOutput, Session};
 use futures::StreamExt;
@@ -714,4 +714,379 @@ fn describe_handles_negative_zero_and_zero_column_and_single_column_inputs() {
         table.contains("x           | real        |     3 |             0.0 |             2"),
         "{table}"
     );
+}
+
+// ---- path sandbox (D-016, M4-12) ----
+
+fn sandboxed(base_dir: &Path, sandbox: &Path) -> ExecContext {
+    ExecContext {
+        sandbox: Some(sandbox.to_path_buf()),
+        ..ctx(base_dir)
+    }
+}
+
+/// Formats a filesystem path for embedding inside a single-quoted DataScript string literal.
+fn ds_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+#[test]
+fn sandbox_rejects_paths_outside_root_and_allows_inside() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("a.csv"), "a\n1\n").unwrap();
+    std::fs::write(dir.path().join("x.csv"), "a\n9\n").unwrap();
+
+    let session = session();
+    let ctx = sandboxed(&root, &root);
+
+    // Paths inside the sandbox work (both relative and absolute).
+    assert_eq!(
+        run_ok(&session, "from 'a.csv'", &ctx),
+        ["a\nlong\n----\n   1\n"]
+    );
+    let inside_abs = format!("from '{}'", ds_path(&root.join("a.csv")));
+    assert_eq!(
+        run_ok(&session, &inside_abs, &ctx),
+        ["a\nlong\n----\n   1\n"]
+    );
+
+    // Missing files and unknown extensions *inside* the sandbox keep their own diagnostics.
+    assert_fails_with(&run(&session, "from 'missing.csv'", &ctx), DS3001);
+    assert_fails_with(&run(&session, "from 'notes.txt'", &ctx), DS3002);
+
+    // Escaping paths (no extension, relative existing/missing, absolute existing/missing, reader).
+    let outside_existing = ds_path(&dir.path().join("x.csv"));
+    let outside_missing = ds_path(&dir.path().join("nope.csv"));
+    for query in [
+        "from '/etc/passwd' | take 1".to_string(),
+        "from '/etc/*' | take 1".to_string(),
+        "from '../x.csv'".to_string(),
+        "from '../missing.csv'".to_string(),
+        "from read_csv('/etc/passwd') | take 1".to_string(),
+        "from read_csv('../x.csv') | take 1".to_string(),
+        "let p = '../x.csv'; from p | take 1".to_string(),
+        "from 'a.csv' | join '../x.csv' on a".to_string(),
+        "from 'a.csv' | union '../x.csv'".to_string(),
+        format!("from '{outside_existing}' | take 1"),
+        format!("from '{outside_missing}' | take 1"),
+    ] {
+        let output = run(&session, &query, &ctx);
+        assert_fails_with(&output, DS3007);
+    }
+
+    // Verify rendered DS3007 wording end-to-end.
+    let query = "from '../x.csv' | take 1";
+    let output = run(&session, query, &ctx);
+    let mut sources = SourceMap::new();
+    sources.add("query", query);
+    let rendered = Renderer::plain().render_all(&output.diagnostics, &sources);
+    assert_eq!(
+        rendered,
+        format!(
+            "error[DS3007]: `../x.csv` is outside the allowed root directory\n\
+             \x20 --> query:1:6\n\
+             \x20 |\n\
+             1 | from '../x.csv' | take 1\n\
+             \x20 |      ^^^^^^^^^^ path resolves outside the root\n\
+             \x20 |\n\
+             \x20 = help: use a path inside the allowed root directory\n\
+             \x20 = note: only files inside `{}` can be read\n",
+            root.display()
+        )
+    );
+}
+
+#[test]
+fn sandbox_rejects_sibling_prefix_directory() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    let root2 = dir.path().join("root2");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&root2).unwrap();
+    std::fs::write(root.join("a.csv"), "a\n1\n").unwrap();
+    std::fs::write(root2.join("a.csv"), "a\n2\n").unwrap();
+
+    let session = session();
+    let ctx = sandboxed(&root, &root);
+    let root2_file = ds_path(&root2.join("a.csv"));
+    let root2_glob = ds_path(&root2.join("*.csv"));
+    for query in [
+        "from '../root2/a.csv'".to_string(),
+        "from '../root2/missing.csv'".to_string(),
+        "from '../root2/*.csv'".to_string(),
+        "from '../root2/*.nope'".to_string(),
+        format!("from '{root2_file}'"),
+        format!("from '{root2_glob}'"),
+    ] {
+        let output = run(&session, &query, &ctx);
+        assert_fails_with(&output, DS3007);
+    }
+}
+
+#[test]
+fn sandbox_globs_zero_all_outside_and_mixed_matches() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    let sub = root.join("sub");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(root.join("a.csv"), "a\n1\n").unwrap();
+    std::fs::write(dir.path().join("parent.csv"), "a\n2\n").unwrap();
+    std::fs::write(outside.join("secret.csv"), "a\n3\n").unwrap();
+
+    let session = session();
+    let ctx = sandboxed(&root, &root);
+
+    // Non-escaping glob with a known extension and zero matches is DS3004, not DS3007.
+    assert_fails_with(&run(&session, "from 'nope*.csv'", &ctx), DS3004);
+
+    // Non-escaping glob stepping up from a subdirectory to the sandbox root is allowed.
+    let sub_ctx = sandboxed(&sub, &root);
+    assert_eq!(
+        run_ok(&session, "from '../*.csv'", &sub_ctx),
+        ["a\nlong\n----\n   1\n"]
+    );
+    // Stepping one more level leaves the sandbox even when nothing matches (DS3007, not DS3004).
+    assert_fails_with(&run(&session, "from '../../nope*.csv'", &sub_ctx), DS3007);
+    assert_fails_with(&run(&session, "from '../../*.nope'", &sub_ctx), DS3007);
+
+    // Escaping globs with zero matches (both known and unknown extensions), leading-dot wildcards
+    // that match `..`, and all-outside matches all fail with DS3007.
+    let outside_zero_csv = format!("from '{}/nope*.csv'", ds_path(&outside));
+    let outside_zero_nope = format!("from '{}/*.nope'", ds_path(&outside));
+    let outside_all = format!("from '{}/*.csv'", ds_path(&outside));
+    for query in [
+        "from '../nope*.csv'".to_string(),
+        "from '../*.nope'".to_string(),
+        "from '../*.csv'".to_string(),
+        "from read_csv('../nope*.csv')".to_string(),
+        "from read_csv('../*.nope')".to_string(),
+        "from '*/../../nope*.csv'".to_string(),
+        "from '**/../nope*.csv'".to_string(),
+        "from '.?/nope*.csv'".to_string(),
+        "from '.*/*.nope'".to_string(),
+        "from '.[.]/*.csv'".to_string(),
+        "from '.*/../*.nope'".to_string(),
+        "from 'sub/.*/../*.nope'".to_string(),
+        outside_zero_csv,
+        outside_zero_nope,
+        outside_all,
+    ] {
+        let output = run(&session, &query, &ctx);
+        assert_fails_with(&output, DS3007);
+    }
+
+    // Wildcards inside the sandbox still match subdirectories cleanly.
+    std::fs::write(sub.join("b.csv"), "a\n4\n").unwrap();
+    assert_eq!(
+        run_ok(&session, "from '**/*.csv' | sort by a asc", &ctx),
+        ["a\nlong\n----\n   1\n   4\n"]
+    );
+    assert_eq!(
+        run_ok(&session, "from '*/*.csv'", &ctx),
+        ["a\nlong\n----\n   4\n"]
+    );
+
+    // Mixed matches: a glob inside `root` that matches both a real file inside and a symlink to
+    // an outside file must fail with DS3007.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(outside.join("secret.csv"), root.join("z_escape.csv")).unwrap();
+        let output = run(&session, "from '*.csv'", &ctx);
+        assert_fails_with(&output, DS3007);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn sandbox_symlinks_pointing_outside_existing_and_missing_targets() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    let sub = root.join("sub");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(sub.join("inside.csv"), "a\n1\n").unwrap();
+    std::fs::write(outside.join("secret.csv"), "a\n9\n").unwrap();
+
+    // File symlinks: inside (existing & missing), outside (existing & missing), and no extension.
+    symlink(sub.join("inside.csv"), root.join("ok_file.csv")).unwrap();
+    symlink(sub.join("missing.csv"), root.join("dangling_inside.csv")).unwrap();
+    symlink(outside.join("secret.csv"), root.join("escape_file.csv")).unwrap();
+    symlink(
+        outside.join("missing.csv"),
+        root.join("escape_file_missing.csv"),
+    )
+    .unwrap();
+    symlink(outside.join("secret.csv"), root.join("escape_noext")).unwrap();
+
+    // Chained symlinks ending outside (existing and missing).
+    symlink(outside.join("secret.csv"), root.join("chain_mid.csv")).unwrap();
+    symlink(root.join("chain_mid.csv"), root.join("chain_top.csv")).unwrap();
+    symlink(
+        outside.join("missing.csv"),
+        root.join("chain_missing_mid.csv"),
+    )
+    .unwrap();
+    symlink(
+        root.join("chain_missing_mid.csv"),
+        root.join("chain_missing_top.csv"),
+    )
+    .unwrap();
+
+    // Directory symlinks: pointing to existing outside dir and missing outside dir.
+    symlink(&outside, root.join("escape_dir")).unwrap();
+    symlink(
+        dir.path().join("outside_missing_dir"),
+        root.join("escape_missing_dir"),
+    )
+    .unwrap();
+
+    // Symlink loop inside root must not hang.
+    symlink(root.join("loop_b.csv"), root.join("loop_a.csv")).unwrap();
+    symlink(root.join("loop_a.csv"), root.join("loop_b.csv")).unwrap();
+
+    let session = session();
+    let ctx = sandboxed(&root, &root);
+
+    // Inside symlinks behave normally.
+    assert_eq!(
+        run_ok(&session, "from 'ok_file.csv'", &ctx),
+        ["a\nlong\n----\n   1\n"]
+    );
+    assert_fails_with(&run(&session, "from 'dangling_inside.csv'", &ctx), DS3001);
+
+    // Every symlink pointing outside (existing target, missing target, directory symlink with
+    // missing file, directory symlink + `..`, escaping glob through directory symlink, chained
+    // symlinks, no-extension symlink) must fail with DS3007.
+    for query in [
+        "from 'escape_file.csv'",
+        "from 'escape_file_missing.csv'",
+        "from 'escape_noext'",
+        "from 'chain_top.csv'",
+        "from 'chain_missing_top.csv'",
+        "from 'escape_dir/secret.csv'",
+        "from 'escape_dir/missing.csv'",
+        "from 'escape_dir/deep/missing.csv'",
+        "from 'escape_dir/nope*.csv'",
+        "from 'escape_dir/*.nope'",
+        "from 'escape_dir/../outside/secret.csv'",
+        "from 'escape_dir/../outside/missing.csv'",
+        "from 'escape_missing_dir/a.csv'",
+        "from 'escape_missing_dir/*.csv'",
+        // Wildcard before an escaping directory symlink must fail with DS3007 instead of listing
+        // outside and returning DS3004.
+        "from '*/nope*.csv'",
+        "from '**/nope*.csv'",
+    ] {
+        let output = run(&session, query, &ctx);
+        assert_fails_with(&output, DS3007);
+        // Missing files under an escaping symlink must not leak nearby filenames from outside.
+        if !query.contains("secret.csv") {
+            assert!(
+                !said(&output.diagnostics[0]).contains("secret.csv"),
+                "leaked outside filename for {query}: {:#?}",
+                output.diagnostics[0]
+            );
+        }
+    }
+
+    // Symlink loop inside root finishes cleanly with DS3008 (not a hang, not DS3007).
+    assert_fails_with(&run(&session, "from 'loop_a.csv'", &ctx), DS3008);
+}
+
+#[cfg(unix)]
+#[test]
+fn sandbox_rechecks_symlinks_swapped_between_check_and_execute() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("data.csv"), "a\n1\n").unwrap();
+    std::fs::write(dir.path().join("secret.csv"), "a\n9\n").unwrap();
+
+    let session = session();
+    let ctx = sandboxed(&root, &root);
+    let query = "from 'data.csv'";
+
+    let analysis = block_on(session.check(&src(query), FileId(0), &ctx));
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+
+    // Swap the checked file for a symlink outside the root before executing.
+    std::fs::remove_file(root.join("data.csv")).unwrap();
+    symlink(dir.path().join("secret.csv"), root.join("data.csv")).unwrap();
+
+    let output = run(&session, query, &ctx);
+    assert_fails_with(&output, DS3007);
+}
+
+#[test]
+fn sandbox_host_tables_inside_vs_outside() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("in.csv"), "a\n1\n").unwrap();
+    std::fs::write(dir.path().join("out.csv"), "a\n9\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(dir.path().join("out.csv"), root.join("link.csv")).unwrap();
+    }
+
+    let mut engine = DataFusionEngine::default()
+        .with_table("inside_rel", SourceRef::Path("in.csv".into()))
+        .with_table("inside_abs", SourceRef::Path(ds_path(&root.join("in.csv"))))
+        .with_table("outside_rel", SourceRef::Path("../out.csv".into()))
+        .with_table(
+            "outside_abs",
+            SourceRef::Path(ds_path(&dir.path().join("out.csv"))),
+        )
+        .with_table("outside_glob", SourceRef::Glob("../*.nope".into()))
+        .with_table("outside_noext", SourceRef::Path("/etc/passwd".into()));
+    #[cfg(unix)]
+    {
+        engine = engine.with_table("outside_link", SourceRef::Path("link.csv".into()));
+    }
+
+    let session = Session::new(Arc::new(engine), Arc::new(FixedClock(0)));
+    let ctx = sandboxed(&root, &root);
+
+    assert_eq!(
+        run_ok(&session, "from inside_rel", &ctx),
+        ["a\nlong\n----\n   1\n"]
+    );
+    assert_eq!(
+        run_ok(&session, "from inside_abs", &ctx),
+        ["a\nlong\n----\n   1\n"]
+    );
+
+    let mut outside_tables = vec![
+        "outside_rel",
+        "outside_abs",
+        "outside_glob",
+        "outside_noext",
+    ];
+    #[cfg(unix)]
+    outside_tables.push("outside_link");
+
+    for table in outside_tables {
+        let output = run(&session, &format!("from {table} | take 1"), &ctx);
+        assert_fails_with(&output, DS3007);
+        assert_eq!(
+            output.diagnostics[0].message,
+            format!("table `{table}` is outside the allowed root directory")
+        );
+    }
 }
