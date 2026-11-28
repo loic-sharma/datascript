@@ -1,0 +1,29 @@
+{
+  "mode": {
+    "kind": "whole"
+  },
+  "schemas": {
+    "orders.csv": [
+      { "name": "orderId", "type": "string" },
+      { "name": "amount", "type": "real" }
+    ]
+  },
+  "cells": [
+    {
+      "kind": "markdown",
+      "text": "# Cross-Cell Shadowing"
+    },
+    {
+      "kind": "datascript",
+      "text": "let threshold = 100;"
+    },
+    {
+      "kind": "markdown",
+      "text": "## Redefinition below"
+    },
+    {
+      "kind": "datascript",
+      "text": "// Duplicate binding on line 2\nlet threshold = 200;\nfrom 'orders.csv' | where amount > threshold"
+    }
+  ]
+}

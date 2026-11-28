@@ -7,10 +7,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use datascript_compiler::Analysis;
 use datascript_compiler::hir::Column;
 use datascript_compiler::ide::{self, Completions};
 use datascript_compiler::ir::RenderSpec;
+use datascript_compiler::{Analysis, StitchedProgram};
 use datascript_diagnostics::{Diagnostic, FileId, SourceFile, Span, did_you_mean};
 use datascript_engine::{ExecContext, Session, catch_panic};
 use datascript_syntax::ast::{AstNode, Stmt};
@@ -22,11 +22,11 @@ use crate::script::Sources;
 
 /// The file id of the combined program. It is never in the source map: every span in it is
 /// mapped back to the input it came from before anyone sees it.
-const PROGRAM_FILE: FileId = FileId(u32::MAX);
+const PROGRAM_FILE: FileId = StitchedProgram::FILE_ID;
 
 /// What goes between two statements of the combined program. The newline ends a line comment
 /// that the statement before may end with, so the `;` is not swallowed by it.
-const GLUE: &str = "\n;\n";
+const GLUE: &str = StitchedProgram::GLUE;
 
 /// The meta commands, as the user types them.
 pub const COMMANDS: &[&str] = &[
@@ -40,122 +40,54 @@ pub const COMMANDS: &[&str] = &[
     ".exit",
 ];
 
-/// One piece of the combined program.
-#[derive(Debug, Clone)]
-struct Segment {
-    /// Where it starts in the combined text.
-    start: u32,
-    /// The input it came from, and where in that input it starts.
-    file: FileId,
-    local: u32,
-    /// The length of the text that maps one to one; `None` for glue, all of which maps to
-    /// `local`.
-    len: Option<u32>,
-}
-
 /// One program checked and run on behalf of the REPL: the saved lets followed by the new input
-/// (or by `from <source>` for `.schema`). It maps every offset in its text back to the input it
-/// came from.
+/// (or by `from <source>` for `.schema`). Delegates segment stitching and offset mapping to
+/// [`StitchedProgram`].
 #[derive(Debug, Clone)]
 pub struct ReplProgram {
-    text: String,
-    segments: Vec<Segment>,
-    /// The input this program is for: location-less diagnostics belong to it.
-    input: FileId,
+    inner: StitchedProgram,
 }
 
 impl ReplProgram {
     fn new(input: FileId) -> Self {
         ReplProgram {
-            text: String::new(),
-            segments: Vec::new(),
-            input,
+            inner: StitchedProgram::new(input),
         }
     }
 
     /// Appends `text`, which starts at offset `local` of `file`.
     fn push(&mut self, text: &str, file: FileId, local: u32) {
-        self.segments.push(Segment {
-            start: self.len(),
-            file,
-            local,
-            len: Some(len32(text)),
-        });
-        self.text.push_str(text);
+        self.inner.push(text, file, local);
     }
 
     /// Appends text the user never wrote. Every offset in it maps to `local` in `file`.
     fn push_glue(&mut self, text: &str, file: FileId, local: u32) {
-        self.segments.push(Segment {
-            start: self.len(),
-            file,
-            local,
-            len: None,
-        });
-        self.text.push_str(text);
-    }
-
-    fn len(&self) -> u32 {
-        len32(&self.text)
+        self.inner.push_glue(text, file, local);
     }
 
     /// The combined text as a source file.
     fn source(&self) -> SourceFile {
-        SourceFile::new("<repl>", self.text.clone())
+        self.inner.source("<repl>")
     }
 
     /// The input file and local offset of `offset` in the combined text.
+    #[cfg(test)]
     fn map_offset(&self, offset: u32) -> (FileId, u32) {
-        let index = self.segments.partition_point(|s| s.start <= offset);
-        let Some(segment) = index.checked_sub(1).map(|i| &self.segments[i]) else {
-            return (self.input, 0);
-        };
-        match segment.len {
-            Some(len) => (
-                segment.file,
-                segment.local + (offset - segment.start).min(len),
-            ),
-            None => (segment.file, segment.local),
-        }
+        self.inner.map_offset(offset)
     }
 
     fn map_span(&self, span: Span) -> Span {
-        if span.file != PROGRAM_FILE {
-            return span;
-        }
-        let (file, start) = self.map_offset(span.start);
-        let (end_file, end) = self.map_offset(span.end);
-        // A span cannot cross inputs; one that would (it never should) shrinks to its start.
-        if end_file == file {
-            Span::new(file, start, end)
-        } else {
-            Span::empty(file, start)
-        }
-    }
-
-    /// Rewrites every span of `d` (primary, labels, fix edits) to its input file and offset.
-    fn map_diagnostic(&self, mut d: Diagnostic) -> Diagnostic {
-        for label in d.primary.iter_mut().chain(d.secondary.iter_mut()) {
-            label.span = self.map_span(label.span);
-        }
-        for help in &mut d.help {
-            for edit in help.suggestion.iter_mut().flat_map(|s| s.edits.iter_mut()) {
-                edit.span = self.map_span(edit.span);
-            }
-        }
-        if d.file == Some(PROGRAM_FILE) {
-            d.file = Some(self.input);
-        }
-        d
+        self.inner.map_span(span)
     }
 
     /// Maps diagnostics and drops warnings and infos about saved lets: they were shown when the
     /// let was entered. Errors in saved lets are kept (the let's file was deleted, say).
     fn map_diagnostics(&self, diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
-        diagnostics
+        let input = self.inner.default_file();
+        self.inner
+            .map_diagnostics(diagnostics)
             .into_iter()
-            .map(|d| self.map_diagnostic(d))
-            .filter(|d| d.is_error() || d.file_id().is_none_or(|f| f == self.input))
+            .filter(|d| d.is_error() || d.file_id().is_none_or(|f| f == input))
             .collect()
     }
 }
@@ -889,18 +821,22 @@ impl CompletionContext {
             &defined_refs,
         );
 
-        let mut combined = String::new();
+        let saved_file = FileId(0);
+        let input_file = FileId(1);
+        let mut program = StitchedProgram::new(input_file);
         for (saved, _) in self.saved.iter().zip(removed).filter(|(_, r)| !*r) {
-            combined.push_str(&saved.text);
-            combined.push_str(GLUE);
+            program.push(&saved.text, saved_file, 0);
+            program.push_glue(GLUE, saved_file, len32(&saved.text));
         }
-        let prefix_len = combined.len();
-        combined.push_str(line);
+        let prefix_len = program.len() as usize;
+        program.push(line, input_file, 0);
 
-        let src = SourceFile::new(format!("<repl:{}>", self.next_input), combined);
+        let src = program.source(format!("<repl:{}>", self.next_input));
         let ctx = self.session.exec_context(&self.base_dir);
         let analysis = self.session.check(&src, PROGRAM_FILE, &ctx).await;
-        let offset = prefix_len + pos;
+        let offset = program
+            .stitched_offset(input_file, len32(&line[..pos]))
+            .expect("input buffer is pushed to the stitched program") as usize;
         match catch_panic(Some(PROGRAM_FILE), "completing", || {
             ide::complete(&src, &analysis, offset)
         }) {

@@ -1,0 +1,1073 @@
+//! Segment stitching, span mapping, and notebook `DS1085` diagnostics (M4-08, D-064).
+//!
+//! [`StitchedProgram`] combines snippets from multiple inputs or notebook cells into one
+//! DataScript program separated by `\n;\n` glue, and maps byte offsets, spans, and diagnostics
+//! back to their originating inputs or cells (including UTF-16 positions per D-025).
+//!
+//! It serves:
+//! - whole-notebook checking and execution ([`StitchedProgram::whole_notebook`]),
+//! - single-cell runs, full-result export, and IDE requests ([`StitchedProgram::for_cell`]),
+//! - `DS1085` upstream-error blocking ([`StitchedProgram::map_cell_diagnostics`]), and
+//! - the REPL's saved-`let` prefixing via the low-level [`push`](StitchedProgram::push) /
+//!   [`push_glue`](StitchedProgram::push_glue) builder methods.
+//!
+//! This module is pure (no I/O, no async, no DataFusion) and builds for `wasm32-unknown-unknown`.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use datascript_diagnostics::codes::{self, DS1085};
+use datascript_diagnostics::{
+    Applicability, Diagnostic, FileId, Label, LineCol, Severity, SourceFile, SourceMap, Span,
+};
+use datascript_syntax::ast::{self, AstNode, Stmt};
+use datascript_syntax::{SyntaxKind, SyntaxNode, literal};
+use serde::{Deserialize, Serialize};
+
+use crate::binder::{property_takes_columns, property_words};
+
+/// The kind of a notebook cell (WEB_UI.md §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CellKind {
+    /// A DataScript code cell.
+    DataScript,
+    /// A Markdown prose cell (ignored when stitching, counted in cell indexes).
+    Markdown,
+}
+
+/// One cell of a notebook passed to [`StitchedProgram`].
+///
+/// Cell indexes count every cell in document order, Markdown cells included (WEB_UI.md §2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotebookCell {
+    /// Whether this cell contains DataScript code or Markdown prose.
+    pub kind: CellKind,
+    /// The cell's text.
+    pub text: String,
+}
+
+impl NotebookCell {
+    /// Creates a DataScript cell.
+    pub fn datascript(text: impl Into<String>) -> Self {
+        NotebookCell {
+            kind: CellKind::DataScript,
+            text: text.into(),
+        }
+    }
+
+    /// Creates a Markdown prose cell.
+    pub fn markdown(text: impl Into<String>) -> Self {
+        NotebookCell {
+            kind: CellKind::Markdown,
+            text: text.into(),
+        }
+    }
+}
+
+/// Which part of the target cell [`StitchedProgram::for_cell`] includes (WEB_UI.md §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CellMode {
+    /// Every statement of the target cell (`mode: "cell"`, and IDE requests).
+    Cell,
+    /// The target cell's `let` statements plus the single 0-based query statement at
+    /// `statement_index` (`mode: "statement"`, and full-result export).
+    Statement {
+        /// 0-based index among the target cell's own query statements, ignoring `let` statements.
+        statement_index: usize,
+    },
+    /// Only the target cell's `let` statements (`mode: "bindings"`).
+    Bindings,
+}
+
+/// Why [`StitchedProgram::for_cell`] could not build a program for the requested target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StitchError {
+    /// `target_cell_index` is outside the cell list.
+    CellOutOfBounds {
+        /// Requested 0-based cell index.
+        index: usize,
+        /// Number of cells in the notebook.
+        len: usize,
+    },
+    /// The target cell is not a DataScript cell (e.g. Markdown).
+    NotDataScriptCell {
+        /// 0-based index of the non-DataScript cell.
+        index: usize,
+    },
+    /// `statement_index` is past the target cell's query statements in [`CellMode::Statement`].
+    StatementOutOfBounds {
+        /// 0-based index of the target cell.
+        cell_index: usize,
+        /// Requested 0-based query statement index.
+        statement_index: usize,
+        /// Number of query statements parsed in the target cell.
+        query_count: usize,
+    },
+}
+
+impl fmt::Display for StitchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StitchError::CellOutOfBounds { index, len } => {
+                write!(
+                    f,
+                    "cell index {index} is out of bounds for notebook with {len} cells"
+                )
+            }
+            StitchError::NotDataScriptCell { index } => {
+                write!(f, "cell {} is not a DataScript cell", index + 1)
+            }
+            StitchError::StatementOutOfBounds {
+                cell_index,
+                statement_index,
+                query_count,
+            } => write!(
+                f,
+                "statement index {statement_index} is out of bounds for cell {} ({query_count} query statements)",
+                cell_index + 1
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StitchError {}
+
+/// A span inside one notebook cell, with all offsets and columns counted in UTF-16 code units
+/// (D-025, WEB_UI.md §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellUtf16Span {
+    /// 0-based index of the cell in the notebook (Markdown cells included).
+    pub cell_index: usize,
+    /// Start offset in UTF-16 code units from the start of the cell.
+    pub start: u32,
+    /// End offset (exclusive) in UTF-16 code units from the start of the cell.
+    pub end: u32,
+    /// 1-based start line within the cell.
+    pub line: u32,
+    /// 1-based start column in UTF-16 code units within the cell.
+    pub column: u32,
+    /// 1-based end line within the cell.
+    pub end_line: u32,
+    /// 1-based end column (exclusive) in UTF-16 code units within the cell.
+    pub end_column: u32,
+}
+
+impl CellUtf16Span {
+    /// Converts a cell-local byte [`Span`] (whose [`FileId`] is `FileId(cell_index as u32)`) into
+    /// a UTF-16 cell span using `sources` (built with [`StitchedProgram::cell_source_map`]).
+    ///
+    /// Returns `None` if `span.file` is not present in `sources`.
+    pub fn from_span(span: Span, sources: &SourceMap) -> Option<Self> {
+        let file = sources.get(span.file)?;
+        let LineCol { line, column } = file.utf16_line_col(span.start);
+        let LineCol {
+            line: end_line,
+            column: end_column,
+        } = file.utf16_line_col(span.end);
+        Some(CellUtf16Span {
+            cell_index: span.file.0 as usize,
+            start: file.utf16_offset(span.start),
+            end: file.utf16_offset(span.end),
+            line,
+            column,
+            end_line,
+            end_column,
+        })
+    }
+}
+
+/// A diagnostic label mapped to a notebook cell in UTF-16 coordinates (D-025).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellLabel {
+    /// Where the label points.
+    pub span: CellUtf16Span,
+    /// Short label text, possibly empty.
+    pub message: String,
+}
+
+/// A text edit inside a [`CellSuggestion`], in UTF-16 coordinates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellTextEdit {
+    /// The cell span to replace.
+    pub span: CellUtf16Span,
+    /// The replacement text.
+    pub replacement: String,
+}
+
+/// A machine-applicable or advisory fix mapped to notebook cells in UTF-16 coordinates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellSuggestion {
+    /// How safe it is to apply automatically.
+    pub applicability: Applicability,
+    /// The edits, in order.
+    pub edits: Vec<CellTextEdit>,
+}
+
+/// A help line inside a [`CellDiagnostic`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellHelp {
+    /// What to do, in words.
+    pub message: String,
+    /// Optional structured fix.
+    pub suggestion: Option<CellSuggestion>,
+}
+
+/// A diagnostic mapped to notebook cells with UTF-16 positions (D-025, WEB_UI.md §6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellDiagnostic {
+    /// Stable diagnostic code such as `"DS1001"` or `"DS1085"`.
+    pub code: String,
+    /// Severity (`"error"`, `"warning"`, or `"info"`).
+    pub severity: Severity,
+    /// One-line message.
+    pub message: String,
+    /// 0-based cell index the diagnostic belongs to (`primary`'s cell, else `file`'s cell).
+    pub cell_index: Option<usize>,
+    /// Primary label, if located.
+    pub primary: Option<CellLabel>,
+    /// Secondary labels (may point into other cells, e.g. `DS1003` or `DS1085`).
+    pub secondary: Vec<CellLabel>,
+    /// Help lines with optional suggestions.
+    pub help: Vec<CellHelp>,
+    /// Note lines.
+    pub notes: Vec<String>,
+}
+
+impl CellDiagnostic {
+    /// Converts a cell-mapped [`Diagnostic`] into a [`CellDiagnostic`] with UTF-16 positions
+    /// using `sources` (built with [`StitchedProgram::cell_source_map`]).
+    pub fn from_diagnostic(d: &Diagnostic, sources: &SourceMap) -> Self {
+        let map_label = |label: &Label| {
+            CellUtf16Span::from_span(label.span, sources).map(|span| CellLabel {
+                span,
+                message: label.message.clone(),
+            })
+        };
+        let primary = d.primary.as_ref().and_then(map_label);
+        let cell_index = primary.as_ref().map(|l| l.span.cell_index).or_else(|| {
+            let file = d.file_id()?;
+            sources.get(file)?;
+            Some(file.0 as usize)
+        });
+        let secondary = d.secondary.iter().filter_map(map_label).collect();
+        let help = d
+            .help
+            .iter()
+            .map(|h| CellHelp {
+                message: h.message.clone(),
+                suggestion: h.suggestion.as_ref().and_then(|s| {
+                    let edits: Option<Vec<CellTextEdit>> = s
+                        .edits
+                        .iter()
+                        .map(|e| {
+                            CellUtf16Span::from_span(e.span, sources).map(|span| CellTextEdit {
+                                span,
+                                replacement: e.replacement.clone(),
+                            })
+                        })
+                        .collect();
+                    edits.map(|edits| CellSuggestion {
+                        applicability: s.applicability,
+                        edits,
+                    })
+                }),
+            })
+            .collect();
+        CellDiagnostic {
+            code: d.code.to_string(),
+            severity: d.severity,
+            message: d.message.clone(),
+            cell_index,
+            primary,
+            secondary,
+            help,
+            notes: d.notes.clone(),
+        }
+    }
+}
+
+/// One piece of a [`StitchedProgram`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Segment {
+    /// Byte offset where this segment starts in the stitched text.
+    start: u32,
+    /// Originating file (or cell `FileId`).
+    file: FileId,
+    /// Byte offset where this segment starts in `file`.
+    local: u32,
+    /// Byte length that maps 1:1; `None` for synthetic glue, all of which maps to `(file, local)`.
+    len: Option<u32>,
+}
+
+/// Metadata for one upstream `let` statement prepended ahead of a target cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UpstreamLet {
+    cell_index: usize,
+    /// Unquoted `let` name, or `None` when a syntax error omitted the name (`let = 1`).
+    name: Option<String>,
+    /// Span of the `let` statement in its own cell (`FileId(cell_index as u32)`).
+    local_span: Span,
+    /// Start byte offset in the stitched program.
+    stitched_start: u32,
+    /// Exclusive end byte offset in the stitched program, including the trailing [`StitchedProgram::GLUE`].
+    stitched_end_with_glue: u32,
+}
+
+/// One broken upstream statement or unsplit syntax error candidate for `DS1085`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BrokenUpstream {
+    cell_index: usize,
+    name: Option<String>,
+    local_span: Span,
+}
+
+impl BrokenUpstream {
+    fn order_key(&self) -> (usize, u32) {
+        (self.cell_index, self.local_span.start)
+    }
+}
+
+/// Notebook cell-stitching metadata retained for `DS1085` diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CellContext {
+    /// Byte offset in the stitched text where the target cell begins.
+    upstream_end: u32,
+    /// Prepended upstream `let` statements in document order.
+    upstream_lets: Vec<UpstreamLet>,
+    /// Earliest upstream error found while splitting upstream cells into statements.
+    first_split_error: Option<BrokenUpstream>,
+    /// Fallback primary span in the target cell when the cell does not reference the broken `let`
+    /// (or when no `let` name is known).
+    target_fallback_span: Span,
+    /// First reference span in the included part of the target cell for each referenced name.
+    target_refs: BTreeMap<String, Span>,
+}
+
+/// One combined DataScript program stitched from multiple inputs or notebook cells, with exact
+/// offset and diagnostic mapping back to the originating sources.
+#[derive(Debug, Clone)]
+pub struct StitchedProgram {
+    text: String,
+    segments: Vec<Segment>,
+    /// Originating file for location-less diagnostics (e.g. `DS0004`, untraceable engine errors).
+    default_file: FileId,
+    /// Present for single-cell programs built by [`StitchedProgram::for_cell`].
+    cell_context: Option<Box<CellContext>>,
+}
+
+impl StitchedProgram {
+    /// The synthetic [`FileId`] of a stitched program's combined text.
+    ///
+    /// Pass this id to [`crate::check`], [`crate::compile`], or `Session::check` / `Session::start`.
+    /// Every span in this file is mapped back to its originating input or cell by
+    /// [`map_span`](Self::map_span) and [`map_diagnostic`](Self::map_diagnostic).
+    pub const FILE_ID: FileId = FileId(u32::MAX);
+
+    /// Separator inserted between stitched statements or cells.
+    ///
+    /// The leading newline terminates any trailing `//` line comment so the `;` is never swallowed.
+    pub const GLUE: &'static str = "\n;\n";
+
+    /// Creates an empty stitched program whose location-less diagnostics map to `default_file`.
+    pub fn new(default_file: FileId) -> Self {
+        StitchedProgram {
+            text: String::new(),
+            segments: Vec::new(),
+            default_file,
+            cell_context: None,
+        }
+    }
+
+    /// Returns the [`FileId`] assigned to notebook cell `cell_index` (0-based, Markdown included).
+    ///
+    /// # Panics
+    ///
+    /// If `cell_index` does not fit in `u32` or equals `u32::MAX`.
+    pub fn cell_file_id(cell_index: usize) -> FileId {
+        let id = u32::try_from(cell_index).expect("notebook has fewer than 2^32 cells");
+        assert!(
+            id != Self::FILE_ID.0,
+            "cell index collides with StitchedProgram::FILE_ID"
+        );
+        FileId(id)
+    }
+
+    /// Builds a [`SourceMap`] containing every cell in `cells` at `FileId(i as u32)`, named
+    /// `"cell 1"`, `"cell 2"`, … (1-based, counting all cells including Markdown).
+    ///
+    /// Pass this map to `Renderer::render_all` to render cell-mapped diagnostics, or to
+    /// [`CellDiagnostic::from_diagnostic`] to convert them to UTF-16 JSON form.
+    pub fn cell_source_map(cells: &[NotebookCell]) -> SourceMap {
+        let mut map = SourceMap::new();
+        for (i, cell) in cells.iter().enumerate() {
+            let id = map.add(format!("cell {}", i + 1), cell.text.as_str());
+            debug_assert_eq!(id, Self::cell_file_id(i));
+        }
+        map
+    }
+
+    /// Stitches every DataScript cell of a notebook in document order for whole-notebook checking
+    /// (`POST /api/check`, `ds check`, `ds run`).
+    ///
+    /// Markdown cells are skipped in the stitched text while keeping their 0-based cell indexes
+    /// in the resulting [`FileId`]s (`FileId(cell_index as u32)`).
+    pub fn whole_notebook(cells: &[NotebookCell]) -> Self {
+        let default_file = cells
+            .iter()
+            .position(|c| c.kind == CellKind::DataScript)
+            .map(Self::cell_file_id)
+            .unwrap_or(Self::FILE_ID);
+        let mut program = StitchedProgram::new(default_file);
+        let mut last_ds: Option<(FileId, u32)> = None;
+        for (i, cell) in cells.iter().enumerate() {
+            if cell.kind != CellKind::DataScript {
+                continue;
+            }
+            if let Some((prev_file, prev_end)) = last_ds {
+                program.push_glue(Self::GLUE, prev_file, prev_end);
+            }
+            let file = Self::cell_file_id(i);
+            program.push(&cell.text, file, 0);
+            last_ds = Some((file, len32(&cell.text)));
+        }
+        program
+    }
+
+    /// Stitches one notebook cell for interactive execution, export, or IDE requests
+    /// (WEB_UI.md §3, §6).
+    ///
+    /// Prepends every upstream `let` statement from DataScript cells before `target_cell_index` in
+    /// document order (upstream queries are omitted), parsing upstream cells with recovery and
+    /// recording any upstream cell that cannot be split into statements. Then appends the part of
+    /// `cells[target_cell_index]` selected by `mode`.
+    pub fn for_cell(
+        cells: &[NotebookCell],
+        target_cell_index: usize,
+        mode: CellMode,
+    ) -> Result<Self, StitchError> {
+        let Some(target_cell) = cells.get(target_cell_index) else {
+            return Err(StitchError::CellOutOfBounds {
+                index: target_cell_index,
+                len: cells.len(),
+            });
+        };
+        if target_cell.kind != CellKind::DataScript {
+            return Err(StitchError::NotDataScriptCell {
+                index: target_cell_index,
+            });
+        }
+
+        let target_file = Self::cell_file_id(target_cell_index);
+        let mut program = StitchedProgram::new(target_file);
+        let mut upstream_lets = Vec::new();
+        let mut first_split_error: Option<BrokenUpstream> = None;
+
+        for (cell_index, cell) in cells[..target_cell_index].iter().enumerate() {
+            if cell.kind != CellKind::DataScript {
+                continue;
+            }
+            let file = Self::cell_file_id(cell_index);
+            let parsed = datascript_syntax::parse(&cell.text, file);
+            let ast_program = parsed.program();
+            let cell_lets_start = upstream_lets.len();
+
+            for stmt in ast_program.statements() {
+                if let Stmt::Let(let_stmt) = stmt {
+                    let local_span = let_stmt.span(file);
+                    let name = let_stmt.name().and_then(|n| n.text());
+                    let stitched_start = program.len();
+                    program.push(&cell.text[local_span.range()], file, local_span.start);
+                    program.push_glue(Self::GLUE, file, local_span.end);
+                    let stitched_end_with_glue = program.len();
+                    upstream_lets.push(UpstreamLet {
+                        cell_index,
+                        name,
+                        local_span,
+                        stitched_start,
+                        stitched_end_with_glue,
+                    });
+                }
+            }
+
+            // Record upstream syntax errors that prevent splitting this cell cleanly into
+            // statements (and could hide a `let`), or a missing `;` directly after an upstream
+            // `let` (which stitching with `GLUE` would otherwise mask).
+            let cell_lets = &upstream_lets[cell_lets_start..];
+            for child in ast_program.syntax().children() {
+                if child.kind() == SyntaxKind::ERROR {
+                    let r = child.text_range();
+                    record_earliest(
+                        &mut first_split_error,
+                        BrokenUpstream {
+                            cell_index,
+                            name: None,
+                            local_span: Span::new(file, r.start().into(), r.end().into()),
+                        },
+                    );
+                }
+            }
+            for err in &parsed.errors {
+                if err.code == codes::DS0006 {
+                    let span = err
+                        .primary
+                        .as_ref()
+                        .map_or_else(|| Span::empty(file, 0), |l| l.span);
+                    record_earliest(
+                        &mut first_split_error,
+                        BrokenUpstream {
+                            cell_index,
+                            name: None,
+                            local_span: span,
+                        },
+                    );
+                } else if err.code == codes::DS0106
+                    && let Some(primary) = &err.primary
+                    && let Some(broken_let) = cell_lets
+                        .iter()
+                        .find(|u| u.local_span.end == primary.span.start)
+                {
+                    record_earliest(
+                        &mut first_split_error,
+                        BrokenUpstream {
+                            cell_index,
+                            name: broken_let.name.clone(),
+                            local_span: broken_let.local_span,
+                        },
+                    );
+                } else if err.code == codes::DS0153
+                    && let Some(broken_let) = cell_lets
+                        .iter()
+                        .find(|u| err.secondary.iter().any(|l| l.span.end == u.local_span.end))
+                {
+                    record_earliest(
+                        &mut first_split_error,
+                        BrokenUpstream {
+                            cell_index,
+                            name: broken_let.name.clone(),
+                            local_span: broken_let.local_span,
+                        },
+                    );
+                }
+            }
+        }
+
+        let upstream_end = program.len();
+        let target_parsed = datascript_syntax::parse(&target_cell.text, target_file);
+        let target_program = target_parsed.program();
+        let mut target_refs = BTreeMap::new();
+        let target_fallback_span;
+
+        match mode {
+            CellMode::Cell => {
+                program.push(&target_cell.text, target_file, 0);
+                target_fallback_span = target_program
+                    .statements()
+                    .next()
+                    .map(|stmt| stmt.span(target_file))
+                    .or_else(|| {
+                        target_program
+                            .syntax()
+                            .children()
+                            .find(|c| c.kind() == SyntaxKind::ERROR)
+                            .map(|n| {
+                                let r = n.text_range();
+                                Span::new(target_file, r.start().into(), r.end().into())
+                            })
+                    })
+                    .unwrap_or_else(|| Span::empty(target_file, 0));
+                collect_target_refs(target_program.syntax(), target_file, &mut target_refs);
+            }
+            CellMode::Statement { statement_index } => {
+                let mut included: Vec<(usize, Stmt)> = Vec::new();
+                let mut query_count = 0usize;
+                let mut found = false;
+                for (stmt_index, stmt) in target_program.statements().enumerate() {
+                    match &stmt {
+                        Stmt::Let(_) => included.push((stmt_index, stmt)),
+                        Stmt::Query(_) => {
+                            if query_count == statement_index {
+                                included.push((stmt_index, stmt));
+                                query_count += 1;
+                                found = true;
+                                break;
+                            }
+                            query_count += 1;
+                        }
+                    }
+                }
+                if !found {
+                    return Err(StitchError::StatementOutOfBounds {
+                        cell_index: target_cell_index,
+                        statement_index,
+                        query_count,
+                    });
+                }
+                target_fallback_span = included
+                    .first()
+                    .map(|(_, s)| s.span(target_file))
+                    .unwrap_or_else(|| Span::empty(target_file, 0));
+                push_target_statements(
+                    &mut program,
+                    &target_cell.text,
+                    target_file,
+                    &included,
+                    &mut target_refs,
+                );
+            }
+            CellMode::Bindings => {
+                let lets: Vec<(usize, Stmt)> = target_program
+                    .statements()
+                    .enumerate()
+                    .filter(|(_, s)| matches!(s, Stmt::Let(_)))
+                    .collect();
+                target_fallback_span = lets
+                    .first()
+                    .map(|(_, s)| s.span(target_file))
+                    .unwrap_or_else(|| Span::empty(target_file, 0));
+                if lets.is_empty() {
+                    program.push("", target_file, 0);
+                } else {
+                    push_target_statements(
+                        &mut program,
+                        &target_cell.text,
+                        target_file,
+                        &lets,
+                        &mut target_refs,
+                    );
+                }
+            }
+        }
+
+        program.cell_context = Some(Box::new(CellContext {
+            upstream_end,
+            upstream_lets,
+            first_split_error,
+            target_fallback_span,
+            target_refs,
+        }));
+        Ok(program)
+    }
+
+    /// Appends user text `text`, which starts at byte offset `local` of `file`.
+    pub fn push(&mut self, text: &str, file: FileId, local: u32) {
+        self.segments.push(Segment {
+            start: self.len(),
+            file,
+            local,
+            len: Some(len32(text)),
+        });
+        self.text.push_str(text);
+    }
+
+    /// Appends synthetic glue text. Every offset inside it maps to `(file, local)`.
+    pub fn push_glue(&mut self, text: &str, file: FileId, local: u32) {
+        self.segments.push(Segment {
+            start: self.len(),
+            file,
+            local,
+            len: None,
+        });
+        self.text.push_str(text);
+    }
+
+    /// The combined stitched source text.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Byte length of the combined stitched text.
+    pub fn len(&self) -> u32 {
+        len32(&self.text)
+    }
+
+    /// Whether the combined stitched text is empty.
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// The file id that location-less diagnostics map to.
+    pub fn default_file(&self) -> FileId {
+        self.default_file
+    }
+
+    /// Builds a [`SourceFile`] holding the stitched text under display name `name`.
+    pub fn source(&self, name: impl Into<String>) -> SourceFile {
+        SourceFile::new(name, self.text.clone())
+    }
+
+    /// Whether stitching detected an upstream cell that cannot be split into statements (or a
+    /// missing `;` directly after an upstream `let`).
+    ///
+    /// Callers executing a cell run should check the stitched program instead of starting query
+    /// execution when this returns `true`, then pass the check diagnostics to
+    /// [`map_cell_diagnostics`](Self::map_cell_diagnostics) so no query runs while `DS1085` still
+    /// reports the earliest broken upstream statement in document order.
+    pub fn has_upstream_syntax_error(&self) -> bool {
+        self.cell_context
+            .as_ref()
+            .is_some_and(|ctx| ctx.first_split_error.is_some())
+    }
+
+    /// Maps a byte `offset` in the stitched text back to `(file, local_byte_offset)`.
+    pub fn map_offset(&self, offset: u32) -> (FileId, u32) {
+        let index = self.segments.partition_point(|s| s.start <= offset);
+        let Some(segment) = index.checked_sub(1).map(|i| &self.segments[i]) else {
+            return (self.default_file, 0);
+        };
+        match segment.len {
+            Some(len) => (
+                segment.file,
+                segment.local + (offset - segment.start).min(len),
+            ),
+            None => (segment.file, segment.local),
+        }
+    }
+
+    /// Maps an exclusive end byte offset (`end > start`) back to `(file, local_byte_offset)`.
+    ///
+    /// Using `<` rather than `<=` ensures the exclusive end of one segment does not spill into an
+    /// immediately following segment from a different file.
+    fn map_end_offset(&self, end: u32) -> (FileId, u32) {
+        let index = self.segments.partition_point(|s| s.start < end);
+        let Some(segment) = index.checked_sub(1).map(|i| &self.segments[i]) else {
+            return (self.default_file, 0);
+        };
+        match segment.len {
+            Some(len) => (segment.file, segment.local + (end - segment.start).min(len)),
+            None => (segment.file, segment.local),
+        }
+    }
+
+    /// Maps a byte offset `local` in `file` forward into the stitched text, if that position is
+    /// included in a non-glue segment.
+    pub fn stitched_offset(&self, file: FileId, local: u32) -> Option<u32> {
+        self.segments.iter().find_map(|s| {
+            let len = s.len?;
+            (s.file == file && s.local <= local && local <= s.local + len)
+                .then(|| s.start + (local - s.local))
+        })
+    }
+
+    /// Maps a [`Span`] from [`Self::FILE_ID`] back to its originating file and local byte offsets.
+    ///
+    /// Spans already pointing to another file are returned unchanged. A span that crosses two
+    /// different inputs shrinks to an empty span at its start.
+    pub fn map_span(&self, span: Span) -> Span {
+        if span.file != Self::FILE_ID {
+            return span;
+        }
+        let (file, start) = self.map_offset(span.start);
+        if span.is_empty() {
+            return Span::empty(file, start);
+        }
+        let (end_file, end) = self.map_end_offset(span.end);
+        if end_file == file && end >= start {
+            Span::new(file, start, end)
+        } else {
+            Span::empty(file, start)
+        }
+    }
+
+    /// Maps a [`Span`] from [`Self::FILE_ID`] back to `(cell_index, local_span)`.
+    ///
+    /// Returns `None` if the mapped span's file is still [`Self::FILE_ID`].
+    pub fn map_cell_span(&self, span: Span) -> Option<(usize, Span)> {
+        let mapped = self.map_span(span);
+        (mapped.file != Self::FILE_ID).then_some((mapped.file.0 as usize, mapped))
+    }
+
+    /// Maps a byte range `[start..end)` in the stitched text back to `(file, local_start, local_end)`.
+    pub fn map_range(&self, start: usize, end: usize) -> Option<(FileId, usize, usize)> {
+        let start = u32::try_from(start).ok()?;
+        let end = u32::try_from(end).ok()?;
+        let mapped = self.map_span(Span::new(Self::FILE_ID, start, end));
+        Some((mapped.file, mapped.start as usize, mapped.end as usize))
+    }
+
+    /// Rewrites every span in `d` (primary label, secondary labels, suggestion edits, and `file`)
+    /// from [`Self::FILE_ID`] back to its originating input or cell.
+    pub fn map_diagnostic(&self, mut d: Diagnostic) -> Diagnostic {
+        for label in d.primary.iter_mut().chain(d.secondary.iter_mut()) {
+            label.span = self.map_span(label.span);
+        }
+        for help in &mut d.help {
+            for edit in help.suggestion.iter_mut().flat_map(|s| s.edits.iter_mut()) {
+                edit.span = self.map_span(edit.span);
+            }
+        }
+        if d.file == Some(Self::FILE_ID) {
+            d.file = Some(self.default_file);
+        }
+        d
+    }
+
+    /// Maps diagnostics from checking a whole notebook (or custom stitched program) back to their
+    /// originating files/cells, keeping every diagnostic.
+    pub fn map_diagnostics(&self, diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+        diagnostics
+            .into_iter()
+            .map(|d| self.map_diagnostic(d))
+            .collect()
+    }
+
+    /// Maps diagnostics from checking a whole notebook directly to UTF-16 [`CellDiagnostic`]s
+    /// (D-025).
+    pub fn map_diagnostics_utf16(
+        &self,
+        diagnostics: Vec<Diagnostic>,
+        cells: &[NotebookCell],
+    ) -> Vec<CellDiagnostic> {
+        let sources = Self::cell_source_map(cells);
+        self.map_diagnostics(diagnostics)
+            .iter()
+            .map(|d| CellDiagnostic::from_diagnostic(d, &sources))
+            .collect()
+    }
+
+    /// Applies the single-cell run `DS1085` rule (WEB_UI.md §3, D-064) and maps remaining
+    /// diagnostics back to their cells:
+    ///
+    /// - Drops every diagnostic whose primary span falls in the prepended upstream text (both
+    ///   errors and warnings; live check shows them on their own cells).
+    /// - If any dropped diagnostic was an error, or an upstream cell could not be split into
+    ///   statements, prepends one [`DS1085`] error naming the first broken upstream statement in
+    ///   document order.
+    /// - Keeps and maps all diagnostics located in the target cell (including secondary labels
+    ///   pointing back to upstream cells, such as cross-cell `DS1003`).
+    ///
+    /// On a program not built with [`StitchedProgram::for_cell`], this falls back to
+    /// [`map_diagnostics`](Self::map_diagnostics).
+    pub fn map_cell_diagnostics(&self, diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+        let Some(ctx) = &self.cell_context else {
+            return self.map_diagnostics(diagnostics);
+        };
+
+        let mut earliest_broken = ctx.first_split_error.clone();
+        let mut kept = Vec::with_capacity(diagnostics.len());
+
+        for d in diagnostics {
+            let upstream_start = d
+                .primary
+                .as_ref()
+                .filter(|l| l.span.file == Self::FILE_ID && l.span.start < ctx.upstream_end)
+                .map(|l| l.span.start);
+
+            if let Some(start) = upstream_start {
+                if d.is_error() {
+                    let broken = find_upstream_let(&ctx.upstream_lets, start)
+                        .map(|u| BrokenUpstream {
+                            cell_index: u.cell_index,
+                            name: u.name.clone(),
+                            local_span: u.local_span,
+                        })
+                        .unwrap_or_else(|| {
+                            let mapped = self.map_span(
+                                d.primary
+                                    .as_ref()
+                                    .expect("upstream_start came from primary")
+                                    .span,
+                            );
+                            BrokenUpstream {
+                                cell_index: mapped.file.0 as usize,
+                                name: None,
+                                local_span: mapped,
+                            }
+                        });
+                    record_earliest(&mut earliest_broken, broken);
+                }
+                continue;
+            }
+
+            kept.push(self.map_diagnostic(d));
+        }
+
+        if let Some(broken) = earliest_broken {
+            let cell_num = broken.cell_index + 1;
+            let (message, secondary_msg) = match &broken.name {
+                Some(name) => (
+                    format!("cannot run this cell because `{name}` (cell {cell_num}) has errors"),
+                    format!("`{name}` is defined here"),
+                ),
+                None => (
+                    format!("cannot run this cell because cell {cell_num} has a syntax error"),
+                    "syntax error here".to_string(),
+                ),
+            };
+            let (primary_span, primary_msg) = match broken
+                .name
+                .as_ref()
+                .and_then(|name| ctx.target_refs.get(name))
+            {
+                Some(&span) => (span, "references broken binding"),
+                None => (ctx.target_fallback_span, "blocked by upstream error"),
+            };
+            let ds1085 = Diagnostic::error(DS1085, message)
+                .primary(primary_span, primary_msg)
+                .secondary(broken.local_span, secondary_msg)
+                .help(format!(
+                    "fix the error in cell {cell_num}, then run this cell again"
+                ));
+            kept.insert(0, ds1085);
+        }
+
+        kept
+    }
+
+    /// Runs [`map_cell_diagnostics`](Self::map_cell_diagnostics) and converts the result to UTF-16
+    /// [`CellDiagnostic`]s (D-025).
+    pub fn map_cell_diagnostics_utf16(
+        &self,
+        diagnostics: Vec<Diagnostic>,
+        cells: &[NotebookCell],
+    ) -> Vec<CellDiagnostic> {
+        let sources = Self::cell_source_map(cells);
+        self.map_cell_diagnostics(diagnostics)
+            .iter()
+            .map(|d| CellDiagnostic::from_diagnostic(d, &sources))
+            .collect()
+    }
+}
+
+fn len32(text: &str) -> u32 {
+    u32::try_from(text.len()).expect("stitched programs must be smaller than 4 GiB")
+}
+
+fn record_earliest(slot: &mut Option<BrokenUpstream>, candidate: BrokenUpstream) {
+    if slot
+        .as_ref()
+        .is_none_or(|cur| candidate.order_key() < cur.order_key())
+    {
+        *slot = Some(candidate);
+    }
+}
+
+fn find_upstream_let(lets: &[UpstreamLet], stitched_offset: u32) -> Option<&UpstreamLet> {
+    let idx = lets.partition_point(|u| u.stitched_start <= stitched_offset);
+    idx.checked_sub(1)
+        .map(|i| &lets[i])
+        .filter(|u| stitched_offset < u.stitched_end_with_glue)
+}
+
+fn push_target_statements(
+    program: &mut StitchedProgram,
+    target_text: &str,
+    target_file: FileId,
+    stmts: &[(usize, Stmt)],
+    target_refs: &mut BTreeMap<String, Span>,
+) {
+    // Preserve verbatim gaps between consecutive included statements so syntax errors like a
+    // missing `;` (`DS0106`) are never masked by synthetic glue; insert `GLUE` only where one or
+    // more statements were omitted in between.
+    let mut prev: Option<(usize, u32)> = None;
+    for (stmt_index, stmt) in stmts {
+        let span = stmt.span(target_file);
+        if let Some((prev_index, prev_end)) = prev {
+            if prev_index + 1 == *stmt_index {
+                program.push(
+                    &target_text[prev_end as usize..span.start as usize],
+                    target_file,
+                    prev_end,
+                );
+            } else {
+                program.push_glue(StitchedProgram::GLUE, target_file, prev_end);
+            }
+        }
+        program.push(&target_text[span.range()], target_file, span.start);
+        collect_target_refs(stmt.syntax(), target_file, target_refs);
+        prev = Some((*stmt_index, span.end));
+    }
+}
+
+/// Records the first reference span in `node` for every identifier that could refer to an upstream
+/// `let` (skipping callees, member fields, and column-only positions).
+fn collect_target_refs(node: &SyntaxNode, file: FileId, out: &mut BTreeMap<String, Span>) {
+    for desc in node.descendants() {
+        if desc.kind() != SyntaxKind::NAME_REF {
+            continue;
+        }
+        let Some(token) = desc
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| matches!(t.kind(), SyntaxKind::IDENT | SyntaxKind::QUOTED_IDENT))
+        else {
+            continue;
+        };
+        let range = token.text_range();
+        let span = Span::new(file, range.start().into(), range.end().into());
+        let name = match token.kind() {
+            SyntaxKind::IDENT => token.text().to_string(),
+            SyntaxKind::QUOTED_IDENT => {
+                let Ok(name) = literal::quoted_ident(token.text(), span) else {
+                    continue;
+                };
+                name
+            }
+            _ => continue,
+        };
+        if out.contains_key(&name) {
+            continue;
+        }
+        if !can_reference_let(&desc, span.start) {
+            continue;
+        }
+        out.insert(name, span);
+    }
+}
+
+/// Whether a `NAME_REF` node can syntactically refer to a `let` binding (as opposed to a function
+/// callee, member field, or column-only position).
+fn can_reference_let(name_ref: &SyntaxNode, offset: u32) -> bool {
+    if let Some(parent) = name_ref.parent() {
+        match parent.kind() {
+            SyntaxKind::CALL_EXPR if parent.children().next().as_ref() == Some(name_ref) => {
+                return false;
+            }
+            SyntaxKind::FIELD_EXPR
+                if ast::FieldExpr::cast(parent)
+                    .and_then(|f| f.field())
+                    .is_some_and(|f| f.syntax() == name_ref) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+    }
+
+    for anc in name_ref.ancestors().skip(1) {
+        match anc.kind() {
+            SyntaxKind::JOIN_OP => {
+                let on = anc
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .find(|t| t.kind() == SyntaxKind::IDENT && t.text() == "on");
+                return on.is_none_or(|t| offset < u32::from(t.text_range().start()));
+            }
+            SyntaxKind::PROJECT_AWAY_OP
+            | SyntaxKind::PROJECT_RENAME_OP
+            | SyntaxKind::DISTINCT_OP => return false,
+            SyntaxKind::RENDER_OP => {
+                let Some(prop) = name_ref
+                    .ancestors()
+                    .find(|n| n.kind() == SyntaxKind::RENDER_PROP)
+                    .and_then(ast::RenderProp::cast)
+                    .and_then(|p| p.name())
+                    .and_then(|n| n.text())
+                else {
+                    return false;
+                };
+                return !property_takes_columns(&prop) && property_words(&prop).is_empty();
+            }
+            SyntaxKind::PIPELINE => return true,
+            _ => {}
+        }
+    }
+
+    true
+}

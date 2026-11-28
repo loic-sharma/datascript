@@ -12,6 +12,8 @@
 //! - [`check`] and [`compile`]: the entry points that parse, bind and plan a program.
 //! - [`ide`]: completion, hover, signature help, `let` navigation/rename, document symbols and
 //!   semantic tokens (M3-02, M3-03).
+//! - [`stitch`]: [`StitchedProgram`] segment stitching, span mapping, and notebook `DS1085`
+//!   diagnostics (M4-08).
 //!
 //! This crate does not depend on DataFusion, tokio or the filesystem, and builds for
 //! `wasm32-unknown-unknown`.
@@ -30,6 +32,7 @@ pub mod operators;
 mod plan;
 mod render;
 pub mod source;
+pub mod stitch;
 pub mod types;
 
 pub use binder::StageSchema;
@@ -39,6 +42,10 @@ pub use ir::Program;
 pub use source::{
     FileType, NoSchemas, OptionValue, ReadProblem, ReaderCall, SchemaLookup, SchemaProvider,
     SourceError, SourceRef,
+};
+pub use stitch::{
+    CellDiagnostic, CellHelp, CellKind, CellLabel, CellMode, CellSuggestion, CellTextEdit,
+    CellUtf16Span, NotebookCell, StitchError, StitchedProgram,
 };
 pub use types::Type;
 
@@ -156,3 +163,5 @@ mod binder_tests;
 mod catalog_tests;
 #[cfg(test)]
 mod plan_tests;
+#[cfg(test)]
+mod stitch_tests;

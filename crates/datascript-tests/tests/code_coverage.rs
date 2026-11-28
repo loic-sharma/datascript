@@ -14,6 +14,10 @@ use datascript_tests::runner::{discover, repo_root};
 /// for each.
 const ALLOWLIST: &[(Code, &str)] = &[
     (
+        codes::DS1085,
+        "multi-cell notebook diagnostic; covered by rendered snapshot tests in crates/datascript-compiler/tests/notebooks/",
+    ),
+    (
         codes::DS4002,
         "fallback for untraceable DataFusion runtime errors; covered by unit tests",
     ),

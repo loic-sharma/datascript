@@ -1,0 +1,13 @@
+error[DS1085]: cannot run this cell because `orders` (cell 2) has errors
+  --> cell 3:1:6
+  |
+1 | from orders
+  |      ^^^^^^ references broken binding
+  --> cell 2:1:1
+  |
+1 | let orders = from 'orders.csv'
+  | ------------------------------
+2 | | where amount > "not a number";
+  | ------------------------------- `orders` is defined here
+  |
+  = help: fix the error in cell 2, then run this cell again
