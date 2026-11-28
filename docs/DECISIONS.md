@@ -1156,8 +1156,8 @@ box (full specification in [WEB_UI.md](WEB_UI.md); language rules in
   never writes or deletes data files and rejects in-root symlink components
   ([WEB_UI.md §4.1](WEB_UI.md#41-left-pane--working-directory-tree--attached-tables),
   [§6](WEB_UI.md#server-auth-csp--api-contract-datascript-server-m4-01-m4-10-m4-14-m4-04--m4-16)).
-- **Staged delivery & shortcuts**: M4 v1 (`M4-08`, `M4-13`, `M4-12`, `M4-01`, `M4-10`, `M4-02`,
-  `M4-15`, `M4-09`, `M4-03`, `M4-04`, `M4-14`) ships a single-notebook view, read-only tree + atomic `.dsnb` creation, Scratchpad quick
+- **Staged delivery & shortcuts**: M4 v1 (`M4-08`, `M4-13`, `M4-12`, `M4-01`, `M4-20`, `M4-10`, `M4-21`,
+  `M4-23`, `M4-22`, `M4-02`, `M4-15`, `M4-09`, `M4-03`, `M4-04`, `M4-14`) ships a single-notebook view, read-only tree + atomic `.dsnb` creation, Scratchpad quick
   previews, grid + ECharts (plain table queries stay in Table view by default with a **Visualize**
   helper appending `| render ...`), auto-save with `409` conflicts, and a right-hand inspector
   starting collapsed by default. Cell Command Mode, Command Palette (`Cmd/Ctrl+K` primary), and

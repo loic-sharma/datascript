@@ -30,6 +30,6 @@ toggle and reusable exports in `web/src/components/results/` for VS Code's M3-06
       not a hang.
 
 ## Carried over
-- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes (including committed screenshots under `docs/design/screenshots/<task id>/`, linked from the PR), and add Playwright visual-regression baselines and axe-core checks for the new screens.
 
 ## Follow-ups

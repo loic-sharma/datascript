@@ -11,7 +11,7 @@ per-launch token, and opens the browser. Implements cookie sign-in, strict CSP, 
 preferences, whole-notebook `POST /api/check`, `GET /api/schema`, the D-016 sandbox set to the
 root (hardened in M4-12), and embedded SPA serving ([WEB_UI.md §6](../WEB_UI.md#server-auth-csp--api-contract-datascript-server-m4-01-m4-10-m4-14-m4-04--m4-16)).
 The workspace files API (`/api/files`, `/api/file`) is M4-20; WebSocket streaming runs and
-row-limit capping land in M4-10; export in M4-14; the Vite dev proxy in M4-02.
+row-limit capping land in M4-10; export in M4-14; the Vite dev proxy in M4-21 (originally M4-02).
 
 ## Scope
 - **Crate & command**: add the `datascript-server` crate and `ds ui [dir]` in `datascript-cli`:
@@ -31,7 +31,7 @@ row-limit capping land in M4-10; export in M4-14; the Vite dev proxy in M4-02.
     [WEB_UI.md §6](../WEB_UI.md#server-auth-csp--api-contract-datascript-server-m4-01-m4-10-m4-14-m4-04--m4-16).
 - **Embedded SPA & shared session**:
   - Embed built `web/` assets with `rust-embed`, with a placeholder `web/dist/index.html` until
-    M4-02.
+    M4-21 (originally M4-02).
   - One shared `Arc<Session>` serves concurrent requests (D-011), with `ExecContext::sandbox` set
     to the workspace root (D-016, M4-12).
 - **Info & preferences** (confined to root per D-016):

@@ -16,4 +16,7 @@ writers support (at least `csv` and `ndjson`), so the same export menu works unc
 - [ ] The same Playwright smoke tests pass against both runtimes.
 - [ ] Deployed to a static host by CI (e.g. GitHub Pages) once the maintainer approves.
 
+## Carried over
+- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes (including committed screenshots under `docs/design/screenshots/<task id>/`, linked from the PR), and add Playwright visual-regression baselines and axe-core checks for the new screens.
+
 ## Follow-ups

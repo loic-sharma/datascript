@@ -377,7 +377,7 @@ laptop screens; users open it on demand via `Cmd/Ctrl+Shift+B`, the top-bar insp
 clicking a column header's stats trigger.
 
 > **Staged delivery:** M4 v1 is `M4-08` ∥ `M4-13` ∥ `M4-12` → `M4-01` → `M4-20` → (`M4-10` ∥
-> `M4-21` → `M4-22` → `M4-02` → `M4-15`) → `M4-09` → `M4-03` ∥ `M4-04` ∥ `M4-14`, where ∥ means the
+> (`M4-21` ∥ `M4-23`) → `M4-22` → `M4-02` → `M4-15`) → `M4-09` → `M4-03` ∥ `M4-04` ∥ `M4-14`, where ∥ means the
 > tasks can run in parallel.
 > It ships a focused single-notebook view with a read-only file tree + `.dsnb` creation,
 > DataScript & Markdown cells, virtualized grid, ECharts, full-result export, auto-save/conflict

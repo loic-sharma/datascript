@@ -14,8 +14,9 @@ M4-20's files API), so it runs in parallel with M4-10 (WebSocket runs). Cell edi
 the grid in M4-09; export in M4-14; ECharts in M4-03; inspector & IDE completion in M4-04;
 keyboard power features in M4-05, file management in M4-16, tabs and Outline/Scope in M4-17.
 
-The scaffold, `Runtime` and save queue moved to M4-21, and the design system to M4-22. Build every
-screen from M4-22's tokens and components; if something is missing, add it to the gallery first
+The scaffold, `Runtime` and save queue moved to M4-21, the design direction to M4-23, and the
+design system to M4-22. Build every screen from M4-22's tokens and components, matching M4-23's
+approved mock (`docs/design/mock.html`); if a component is missing, add it to the gallery first
 rather than styling one-off.
 
 ## Scope
@@ -43,7 +44,8 @@ rather than styling one-off.
     if saved into a subfolder.
 - **Auto-save**: wire editors to M4-21's save queue with a ~500 ms debounce, `Cmd/Ctrl+S` flush, a
   quiet saved/saving/failed indicator, and the "changed on disk" banner on `409`, with
-  **Reload from disk** and **Overwrite disk** actions (WEB_UI.md §2).
+  **Reload from disk** and **Overwrite disk** actions that call the save queue's matching
+  operations from M4-21 (WEB_UI.md §2).
 - **Out of scope**: a UI for changing the per-workspace `row_limit` preference (M4-09, where
   results are capped).
 
@@ -58,10 +60,11 @@ rather than styling one-off.
 - [ ] Every screen meets [M4-22's design checklist](M4-22-web-design-system.md#design-checklist),
       in both themes.
 - [ ] Screenshots of the shell (tree + notebook, Scratchpad empty state, conflict banner), in both
-      themes at 1280px and 1440px, are attached to the PR description, and Playwright
-      visual-regression baselines cover the same views.
+      themes at 1280px and 1440px, are committed under `docs/design/screenshots/M4-02/` and linked
+      from the PR description, and Playwright visual-regression baselines and axe-core checks
+      cover the same views.
 - [ ] Design review: someone other than the agent that built it (the user, or a fresh agent
-      session) checks the screenshots against `docs/DESIGN.md` and the checklist, and every
-      finding is fixed or written under "Follow-ups".
+      session) compares the screenshots with M4-23's approved mock and checks them against
+      `docs/DESIGN.md` and the checklist; every finding is fixed or written under "Follow-ups".
 
 ## Follow-ups
