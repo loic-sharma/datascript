@@ -376,8 +376,9 @@ collapsed by default** so the notebook and wide result grids get the full width 
 laptop screens; users open it on demand via `Cmd/Ctrl+Shift+B`, the top-bar inspector toggle, or
 clicking a column header's stats trigger.
 
-> **Staged delivery:** M4 v1 is `M4-08` ∥ `M4-13` ∥ `M4-12` → `M4-01` → (`M4-10` ∥ `M4-02` →
-> `M4-15`) → `M4-09` → `M4-03` ∥ `M4-04` ∥ `M4-14`, where ∥ means the tasks can run in parallel.
+> **Staged delivery:** M4 v1 is `M4-08` ∥ `M4-13` ∥ `M4-12` → `M4-01` → `M4-20` → (`M4-10` ∥
+> `M4-02` → `M4-15`) → `M4-09` → `M4-03` ∥ `M4-04` ∥ `M4-14`, where ∥ means the tasks can run in
+> parallel.
 > It ships a focused single-notebook view with a read-only file tree + `.dsnb` creation,
 > DataScript & Markdown cells, virtualized grid, ECharts, full-result export, auto-save/conflict
 > handling, and the collapsible Result Profiler + Source Schema inspector. After v1: Cell Command
@@ -394,7 +395,7 @@ clicking a column header's stats trigger.
   supported data files (`.parquet`, `.csv`, `.tsv`, `.json`, `.jsonl`, `.ndjson`, `.xlsx`),
   folders, and other files (subtly dimmed).
 - **Safe file CRUD** (confined strictly to the workspace root, D-016):
-  - M4 v1 (`M4-01`, `M4-02`) supports creating and saving `.dsnb`/`.ds` files; folder creation,
+  - M4 v1 (`M4-20`, `M4-02`) supports creating and saving `.dsnb`/`.ds` files; folder creation,
     rename, and delete land in `M4-16`.
   - **The workspace file API never writes, renames, or deletes data files** (explicit query
     `output` operators from M2-25…M2-28 may still write data files inside the D-016 sandbox):
@@ -657,6 +658,8 @@ How each target plugs in:
 
 ### Server auth, CSP & API contract (`datascript-server`, M4-01, M4-10, M4-14, M4-04 & M4-16)
 
+*(The workspace files endpoints, `/api/files` and `/api/file`, are M4-20.)*
+
 - **Cookie-based session auth**: Opening the launch URL `http://127.0.0.1:<port>/?token=<token>`
   validates the per-launch token on the server, mints a **separate random session id**, sets
   `Set-Cookie: ds_session_<port>=<session id>; HttpOnly; SameSite=Strict; Path=/`, and responds
@@ -705,10 +708,10 @@ How each target plugs in:
 | `GET /?token=...` | M4-01 | Validates launch token, sets the `HttpOnly; SameSite=Strict` `ds_session_<port>` cookie (random session id), `302` redirects to `/`; without a valid cookie or token, serves a static "open the printed URL" page |
 | `GET /api/info` | M4-01 | Root folder name, capabilities, persisted preferences (`row_limit`, theme), registered host tables, and `exportFormats` (the formats this server can write; added by M4-14) |
 | `PATCH /api/prefs` | M4-01 | Persist per-root UI preferences (`row_limit`, theme) in the user's OS config dir (`dirs::config_dir()`) |
-| `GET /api/files?dir=&includeHidden=` | M4-01 | Directory tree under root (sandboxed, D-016) |
-| `GET /api/file?path=` | M4-01 | Read a `.dsnb` (returned as parsed cells `{ kind, text }` + frontmatter) or `.ds` text file + `version` (etag) |
-| `PUT /api/file` | M4-01 | Atomic save (per-path lock, required `expectedVersion` (`428` without it), `409` check, lossless `.dsnb` content diff against the on-disk file via `datascript-compiler`, temp file + `sync_all` + rename; refuses non-`.dsnb`/`.ds` paths and symlink components). Returns `WriteResult { version }` |
-| `POST /api/file` | M4-01 | Create a new `.dsnb` or `.ds` file atomically (`O_CREAT\|O_EXCL`; refuses non-`.dsnb`/`.ds` paths, existing files, and symlink components) |
+| `GET /api/files?dir=&includeHidden=` | M4-20 | Directory tree under root (sandboxed, D-016) |
+| `GET /api/file?path=` | M4-20 | Read a `.dsnb` (returned as parsed cells `{ kind, text }` + frontmatter) or `.ds` text file + `version` (etag) |
+| `PUT /api/file` | M4-20 | Atomic save (per-path lock, required `expectedVersion` (`428` without it), `409` check, lossless `.dsnb` content diff against the on-disk file via `datascript-compiler`, temp file + `sync_all` + rename; refuses non-`.dsnb`/`.ds` paths and symlink components). Returns `WriteResult { version }` |
+| `POST /api/file` | M4-20 | Create a new `.dsnb` or `.ds` file atomically (`O_CREAT\|O_EXCL`; refuses non-`.dsnb`/`.ds` paths, existing files, and symlink components) |
 | `POST /api/dir`, `PATCH /api/file`, `DELETE /api/file` | M4-16 | Create folders, rename (no-clobber: `rustix` no-replace rename / `MoveFileExW` for files and folders, `hard_link` fallback for files only), or delete `.dsnb`/`.ds` files or safe folders (verify the whole tree first, then per-file unlink + bottom-up `rmdir`; refuses symlinks and any folder containing files other than `.dsnb`/`.ds` and OS clutter such as `.DS_Store`) |
 | `GET /api/schema?source=` | M4-01 | Inspect schema of a file or host table via `Session` |
 | `POST /api/check` | M4-01 | Check a `.ds` script or whole `.dsnb` notebook in one pass (`{ path, cells }` → diagnostics grouped by `cellIndex` (every cell, Markdown included) in UTF-16 offsets + per-cell in-scope `let` summaries) |
@@ -722,7 +725,7 @@ How each target plugs in:
 Both the dependency-free, line-based `.dsnb` Markdown fence scanner/serializer and the
 segment-stitching / span-mapping primitive (`StitchedProgram`, extracted from `ReplProgram` in
 `datascript-cli`, which delegates to it) live in **`datascript-compiler`** (pure, no I/O,
-`wasm32`-compatible). `datascript-server` (M4-01, M4-10, M4-14, M4-04), `datascript-cli` (`ds run`/
+`wasm32`-compatible). `datascript-server` (M4-01, M4-20, M4-10, M4-14, M4-04), `datascript-cli` (`ds run`/
 `ds check`/`ds explain` on `.dsnb`, M4-06), `datascript-lsp` (M4-06), and `datascript-wasm` (M5)
 all reuse them:
 - Whole-notebook check stitches every DataScript cell's statements in document order (mapping every

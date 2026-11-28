@@ -1,7 +1,7 @@
 # M4-02 — Web UI: scaffold, `Runtime`, notebook shell & auto-save (M4 v1)
 
 **Status:** todo
-**Depends on:** M4-01, M2-13
+**Depends on:** M4-01, M4-20, M2-13
 **Crates:** `web/`
 **Diagnostic codes:** none
 
@@ -9,7 +9,7 @@
 Scaffold the shared React + Vite + Tailwind + CodeMirror 6 notebook SPA (`D-063`, `D-064`), wire
 `Runtime` / `ServerRuntime`, and ship the M4 v1 workspace shell: file tree, Scratchpad, a cell
 list with plain CodeMirror editors, and auto-save ([WEB_UI.md §1–§4.2](../WEB_UI.md)). This task
-needs only M4-01's HTTP API, so it runs in parallel with M4-10 (WebSocket runs). Cell editing
+needs only the HTTP API (M4-01 and M4-20's files API), so it runs in parallel with M4-10 (WebSocket runs). Cell editing
 proper (DataScript mode, Markdown rendering, reordering, live checking) lands in M4-15; running
 cells and the grid in M4-09; export in M4-14; ECharts in M4-03; inspector & IDE completion in
 M4-04; keyboard power features in M4-05, file management in M4-16, tabs and Outline/Scope in
@@ -20,6 +20,9 @@ M4-17. `Runtime.run` is declared here but `ServerRuntime.run` is implemented in 
   - Initialize `web/` with React, TypeScript, Vite, Tailwind CSS, CodeMirror 6, monochrome SVG
     icons, and dark/light theme variables (preferences loaded from `GET /api/info` and persisted
     via `PATCH /api/prefs`, including `row_limit` and theme).
+  - Add a Vite dev-server proxy to a running `ds ui` (API routes and `WS /api/ws`), so frontend
+    work gets hot reload against the real server (moved here from M4-01, which has no frontend to
+    proxy for).
   - Implement the `Runtime` interface and `ServerRuntime` ([WEB_UI.md §6](../WEB_UI.md#the-runtime-abstraction-web-wasm-desktop-vs-code))
     using cookie session auth (verifying page reload preserves the session and SPA works
     under the server's strict CSP header).

@@ -1,7 +1,7 @@
 # M4-16 — Web UI: safe file & folder management
 
 **Status:** todo
-**Depends on:** M4-02, M4-10
+**Depends on:** M4-02, M4-10, M4-20
 **Crates:** `datascript-server`, `web/`
 **Diagnostic codes:** none
 
@@ -16,8 +16,9 @@ Split out of M4-05.
   `rustix` on Unix and `MoveFileExW` on Windows for files and folders, `hard_link` fallback for
   files only; a folder rename with no no-replace support is refused), OS
   clutter allow-list, and verify-then-delete folder rules in
-  [WEB_UI.md §4.1](../WEB_UI.md#41-left-pane--working-directory-tree--attached-tables).
-- **Own changes are not external**: like M4-01's `PUT`, rename, delete, and new-folder requests
+  [WEB_UI.md §4.1](../WEB_UI.md#41-left-pane--working-directory-tree--attached-tables), reusing
+  M4-20's symlink and extension checks.
+- **Own changes are not external**: like M4-20's `PUT`, rename, delete, and new-folder requests
   record their own changes so M4-10's watcher does not broadcast them as external, and the UI
   moves an open notebook's view to its new path after a rename (or closes it after a delete)
   instead of showing the "changed on disk" banner.
