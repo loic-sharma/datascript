@@ -13,6 +13,7 @@ Examples:
   ds run -e \"from 'orders.csv' | take 10\"
   ds check queries/*.ds
   ds explain report.ds
+  ds ui ./data
 
 Exit codes: 0 success, 1 the program has errors, 2 usage or internal error, 130 interrupted.";
 
@@ -42,6 +43,13 @@ const EXPLAIN_EXAMPLES: &str = "\
 Examples:
   ds explain report.ds
   ds explain -e \"from 'orders.csv' | where amount > 100 | take 5\"";
+
+const UI_EXAMPLES: &str = "\
+Examples:
+  ds ui
+  ds ui ./data
+  ds ui ./data --no-open
+  ds ui ./data --table orders=data/orders.parquet";
 
 /// DataScript: a pipe-based query language for local data files.
 ///
@@ -88,6 +96,9 @@ pub enum Command {
     ///
     /// Editors start this; it is not meant to be run by hand.
     Lsp(LspArgs),
+    /// Start the local web UI server and open it in the browser.
+    #[command(after_help = UI_EXAMPLES)]
+    Ui(UiArgs),
 }
 
 #[derive(Debug, Args)]
@@ -96,6 +107,24 @@ pub struct LspArgs {
     /// is accepted because language clients pass it.
     #[arg(long)]
     pub stdio: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct UiArgs {
+    /// Workspace root directory. Queries and workspace actions are confined here (defaults to `.`).
+    #[arg(value_name = "DIR")]
+    pub dir: Option<PathBuf>,
+
+    /// Print the launch URL without opening a browser window.
+    #[arg(long)]
+    pub no_open: bool,
+
+    /// Port on 127.0.0.1 to bind (0 chooses a random free port).
+    #[arg(long, value_name = "PORT", default_value_t = 0)]
+    pub port: u16,
+
+    #[command(flatten)]
+    pub tables: TableArgs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

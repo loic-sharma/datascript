@@ -55,4 +55,7 @@ their contents are fetched by `registerFile`.
 - [ ] A test that a URL source is rejected when `allow_remote` is off (an engine test; the `ds ui`
       API test belongs to whichever of this task and M4-01 lands second).
 
+## Carried over
+- [ ] (from M4-01) `ds ui` (`datascript-server` + `datascript-cli`) is now live: leave `ExecContext::allow_remote` off by default in `datascript-server` unless `ds ui` is started with `--allow-remote`, with an API test in `crates/datascript-server/tests/api.rs` verifying a URL source is rejected without it.
+
 ## Follow-ups

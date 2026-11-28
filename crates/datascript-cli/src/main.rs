@@ -28,7 +28,7 @@ use datascript_diagnostics::{Diagnostic, JsonReport, Severity, Span};
 use datascript_engine::{Session, SystemClock};
 
 use crate::args::{
-    CheckArgs, CheckFormat, Cli, ColorChoice, Command, ExplainArgs, RunArgs, TableArg,
+    CheckArgs, CheckFormat, Cli, ColorChoice, Command, ExplainArgs, RunArgs, TableArg, UiArgs,
 };
 use crate::output::{Destination, OutputError};
 use crate::script::{Reporter, Sources};
@@ -54,6 +54,9 @@ fn main() -> ExitCode {
     }
     if let Command::Lsp(_) = command {
         return lsp();
+    }
+    if let Command::Ui(args) = command {
+        return ui(args, cli.color);
     }
     // A worker thread runs the program, so the main thread stays free to notice Ctrl-C even
     // while a query is busy computing.
@@ -92,6 +95,7 @@ async fn run(command: Command, color: ColorChoice) -> ExitCode {
         Command::Run(args) => run_script(args, &reporter).await,
         Command::Explain(args) => explain(args, &reporter).await,
         Command::Lsp(_) => unreachable!("`main` serves the LSP before this"),
+        Command::Ui(_) => unreachable!("`main` serves the UI before this"),
     };
     ExitCode::from(code)
 }
@@ -112,6 +116,101 @@ fn lsp() -> ExitCode {
     let session = Session::new(Arc::new(DataFusionEngine::default()), Arc::new(SystemClock));
     runtime.block_on(datascript_lsp::serve_stdio(Arc::new(session)));
     ExitCode::SUCCESS
+}
+
+/// `ds ui [dir]`: starts the local axum server on 127.0.0.1, prints the launch URL with its
+/// per-launch token, opens the browser unless `--no-open`, and serves until Ctrl-C.
+fn ui(args: UiArgs, color: ColorChoice) -> ExitCode {
+    let reporter = Reporter::new(color);
+    let session = match session(&args.tables.tables) {
+        Ok(session) => Arc::new(session),
+        Err(d) => return ExitCode::from(reporter.fail_usage(&Sources::new(), &d)),
+    };
+    let root = args.dir.unwrap_or_else(|| PathBuf::from("."));
+    let root_display = root.display().to_string();
+    let requested_port = args.port;
+    let host_tables = args.tables.tables.into_iter().map(|t| t.name).collect();
+    let mut config = datascript_server::ServerConfig::new(root);
+    config.port = requested_port;
+    config.host_tables = host_tables;
+
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("error: cannot start the async runtime: {e}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+
+    runtime.block_on(async move {
+        let server = match datascript_server::BoundServer::bind(session, config).await {
+            Ok(server) => server,
+            Err(e) => {
+                report_ui_bind_error(&root_display, requested_port, &e);
+                return ExitCode::from(EXIT_USAGE);
+            }
+        };
+        let url = server.launch_url();
+        println!("DataScript UI: {url}");
+        println!("Workspace root: {}", server.root().display());
+        println!("Press Ctrl-C to stop.");
+        let _ = std::io::stdout().flush();
+
+        if !args.no_open
+            && let Err(e) = open::that_detached(&url)
+        {
+            eprintln!(
+                "note: could not open the browser automatically ({e}); open the URL above manually"
+            );
+        }
+
+        if let Err(e) = server
+            .serve_with_shutdown(async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
+            .await
+        {
+            eprintln!("error: UI server stopped with an error: {e}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+        ExitCode::SUCCESS
+    })
+}
+
+/// Prints a plain, actionable startup error for `ds ui`, naming the workspace path or port.
+fn report_ui_bind_error(root: &str, port: u16, error: &std::io::Error) {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::NotFound => {
+            eprintln!("error: workspace directory `{root}` does not exist");
+            eprintln!("  = help: check the path or create the directory before starting `ds ui`");
+        }
+        ErrorKind::InvalidInput => {
+            eprintln!("error: `{root}` is not a directory");
+            let help = std::path::Path::new(root)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| format!("pass its parent folder instead: `ds ui {}`", p.display()))
+                .unwrap_or_else(|| "pass a folder path to `ds ui`, such as `ds ui .`".to_string());
+            eprintln!("  = help: {help}");
+        }
+        ErrorKind::PermissionDenied => {
+            eprintln!("error: permission denied accessing `{root}`");
+            eprintln!("  = help: check that the directory can be read by the current user");
+        }
+        ErrorKind::AddrInUse => {
+            eprintln!("error: port {port} on 127.0.0.1 is already in use");
+            eprintln!(
+                "  = help: choose another port with `--port <port>`, or omit `--port` to use a random free port"
+            );
+        }
+        _ => {
+            eprintln!("error: cannot start the UI server for `{root}`: {error}");
+        }
+    }
 }
 
 /// A session over the DataFusion engine with the `--table` host tables, or the diagnostic for a

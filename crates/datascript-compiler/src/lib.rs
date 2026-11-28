@@ -49,7 +49,7 @@ pub use source::{
 };
 pub use stitch::{
     CellDiagnostic, CellHelp, CellLabel, CellMode, CellRunPlan, CellSuggestion, CellTextEdit,
-    CellUtf16Span, StitchError, StitchedProgram,
+    CellUtf16Span, LetColumn, LetSummary, LetSummaryKind, StitchError, StitchedProgram,
 };
 pub use types::Type;
 

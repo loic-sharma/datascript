@@ -1,0 +1,31 @@
+[package]
+name = "datascript-server"
+description = "Local HTTP/API server (`ds ui`) for the DataScript web UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+datascript-compiler = { path = "../datascript-compiler" }
+datascript-diagnostics = { path = "../datascript-diagnostics" }
+datascript-engine = { path = "../datascript-engine" }
+datascript-syntax = { path = "../datascript-syntax" }
+dirs.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+rust-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "sync"] }
+
+[dev-dependencies]
+datascript-datafusion = { path = "../datascript-datafusion" }
+reqwest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+
+[lints]
+workspace = true

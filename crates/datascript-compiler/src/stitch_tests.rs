@@ -11,7 +11,8 @@ use crate::ide::{self, CompletionKind};
 use crate::notebook::Cell;
 use crate::source::{SchemaLookup, SchemaProvider, SourceRef};
 use crate::stitch::{
-    CellDiagnostic, CellMode, CellRunPlan, CellUtf16Span, StitchError, StitchedProgram,
+    CellDiagnostic, CellMode, CellRunPlan, CellUtf16Span, LetColumn, LetSummary, LetSummaryKind,
+    StitchError, StitchedProgram,
 };
 use crate::{Capabilities, check};
 
@@ -888,4 +889,263 @@ fn verbatim_gaps_between_adjacent_included_statements_report_stray_tokens() {
     let stitched = StitchedProgram::for_cell(&cells, 0, CellMode::Bindings).unwrap();
     let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
     assert!(diags.iter().any(|d| d.code == DS0112), "{diags:?}");
+}
+
+#[test]
+fn in_scope_lets_summarizes_scalar_tabular_and_broken_bindings_per_cell() {
+    let mut schemas = MockSchemas::orders();
+    schemas.tables.insert(
+        "raw.parquet".to_string(),
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("payload", DataType::Binary, true),
+        ])),
+    );
+
+    let cells = vec![
+        Cell::markdown("# Revenue notebook"),
+        Cell::datascript("let min_amount = 100;\nlet neg = -5;\nlet path = 'orders.csv';"),
+        Cell::markdown("Filter orders"),
+        Cell::datascript(
+            "let big = from path | where amount > min_amount | project orderId, amount;\n\
+             let computed = min_amount + 1;",
+        ),
+        Cell::datascript(
+            "let raw = from 'raw.parquet';\n\
+             let bad_scalar = 1 + 'nope';\n\
+             let bad_table = from 'missing.csv';\n\
+             let min_amount = 999;\n\
+             from big | take 5",
+        ),
+    ];
+
+    let stitched = StitchedProgram::whole_notebook(&cells);
+    let src = stitched.source("<notebook>");
+    let analysis = check(
+        &src,
+        StitchedProgram::FILE_ID,
+        &schemas,
+        &Capabilities::full(),
+    );
+    let scopes = stitched.in_scope_lets(&analysis, &cells);
+    assert_eq!(scopes.len(), cells.len());
+
+    // Markdown cells have no DataScript scope.
+    assert!(scopes[0].is_empty());
+    assert!(scopes[2].is_empty());
+
+    // Cell 1 sees its own scalar lets with types and constant values.
+    assert_eq!(
+        scopes[1],
+        vec![
+            LetSummary {
+                name: "min_amount".into(),
+                kind: LetSummaryKind::Scalar,
+                cell_index: 1,
+                ty: Some("long".into()),
+                value: Some("100".into()),
+                columns: None,
+            },
+            LetSummary {
+                name: "neg".into(),
+                kind: LetSummaryKind::Scalar,
+                cell_index: 1,
+                ty: Some("long".into()),
+                value: Some("-5".into()),
+                columns: None,
+            },
+            LetSummary {
+                name: "path".into(),
+                kind: LetSummaryKind::Scalar,
+                cell_index: 1,
+                ty: Some("string".into()),
+                value: Some("\"orders.csv\"".into()),
+                columns: None,
+            },
+        ]
+    );
+
+    // Cell 3 sees cell 1's lets plus its own tabular & computed scalar lets.
+    assert_eq!(scopes[3].len(), 5);
+    assert_eq!(
+        scopes[3][3],
+        LetSummary {
+            name: "big".into(),
+            kind: LetSummaryKind::Table,
+            cell_index: 3,
+            ty: None,
+            value: None,
+            columns: Some(vec![
+                LetColumn {
+                    name: "orderId".into(),
+                    ty: "string".into(),
+                    arrow_type: None,
+                },
+                LetColumn {
+                    name: "amount".into(),
+                    ty: "real".into(),
+                    arrow_type: None,
+                },
+            ]),
+        }
+    );
+    assert_eq!(
+        scopes[3][4],
+        LetSummary {
+            name: "computed".into(),
+            kind: LetSummaryKind::Scalar,
+            cell_index: 3,
+            ty: Some("long".into()),
+            value: None,
+            columns: None,
+        }
+    );
+
+    // Cell 4 adds projection-only Arrow columns, broken scalar/table lets, and skips duplicate
+    // `min_amount` (which triggered DS1003).
+    assert_eq!(scopes[4].len(), 8);
+    assert_eq!(
+        scopes[4][5],
+        LetSummary {
+            name: "raw".into(),
+            kind: LetSummaryKind::Table,
+            cell_index: 4,
+            ty: None,
+            value: None,
+            columns: Some(vec![
+                LetColumn {
+                    name: "id".into(),
+                    ty: "long".into(),
+                    arrow_type: None,
+                },
+                LetColumn {
+                    name: "payload".into(),
+                    ty: "Binary".into(),
+                    arrow_type: Some("Binary".into()),
+                },
+            ]),
+        }
+    );
+    assert_eq!(
+        scopes[4][6],
+        LetSummary {
+            name: "bad_scalar".into(),
+            kind: LetSummaryKind::Scalar,
+            cell_index: 4,
+            ty: None,
+            value: None,
+            columns: None,
+        }
+    );
+    assert_eq!(
+        scopes[4][7],
+        LetSummary {
+            name: "bad_table".into(),
+            kind: LetSummaryKind::Table,
+            cell_index: 4,
+            ty: None,
+            value: None,
+            columns: None,
+        }
+    );
+    // Only the original `min_amount` from cell 1 appears.
+    assert_eq!(
+        scopes[4]
+            .iter()
+            .filter(|s| s.name == "min_amount")
+            .map(|s| s.cell_index)
+            .collect::<Vec<_>>(),
+        vec![1]
+    );
+}
+
+#[test]
+fn in_scope_lets_handles_empty_and_markdown_only_notebooks() {
+    let empty: Vec<Cell> = Vec::new();
+    let stitched = StitchedProgram::whole_notebook(&empty);
+    let analysis = check(
+        &stitched.source("<empty>"),
+        StitchedProgram::FILE_ID,
+        &MockSchemas::orders(),
+        &Capabilities::full(),
+    );
+    assert!(stitched.in_scope_lets(&analysis, &empty).is_empty());
+
+    let md = vec![Cell::markdown("# Only prose")];
+    let stitched = StitchedProgram::whole_notebook(&md);
+    let analysis = check(
+        &stitched.source("<md>"),
+        StitchedProgram::FILE_ID,
+        &MockSchemas::orders(),
+        &Capabilities::full(),
+    );
+    assert_eq!(stitched.in_scope_lets(&analysis, &md), vec![vec![]]);
+}
+
+#[test]
+fn in_scope_lets_handles_const_unary_aliases_quoted_names_and_error_fallback() {
+    let cells = vec![
+        Cell::datascript(
+            "let a = 5;\n\
+             let b = a;\n\
+             let c = -a;\n\
+             let d = -1.5;\n\
+             let e = -1h;\n\
+             let f = not true;\n\
+             let n = -long(null);\n\
+             let ['my var'] = 42;",
+        ),
+        Cell::datascript("let tbl = from 'orders.csv';\nfrom tbl | take 1"),
+    ];
+
+    let stitched = StitchedProgram::whole_notebook(&cells);
+    let mut analysis = check(
+        &stitched.source("<consts>"),
+        StitchedProgram::FILE_ID,
+        &MockSchemas::orders(),
+        &Capabilities::full(),
+    );
+    let scopes = stitched.in_scope_lets(&analysis, &cells);
+    assert_eq!(scopes.len(), 2);
+
+    let cell0: Vec<(&str, LetSummaryKind, Option<&str>, Option<&str>)> = scopes[0]
+        .iter()
+        .map(|s| (s.name.as_str(), s.kind, s.ty.as_deref(), s.value.as_deref()))
+        .collect();
+    assert_eq!(
+        cell0,
+        vec![
+            ("a", LetSummaryKind::Scalar, Some("long"), Some("5")),
+            ("b", LetSummaryKind::Scalar, Some("long"), Some("5")),
+            ("c", LetSummaryKind::Scalar, Some("long"), Some("-5")),
+            ("d", LetSummaryKind::Scalar, Some("real"), Some("-1.5")),
+            ("e", LetSummaryKind::Scalar, Some("timespan"), Some("-1h")),
+            ("f", LetSummaryKind::Scalar, Some("bool"), Some("false")),
+            ("n", LetSummaryKind::Scalar, Some("long"), Some("null")),
+            ("my var", LetSummaryKind::Scalar, Some("long"), Some("42")),
+        ]
+    );
+
+    // Force `tbl` to `LetValue::Error` to directly exercise the lazy AST fallback recovering
+    // `LetSummaryKind::Table` from syntax.
+    for stmt in &mut analysis.hir.statements {
+        if let crate::hir::Statement::Let(b) = stmt
+            && b.name == "tbl"
+        {
+            b.value = crate::hir::LetValue::Error;
+        }
+    }
+    let scopes_err = stitched.in_scope_lets(&analysis, &cells);
+    let broken_t = scopes_err[1].last().unwrap();
+    assert_eq!(
+        broken_t,
+        &LetSummary {
+            name: "tbl".into(),
+            kind: LetSummaryKind::Table,
+            cell_index: 1,
+            ty: None,
+            value: None,
+            columns: None,
+        }
+    );
 }
