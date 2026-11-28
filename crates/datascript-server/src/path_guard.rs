@@ -484,7 +484,7 @@ pub(crate) fn open_existing_file_nofollow(
 
 /// Canonicalizes an already-verified existing file under `root` so its on-disk casing is preserved
 /// on case-insensitive filesystems (macOS APFS, Windows NTFS).
-fn resolve_canonical_existing_path(
+pub(crate) fn resolve_canonical_existing_path(
     root: &Path,
     resolved: &ResolvedPath,
 ) -> Result<ResolvedPath, PathError> {

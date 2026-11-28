@@ -32,8 +32,8 @@ pub use api::{
 };
 pub use assets::CONTENT_SECURITY_POLICY;
 pub use files::{
-    CreateFileRequest, FileDocument, FileEntry, FileListResponse, WriteFileRequest, WriteResult,
-    compute_file_version,
+    CreateFileRequest, FileDocument, FileEntry, FileListResponse, MAX_EDITABLE_FILE_BYTES,
+    WriteFileRequest, WriteResult, compute_file_version,
 };
 pub use path_guard::{FileEntryKind, WorkspaceFileKind};
 pub use prefs::{DEFAULT_ROW_LIMIT, PrefsPatch, Theme, WorkspacePrefs};

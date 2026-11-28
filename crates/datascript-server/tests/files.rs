@@ -7,8 +7,8 @@ use datascript_compiler::Cell;
 use datascript_datafusion::DataFusionEngine;
 use datascript_engine::{Session, SystemClock};
 use datascript_server::{
-    BoundServer, FileDocument, FileEntry, FileEntryKind, FileListResponse, ServerConfig,
-    WorkspaceFileKind, WorkspaceInfo, WriteResult, compute_file_version,
+    BoundServer, FileDocument, FileEntry, FileEntryKind, FileListResponse, MAX_EDITABLE_FILE_BYTES,
+    ServerConfig, WorkspaceFileKind, WorkspaceInfo, WriteResult, compute_file_version,
 };
 use reqwest::header::ORIGIN;
 use reqwest::{Client, StatusCode};
@@ -1380,7 +1380,113 @@ async fn review_edge_cases_queries_noop_unclosed_fence_dir_named_ds_and_cleanup(
                 .status(),
             StatusCode::FORBIDDEN
         );
+
+        // 9. Unix filenames containing `\` are omitted from GET /api/files (since `/` is the only
+        //    supported API separator).
+        std::fs::write(root.join("notebooks/weird\\name.ds"), "let x = 1;\n").unwrap();
+        let nb_list: FileListResponse = client
+            .get(server.url("/api/files"))
+            .query(&[("dir", "notebooks"), ("includeHidden", "true")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            !nb_list.entries.iter().any(|e| e.name.contains('\\')),
+            "backslash filename must be omitted from listing: {:?}",
+            nb_list.entries
+        );
     }
+
+    // 10. CRLF `.ds` script: PUT with identical LF text is a true no-op (bytes & version
+    //     unchanged); PUT with a one-line LF edit preserves CRLF across every line.
+    let crlf_ds_path = root.join("notebooks/win_script.ds");
+    let crlf_ds_initial = "let a = 1;\r\nlet b = 2;\r\nlet c = 3;\r\n";
+    std::fs::write(&crlf_ds_path, crlf_ds_initial).unwrap();
+    let crlf_ds_doc: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "notebooks/win_script.ds")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    // Unchanged LF text -> true no-op (exact same version, exact same CRLF bytes).
+    let noop_ds: WriteResult = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "notebooks/win_script.ds",
+            "expectedVersion": crlf_ds_doc.version,
+            "text": "let a = 1;\nlet b = 2;\nlet c = 3;\n",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(noop_ds.version, crlf_ds_doc.version);
+    assert_eq!(
+        std::fs::read(&crlf_ds_path).unwrap(),
+        crlf_ds_initial.as_bytes()
+    );
+
+    // One-line edit sent as LF -> only the edited line changes; all lines preserve CRLF.
+    let edited_ds: WriteResult = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "notebooks/win_script.ds",
+            "expectedVersion": crlf_ds_doc.version,
+            "text": "let a = 1;\nlet b = 200;\nlet c = 3;\n",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(edited_ds.version, crlf_ds_doc.version);
+    assert_eq!(
+        std::fs::read(&crlf_ds_path).unwrap(),
+        b"let a = 1;\r\nlet b = 200;\r\nlet c = 3;\r\n"
+    );
+
+    // 11. Oversized `.ds` file (> MAX_EDITABLE_FILE_BYTES) -> 413 Payload Too Large on GET and PUT.
+    let huge_path = root.join("notebooks/huge.ds");
+    let huge_file = std::fs::File::create(&huge_path).unwrap();
+    huge_file.set_len(MAX_EDITABLE_FILE_BYTES + 1).unwrap();
+    drop(huge_file);
+    assert_eq!(
+        client
+            .get(server.url("/api/file"))
+            .query(&[("path", "notebooks/huge.ds")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": "notebooks/huge.ds",
+                "expectedVersion": "v1:0:abc",
+                "text": "let x = 1;",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
 
     server.stop().await;
 }

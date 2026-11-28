@@ -15,9 +15,9 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs::Metadata;
+use std::fs::{File, Metadata};
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::UNIX_EPOCH;
 
@@ -36,8 +36,13 @@ use crate::path_guard::{
     self, FileEntryKind, PathError, WorkspaceFileKind, classify_entry_kind,
     create_new_file_nofollow, is_hidden_or_clutter, is_symlink_or_reparse,
     open_existing_file_nofollow, parse_editable_file_path, parse_workspace_path,
-    verify_existing_dir, verify_leaf_is_regular_file,
+    resolve_canonical_existing_path, verify_existing_dir, verify_leaf_is_regular_file,
+    verify_parent_dirs_exist,
 };
+
+/// Maximum editable `.dsnb`/`.ds` file size read by `/api/file` (16 MiB). Larger files are
+/// rejected with `413 Payload Too Large` so a misnamed huge file cannot exhaust server memory.
+pub const MAX_EDITABLE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// One entry in a workspace directory listing (`GET /api/files`) or file creation response
 /// (`POST /api/file`).
@@ -191,13 +196,13 @@ impl WorkspaceFiles {
 
     /// Normalizes a POSIX relative path for per-path locking and watcher version lookup.
     ///
-    /// Case-folds ASCII on macOS and Windows so concurrent requests differing only in letter case
+    /// Case-folds Unicode on macOS and Windows so concurrent requests differing only in letter case
     /// (`sales.dsnb` vs `Sales.dsnb`) serialize on the same mutex on case-insensitive volumes
     /// (harmless over-serialization on case-sensitive macOS volumes).
     fn key_for(rel_posix: &str) -> String {
         #[cfg(any(target_os = "macos", windows))]
         {
-            rel_posix.to_ascii_lowercase()
+            rel_posix.to_lowercase()
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         {
@@ -316,6 +321,11 @@ pub(crate) async fn get_files(
                 Ok(name) => name,
                 Err(_) => continue,
             };
+            // Skip names containing `\` on Unix too: `/api/file` uses POSIX `/` separators and
+            // rejects `\`, so listing such entries would produce unopenable tree items.
+            if name.contains('\\') {
+                continue;
+            }
             let is_hidden = is_hidden_or_clutter(&name);
             if !include_hidden && is_hidden {
                 continue;
@@ -398,21 +408,9 @@ pub(crate) async fn get_file(
     let root = state.root.clone();
 
     let doc = tokio::task::spawn_blocking(move || -> Result<FileDocument, Response> {
-        let (mut file, meta, canonical) =
+        let (file, meta, canonical) =
             open_existing_file_nofollow(&root, &editable.path).map_err(PathError::into_response)?;
-        let mut bytes = Vec::with_capacity(meta.len().min(16 * 1024 * 1024) as usize);
-        file.read_to_end(&mut bytes)
-            .map_err(|e| PathError::Io(e).into_response())?;
-        let text = String::from_utf8(bytes).map_err(|_| {
-            (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(ApiError::new(format!(
-                    "file `{}` is not valid UTF-8",
-                    canonical.rel_posix
-                ))),
-            )
-                .into_response()
-        })?;
+        let text = read_bounded_utf8(file, &meta, &canonical.rel_posix)?;
         let version = compute_file_version(&meta, text.as_bytes());
         Ok(match editable.kind {
             WorkspaceFileKind::Notebook => {
@@ -460,23 +458,32 @@ pub(crate) async fn post_file(
         let _guard = guard;
         let mut file = create_new_file_nofollow(&root, &editable.path)?;
         let bytes = initial_text.as_bytes();
-        if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-            drop(file);
-            let _ = std::fs::remove_file(&editable.path.full_path);
-            return Err(PathError::Io(err));
-        }
-        let meta = file.metadata().map_err(PathError::Io)?;
+        let meta = match file
+            .write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| file.metadata())
+        {
+            Ok(meta) => meta,
+            Err(err) => {
+                drop(file);
+                let _ = std::fs::remove_file(&editable.path.full_path);
+                return Err(PathError::Io(err));
+            }
+        };
+        drop(file);
+
+        let canonical = resolve_canonical_existing_path(&root, &editable.path)
+            .unwrap_or_else(|_| editable.path.clone());
         let version = compute_file_version(&meta, bytes);
         files
             .files
-            .record_written(&editable.path.rel_posix, version.clone());
+            .record_written(&canonical.rel_posix, version.clone());
 
-        let name = editable
-            .path
+        let name = canonical
             .rel_path
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or(&editable.path.rel_posix)
+            .unwrap_or(&canonical.rel_posix)
             .to_owned();
         let is_hidden = is_hidden_or_clutter(&name);
         let kind = match editable.kind {
@@ -485,7 +492,7 @@ pub(crate) async fn post_file(
         };
         Ok(FileEntry {
             name,
-            path: editable.path.rel_posix,
+            path: canonical.rel_posix,
             kind,
             size_bytes: Some(meta.len()),
             is_hidden,
@@ -527,24 +534,10 @@ pub(crate) async fn put_file(
     let state_clone = Arc::clone(&state);
     let result = tokio::task::spawn_blocking(move || -> Result<WriteResult, Response> {
         let _guard = guard;
-        let (mut file, disk_meta, canonical) =
+        let (file, disk_meta, canonical) =
             open_existing_file_nofollow(&state_clone.root, &editable.path)
                 .map_err(PathError::into_response)?;
-        let mut disk_bytes = Vec::with_capacity(disk_meta.len().min(16 * 1024 * 1024) as usize);
-        file.read_to_end(&mut disk_bytes)
-            .map_err(|e| PathError::Io(e).into_response())?;
-        drop(file);
-
-        let disk_text = String::from_utf8(disk_bytes).map_err(|_| {
-            (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(ApiError::new(format!(
-                    "file `{}` is not valid UTF-8",
-                    canonical.rel_posix
-                ))),
-            )
-                .into_response()
-        })?;
+        let disk_text = read_bounded_utf8(file, &disk_meta, &canonical.rel_posix)?;
         let disk_version = compute_file_version(&disk_meta, disk_text.as_bytes());
 
         if expected_version != disk_version {
@@ -568,7 +561,18 @@ pub(crate) async fn put_file(
 
         let new_text = match &content {
             WriteContent::Notebook(cells) => notebook::serialize_with_base(&disk_text, cells),
-            WriteContent::Script(text) => text.clone(),
+            WriteContent::Script(text) => {
+                // Compare LF-normalized text first so saving an unchanged CRLF `.ds` file from an
+                // LF-normalizing editor (CodeMirror) is a true no-op. When the script changed,
+                // preserve the file's dominant line ending so untouched lines keep CRLF.
+                let norm_req = normalize_lf(text);
+                if normalize_lf(&disk_text) == norm_req {
+                    return Ok(WriteResult {
+                        version: disk_version,
+                    });
+                }
+                apply_line_ending(&norm_req, detect_dominant_crlf(&disk_text))
+            }
         };
 
         if new_text == disk_text {
@@ -578,6 +582,7 @@ pub(crate) async fn put_file(
         }
 
         let new_version = write_file_atomic(
+            &state_clone.root,
             &canonical.full_path,
             &canonical,
             new_text.as_bytes(),
@@ -704,12 +709,84 @@ fn normalize_lf(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Reads `file` up to [`MAX_EDITABLE_FILE_BYTES`] and decodes it as UTF-8, returning `413` for
+/// oversized files and `422` for non-UTF-8 content.
+fn read_bounded_utf8(file: File, meta: &Metadata, rel_posix: &str) -> Result<String, Response> {
+    if meta.len() > MAX_EDITABLE_FILE_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(ApiError::new(format!(
+                "file `{rel_posix}` exceeds the {} MiB editable file size limit",
+                MAX_EDITABLE_FILE_BYTES / (1024 * 1024)
+            ))),
+        )
+            .into_response());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_EDITABLE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| PathError::Io(e).into_response())?;
+    if bytes.len() as u64 > MAX_EDITABLE_FILE_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(ApiError::new(format!(
+                "file `{rel_posix}` exceeds the {} MiB editable file size limit",
+                MAX_EDITABLE_FILE_BYTES / (1024 * 1024)
+            ))),
+        )
+            .into_response());
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError::new(format!(
+                "file `{rel_posix}` is not valid UTF-8"
+            ))),
+        )
+            .into_response()
+    })
+}
+
+/// Returns `true` when CRLF (`\r\n`) line endings outnumber bare LF (`\n`) line endings (matching
+/// `.dsnb`'s dominant-line-ending rule in `datascript_compiler::notebook`).
+fn detect_dominant_crlf(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut crlf = 0usize;
+    let mut lf = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            if i > 0 && bytes[i - 1] == b'\r' {
+                crlf += 1;
+            } else {
+                lf += 1;
+            }
+        }
+    }
+    crlf > lf
+}
+
+/// Converts an LF-normalized string to CRLF when `use_crlf` is `true`, otherwise returns it as LF.
+fn apply_line_ending(lf_text: &str, use_crlf: bool) -> String {
+    if !use_crlf {
+        return lf_text.to_owned();
+    }
+    let mut out = String::with_capacity(lf_text.len() + lf_text.matches('\n').count());
+    for (idx, part) in lf_text.split('\n').enumerate() {
+        if idx > 0 {
+            out.push_str("\r\n");
+        }
+        out.push_str(part);
+    }
+    out
+}
+
 /// Atomically writes `bytes` to `dest` via a same-directory temp file, preserving existing Unix
 /// rwx permissions (`0o777`) and calling `sync_all()` before renaming into place (WEB_UI.md §2).
 ///
 /// Records the new file's expected version in `tracker` **before** the atomic rename so a
 /// concurrent file watcher (M4-10) never observes the rename before `last_written` is updated.
 fn write_file_atomic(
+    root: &Path,
     dest: &PathBuf,
     resolved: &path_guard::ResolvedPath,
     bytes: &[u8],
@@ -739,8 +816,9 @@ fn write_file_atomic(
 
     tmp.as_file().sync_all().map_err(PathError::Io)?;
 
-    // Re-check right before rename so we refuse if an external process swapped the leaf to a
-    // symlink while we were preparing the temp file.
+    // Re-check parents and leaf right before rename so we refuse if an external process swapped a
+    // parent directory or the leaf to a symlink while we were preparing the temp file.
+    verify_parent_dirs_exist(root, resolved)?;
     let _ = verify_leaf_is_regular_file(resolved)?;
 
     // Record the pre-rename version (rename preserves mtime on POSIX/NTFS) before persisting so
@@ -781,6 +859,19 @@ mod tests {
         assert_eq!(normalize_lf("a\nb\n"), "a\nb\n");
         assert_eq!(normalize_lf("a\r\nb\r\n"), "a\nb\n");
         assert_eq!(normalize_lf("a\rb\r\nc"), "a\nb\nc");
+    }
+
+    #[test]
+    fn dominant_line_ending_and_apply_preserve_crlf() {
+        assert!(detect_dominant_crlf("a\r\nb\r\n"));
+        assert!(detect_dominant_crlf("a\r\nb\r\nc\n"));
+        assert!(!detect_dominant_crlf("a\nb\n"));
+        assert!(!detect_dominant_crlf("a\r\nb\n"));
+        assert!(!detect_dominant_crlf("single line"));
+
+        assert_eq!(apply_line_ending("a\nb\n", true), "a\r\nb\r\n");
+        assert_eq!(apply_line_ending("a\nb\n", false), "a\nb\n");
+        assert_eq!(apply_line_ending("single", true), "single");
     }
 
     #[test]

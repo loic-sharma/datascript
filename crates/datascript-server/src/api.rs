@@ -22,9 +22,9 @@ use crate::path_guard::{PathError, resolve_notebook_base_dir};
 use crate::prefs::{PrefsError, PrefsPatch, WorkspacePrefs};
 use crate::{AppState, ServerCapabilities, WorkspaceInfo};
 
-/// Plain JSON error envelope for HTTP-level errors (`400`/`401`/`403`/`404`/`409`/`422`/`428`/`500`)
-/// that have no DataScript program span. Program/source errors return [`JsonReport`] diagnostics
-/// instead.
+/// Plain JSON error envelope for HTTP-level errors
+/// (`400`/`401`/`403`/`404`/`409`/`413`/`422`/`428`/`500`) that have no DataScript program span.
+/// Program/source errors return [`JsonReport`] diagnostics instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiError {
     /// Human-readable one-line explanation.
