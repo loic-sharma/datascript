@@ -70,6 +70,98 @@ fn unclosed_frontmatter_is_markdown() {
         nb.to_cells(),
         vec![Cell::markdown("---\ntitle: Not closed")]
     );
+    // Saving an unchanged file with an unclosed leading `---` stays byte-identical.
+    assert_eq!(serialize_with_base(src, &nb.to_cells()), src);
+}
+
+#[test]
+fn unchanged_whitespace_and_delimiter_only_files_are_byte_identical() {
+    for src in [
+        "",
+        "\n  \n\t\n",
+        "<!-- ds:cell -->\n",
+        "\u{FEFF}",
+        "\u{FEFF}\n\n",
+    ] {
+        let nb = parse(src);
+        assert!(nb.cells.is_empty());
+        assert_eq!(serialize_with_base(src, &[]), src);
+    }
+}
+
+#[test]
+fn leading_utf8_bom_skipped_preserved_and_mapped() {
+    // 1. BOM directly before a DataScript fence.
+    let ds_src = "\u{FEFF}```ds\nfrom 'é😀.csv'\n```\n";
+    let ds_nb = parse(ds_src);
+    assert!(ds_nb.frontmatter.is_none());
+    assert_eq!(ds_nb.to_cells(), vec![Cell::datascript("from 'é😀.csv'")]);
+    assert_eq!(serialize_with_base(ds_src, &ds_nb.to_cells()), ds_src);
+
+    // Position mapping after a BOM matches SourceFile (byte +3, UTF-16 +1).
+    let sf = SourceFile::new("bom.dsnb", ds_src);
+    let cell = &ds_nb.cells[0];
+    for (off, ch) in cell.text.char_indices() {
+        let pos = cell.file_position(off);
+        assert_eq!(ds_src[pos.byte_offset..].chars().next(), Some(ch));
+        assert_eq!(pos.line, sf.line_col(pos.byte_offset as u32).line);
+        assert_eq!(pos.column, sf.line_col(pos.byte_offset as u32).column);
+        assert_eq!(
+            pos.utf16_column,
+            sf.utf16_line_col(pos.byte_offset as u32).column
+        );
+        assert_eq!(pos.utf16_offset, sf.utf16_offset(pos.byte_offset as u32));
+        assert_eq!(cell.cell_offset_from_file_byte(pos.byte_offset), Some(off));
+    }
+
+    // Editing and reordering cells keeps the BOM at byte 0 (never moved mid-file).
+    let reordered = vec![
+        Cell::markdown("# Prepended"),
+        Cell::datascript("from 'é😀.csv'"),
+    ];
+    let saved = serialize_with_base(ds_src, &reordered);
+    assert!(saved.starts_with('\u{FEFF}'));
+    assert_eq!(saved.matches('\u{FEFF}').count(), 1);
+    assert_eq!(parse(&saved).to_cells(), reordered);
+
+    // 2. BOM directly before YAML frontmatter.
+    let fm_src = "\u{FEFF}---\ntitle: BOM\n---\n\n# Heading\n";
+    let fm_nb = parse(fm_src);
+    let fm = fm_nb
+        .frontmatter
+        .as_ref()
+        .expect("frontmatter recognized after BOM");
+    assert_eq!(fm.raw, "---\ntitle: BOM\n---");
+    assert_eq!(fm.byte_range, 3..3 + fm.raw.len());
+    assert_eq!(fm_nb.to_cells(), vec![Cell::markdown("# Heading")]);
+    assert_eq!(serialize_with_base(fm_src, &fm_nb.to_cells()), fm_src);
+
+    let fm_edited = serialize_with_base(fm_src, &[Cell::markdown("# Edited")]);
+    assert!(fm_edited.starts_with("\u{FEFF}---\ntitle: BOM\n---\n\n# Edited\n"));
+    assert_eq!(parse(&fm_edited).frontmatter.unwrap().raw, fm.raw);
+    assert_eq!(
+        parse(&fm_edited).to_cells(),
+        vec![Cell::markdown("# Edited")]
+    );
+
+    // Deleting all cells from a BOM + frontmatter file preserves BOM and frontmatter.
+    let fm_cleared = serialize_with_base(fm_src, &[]);
+    assert_eq!(fm_cleared, "\u{FEFF}---\ntitle: BOM\n---\n");
+
+    // 3. BOM directly before a line-1 Markdown cell: column 2 on line 1, UTF-16 offset 1.
+    let md_src = "\u{FEFF}# Title\n";
+    let md_nb = parse(md_src);
+    let md_sf = SourceFile::new("md_bom.dsnb", md_src);
+    let md_pos = md_nb.cells[0].file_position(0);
+    assert_eq!(md_pos.byte_offset, 3);
+    assert_eq!(md_pos.line, 1);
+    assert_eq!(md_pos.column, md_sf.line_col(3).column);
+    assert_eq!(md_pos.utf16_column, md_sf.utf16_line_col(3).column);
+    assert_eq!(md_pos.utf16_offset, md_sf.utf16_offset(3));
+
+    // 4. Unified Cell type passes directly into StitchedProgram without conversion.
+    let stitched = datascript_compiler::StitchedProgram::whole_notebook(&ds_nb.to_cells());
+    assert_eq!(stitched.text(), "from 'é😀.csv'");
 }
 
 #[test]
@@ -147,7 +239,7 @@ fn top_level_indent_stripping_0_to_3_spaces_and_4_space_indented_code() {
     );
     let nb = parse(src);
     assert_eq!(nb.cells.len(), 2);
-    assert_eq!(nb.cells[0].kind, CellKind::Datascript);
+    assert_eq!(nb.cells[0].kind, CellKind::DataScript);
     // 3 spaces stripped -> line 1: 3 removed, line 2: 3 of 5 removed (2 left), line 3: 1 removed.
     assert_eq!(
         nb.cells[0].text,
@@ -196,7 +288,7 @@ from 'real.csv'
     assert!(nb.cells[0].text.contains("> ```ds"));
     assert!(nb.cells[0].text.contains("  ```ds"));
     assert!(nb.cells[0].text.contains("   ```ds"));
-    assert_eq!(nb.cells[1].kind, CellKind::Datascript);
+    assert_eq!(nb.cells[1].kind, CellKind::DataScript);
     assert_eq!(nb.cells[1].text, "from 'real.csv'");
 
     // Canonical serialize + parse preserves the Markdown cell without escaping list/quote fences.
@@ -688,7 +780,7 @@ fn position_mapping_indented_tilde_crlf_and_multibyte() {
     assert_eq!(nb.cells.len(), 2);
 
     let ds = &nb.cells[1];
-    assert_eq!(ds.kind, CellKind::Datascript);
+    assert_eq!(ds.kind, CellKind::DataScript);
     assert_eq!(
         ds.text,
         "from 'é😀.csv' | take 1\n| where city == 'München'"
@@ -950,7 +1042,7 @@ fn line_strategy() -> impl Strategy<Value = String> {
 
 fn cell_strategy() -> impl Strategy<Value = Cell> {
     (
-        prop_oneof![Just(CellKind::Datascript), Just(CellKind::Markdown)],
+        prop_oneof![Just(CellKind::DataScript), Just(CellKind::Markdown)],
         prop::collection::vec(line_strategy(), 0..6),
         prop_oneof![Just("\n"), Just("\r\n"), Just("\r")],
     )
@@ -1081,12 +1173,16 @@ proptest! {
 
     #[test]
     fn prop_arbitrary_raw_dsnb_parses_and_round_trips_under_edits(
+        has_bom in any::<bool>(),
         raw_lines in prop::collection::vec(line_strategy(), 0..20),
         eols in prop::collection::vec(prop_oneof![Just("\n"), Just("\r\n"), Just("\r")], 0..20),
         trailing_eol in prop_oneof![Just(""), Just("\n"), Just("\r\n")],
         edits in prop::collection::vec(edit_op_strategy(), 0..5),
     ) {
         let mut base = String::new();
+        if has_bom {
+            base.push('\u{FEFF}');
+        }
         for (i, line) in raw_lines.iter().enumerate() {
             base.push_str(line);
             if i + 1 < raw_lines.len() {
@@ -1122,15 +1218,10 @@ proptest! {
             prop_assert_eq!(eof_pos.utf16_offset, sf.utf16_offset(eof_pos.byte_offset as u32));
         }
 
-        // Unedited save round-trips exact cells & frontmatter.
+        // Unedited save must be byte-for-byte identical to the base file.
         let untouched_cells = nb.to_cells();
         let untouched_saved = serialize_with_base(&base, &untouched_cells);
-        let untouched_reparsed = parse(&untouched_saved);
-        prop_assert_eq!(
-            untouched_reparsed.frontmatter.as_ref().map(|f| &f.raw),
-            nb.frontmatter.as_ref().map(|f| &f.raw)
-        );
-        prop_assert_eq!(untouched_reparsed.to_cells(), untouched_cells);
+        prop_assert_eq!(&untouched_saved, &base);
 
         // Apply arbitrary edits against the non-canonical raw base.
         let mut target = nb.to_cells();

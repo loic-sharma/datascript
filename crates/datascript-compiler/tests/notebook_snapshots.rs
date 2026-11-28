@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Schema};
 use datascript_compiler::{
-    Capabilities, CellMode, NotebookCell, SchemaLookup, SchemaProvider, SourceError, SourceRef,
+    Capabilities, Cell, CellMode, SchemaLookup, SchemaProvider, SourceError, SourceRef,
     StitchedProgram, check,
 };
 use datascript_diagnostics::Renderer;
@@ -27,7 +27,7 @@ struct Fixture {
     mode: FixtureMode,
     #[serde(default)]
     schemas: BTreeMap<String, Vec<ColumnSpec>>,
-    cells: Vec<NotebookCell>,
+    cells: Vec<Cell>,
 }
 
 #[derive(Deserialize)]

@@ -8,10 +8,10 @@ use datascript_diagnostics::codes::{
 use datascript_diagnostics::{Diagnostic, FileId, Severity, Span};
 
 use crate::ide::{self, CompletionKind};
+use crate::notebook::Cell;
 use crate::source::{SchemaLookup, SchemaProvider, SourceRef};
 use crate::stitch::{
-    CellDiagnostic, CellMode, CellRunPlan, CellUtf16Span, NotebookCell, StitchError,
-    StitchedProgram,
+    CellDiagnostic, CellMode, CellRunPlan, CellUtf16Span, StitchError, StitchedProgram,
 };
 use crate::{Capabilities, check};
 
@@ -110,12 +110,10 @@ fn low_level_segments_map_offsets_ranges_and_exclusive_ends() {
 #[test]
 fn whole_notebook_stitches_datascript_cells_and_maps_cross_cell_ds1003() {
     let cells = vec![
-        NotebookCell::markdown("# Title\nIntro prose."),
-        NotebookCell::datascript("let threshold = 100 // trailing comment"),
-        NotebookCell::markdown("More notes"),
-        NotebookCell::datascript(
-            "let threshold = 200;\nfrom 'orders.csv' | where amount > threshold",
-        ),
+        Cell::markdown("# Title\nIntro prose."),
+        Cell::datascript("let threshold = 100 // trailing comment"),
+        Cell::markdown("More notes"),
+        Cell::datascript("let threshold = 200;\nfrom 'orders.csv' | where amount > threshold"),
     ];
     let stitched = StitchedProgram::whole_notebook(&cells);
     let raw = check_stitched(&stitched, &MockSchemas::orders());
@@ -155,15 +153,15 @@ fn whole_notebook_stitches_datascript_cells_and_maps_cross_cell_ds1003() {
 
 #[test]
 fn whole_notebook_handles_markdown_only_and_empty_cells() {
-    let md_only = vec![NotebookCell::markdown("# Only prose")];
+    let md_only = vec![Cell::markdown("# Only prose")];
     let stitched = StitchedProgram::whole_notebook(&md_only);
     assert!(stitched.is_empty());
     assert!(check_stitched(&stitched, &MockSchemas::orders()).is_empty());
 
     let with_empty = vec![
-        NotebookCell::datascript("let x = 10"),
-        NotebookCell::datascript(""),
-        NotebookCell::datascript("from 'orders.csv' | where amount > x"),
+        Cell::datascript("let x = 10"),
+        Cell::datascript(""),
+        Cell::datascript("from 'orders.csv' | where amount > x"),
     ];
     let stitched = StitchedProgram::whole_notebook(&with_empty);
     assert!(check_stitched(&stitched, &MockSchemas::orders()).is_empty());
@@ -176,10 +174,7 @@ fn utf16_span_mapping_handles_multibyte_utf8_emoji_and_crlf() {
     // Line 1 has `é` (2 UTF-8 bytes, 1 UTF-16 unit) and `😀` (4 UTF-8 bytes, 2 UTF-16 units).
     // Line 2 has `['李雷']` (6 UTF-16 units, 10 UTF-8 bytes) before the type error `"é😀" + 1`.
     let cell_text = "let a = \"é😀\";\r\nfrom 'orders.csv' | extend ['李雷'] = \"é😀\" + 1";
-    let cells = vec![
-        NotebookCell::markdown("# 😀"),
-        NotebookCell::datascript(cell_text),
-    ];
+    let cells = vec![Cell::markdown("# 😀"), Cell::datascript(cell_text)];
     let stitched = StitchedProgram::whole_notebook(&cells);
     let utf16 =
         stitched.map_diagnostics_utf16(check_stitched(&stitched, &MockSchemas::orders()), &cells);
@@ -216,8 +211,8 @@ fn utf16_span_mapping_handles_multibyte_utf8_emoji_and_crlf() {
 #[test]
 fn for_cell_validates_target_index_kind_and_statement_index() {
     let cells = vec![
-        NotebookCell::markdown("# Header"),
-        NotebookCell::datascript("let x = 1;\nfrom 'orders.csv' | take 1"),
+        Cell::markdown("# Header"),
+        Cell::datascript("let x = 1;\nfrom 'orders.csv' | take 1"),
     ];
     assert_eq!(
         StitchedProgram::for_cell(&cells, 2, CellMode::Cell).unwrap_err(),
@@ -241,9 +236,9 @@ fn for_cell_validates_target_index_kind_and_statement_index() {
 #[test]
 fn ds1085_fires_once_for_upstream_let_type_error_and_points_at_reference() {
     let cells = vec![
-        NotebookCell::markdown("# Revenue"),
-        NotebookCell::datascript("let orders = 1 + \"bad\";\nlet second = 2 + \"also bad\";"),
-        NotebookCell::datascript("from orders | take 5"),
+        Cell::markdown("# Revenue"),
+        Cell::datascript("let orders = 1 + \"bad\";\nlet second = 2 + \"also bad\";"),
+        Cell::datascript("from orders | take 5"),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 2, CellMode::Cell).unwrap();
     assert!(!stitched.has_upstream_syntax_error());
@@ -275,8 +270,8 @@ fn ds1085_fires_once_for_upstream_let_type_error_and_points_at_reference() {
 #[test]
 fn ds1085_falls_back_to_first_statement_when_unreferenced() {
     let cells = vec![
-        NotebookCell::datascript("let broken = 1 + \"x\";"),
-        NotebookCell::datascript("from 'orders.csv' | take 5;\nfrom 'customers.csv' | take 1"),
+        Cell::datascript("let broken = 1 + \"x\";"),
+        Cell::datascript("from 'orders.csv' | take 5;\nfrom 'customers.csv' | take 1"),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 1, CellMode::Cell).unwrap();
     let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
@@ -297,9 +292,9 @@ fn ds1085_falls_back_to_first_statement_when_unreferenced() {
 #[test]
 fn ds1085_fires_for_duplicate_upstream_let_ds1003() {
     let cells = vec![
-        NotebookCell::datascript("let x = 1;"),
-        NotebookCell::datascript("let x = 2;"),
-        NotebookCell::datascript("from 'orders.csv' | where amount > x"),
+        Cell::datascript("let x = 1;"),
+        Cell::datascript("let x = 2;"),
+        Cell::datascript("from 'orders.csv' | where amount > x"),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 2, CellMode::Cell).unwrap();
     let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
@@ -324,8 +319,8 @@ fn ds1085_fires_for_duplicate_upstream_let_ds1003() {
 fn ds1085_fires_for_unsplit_upstream_cell_and_respects_document_order() {
     // Upstream cell cannot be split into statements (`)))`).
     let cells = vec![
-        NotebookCell::datascript(")))"),
-        NotebookCell::datascript("from 'orders.csv' | take 5"),
+        Cell::datascript(")))"),
+        Cell::datascript("from 'orders.csv' | take 5"),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 1, CellMode::Cell).unwrap();
     assert!(stitched.has_upstream_syntax_error());
@@ -344,8 +339,8 @@ fn ds1085_fires_for_unsplit_upstream_cell_and_respects_document_order() {
 
     // Unclosed block comment hides a `let` (`DS0006`).
     let cells = vec![
-        NotebookCell::datascript("/* unclosed\nlet hidden = 1;"),
-        NotebookCell::datascript("from 'orders.csv' | take 5"),
+        Cell::datascript("/* unclosed\nlet hidden = 1;"),
+        Cell::datascript("from 'orders.csv' | take 5"),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 1, CellMode::Cell).unwrap();
     assert!(stitched.has_upstream_syntax_error());
@@ -359,8 +354,8 @@ fn ds1085_fires_for_unsplit_upstream_cell_and_respects_document_order() {
 
     // Missing `;` between two upstream `let`s (`DS0106`) still blocks and names the first `let`.
     let cells = vec![
-        NotebookCell::datascript("let a = 1\nlet b = 2"),
-        NotebookCell::datascript("from 'orders.csv' | where amount > a"),
+        Cell::datascript("let a = 1\nlet b = 2"),
+        Cell::datascript("from 'orders.csv' | where amount > a"),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 1, CellMode::Cell).unwrap();
     assert!(stitched.has_upstream_syntax_error());
@@ -374,9 +369,9 @@ fn ds1085_fires_for_unsplit_upstream_cell_and_respects_document_order() {
 
     // Earlier semantic `let` error in cell 1 wins over later unsplit syntax error in cell 2.
     let cells = vec![
-        NotebookCell::datascript("let first = 1 + \"x\";"),
-        NotebookCell::datascript(")))"),
-        NotebookCell::datascript("from 'orders.csv' | take 5"),
+        Cell::datascript("let first = 1 + \"x\";"),
+        Cell::datascript(")))"),
+        Cell::datascript("from 'orders.csv' | take 5"),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 2, CellMode::Cell).unwrap();
     assert!(stitched.has_upstream_syntax_error());
@@ -389,9 +384,9 @@ fn ds1085_fires_for_unsplit_upstream_cell_and_respects_document_order() {
 
     // Earlier unsplit syntax error in cell 1 wins over later semantic `let` error in cell 2.
     let cells = vec![
-        NotebookCell::datascript(")))"),
-        NotebookCell::datascript("let second = 1 + \"x\";"),
-        NotebookCell::datascript("from 'orders.csv' | take 5"),
+        Cell::datascript(")))"),
+        Cell::datascript("let second = 1 + \"x\";"),
+        Cell::datascript("from 'orders.csv' | take 5"),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 2, CellMode::Cell).unwrap();
     assert!(stitched.has_upstream_syntax_error());
@@ -407,8 +402,8 @@ fn ds1085_fires_for_unsplit_upstream_cell_and_respects_document_order() {
 fn ds1085_handles_unnamed_broken_upstream_let_and_quoted_let_names() {
     // `let = 1;` has no `let` name -> falls back to "cell 1 has a syntax error".
     let cells = vec![
-        NotebookCell::datascript("let = 1;"),
-        NotebookCell::datascript("from 'orders.csv' | take 5"),
+        Cell::datascript("let = 1;"),
+        Cell::datascript("from 'orders.csv' | take 5"),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 1, CellMode::Cell).unwrap();
     let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
@@ -421,8 +416,8 @@ fn ds1085_handles_unnamed_broken_upstream_let_and_quoted_let_names() {
 
     // Quoted `let` name `['my orders']` matches `from ['my orders']` in target cell.
     let cells = vec![
-        NotebookCell::datascript("let ['my orders'] = 1 + \"x\";"),
-        NotebookCell::datascript("from ['my orders'] | take 5"),
+        Cell::datascript("let ['my orders'] = 1 + \"x\";"),
+        Cell::datascript("from ['my orders'] | take 5"),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 1, CellMode::Cell).unwrap();
     let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
@@ -443,13 +438,13 @@ fn ds1085_does_not_fire_for_upstream_query_errors_or_upstream_warnings() {
     // Upstream cell has a valid `let` with warnings (`DS2102` + `DS2103`) AND broken queries
     // (both a semantic unknown-column error and a syntax error inside a query).
     let cells = vec![
-        NotebookCell::datascript(
+        Cell::datascript(
             "let base = from 'orders.csv' | where true | sort by amount;\n\
              from 'orders.csv' | where unknown_col == 1;\n\
              from 'orders.csv' | where amount = 1;\n\
              from 'orders.csv' | where amount >",
         ),
-        NotebookCell::datascript("from base | take 5"),
+        Cell::datascript("from base | take 5"),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 1, CellMode::Cell).unwrap();
     assert!(!stitched.has_upstream_syntax_error());
@@ -467,10 +462,8 @@ fn ds1085_does_not_fire_for_upstream_query_errors_or_upstream_warnings() {
 #[test]
 fn target_cell_errors_and_warnings_are_reported_normally() {
     let cells = vec![
-        NotebookCell::datascript("let x = 1;"),
-        NotebookCell::datascript(
-            "let x = 2;\nfrom 'orders.csv' | where bad_col > x | sort by amount",
-        ),
+        Cell::datascript("let x = 1;"),
+        Cell::datascript("let x = 2;\nfrom 'orders.csv' | where bad_col > x | sort by amount"),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 1, CellMode::Cell).unwrap();
     let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
@@ -486,8 +479,8 @@ fn target_cell_errors_and_warnings_are_reported_normally() {
 #[test]
 fn statement_mode_ignores_broken_neighbouring_queries_and_preserves_local_lets() {
     let cells = vec![
-        NotebookCell::datascript("let min_amt = 10.0;"),
-        NotebookCell::datascript(
+        Cell::datascript("let min_amt = 10.0;"),
+        Cell::datascript(
             "from 'orders.csv' | where ===;\n\
              let cap = min_amt + 5.0;\n\
              from 'orders.csv' | where amount > cap;\n\
@@ -522,8 +515,8 @@ fn statement_mode_ignores_broken_neighbouring_queries_and_preserves_local_lets()
 #[test]
 fn bindings_mode_validates_target_lets_and_ignores_half_typed_query() {
     let cells = vec![
-        NotebookCell::datascript("let base = 100;"),
-        NotebookCell::datascript(
+        Cell::datascript("let base = 100;"),
+        Cell::datascript(
             "let doubled = base * 2;\n\
              from 'orders.csv' | where amount >",
         ),
@@ -534,8 +527,8 @@ fn bindings_mode_validates_target_lets_and_ignores_half_typed_query() {
 
     // An error inside a target `let` is still caught in `Bindings` mode.
     let cells_bad = vec![
-        NotebookCell::datascript("let base = 100;"),
-        NotebookCell::datascript("let bad = base + \"oops\";\nfrom 'orders.csv' | where"),
+        Cell::datascript("let base = 100;"),
+        Cell::datascript("let bad = base + \"oops\";\nfrom 'orders.csv' | where"),
     ];
     let stitched = StitchedProgram::for_cell(&cells_bad, 1, CellMode::Bindings).unwrap();
     let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
@@ -547,12 +540,12 @@ fn bindings_mode_validates_target_lets_and_ignores_half_typed_query() {
 #[test]
 fn ide_stitching_includes_unreferenced_upstream_lets_for_completion() {
     let cells = vec![
-        NotebookCell::markdown("# Setup"),
-        NotebookCell::datascript(
+        Cell::markdown("# Setup"),
+        Cell::datascript(
             "let orders = from 'orders.csv';\n\
              let threshold = 50;",
         ),
-        NotebookCell::datascript("from "),
+        Cell::datascript("from "),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 2, CellMode::Cell).unwrap();
     let src = stitched.source("<notebook>");
@@ -584,10 +577,7 @@ fn utf16_suggestions_and_cell_diagnostics_utf16_map_accurately() {
     // Suggestion edits (`=` -> `==` DS0110 and `sort by amount` -> `asc` DS2103) after emoji + CRLF.
     let cell_text =
         "let tag = \"é😀\";\r\nfrom 'orders.csv' | where orderId = \"😀\" | sort by amount";
-    let cells = vec![
-        NotebookCell::markdown("# Intro"),
-        NotebookCell::datascript(cell_text),
-    ];
+    let cells = vec![Cell::markdown("# Intro"), Cell::datascript(cell_text)];
     let stitched = StitchedProgram::whole_notebook(&cells);
     let utf16 =
         stitched.map_diagnostics_utf16(check_stitched(&stitched, &MockSchemas::orders()), &cells);
@@ -630,9 +620,9 @@ fn utf16_suggestions_and_cell_diagnostics_utf16_map_accurately() {
 
     // `map_cell_diagnostics_utf16` maps `DS1085` primary and cross-cell secondary UTF-16 spans.
     let nb = vec![
-        NotebookCell::markdown("# 😀"),
-        NotebookCell::datascript("let x = \"😀\" + 1;"),
-        NotebookCell::datascript("from 'orders.csv' | extend tag = \"😀\" | where amount > x"),
+        Cell::markdown("# 😀"),
+        Cell::datascript("let x = \"😀\" + 1;"),
+        Cell::datascript("from 'orders.csv' | extend tag = \"😀\" | where amount > x"),
     ];
     let stitched = StitchedProgram::for_cell(&nb, 2, CellMode::Cell).unwrap();
     let utf16 =
@@ -671,7 +661,7 @@ fn utf16_suggestions_and_cell_diagnostics_utf16_map_accurately() {
 #[test]
 fn statement_mode_ignores_trailing_lets_and_preserves_adjacent_missing_semicolon() {
     // A broken `let` below the selected query cannot be in scope for it and must not block it.
-    let cells = vec![NotebookCell::datascript(
+    let cells = vec![Cell::datascript(
         "from 'orders.csv' | take 1;\n\
          let broken_below = 1 + \"x\";",
     )];
@@ -681,9 +671,7 @@ fn statement_mode_ignores_trailing_lets_and_preserves_adjacent_missing_semicolon
     assert!(diags.is_empty(), "{diags:?}");
 
     // Adjacent included statements without `;` still report `DS0106` in both `Statement` and `Bindings`.
-    let missing_semi_stmt = vec![NotebookCell::datascript(
-        "let a = 1\nfrom 'orders.csv' | take 1",
-    )];
+    let missing_semi_stmt = vec![Cell::datascript("let a = 1\nfrom 'orders.csv' | take 1")];
     let stitched = StitchedProgram::for_cell(
         &missing_semi_stmt,
         0,
@@ -693,7 +681,7 @@ fn statement_mode_ignores_trailing_lets_and_preserves_adjacent_missing_semicolon
     let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
     assert!(diags.iter().any(|d| d.code == DS0106), "{diags:?}");
 
-    let missing_semi_bindings = vec![NotebookCell::datascript("let a = 1\nlet b = 2")];
+    let missing_semi_bindings = vec![Cell::datascript("let a = 1\nlet b = 2")];
     let stitched =
         StitchedProgram::for_cell(&missing_semi_bindings, 0, CellMode::Bindings).unwrap();
     let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
@@ -703,8 +691,8 @@ fn statement_mode_ignores_trailing_lets_and_preserves_adjacent_missing_semicolon
 #[test]
 fn ds1085_catches_ds0153_after_upstream_tabular_let() {
     let cells = vec![
-        NotebookCell::datascript("let a = from 'orders.csv' | project amount from 'customers.csv'"),
-        NotebookCell::datascript("from a | take 5"),
+        Cell::datascript("let a = from 'orders.csv' | project amount from 'customers.csv'"),
+        Cell::datascript("from a | take 5"),
     ];
     let stitched = StitchedProgram::for_cell(&cells, 1, CellMode::Cell).unwrap();
     assert!(stitched.has_upstream_syntax_error());
@@ -722,8 +710,8 @@ fn ds1085_works_in_statement_bindings_empty_cell_and_alongside_target_errors() {
     // `Statement` mode: excluded query 0 references `broken`, selected query 1 does not ->
     // primary span falls back to query 1 (not query 0).
     let cells = vec![
-        NotebookCell::datascript("let broken = 1 + \"x\";"),
-        NotebookCell::datascript(
+        Cell::datascript("let broken = 1 + \"x\";"),
+        Cell::datascript(
             "from 'orders.csv' | where amount > broken;\n\
              from 'customers.csv' | take 1",
         ),
@@ -741,8 +729,8 @@ fn ds1085_works_in_statement_bindings_empty_cell_and_alongside_target_errors() {
 
     // `Bindings` mode: target `let` references `broken` -> primary points at `broken`.
     let cells_b = vec![
-        NotebookCell::datascript("let broken = 1 + \"x\";"),
-        NotebookCell::datascript("let y = broken + 1;\nfrom 'orders.csv' | where"),
+        Cell::datascript("let broken = 1 + \"x\";"),
+        Cell::datascript("let y = broken + 1;\nfrom 'orders.csv' | where"),
     ];
     let stitched = StitchedProgram::for_cell(&cells_b, 1, CellMode::Bindings).unwrap();
     let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
@@ -755,8 +743,8 @@ fn ds1085_works_in_statement_bindings_empty_cell_and_alongside_target_errors() {
 
     // Empty target cell still gets a valid empty primary span in the target cell.
     let cells_empty = vec![
-        NotebookCell::datascript("let broken = 1 + \"x\";"),
-        NotebookCell::datascript(""),
+        Cell::datascript("let broken = 1 + \"x\";"),
+        Cell::datascript(""),
     ];
     let stitched = StitchedProgram::for_cell(&cells_empty, 1, CellMode::Cell).unwrap();
     let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
@@ -770,11 +758,11 @@ fn ds1085_works_in_statement_bindings_empty_cell_and_alongside_target_errors() {
     // Simultaneous broken upstream `let` + upstream warning + target-cell error:
     // keeps target error alongside one `DS1085`, drops upstream error and upstream warning.
     let cells_both = vec![
-        NotebookCell::datascript(
+        Cell::datascript(
             "let warn_t = from 'orders.csv' | where true;\n\
              let broken = 1 + \"x\";",
         ),
-        NotebookCell::datascript("from 'orders.csv' | where bad_col > broken"),
+        Cell::datascript("from 'orders.csv' | where bad_col > broken"),
     ];
     let stitched = StitchedProgram::for_cell(&cells_both, 1, CellMode::Cell).unwrap();
     let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
@@ -835,10 +823,7 @@ fn ds1085_primary_span_filters_non_let_positions() {
     ];
 
     for (upstream, target, expected_snippet) in cases {
-        let cells = vec![
-            NotebookCell::datascript(upstream),
-            NotebookCell::datascript(target),
-        ];
+        let cells = vec![Cell::datascript(upstream), Cell::datascript(target)];
         let stitched = StitchedProgram::for_cell(&cells, 1, CellMode::Cell).unwrap();
         let diags =
             stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
@@ -850,7 +835,7 @@ fn ds1085_primary_span_filters_non_let_positions() {
 
 #[test]
 fn markdown_only_whole_notebook_does_not_attribute_locationless_diagnostics_to_markdown_cell() {
-    let cells = vec![NotebookCell::markdown("# Only prose")];
+    let cells = vec![Cell::markdown("# Only prose")];
     let stitched = StitchedProgram::whole_notebook(&cells);
     let ds0004 = Diagnostic::warning(DS0004, "program has no query to run")
         .in_file(StitchedProgram::FILE_ID);
@@ -865,8 +850,8 @@ fn into_run_plan_distinguishes_execute_from_check_only() {
     // Clean upstream or semantic error inside a stitched `let` -> `Execute` (Session::start sees
     // the error in the stitched text and refuses to execute).
     let semantic_err = vec![
-        NotebookCell::datascript("let a = 1 + \"x\";"),
-        NotebookCell::datascript("from 'orders.csv' | take 1"),
+        Cell::datascript("let a = 1 + \"x\";"),
+        Cell::datascript("from 'orders.csv' | take 1"),
     ];
     let plan = StitchedProgram::for_cell(&semantic_err, 1, CellMode::Cell)
         .unwrap()
@@ -881,8 +866,8 @@ fn into_run_plan_distinguishes_execute_from_check_only() {
         "let a = 1\nfrom 'orders.csv' | take 1",
     ] {
         let cells = vec![
-            NotebookCell::datascript(upstream),
-            NotebookCell::datascript("from 'orders.csv' | take 1"),
+            Cell::datascript(upstream),
+            Cell::datascript("from 'orders.csv' | take 1"),
         ];
         let plan = StitchedProgram::for_cell(&cells, 1, CellMode::Cell)
             .unwrap()
@@ -899,7 +884,7 @@ fn into_run_plan_distinguishes_execute_from_check_only() {
 
 #[test]
 fn verbatim_gaps_between_adjacent_included_statements_report_stray_tokens() {
-    let cells = vec![NotebookCell::datascript("let a = 1;\n);\nlet b = a")];
+    let cells = vec![Cell::datascript("let a = 1;\n);\nlet b = a")];
     let stitched = StitchedProgram::for_cell(&cells, 0, CellMode::Bindings).unwrap();
     let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
     assert!(diags.iter().any(|d| d.code == DS0112), "{diags:?}");

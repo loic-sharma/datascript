@@ -1,40 +1,53 @@
 //! Shared line-based CommonMark fence, list, frontmatter, and cell-marker scanner.
 //!
 //! Both the `.dsnb` parser and serializer run this same state machine so they always agree on
-//! which fences and `<!-- ds:cell -->` lines are top-level.
+//! which fences and `<!-- ds:cell -->` lines are top-level. See the parent module docs for the two
+//! intentional CommonMark divergences (lazy list continuation and multi-line HTML blocks, M4-18).
+
+/// UTF-8 Byte Order Mark skipped at the start of a `.dsnb` file and preserved on save.
+pub(crate) const UTF8_BOM: &str = "\u{FEFF}";
 
 /// One physical line sliced out of a source string.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RawLine<'a> {
     /// 0-based line index in the source.
     pub line_index: usize,
-    /// Byte offset of the start of this line.
+    /// Byte offset of the start of this line's scannable content (3 on line 0 when a leading UTF-8
+    /// BOM is present, otherwise the physical line start).
     pub start: usize,
     /// Byte offset of the end of the line content (before any line terminator).
     pub content_end: usize,
     /// Byte offset of the end of this line including its terminator.
     pub end: usize,
-    /// Line text without its terminator.
+    /// Line text without its terminator (and without any leading UTF-8 BOM on line 0).
     pub content: &'a str,
     /// Line terminator (`"\n"`, `"\r\n"`, `"\r"`, or `""` at EOF).
     pub eol: &'a str,
     /// UTF-16 code-unit offset at `start`.
     pub utf16_start: u32,
+    /// Extra 0-based column offset before `start` on this line (`1` on line 0 when a leading UTF-8
+    /// BOM was skipped, `0` otherwise). Both character and UTF-16 lengths of `\u{FEFF}` are 1.
+    pub col_offset: u32,
 }
 
 /// Splits `text` into physical lines, treating `\r\n`, `\n`, and lone `\r` as line terminators
 /// (matching `datascript_diagnostics::SourceFile` and CommonMark §2.2).
-pub(crate) fn split_lines(text: &str) -> Vec<RawLine<'_>> {
+///
+/// When `skip_bom` is true and `text` starts with [`UTF8_BOM`], line 0 begins after the 3-byte BOM
+/// with `utf16_start = 1` and `col_offset = 1`.
+pub(crate) fn split_lines(text: &str, skip_bom: bool) -> Vec<RawLine<'_>> {
     let mut lines = Vec::new();
     let bytes = text.as_bytes();
     let len = bytes.len();
-    let mut pos = 0usize;
-    let mut utf16_pos = 0u32;
+    let has_bom = skip_bom && text.starts_with(UTF8_BOM);
+    let mut pos = if has_bom { UTF8_BOM.len() } else { 0 };
+    let mut utf16_pos = u32::from(has_bom);
     let mut line_index = 0usize;
 
     while pos < len {
         let start = pos;
         let line_utf16_start = utf16_pos;
+        let col_offset = u32::from(has_bom && line_index == 0);
         let mut content_end = len;
         let mut end = len;
 
@@ -68,6 +81,7 @@ pub(crate) fn split_lines(text: &str) -> Vec<RawLine<'_>> {
             content: &text[start..content_end],
             eol: &text[content_end..end],
             utf16_start: line_utf16_start,
+            col_offset,
         });
         pos = end;
         line_index += 1;

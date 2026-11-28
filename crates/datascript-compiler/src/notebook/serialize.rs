@@ -2,12 +2,17 @@
 
 use crate::notebook::parse::parse_notebook;
 use crate::notebook::scanner::{
-    LITERAL_SUFFIX, LineAction, MarkdownScanner, OpenFence, is_blank_line,
+    LITERAL_SUFFIX, LineAction, MarkdownScanner, OpenFence, UTF8_BOM, is_blank_line,
     is_frontmatter_delimiter, normalize_line_endings, split_lines,
 };
 use crate::notebook::{Cell, CellKind, LineEnding, ParsedCell};
 
 const CELL_DELIMITER: &str = "<!-- ds:cell -->";
+
+/// Maximum `rem_m * rem_n` DP table size in [`match_cells`] (~4 MiB of `u32` entries). Above this
+/// threshold, Phase 1 (O(m·n) LCS) is skipped and Phase 2's greedy document-order match handles
+/// all cells with O(m) memory.
+const MAX_LCS_DP_CELLS: usize = 1_000_000;
 
 /// Normalizes a cell list according to WEB_UI.md §2:
 ///
@@ -19,8 +24,8 @@ pub(crate) fn normalize_cells(cells: &[Cell]) -> Vec<Cell> {
     for cell in cells {
         let lf = normalize_line_endings(&cell.text);
         match cell.kind {
-            CellKind::Datascript => out.push(Cell {
-                kind: CellKind::Datascript,
+            CellKind::DataScript => out.push(Cell {
+                kind: CellKind::DataScript,
                 text: lf,
             }),
             CellKind::Markdown => {
@@ -68,25 +73,43 @@ pub(crate) fn serialize_cells(cells: &[Cell]) -> String {
 pub(crate) fn serialize_cells_with_base(base_text: &str, cells: &[Cell]) -> String {
     let base = parse_notebook(base_text);
     let norm = normalize_cells(cells);
+
+    // Unchanged notebook fast path: when normalized cells match what is already on disk, return
+    // `base_text` byte-for-byte (preserving whitespace-only files, stray `<!-- ds:cell -->` lines,
+    // leading BOM, and an unclosed leading `---` Markdown cell without rewriting the file).
+    if base.cells.len() == norm.len()
+        && base
+            .cells
+            .iter()
+            .zip(norm.iter())
+            .all(|(b, c)| cells_equal(b, c))
+    {
+        return base_text.to_string();
+    }
+
     let eol = base.line_ending.as_str();
 
     if norm.is_empty() {
-        return match &base.frontmatter {
-            Some(fm) => {
-                let mut out = fm.raw.clone();
-                if base.cells.is_empty() {
-                    out.push_str(&base_text[base.layout.trailing_bytes.clone()]);
-                } else {
-                    out.push_str(eol);
-                }
-                out
+        let mut out = String::new();
+        if base.layout.has_bom {
+            out.push_str(UTF8_BOM);
+        }
+        if let Some(fm) = &base.frontmatter {
+            out.push_str(&fm.raw);
+            if base.cells.is_empty() {
+                out.push_str(&base_text[base.layout.trailing_bytes.clone()]);
+            } else {
+                out.push_str(eol);
             }
-            None => String::new(),
-        };
+        }
+        return out;
     }
 
     let matched = match_cells(&base.cells, &norm);
     let mut out = String::with_capacity(base_text.len());
+    if base.layout.has_bom {
+        out.push_str(UTF8_BOM);
+    }
 
     // 1. Frontmatter and leading prefix before cell 0.
     match &base.frontmatter {
@@ -139,7 +162,7 @@ pub(crate) fn serialize_cells_with_base(base_text: &str, cells: &[Cell]) -> Stri
             // ends in an open list item whose content indent would capture the fence, emit the
             // DataScript cell canonically at indent 0 so it breaks out of the list cleanly.
             let captured_by_list = !reused_sep
-                && bc.kind == CellKind::Datascript
+                && bc.kind == CellKind::DataScript
                 && prev_open_list_indent.is_some_and(|w| bc.layout.fence_indent >= w);
 
             if captured_by_list {
@@ -200,7 +223,7 @@ fn match_cells(base: &[ParsedCell], incoming: &[Cell]) -> Vec<Option<usize>> {
     let rem_m = m - prefix;
     let rem_n = n - prefix;
 
-    if rem_m > 0 && rem_n > 0 {
+    if rem_m > 0 && rem_n > 0 && rem_m.saturating_mul(rem_n) <= MAX_LCS_DP_CELLS {
         let base_rem = &base[prefix..];
         let inc_rem = &incoming[prefix..];
         let cols = rem_n + 1;
@@ -295,7 +318,7 @@ fn write_canonical_cell(
     has_following_cell: bool,
 ) -> Option<usize> {
     match cell.kind {
-        CellKind::Datascript => {
+        CellKind::DataScript => {
             let fence_len = (max_backtick_run(&cell.text) + 1).max(3);
             for _ in 0..fence_len {
                 out.push('`');
@@ -394,7 +417,7 @@ fn first_line_is_frontmatter_delim(lf_text: &str) -> bool {
 }
 
 fn detect_slice_line_ending(slice: &str) -> Option<LineEnding> {
-    let lines = split_lines(slice);
+    let lines = split_lines(slice, false);
     let mut crlf = 0usize;
     let mut lf = 0usize;
     for line in lines {

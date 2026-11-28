@@ -1,6 +1,6 @@
 # M4-13 — `.dsnb` notebook parser & lossless serializer
 
-**Status:** done — landed `datascript_compiler::notebook` (CommonMark fence/list scanner, `.dsnb` parser, lossless content-diff serializer, and UTF-8/UTF-16 cell-to-file position mapping) with 31 fixture, boundary, and property tests.
+**Status:** done — landed `datascript_compiler::notebook` (CommonMark fence/list scanner, leading UTF-8 BOM handling, `.dsnb` parser, lossless content-diff serializer, UTF-8/UTF-16 cell-to-file position mapping, and unified `Cell`/`CellKind` shared with `stitch`) with fixture, boundary, and property tests.
 **Depends on:** M1-13, M2-13
 **Crates:** `datascript-compiler`
 **Diagnostic codes:** none
@@ -82,3 +82,7 @@ builds `StitchedProgram`; the two can run in parallel.
       crate dependencies.
 
 ## Follow-ups
+- Two intentional CommonMark scanner divergences (lazy continuation lines in list items and
+  multi-line HTML blocks such as `<!--\n```ds\n...\n```\n-->`) are documented in
+  `crates/datascript-compiler/src/notebook/mod.rs` and handed to
+  [M4-18](M4-18-notebook-commonmark-blocks.md).

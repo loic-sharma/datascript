@@ -3,8 +3,8 @@
 use std::ops::Range;
 
 use crate::notebook::scanner::{
-    LITERAL_SUFFIX, LineAction, MarkdownScanner, OpenFence, RawLine, is_blank_line, is_fence_close,
-    is_frontmatter_delimiter, split_lines, strip_leading_spaces, utf16_len,
+    LITERAL_SUFFIX, LineAction, MarkdownScanner, OpenFence, RawLine, UTF8_BOM, is_blank_line,
+    is_fence_close, is_frontmatter_delimiter, split_lines, strip_leading_spaces, utf16_len,
 };
 use crate::notebook::{CellKind, FilePosition, Frontmatter, LineEnding, Notebook, ParsedCell};
 
@@ -135,23 +135,29 @@ pub(crate) struct CellLayoutMeta {
 /// File-level layout metadata preserved for [`serialize_with_base`](crate::notebook::serialize_with_base).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NotebookLayoutMeta {
+    /// Whether the source file started with a UTF-8 BOM (`\u{FEFF}`).
+    pub has_bom: bool,
     /// Bytes before cell 0:
     /// - when `frontmatter` is `Some`, bytes from `frontmatter.byte_range.end` to `cells[0].raw_range.start`;
-    /// - when `frontmatter` is `None`, bytes from `0` to `cells[0].raw_range.start`.
+    /// - when `frontmatter` is `None`, bytes after any leading BOM to `cells[0].raw_range.start`.
     pub leading_sep: Range<usize>,
-    /// Bytes after the last cell (or after frontmatter when there are 0 cells) to EOF.
+    /// Bytes after the last cell (or after frontmatter / BOM when there are 0 cells) to EOF.
     pub trailing_bytes: Range<usize>,
 }
 
 /// Parses a `.dsnb` Markdown document into a [`Notebook`].
 pub(crate) fn parse_notebook(text: &str) -> Notebook {
-    let lines = split_lines(text);
+    let has_bom = text.starts_with(UTF8_BOM);
+    let bom_bytes = if has_bom { UTF8_BOM.len() } else { 0 };
+    let lines = split_lines(text, true);
     let line_ending = detect_line_ending(&lines);
 
-    // 1. Optional YAML frontmatter starting on line 1 (`--- ... ---`).
+    // 1. Optional YAML frontmatter starting on line 1 (`--- ... ---`, after any leading BOM).
     let mut line_idx = 0usize;
     let frontmatter = parse_frontmatter(text, &lines, &mut line_idx);
-    let content_origin = frontmatter.as_ref().map_or(0, |fm| fm.byte_range.end);
+    let content_origin = frontmatter
+        .as_ref()
+        .map_or(bom_bytes, |fm| fm.byte_range.end);
 
     // 2. Scan lines into Markdown and DataScript cells.
     let mut cells: Vec<ParsedCell> = Vec::new();
@@ -249,6 +255,7 @@ pub(crate) fn parse_notebook(text: &str) -> Notebook {
         cells,
         line_ending,
         layout: NotebookLayoutMeta {
+            has_bom,
             leading_sep,
             trailing_bytes,
         },
@@ -297,8 +304,8 @@ fn finalize_markdown_cell(
             file_line_byte_start: raw.start,
             file_content_byte_start: raw.start,
             file_content_byte_end: raw.content_end,
-            file_content_char_col: 1,
-            file_content_utf16_col: 1,
+            file_content_char_col: 1 + raw.col_offset,
+            file_content_utf16_col: 1 + raw.col_offset,
             file_content_utf16_offset: raw.utf16_start,
             unescaped_at: item.unescaped_at,
         });
@@ -313,8 +320,8 @@ fn finalize_markdown_cell(
     let empty_pos = FilePosition {
         byte_offset: first_raw.start,
         line: first_raw.line_index as u32 + 1,
-        column: 1,
-        utf16_column: 1,
+        column: 1 + first_raw.col_offset,
+        utf16_column: 1 + first_raw.col_offset,
         utf16_offset: first_raw.utf16_start,
     };
 
@@ -366,8 +373,8 @@ fn build_datascript_cell(
             file_content_byte_start: raw.start + stripped,
             file_content_byte_end: raw.content_end,
             // Stripped characters are ASCII spaces (1 byte = 1 char = 1 UTF-16 unit).
-            file_content_char_col: 1 + stripped as u32,
-            file_content_utf16_col: 1 + stripped as u32,
+            file_content_char_col: 1 + raw.col_offset + stripped as u32,
+            file_content_utf16_col: 1 + raw.col_offset + stripped as u32,
             file_content_utf16_offset: raw.utf16_start + stripped as u32,
             unescaped_at: None,
         });
@@ -399,8 +406,8 @@ fn build_datascript_cell(
                 FilePosition {
                     byte_offset: close_raw.start,
                     line: close_raw.line_index as u32 + 1,
-                    column: 1,
-                    utf16_column: 1,
+                    column: 1 + close_raw.col_offset,
+                    utf16_column: 1 + close_raw.col_offset,
                     utf16_offset: close_raw.utf16_start,
                 },
             )
@@ -412,8 +419,8 @@ fn build_datascript_cell(
                 FilePosition {
                     byte_offset: open_raw.end,
                     line: open_raw.line_index as u32 + 1,
-                    column: 1 + content_chars,
-                    utf16_column: 1 + content_utf16,
+                    column: 1 + open_raw.col_offset + content_chars,
+                    utf16_column: 1 + open_raw.col_offset + content_utf16,
                     utf16_offset: open_raw.utf16_start + content_utf16,
                 }
             } else {
@@ -440,7 +447,7 @@ fn build_datascript_cell(
     };
 
     ParsedCell {
-        kind: CellKind::Datascript,
+        kind: CellKind::DataScript,
         text,
         positions: CellPositionMap {
             lines: mapped_lines,
@@ -469,7 +476,7 @@ fn parse_frontmatter(
     }
     for (idx, line) in lines.iter().enumerate().skip(1) {
         if is_frontmatter_delimiter(line.content) {
-            let byte_range = 0..line.content_end;
+            let byte_range = first.start..line.content_end;
             *line_idx = idx + 1;
             return Some(Frontmatter {
                 raw: text[byte_range.clone()].to_string(),

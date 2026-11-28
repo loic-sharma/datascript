@@ -2,11 +2,25 @@
 //!
 //! DataScript notebooks are plain-text UTF-8 Markdown files whose top-level `ds` / `datascript`
 //! fenced code blocks are DataScript cells and whose surrounding prose blocks are Markdown cells
-//! (WEB_UI.md §2, D-064).
+//! (WEB_UI.md §2, D-064). A leading UTF-8 BOM (`\u{FEFF}`) is skipped before scanning and
+//! preserved on lossless save.
 //!
 //! This module is pure (no filesystem, no async, no extra dependencies) and builds for
 //! `wasm32-unknown-unknown`, so `datascript-server`, `ds run`/`ds check`/`ds lsp`, and
 //! `datascript-wasm` share one canonical implementation.
+//!
+//! # Intentional CommonMark scanner limits (tracked in M4-18)
+//!
+//! The scanner is a lightweight line-based top-level block/fence scanner rather than a full
+//! CommonMark parser. Both parser and serializer run the same scanner, so round-trips remain
+//! lossless and self-consistent, with two known divergences from CommonMark rendering:
+//! - **Lazy list continuation**: an unindented paragraph continuation line immediately after a
+//!   list item (`- item\ncontinued\n  ```ds`) closes the list on the continuation line, so a
+//!   following 2–3 space indented `ds` fence parses as a DataScript cell rather than staying
+//!   inside the list item.
+//! - **Multi-line HTML blocks**: HTML blocks such as `<!--\n```ds\n...\n```\n-->` or `<pre>` /
+//!   `<div>` blocks are not tracked as opaque blocks, so a top-level `ds` fence inside a
+//!   multi-line HTML comment still parses as a DataScript cell.
 
 mod parse;
 mod scanner;
@@ -24,7 +38,7 @@ use crate::notebook::parse::{CellLayoutMeta, CellPositionMap, NotebookLayoutMeta
 #[serde(rename_all = "lowercase")]
 pub enum CellKind {
     /// A DataScript code cell.
-    Datascript,
+    DataScript,
     /// A Markdown prose cell.
     Markdown,
 }
@@ -62,7 +76,7 @@ impl Cell {
     /// Creates a DataScript cell.
     pub fn datascript(text: impl Into<String>) -> Self {
         Cell {
-            kind: CellKind::Datascript,
+            kind: CellKind::DataScript,
             text: text.into(),
         }
     }
