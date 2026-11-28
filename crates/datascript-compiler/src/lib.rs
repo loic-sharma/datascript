@@ -44,8 +44,8 @@ pub use source::{
     SourceError, SourceRef,
 };
 pub use stitch::{
-    CellDiagnostic, CellHelp, CellKind, CellLabel, CellMode, CellSuggestion, CellTextEdit,
-    CellUtf16Span, NotebookCell, StitchError, StitchedProgram,
+    CellDiagnostic, CellHelp, CellKind, CellLabel, CellMode, CellRunPlan, CellSuggestion,
+    CellTextEdit, CellUtf16Span, NotebookCell, StitchError, StitchedProgram,
 };
 pub use types::Type;
 

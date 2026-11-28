@@ -55,7 +55,8 @@ tasks can run in parallel
       `cargo check --target wasm32-unknown-unknown`.
 
 ## Follow-ups
-- Callers executing a cell `StitchedProgram` must check `stitched.has_upstream_syntax_error()`
-  before calling `Session::start` (running `check` instead when true, then passing diagnostics to
-  `map_cell_diagnostics`), because unsplit upstream cells contribute no text to the stitched
-  program so IDE requests keep working. Handed off as Carried over items in M4-10, M4-14, and M5-02.
+- Callers executing or exporting a cell `StitchedProgram` must branch via
+  `stitched.into_run_plan()` (`CellRunPlan::Execute` vs `CellRunPlan::CheckOnly`, D-067) so an
+  unsplit upstream cell (or upstream `let` boundary error) runs `Session::check` instead of
+  `Session::start` while IDE requests keep working. Handed off as Carried over items in M4-10,
+  M4-11, M4-14, and M5-02.

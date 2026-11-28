@@ -65,19 +65,48 @@ impl NotebookCell {
     }
 }
 
-/// Which part of the target cell [`StitchedProgram::for_cell`] includes (WEB_UI.md §3).
+/// Which part of the target cell [`StitchedProgram::for_cell`] includes (WEB_UI.md §3, D-067).
+///
+/// In [`CellMode::Statement`] and [`CellMode::Bindings`], consecutive included statements with no
+/// skipped statement between them preserve the original text in the gap verbatim (so syntax errors
+/// such as a missing `;` or stray tokens between them still report diagnostics); synthetic `\n;\n`
+/// glue is inserted only where one or more statements were omitted in between.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CellMode {
     /// Every statement of the target cell (`mode: "cell"`, and IDE requests).
     Cell,
-    /// The target cell's `let` statements plus the single 0-based query statement at
-    /// `statement_index` (`mode: "statement"`, and full-result export).
+    /// The target cell's `let` statements preceding `statement_index` plus the single 0-based
+    /// query statement at `statement_index` (`mode: "statement"`, and full-result export; D-067).
+    /// Queries and `let` statements written after the target query are omitted.
     Statement {
         /// 0-based index among the target cell's own query statements, ignoring `let` statements.
         statement_index: usize,
     },
     /// Only the target cell's `let` statements (`mode: "bindings"`).
     Bindings,
+}
+
+/// Execution plan for a stitched notebook cell, returned by [`StitchedProgram::into_run_plan`]
+/// (D-067).
+///
+/// Callers executing or exporting a cell should branch on this enum rather than calling
+/// `Session::start` unconditionally on [`StitchedProgram::for_cell`]:
+/// - [`CellRunPlan::Execute`]: safe to pass to `Session::start` (any upstream `let` error is in
+///   the stitched text, so `Session::start` refuses to execute it).
+/// - [`CellRunPlan::CheckOnly`]: an upstream cell could not be split into statements or had a
+///   boundary syntax error (`DS0006`, `DS0106`, `DS0153`) not represented in the stitched text.
+///   Call `Session::check` (never `Session::start`) and pass its diagnostics to
+///   [`StitchedProgram::map_cell_diagnostics`] so no query runs while `DS1085` still reports the
+///   earliest broken upstream statement in document order.
+#[derive(Debug, Clone)]
+pub enum CellRunPlan {
+    /// Safe to execute with `Session::start`; pass diagnostics through
+    /// [`StitchedProgram::map_cell_diagnostics`].
+    Execute(StitchedProgram),
+    /// Must not be executed; run `Session::check` and pass diagnostics through
+    /// [`StitchedProgram::map_cell_diagnostics`] to emit `DS1085` for the earliest broken
+    /// upstream statement.
+    CheckOnly(StitchedProgram),
 }
 
 /// Why [`StitchedProgram::for_cell`] could not build a program for the requested target.
@@ -441,12 +470,17 @@ impl StitchedProgram {
     }
 
     /// Stitches one notebook cell for interactive execution, export, or IDE requests
-    /// (WEB_UI.md §3, §6).
+    /// (WEB_UI.md §3, §6, D-067).
     ///
     /// Prepends every upstream `let` statement from DataScript cells before `target_cell_index` in
     /// document order (upstream queries are omitted), parsing upstream cells with recovery and
     /// recording any upstream cell that cannot be split into statements. Then appends the part of
-    /// `cells[target_cell_index]` selected by `mode`.
+    /// `cells[target_cell_index]` selected by `mode`, preserving verbatim gaps between adjacent
+    /// included statements so missing semicolons or stray tokens between them are not masked.
+    ///
+    /// Callers that execute or export the result should convert it via
+    /// [`into_run_plan`](Self::into_run_plan) so unsplit upstream cells are checked rather than
+    /// executed.
     pub fn for_cell(
         cells: &[NotebookCell],
         target_cell_index: usize,
@@ -703,16 +737,26 @@ impl StitchedProgram {
     }
 
     /// Whether stitching detected an upstream cell that cannot be split into statements (or a
-    /// missing `;` directly after an upstream `let`).
+    /// boundary syntax error directly after an upstream `let`).
     ///
-    /// Callers executing a cell run should check the stitched program instead of starting query
-    /// execution when this returns `true`, then pass the check diagnostics to
-    /// [`map_cell_diagnostics`](Self::map_cell_diagnostics) so no query runs while `DS1085` still
-    /// reports the earliest broken upstream statement in document order.
+    /// Prefer [`into_run_plan`](Self::into_run_plan) in execution and export paths so the
+    /// `Execute` vs `CheckOnly` branch is enforced by the type system (D-067).
     pub fn has_upstream_syntax_error(&self) -> bool {
         self.cell_context
             .as_ref()
             .is_some_and(|ctx| ctx.first_split_error.is_some())
+    }
+
+    /// Classifies this stitched program for interactive execution or export (D-067).
+    ///
+    /// Returns [`CellRunPlan::CheckOnly`] when [`has_upstream_syntax_error`](Self::has_upstream_syntax_error)
+    /// is `true`, and [`CellRunPlan::Execute`] otherwise.
+    pub fn into_run_plan(self) -> CellRunPlan {
+        if self.has_upstream_syntax_error() {
+            CellRunPlan::CheckOnly(self)
+        } else {
+            CellRunPlan::Execute(self)
+        }
     }
 
     /// Maps a byte `offset` in the stitched text back to `(file, local_byte_offset)`.

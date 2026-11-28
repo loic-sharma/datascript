@@ -60,6 +60,6 @@ to running a cell and seeing a grid.
 
 ## Carried over
 - [ ] (from planning, 2026-11-24) D-066's "export the full result" should stream through `datascript_engine::writers`, the same writers the `output` operator uses (M2-25…M2-27, M2-28 for Excel), so the export offers every format they can write. If M2-26 is done (`write_json` streams), add `json` to the export formats with a read-back test (M2-26's note covers it if it lands after this task). If M2-27 is done, add `parquet` likewise (M2-27's "Hosts" note covers it if it lands after this task); likewise `xlsx` for M2-28.
-- [ ] (from M4-08) Before calling `Session::start` in `POST /api/export`, check `stitched.has_upstream_syntax_error()`: when true, run `Session::check` instead of `Session::start` and return `stitched.map_cell_diagnostics(...)` with no download ticket so no query executes when an upstream cell cannot be split into statements.
+- [ ] (from M4-08) In `POST /api/export`, branch on `stitched.into_run_plan()` (`CellRunPlan::Execute` vs `CellRunPlan::CheckOnly`, D-067): on `CheckOnly`, run `Session::check` instead of `Session::start` and return `map_cell_diagnostics(...)` with no download ticket so no query executes when an upstream cell cannot be split into statements.
 
 ## Follow-ups

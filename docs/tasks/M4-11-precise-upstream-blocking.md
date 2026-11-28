@@ -37,4 +37,7 @@ edge cases. Design it with the binder in hand and settle each one in DECISIONS.m
       done) are updated to the new rule.
 - [ ] WEB_UI.md §3, LANGUAGE.md §2.1 and D-064 describe the new rule.
 
+## Carried over
+- [ ] (from M4-08) Keep unsplit upstream cells (which might hide a `let` that the target references) routed through `CellRunPlan::CheckOnly` (D-067) so `Session::start` never executes a cell behind an unparseable upstream cell.
+
 ## Follow-ups

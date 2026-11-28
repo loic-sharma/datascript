@@ -3,14 +3,15 @@ use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Schema};
 use datascript_diagnostics::codes::{
-    DS0004, DS0101, DS0106, DS1001, DS1003, DS1085, DS2003, DS2102, DS2103,
+    DS0004, DS0101, DS0106, DS0112, DS1001, DS1003, DS1085, DS2003, DS2102, DS2103,
 };
 use datascript_diagnostics::{Diagnostic, FileId, Severity, Span};
 
 use crate::ide::{self, CompletionKind};
 use crate::source::{SchemaLookup, SchemaProvider, SourceRef};
 use crate::stitch::{
-    CellDiagnostic, CellMode, CellUtf16Span, NotebookCell, StitchError, StitchedProgram,
+    CellDiagnostic, CellMode, CellRunPlan, CellUtf16Span, NotebookCell, StitchError,
+    StitchedProgram,
 };
 use crate::{Capabilities, check};
 
@@ -857,4 +858,49 @@ fn markdown_only_whole_notebook_does_not_attribute_locationless_diagnostics_to_m
     assert_eq!(utf16.len(), 1);
     assert_eq!(utf16[0].code, "DS0004");
     assert_eq!(utf16[0].cell_index, None);
+}
+
+#[test]
+fn into_run_plan_distinguishes_execute_from_check_only() {
+    // Clean upstream or semantic error inside a stitched `let` -> `Execute` (Session::start sees
+    // the error in the stitched text and refuses to execute).
+    let semantic_err = vec![
+        NotebookCell::datascript("let a = 1 + \"x\";"),
+        NotebookCell::datascript("from 'orders.csv' | take 1"),
+    ];
+    let plan = StitchedProgram::for_cell(&semantic_err, 1, CellMode::Cell)
+        .unwrap()
+        .into_run_plan();
+    assert!(matches!(plan, CellRunPlan::Execute(_)));
+
+    // Unsplit upstream cell (`)))`), unclosed block comment (`DS0006`), or missing `;` after
+    // upstream `let` (`DS0106`) -> `CheckOnly` so callers never invoke `Session::start`.
+    for upstream in [
+        ")))",
+        "/* unclosed\nlet hidden = 1;",
+        "let a = 1\nfrom 'orders.csv' | take 1",
+    ] {
+        let cells = vec![
+            NotebookCell::datascript(upstream),
+            NotebookCell::datascript("from 'orders.csv' | take 1"),
+        ];
+        let plan = StitchedProgram::for_cell(&cells, 1, CellMode::Cell)
+            .unwrap()
+            .into_run_plan();
+        let CellRunPlan::CheckOnly(stitched) = plan else {
+            panic!("expected CheckOnly for upstream: {upstream}");
+        };
+        let diags =
+            stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
+        assert_eq!(diags.len(), 1, "{upstream}: {diags:?}");
+        assert_eq!(diags[0].code, DS1085, "{upstream}: {diags:?}");
+    }
+}
+
+#[test]
+fn verbatim_gaps_between_adjacent_included_statements_report_stray_tokens() {
+    let cells = vec![NotebookCell::datascript("let a = 1;\n);\nlet b = a")];
+    let stitched = StitchedProgram::for_cell(&cells, 0, CellMode::Bindings).unwrap();
+    let diags = stitched.map_cell_diagnostics(check_stitched(&stitched, &MockSchemas::orders()));
+    assert!(diags.iter().any(|d| d.code == DS0112), "{diags:?}");
 }

@@ -1185,6 +1185,31 @@ Parquet and `.xlsx` appear once M2-26, M2-27 and M2-28 add or stream those write
 operator, and the menu lists only what the server can write.
 *(Web UI design session, 2026-11-27.)*
 
+### D-067 — Notebook cell stitching: preceding `let`s in statement mode, verbatim gaps, and `CellRunPlan` (M4-08)
+**Accepted.** Refines [WEB_UI.md §3](WEB_UI.md#upstream-let-prepending--ds1085) for `StitchedProgram::for_cell`:
+- **Statement mode stops at the target query.** Because `let` scoping is strictly top-to-bottom
+  ([LANGUAGE.md §2](LANGUAGE.md#2-program-structure)), a `let` written *after* query
+  `statementIndex` in the same cell can never be in scope for that query. `CellMode::Statement`
+  therefore includes only the target cell's `let` statements that *precede* the selected query, so
+  a half-typed or broken trailing `let` below a working query never blocks running or exporting it
+  (and never steals `DS1085`'s primary span).
+- **Verbatim gaps between adjacent included statements.** In `CellMode::Statement` and
+  `CellMode::Bindings`, consecutive included statements with no skipped statement between them
+  copy the original gap text verbatim instead of inserting synthetic `\n;\n` glue, so syntax errors
+  between them (a missing `;` `DS0106`, or stray tokens such as `)` `DS0112`) are not silently
+  masked. Synthetic `\n;\n` glue is inserted only where one or more statements were omitted in
+  between.
+- **`CellRunPlan` separates execution from IDE recovery.** When an upstream cell cannot be split
+  into statements (`)))`, unclosed `/*` `DS0006`) or has a boundary error after an upstream `let`
+  (`DS0106`, `DS0153`), `for_cell` omits the broken text so IDE requests (`complete`, `hover`,
+  `signature_help`) still see every valid upstream `let`. Calling `Session::start` directly on such
+  a program would execute the target cell before `map_cell_diagnostics` turns it into `DS1085`.
+  `StitchedProgram::into_run_plan` returns `CellRunPlan::Execute(program)` or
+  `CellRunPlan::CheckOnly(program)`, making run and export callers branch at compile time so
+  `CheckOnly` runs `Session::check` (never `Session::start`) and still reports the earliest broken
+  upstream statement in document order.
+*(M4-08, 2026-11-28.)*
+
 ## Proposed (open questions)
 
 ### Q-003 — `dynamic` representation
