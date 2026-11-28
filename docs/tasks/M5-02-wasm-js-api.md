@@ -14,7 +14,7 @@ are UTF-16 (D-025).
 
 ## Scope
 The sketch above (and the one in ARCHITECTURE.md § WASM constraints) is the minimum. The API must
-also cover what `web/` (M4-02's `Runtime` interface, M5-03) and the parity tests (M5-04) need:
+also cover what `web/` (M4-21's `Runtime` interface, M5-03) and the parity tests (M5-04) need:
 - programs with several statements: `run` yields one result per query, with its statement index,
   and can run one statement by index (D-065). The index form checks the whole program, as
   `Session::run_statement` does, so it is for plain `.ds` scripts only;

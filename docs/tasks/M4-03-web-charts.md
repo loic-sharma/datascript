@@ -29,4 +29,7 @@ toggle and reusable exports in `web/src/components/results/` for VS Code's M3-06
 - [ ] A spec that is valid but unrenderable (e.g. 10k series) degrades immediately with a message,
       not a hang.
 
+## Carried over
+- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+
 ## Follow-ups

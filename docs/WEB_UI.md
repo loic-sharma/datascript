@@ -377,8 +377,8 @@ laptop screens; users open it on demand via `Cmd/Ctrl+Shift+B`, the top-bar insp
 clicking a column header's stats trigger.
 
 > **Staged delivery:** M4 v1 is `M4-08` ∥ `M4-13` ∥ `M4-12` → `M4-01` → `M4-20` → (`M4-10` ∥
-> `M4-02` → `M4-15`) → `M4-09` → `M4-03` ∥ `M4-04` ∥ `M4-14`, where ∥ means the tasks can run in
-> parallel.
+> `M4-21` → `M4-22` → `M4-02` → `M4-15`) → `M4-09` → `M4-03` ∥ `M4-04` ∥ `M4-14`, where ∥ means the
+> tasks can run in parallel.
 > It ships a focused single-notebook view with a read-only file tree + `.dsnb` creation,
 > DataScript & Markdown cells, virtualized grid, ECharts, full-result export, auto-save/conflict
 > handling, and the collapsible Result Profiler + Source Schema inspector. After v1: Cell Command
@@ -395,7 +395,7 @@ clicking a column header's stats trigger.
   supported data files (`.parquet`, `.csv`, `.tsv`, `.json`, `.jsonl`, `.ndjson`, `.xlsx`),
   folders, and other files (subtly dimmed).
 - **Safe file CRUD** (confined strictly to the workspace root, D-016):
-  - M4 v1 (`M4-20`, `M4-02`) supports creating and saving `.dsnb`/`.ds` files; folder creation,
+  - M4 v1 (`M4-20`, `M4-21`, `M4-02`) supports creating and saving `.dsnb`/`.ds` files; folder creation,
     rename, and delete land in `M4-16`.
   - **The workspace file API never writes, renames, or deletes data files** (explicit query
     `output` operators from M2-25…M2-28 may still write data files inside the D-016 sandbox):

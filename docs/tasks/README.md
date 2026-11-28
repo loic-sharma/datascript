@@ -140,7 +140,9 @@ Two shared files are touched by many tasks:
 | [M4-01](M4-01-server-api.md) | Local server foundation (`ds ui`): sign-in, CSP, prefs, check & schema | M4-08, M4-12 | done |
 | [M4-20](M4-20-workspace-files-api.md) | Local server (`ds ui`): workspace files API (list, read, create, atomic save) | M4-01, M4-13 | done |
 | [M4-10](M4-10-server-streaming.md) | Local server (`ds ui`): WS streaming runs & row-limit helper | M4-01, M4-20 | todo |
-| [M4-02](M4-02-web-frontend.md) | Web UI: scaffold, `Runtime`, notebook shell & auto-save (v1) | M4-01, M4-20, M2-13 | todo |
+| [M4-21](M4-21-web-scaffold-runtime.md) | Web UI: scaffold, `Runtime` & save queue (v1) | M4-01, M4-20, M2-13 | todo |
+| [M4-22](M4-22-web-design-system.md) | Web UI: design direction & design system (v1) | M4-21 | todo |
+| [M4-02](M4-02-web-frontend.md) | Web UI: workspace shell & auto-save (v1) | M4-21, M4-22 | todo |
 | [M4-15](M4-15-web-cell-editing.md) | Web UI: cell editing & live checking (v1) | M4-02 | todo |
 | [M4-09](M4-09-web-results-grid.md) | Web UI: cell execution, virtualized Arrow grid & multi-result tabs | M4-15, M4-10 | todo |
 | [M4-14](M4-14-export-full-result.md) | Export full result (server & UI) | M4-09 | todo |
@@ -215,6 +217,13 @@ M4-01 was split into M4-01 (the server, sign-in, CSP, preferences, `POST /api/ch
 lossless saves). M4-01 no longer waits for M4-13; M4-20 waits for M4-01 and M4-13. M4-10 and
 M4-02 wait for M4-20 (the watcher ignores the server's own saves; the UI opens and auto-saves
 files), and M4-16 reuses M4-20's path checks.
+
+M4-02 was split into M4-21 (the `web/` scaffold, `Runtime`, `ServerRuntime` and the save queue),
+M4-22 (design direction and design system) and M4-02 (the workspace shell built on both). They run
+in order M4-21 → M4-22 → M4-02. M4-22 starts with a written design spec and a static HTML mock that
+the user must approve before any components are built; those first steps touch no code, so the user
+may assign them before M4-21 is done. Every later UI task carries M4-22's design checklist. M4-10
+can still run in parallel with all three.
 
 M2-29, M2-31, M2-32 and M3-10 can run in parallel: they touch `datascript-datafusion`/
 `datascript-engine` tests; `datascript-cli`; `datascript-compiler`/`datascript-diagnostics` (and
