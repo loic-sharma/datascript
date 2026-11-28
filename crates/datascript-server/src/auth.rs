@@ -131,13 +131,20 @@ impl AuthState {
         Ok(session_id)
     }
 
-    /// Returns whether `headers` carries a `Cookie` header containing an active `ds_session_<port>`.
+    /// Returns whether `headers` carries a `Cookie` header containing an active `ds_session_<port>`,
+    /// promoting the matched session to most-recently-used so active tabs are not evicted.
     pub(crate) fn has_valid_cookie(&self, headers: &HeaderMap) -> bool {
-        let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        self.active_cookie_session(headers).is_some()
+    }
+
+    /// Returns the matched active session id from `headers` (promoting it to most-recently-used),
+    /// or `None` if no valid `ds_session_<port>` cookie is present.
+    pub(crate) fn active_cookie_session(&self, headers: &HeaderMap) -> Option<String> {
+        let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_empty() {
-            return false;
+            return None;
         }
-        let mut matched = false;
+        let mut matched_idx = None;
         for header_value in headers.get_all(COOKIE) {
             let Ok(raw) = header_value.to_str() else {
                 continue;
@@ -150,14 +157,17 @@ impl AuthState {
                     continue;
                 }
                 let candidate = value.trim();
-                for active in guard.iter() {
+                for (idx, active) in guard.iter().enumerate() {
                     if constant_time_eq(candidate.as_bytes(), active.as_bytes()) {
-                        matched = true;
+                        matched_idx = Some(idx);
                     }
                 }
             }
         }
-        matched
+        let idx = matched_idx?;
+        let sid = guard.remove(idx)?;
+        guard.push_back(sid.clone());
+        Some(sid)
     }
 
     /// Verifies that the request carries exactly one `Origin` header matching this server's local
@@ -204,15 +214,20 @@ pub(crate) async fn index_handler(
     };
     if let Some(token) = query.token {
         if state.auth.verify_launch_token(&token) {
-            let session_id = match state.auth.mint_session() {
-                Ok(id) => id,
-                Err(_) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(ApiError::new("failed to generate a session id")),
-                    )
-                        .into_response();
-                }
+            // Reuse an already-valid session cookie so revisiting the launch URL never churns
+            // active sessions; otherwise mint a fresh session id distinct from the launch token.
+            let session_id = match state.auth.active_cookie_session(&headers) {
+                Some(existing) => existing,
+                None => match state.auth.mint_session() {
+                    Ok(id) => id,
+                    Err(_) => {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(ApiError::new("failed to generate a session id")),
+                        )
+                            .into_response();
+                    }
+                },
             };
             let mut resp = StatusCode::FOUND.into_response();
             let resp_headers = resp.headers_mut();
@@ -316,4 +331,36 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     std::hint::black_box(diff) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cookie_headers(name: &str, value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            COOKIE,
+            HeaderValue::from_str(&format!("{name}={value}")).unwrap(),
+        );
+        headers
+    }
+
+    #[test]
+    fn active_session_is_promoted_on_use_and_not_evicted_on_lru_overflow() {
+        let auth = AuthState::new(12345).unwrap();
+        let first = auth.mint_session().unwrap();
+        let second = auth.mint_session().unwrap();
+        // Fill up to capacity while periodically touching `first`.
+        for _ in 0..MAX_SESSIONS {
+            assert_eq!(
+                auth.active_cookie_session(&cookie_headers(auth.cookie_name(), &first)),
+                Some(first.clone())
+            );
+            let _ = auth.mint_session().unwrap();
+        }
+        // `first` stayed active and survived eviction; idle `second` was evicted.
+        assert!(auth.has_valid_cookie(&cookie_headers(auth.cookie_name(), &first)));
+        assert!(!auth.has_valid_cookie(&cookie_headers(auth.cookie_name(), &second)));
+    }
 }

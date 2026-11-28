@@ -69,11 +69,19 @@ fn help_has_examples() {
 }
 
 #[test]
-fn ui_missing_dir_exits_2() {
+fn ui_missing_or_file_dir_exits_2_with_helpful_message() {
     ds().args(["ui", "no-such-workspace-dir", "--no-open"])
         .assert()
         .code(2)
-        .stderr(contains("cannot start the UI server"));
+        .stderr(
+            contains("workspace directory `no-such-workspace-dir` does not exist")
+                .and(contains("= help:")),
+        );
+
+    ds().args(["ui", "orders.csv", "--no-open"])
+        .assert()
+        .code(2)
+        .stderr(contains("`orders.csv` is not a directory").and(contains("= help:")));
 }
 
 #[test]

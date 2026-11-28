@@ -38,6 +38,28 @@ impl ApiError {
     }
 }
 
+/// Why a workspace-relative notebook/script `path` was rejected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PathError {
+    /// Malformed request path (`400 Bad Request`): NUL byte, trailing slash, or non-directory parent.
+    Invalid(String),
+    /// Sandbox escape attempt (`403 Forbidden`): absolute path, `..`, or symlink traversal.
+    OutsideSandbox(String),
+}
+
+impl PathError {
+    pub(crate) fn into_response(self) -> Response {
+        match self {
+            PathError::Invalid(msg) => {
+                (StatusCode::BAD_REQUEST, Json(ApiError::new(msg))).into_response()
+            }
+            PathError::OutsideSandbox(msg) => {
+                (StatusCode::FORBIDDEN, Json(ApiError::new(msg))).into_response()
+            }
+        }
+    }
+}
+
 /// Request body for `POST /api/check` (WEB_UI.md §6).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -189,7 +211,7 @@ pub(crate) async fn post_check(
     };
 
     let base_dir = resolve_notebook_base_dir(&state.root, req.path.as_deref())
-        .map_err(|msg| (StatusCode::FORBIDDEN, Json(ApiError::new(msg))).into_response())?;
+        .map_err(PathError::into_response)?;
 
     let display_name = req
         .path
@@ -356,20 +378,26 @@ pub(crate) async fn api_not_found() -> Response {
 }
 
 /// Resolves the base directory for a workspace-relative notebook/script `path` inside canonical
-/// `root`. Rejects absolute paths, `..` traversal, trailing directory separators, NUL bytes, and
-/// any existing symlink component (including dangling symlinks) under `root` (D-016).
+/// `root`. Rejects malformed paths (trailing directory separators, NUL bytes, non-directory
+/// parents) with [`PathError::Invalid`] (`400`) and absolute paths, `..` traversal, or any
+/// symlink component (including dangling symlinks) under `root` with [`PathError::OutsideSandbox`]
+/// (`403`, D-016).
 pub(crate) fn resolve_notebook_base_dir(
     root: &Path,
     path: Option<&str>,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, PathError> {
     let Some(raw) = path.filter(|p| !p.is_empty()) else {
         return Ok(root.to_path_buf());
     };
     if raw.contains('\0') {
-        return Err("workspace path must not contain NUL bytes".into());
+        return Err(PathError::Invalid(
+            "workspace path must not contain NUL bytes".into(),
+        ));
     }
     if raw.ends_with('/') || raw.ends_with('\\') {
-        return Err("workspace path must name a file, not a directory".into());
+        return Err(PathError::Invalid(
+            "workspace path must name a file, not a directory".into(),
+        ));
     }
     let rel = Path::new(raw);
     let mut normalized = PathBuf::new();
@@ -378,9 +406,9 @@ pub(crate) fn resolve_notebook_base_dir(
             Component::CurDir => {}
             Component::Normal(part) => normalized.push(part),
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(
+                return Err(PathError::OutsideSandbox(
                     "workspace path must be relative and stay inside the workspace root".into(),
-                );
+                ));
             }
         }
     }
@@ -389,25 +417,33 @@ pub(crate) fn resolve_notebook_base_dir(
     let mut cur = root.to_path_buf();
     for component in parent_rel.components() {
         let Component::Normal(part) = component else {
-            return Err(
+            return Err(PathError::OutsideSandbox(
                 "workspace path must be relative and stay inside the workspace root".into(),
-            );
+            ));
         };
         cur.push(part);
         match std::fs::symlink_metadata(&cur) {
             Ok(meta) if meta.file_type().is_symlink() => {
-                return Err("workspace path must not traverse symlinks".into());
+                return Err(PathError::OutsideSandbox(
+                    "workspace path must not traverse symlinks".into(),
+                ));
             }
             Ok(meta) if !meta.is_dir() => {
-                return Err("workspace path parent is not a directory".into());
+                return Err(PathError::Invalid(
+                    "workspace path parent is not a directory".into(),
+                ));
             }
             Ok(_) => {
                 let canonical =
                     crate::strip_verbatim(&std::fs::canonicalize(&cur).map_err(|_| {
-                        "workspace path could not be resolved inside the root".to_string()
+                        PathError::OutsideSandbox(
+                            "workspace path could not be resolved inside the root".to_string(),
+                        )
                     })?);
                 if !canonical.starts_with(root) {
-                    return Err("workspace path resolves outside the workspace root".into());
+                    return Err(PathError::OutsideSandbox(
+                        "workspace path resolves outside the workspace root".into(),
+                    ));
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -416,7 +452,9 @@ pub(crate) fn resolve_notebook_base_dir(
                 return Ok(root.join(parent_rel));
             }
             Err(_) => {
-                return Err("workspace path could not be verified inside the root".into());
+                return Err(PathError::OutsideSandbox(
+                    "workspace path could not be verified inside the root".into(),
+                ));
             }
         }
     }

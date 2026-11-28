@@ -58,16 +58,19 @@ pub(crate) async fn asset_handler(
     if !state.auth.has_valid_cookie(&headers) {
         return auth::unauthenticated_page();
     }
-    let path = uri.path().trim_start_matches('/');
-    if !is_safe_asset_path(path) {
+    let raw_path = uri.path().trim_start_matches('/');
+    let Some(path) = percent_decode_utf8(raw_path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !is_safe_asset_path(&path) {
         return StatusCode::NOT_FOUND.into_response();
     }
     if path.eq_ignore_ascii_case("index.html") {
         return serve_index();
     }
-    match Assets::get(path) {
+    match Assets::get(&path) {
         Some(file) => {
-            let ct = content_type(path);
+            let ct = content_type(&path);
             let mut resp = (StatusCode::OK, file.data.into_owned()).into_response();
             let resp_headers = resp.headers_mut();
             resp_headers.insert(CONTENT_TYPE, HeaderValue::from_static(ct));
@@ -105,6 +108,35 @@ fn is_safe_asset_path(path: &str) -> bool {
     has_component
 }
 
+/// Percent-decodes a URI path segment string into UTF-8. Rejects malformed `%` escapes and
+/// invalid UTF-8 sequences so safety checks always inspect the decoded path.
+fn percent_decode_utf8(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = hex_nibble(*bytes.get(i + 1)?)?;
+            let lo = hex_nibble(*bytes.get(i + 2)?)?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn content_type(path: &str) -> &'static str {
     let ext = path.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
     match ext.to_ascii_lowercase().as_str() {
@@ -121,5 +153,36 @@ fn content_type(path: &str) -> &'static str {
         "ttf" => "font/ttf",
         "txt" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_decode_and_safety_checks_work_together() {
+        let decoded = percent_decode_utf8("fonts/Inter%20Var.woff2").unwrap();
+        assert_eq!(decoded, "fonts/Inter Var.woff2");
+        assert!(is_safe_asset_path(&decoded));
+
+        // Encoded traversal, backslashes, drive letters, and NUL bytes must fail safety checks.
+        for bad in [
+            "%2e%2e/secret.txt",
+            "assets/%5cwindows",
+            "C%3a/Windows/win.ini",
+            "index.html%00.js",
+        ] {
+            let decoded = percent_decode_utf8(bad).unwrap();
+            assert!(
+                !is_safe_asset_path(&decoded),
+                "should reject {bad} -> {decoded}"
+            );
+        }
+
+        // Malformed percent-encoding or invalid UTF-8 is rejected outright.
+        assert!(percent_decode_utf8("bad%2").is_none());
+        assert!(percent_decode_utf8("bad%ZZ").is_none());
+        assert!(percent_decode_utf8("bad%FF").is_none());
     }
 }

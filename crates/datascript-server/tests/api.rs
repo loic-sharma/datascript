@@ -902,15 +902,29 @@ async fn edge_cases_assets_fallbacks_duplicate_origin_glob_and_prefs_clamping() 
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
     }
-    let dir_path = raw
-        .post(server.url("/api/check"))
+    // Trailing slash, NUL byte, or file-as-parent path -> 400 Bad Request (malformed, not 403).
+    for bad_path in ["notebooks/", "data/orders.csv/nb.dsnb"] {
+        let resp = raw
+            .post(server.url("/api/check"))
+            .header(COOKIE, &cookie)
+            .header(ORIGIN, server.origin())
+            .json(&json!({ "path": bad_path, "text": "let a = 1;" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad_path}");
+    }
+
+    // Revisiting `GET /?token=<valid>` with an existing valid cookie reuses the same session id.
+    let re_signin = raw
+        .get(&server.launch_url)
         .header(COOKIE, &cookie)
-        .header(ORIGIN, server.origin())
-        .json(&json!({ "path": "notebooks/", "text": "let a = 1;" }))
         .send()
         .await
         .unwrap();
-    assert_eq!(dir_path.status(), StatusCode::FORBIDDEN);
+    assert_eq!(re_signin.status(), StatusCode::FOUND);
+    let (_, reused_sid, _) = parse_set_cookie(&re_signin);
+    assert_eq!(reused_sid, sid);
 
     // GET /api/schema on glob (`size_bytes` omitted) and projection-only Arrow column (`arrowType`).
     let glob_schema: SchemaResponse = raw

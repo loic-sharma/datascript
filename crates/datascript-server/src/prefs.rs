@@ -138,17 +138,26 @@ impl PrefsStore {
             return Err(PrefsError::Invalid("`rowLimit` must be at least 1".into()));
         }
 
+        let Some(path) = self.file_path.as_deref() else {
+            return Err(PrefsError::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no OS config directory is available for saving preferences",
+            )));
+        };
+
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
-        // Re-read the shared file so concurrent servers for other roots are preserved.
-        let mut file = self
-            .file_path
-            .as_deref()
-            .and_then(|p| read_prefs_file(p).ok())
-            .unwrap_or(PrefsFile {
+        // Re-read the shared file so concurrent servers for other roots are preserved. Only
+        // start from an empty file when it does not exist yet; never overwrite a corrupt or
+        // unreadable file and wipe other workspaces' settings.
+        let mut file = match read_prefs_file(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => PrefsFile {
                 version: PREFS_SCHEMA_VERSION,
                 workspaces: BTreeMap::new(),
-            });
+            },
+            Err(e) => return Err(PrefsError::Io(e)),
+        };
 
         let mut current = file
             .workspaces
@@ -167,9 +176,7 @@ impl PrefsStore {
         file.workspaces
             .insert(self.root_key.clone(), current.clone());
 
-        if let Some(path) = &self.file_path {
-            write_prefs_file_atomic(path, &file).map_err(PrefsError::Io)?;
-        }
+        write_prefs_file_atomic(path, &file).map_err(PrefsError::Io)?;
 
         *guard = current.clone();
         Ok(current)
@@ -203,4 +210,43 @@ fn write_prefs_file_atomic(path: &Path, file: &PrefsFile) -> io::Result<()> {
     tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_prefs_file_errors_instead_of_overwriting_other_workspaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs_path = dir.path().join(PREFS_FILE_NAME);
+        let corrupt = r#"{ "version": 1, "workspaces": { "/other": { "theme": "light", } } }"#;
+        std::fs::write(&prefs_path, corrupt).unwrap();
+
+        let store = PrefsStore::new(
+            PathBuf::from("/workspace-a"),
+            Some(dir.path().to_path_buf()),
+        );
+        let err = store.update(PrefsPatch {
+            row_limit: None,
+            theme: Some(Theme::Light),
+        });
+        assert!(matches!(err, Err(PrefsError::Io(_))), "{err:?}");
+        // Original corrupt file must remain untouched on disk so other workspaces aren't wiped.
+        assert_eq!(std::fs::read_to_string(&prefs_path).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn missing_config_dir_errors_instead_of_silently_succeeding() {
+        let store = PrefsStore {
+            root_key: "/workspace-a".into(),
+            file_path: None,
+            state: Mutex::new(WorkspacePrefs::default()),
+        };
+        let err = store.update(PrefsPatch {
+            row_limit: Some(500),
+            theme: None,
+        });
+        assert!(matches!(err, Err(PrefsError::Io(_))), "{err:?}");
+    }
 }

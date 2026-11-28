@@ -127,9 +127,11 @@ fn ui(args: UiArgs, color: ColorChoice) -> ExitCode {
         Err(d) => return ExitCode::from(reporter.fail_usage(&Sources::new(), &d)),
     };
     let root = args.dir.unwrap_or_else(|| PathBuf::from("."));
+    let root_display = root.display().to_string();
+    let requested_port = args.port;
     let host_tables = args.tables.tables.into_iter().map(|t| t.name).collect();
     let mut config = datascript_server::ServerConfig::new(root);
-    config.port = args.port;
+    config.port = requested_port;
     config.host_tables = host_tables;
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -147,7 +149,7 @@ fn ui(args: UiArgs, color: ColorChoice) -> ExitCode {
         let server = match datascript_server::BoundServer::bind(session, config).await {
             Ok(server) => server,
             Err(e) => {
-                eprintln!("error: cannot start the UI server: {e}");
+                report_ui_bind_error(&root_display, requested_port, &e);
                 return ExitCode::from(EXIT_USAGE);
             }
         };
@@ -176,6 +178,39 @@ fn ui(args: UiArgs, color: ColorChoice) -> ExitCode {
         }
         ExitCode::SUCCESS
     })
+}
+
+/// Prints a plain, actionable startup error for `ds ui`, naming the workspace path or port.
+fn report_ui_bind_error(root: &str, port: u16, error: &std::io::Error) {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::NotFound => {
+            eprintln!("error: workspace directory `{root}` does not exist");
+            eprintln!("  = help: check the path or create the directory before starting `ds ui`");
+        }
+        ErrorKind::InvalidInput => {
+            eprintln!("error: `{root}` is not a directory");
+            let help = std::path::Path::new(root)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| format!("pass its parent folder instead: `ds ui {}`", p.display()))
+                .unwrap_or_else(|| "pass a folder path to `ds ui`, such as `ds ui .`".to_string());
+            eprintln!("  = help: {help}");
+        }
+        ErrorKind::PermissionDenied => {
+            eprintln!("error: permission denied accessing `{root}`");
+            eprintln!("  = help: check that the directory can be read by the current user");
+        }
+        ErrorKind::AddrInUse => {
+            eprintln!("error: port {port} on 127.0.0.1 is already in use");
+            eprintln!(
+                "  = help: choose another port with `--port <port>`, or omit `--port` to use a random free port"
+            );
+        }
+        _ => {
+            eprintln!("error: cannot start the UI server for `{root}`: {error}");
+        }
+    }
 }
 
 /// A session over the DataFusion engine with the `--table` host tables, or the diagnostic for a

@@ -1115,6 +1115,7 @@ fn const_expr_value(expr: &hir::Expr) -> Option<Value> {
         },
         ExprKind::Cast(inner) => match const_expr_value(inner)? {
             Value::Null => Some(Value::Null),
+            v if inner.ty == expr.ty => Some(v),
             Value::Long(n) if expr.ty == crate::Type::Real => Some(Value::Real(n as f64)),
             _ => None,
         },
