@@ -11,8 +11,8 @@
 cross-format coverage of edge types. Add focused integration suites that run the real engine, and
 a small set of golden `mode: run` cases for branches the lowering owns.
 
-The sandbox (`DS3007`) bugs and tests found by the same audit belong to
-[M4-01](M4-01-server-api.md), which owns the sandbox and `DS3007`'s promotion.
+The sandbox (`DS3007`) bugs and tests found by the same audit belong to [M4-05](M4-05-sandbox-escapes.md) (split out of
+[M4-01](M4-01-server-api.md), which owns `DS3007`'s promotion).
 
 ## Scope
 
