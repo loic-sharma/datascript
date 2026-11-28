@@ -20,11 +20,14 @@ use datascript_diagnostics::codes::{self, DS1085};
 use datascript_diagnostics::{
     Applicability, Diagnostic, FileId, Label, LineCol, Severity, SourceFile, SourceMap, Span,
 };
-use datascript_syntax::ast::{self, AstNode, Stmt};
+use datascript_syntax::ast::{self, AstNode, PrefixOp, Stmt};
 use datascript_syntax::{SyntaxKind, SyntaxNode, literal};
 use serde::{Deserialize, Serialize};
 
+use crate::Analysis;
 use crate::binder::{property_takes_columns, property_words};
+use crate::hir::{self, ExprKind, LetValue, Statement};
+use crate::ir::Value;
 use crate::notebook::{Cell, CellKind};
 
 /// Which part of the target cell [`StitchedProgram::for_cell`] includes (WEB_UI.md §3, D-067).
@@ -229,6 +232,52 @@ pub struct CellDiagnostic {
     pub help: Vec<CellHelp>,
     /// Note lines.
     pub notes: Vec<String>,
+}
+
+/// One output column of a tabular `let` binding in a [`LetSummary`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LetColumn {
+    /// Column name.
+    pub name: String,
+    /// DataScript type name (e.g. `"string"`, `"real"`), or the Arrow type for a projection-only
+    /// column (`DS2008`).
+    #[serde(rename = "type")]
+    pub ty: String,
+    /// Underlying Arrow type when the column has no DataScript type (projection-only, `DS2008`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow_type: Option<String>,
+}
+
+/// Whether a [`LetSummary`] binds a scalar value or a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LetSummaryKind {
+    /// A scalar expression (`let threshold = 100;`).
+    Scalar,
+    /// A tabular pipeline (`let orders = from 'orders.csv';`).
+    Table,
+}
+
+/// Summary of one in-scope `let` binding for a notebook cell (M4-01, M4-17 Scope tab).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LetSummary {
+    /// Unquoted binding name.
+    pub name: String,
+    /// Whether this `let` is scalar or tabular.
+    pub kind: LetSummaryKind,
+    /// 0-based index of the cell that defines this `let` (Markdown cells included).
+    pub cell_index: usize,
+    /// Inferred DataScript type for scalar `let`s (`None` when unknown or for tabular `let`s).
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "type")]
+    pub ty: Option<String>,
+    /// Constant literal value for scalar `let`s when known (formatted as DataScript text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Inferred output columns for tabular `let`s (`None` when unknown or for scalar `let`s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<LetColumn>>,
 }
 
 impl CellDiagnostic {
@@ -938,6 +987,138 @@ impl StitchedProgram {
             .iter()
             .map(|d| CellDiagnostic::from_diagnostic(d, &sources))
             .collect()
+    }
+
+    /// Returns, for each cell in `cells` (0-based, Markdown cells included), the `let` bindings
+    /// visible to that cell in document order (M4-01, M4-17).
+    ///
+    /// `analysis` must come from checking this stitched program (`StitchedProgram::FILE_ID`).
+    /// For a DataScript cell at index `i`, every active `let` defined in cells `0..=i` is
+    /// included with its defining `cell_index`, kind (`scalar` or `table`), and inferred type,
+    /// constant value, or output columns when known. Duplicate `let` definitions (`DS1003`) are
+    /// ignored by the binder and omitted here, so only the active binding is reported. Markdown
+    /// cells have an empty scope list.
+    pub fn in_scope_lets(&self, analysis: &Analysis, cells: &[Cell]) -> Vec<Vec<LetSummary>> {
+        // Lazily parsed only when a `LetValue::Error` needs its syntactic scalar-vs-table kind.
+        let mut syntactic_tabular: Option<BTreeMap<(u32, u32), bool>> = None;
+
+        let mut defined: Vec<LetSummary> = Vec::new();
+        for stmt in &analysis.hir.statements {
+            let Statement::Let(binding) = stmt else {
+                continue;
+            };
+            let Some((cell_index, _)) = self.map_cell_span(binding.name_span) else {
+                continue;
+            };
+            let (kind, ty, value, columns) = match &binding.value {
+                LetValue::Scalar(expr) => (
+                    LetSummaryKind::Scalar,
+                    (!expr.ty.is_error()).then(|| expr.ty.name().to_owned()),
+                    const_expr_value(expr).map(|v| v.to_string()),
+                    None,
+                ),
+                LetValue::Table(pipeline) => (
+                    LetSummaryKind::Table,
+                    None,
+                    None,
+                    pipeline.columns.as_ref().map(|cols| {
+                        cols.iter()
+                            .map(|c| match &c.arrow_only {
+                                Some(arrow) => LetColumn {
+                                    name: c.name.clone(),
+                                    ty: arrow.to_string(),
+                                    arrow_type: Some(arrow.to_string()),
+                                },
+                                None => LetColumn {
+                                    name: c.name.clone(),
+                                    ty: c.ty.name().to_owned(),
+                                    arrow_type: None,
+                                },
+                            })
+                            .collect()
+                    }),
+                ),
+                LetValue::Error => {
+                    let map = syntactic_tabular.get_or_insert_with(|| {
+                        let parsed = datascript_syntax::parse(&self.text, Self::FILE_ID);
+                        let mut m = BTreeMap::new();
+                        for stmt in parsed.program().statements() {
+                            if let Stmt::Let(let_stmt) = stmt
+                                && let Some(name_node) = let_stmt.name()
+                            {
+                                let span = name_node.span(Self::FILE_ID);
+                                m.insert((span.start, span.end), let_stmt.is_tabular());
+                            }
+                        }
+                        m
+                    });
+                    let is_tabular = map
+                        .get(&(binding.name_span.start, binding.name_span.end))
+                        .copied()
+                        .unwrap_or(false);
+                    let kind = if is_tabular {
+                        LetSummaryKind::Table
+                    } else {
+                        LetSummaryKind::Scalar
+                    };
+                    (kind, None, None, None)
+                }
+            };
+            defined.push(LetSummary {
+                name: binding.name.clone(),
+                kind,
+                cell_index,
+                ty,
+                value,
+                columns,
+            });
+        }
+
+        let mut per_cell = Vec::with_capacity(cells.len());
+        for (i, cell) in cells.iter().enumerate() {
+            if cell.kind != CellKind::DataScript {
+                per_cell.push(Vec::new());
+                continue;
+            }
+            let visible = defined
+                .iter()
+                .filter(|summary| summary.cell_index <= i)
+                .cloned()
+                .collect();
+            per_cell.push(visible);
+        }
+        per_cell
+    }
+}
+
+fn const_expr_value(expr: &hir::Expr) -> Option<Value> {
+    match &expr.kind {
+        ExprKind::Let { value, .. } => const_expr_value(value),
+        ExprKind::Literal(value) => Some(value.clone()),
+        ExprKind::Unary {
+            op: PrefixOp::Neg,
+            operand,
+        } => match const_expr_value(operand)? {
+            Value::Null => Some(Value::Null),
+            Value::Long(n) => n.checked_neg().map(Value::Long),
+            Value::Real(x) => Some(Value::Real(-x)),
+            Value::TimeSpan(us) => us.checked_neg().map(Value::TimeSpan),
+            _ => None,
+        },
+        ExprKind::Unary {
+            op: PrefixOp::Not,
+            operand,
+        } => match const_expr_value(operand)? {
+            Value::Null => Some(Value::Null),
+            Value::Bool(b) => Some(Value::Bool(!b)),
+            _ => None,
+        },
+        ExprKind::Cast(inner) => match const_expr_value(inner)? {
+            Value::Null => Some(Value::Null),
+            Value::Long(n) if expr.ty == crate::Type::Real => Some(Value::Real(n as f64)),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

@@ -1,6 +1,6 @@
 # M4-01 — Local server foundation (`ds ui`): sign-in & check
 
-**Status:** todo
+**Status:** done — Added `datascript-server` (`BoundServer`, port-scoped cookie sign-in, `Origin` middleware, strict CSP, atomic per-root prefs, `POST /api/check`, `GET /api/schema`, embedded placeholder SPA), `StitchedProgram::in_scope_lets` in `datascript-compiler`, and `ds ui [dir]` in `datascript-cli`.
 **Depends on:** M4-08, M4-12
 **Crates:** `datascript-server`, `datascript-cli`, `datascript-compiler` (in-scope `let` summary helper)
 **Diagnostic codes:** none (sandbox errors are M4-12's `DS3007`)
@@ -52,7 +52,7 @@ row-limit capping land in M4-10; export in M4-14; the Vite dev proxy in M4-02.
   - `GET /api/schema?source=`: inspect the schema of a file or host table via `Session`.
 
 ## Acceptance criteria
-- [ ] API integration tests covering:
+- [x] API integration tests covering:
   - cookie sign-in (`GET /?token=` → `Set-Cookie` + `302`, cookie value ≠ launch token, subsequent
     `GET`/`POST` with cookie, missing/wrong cookie, the static page on `GET /` without either,
     bad `Origin` on mutating requests, strict CSP header on `/`);
@@ -61,11 +61,13 @@ row-limit capping land in M4-10; export in M4-14; the Vite dev proxy in M4-02.
   - server-persisted preferences (`PATCH /api/prefs` → `GET /api/info` across server restarts);
   - whole-notebook `POST /api/check` with cross-cell `let`s and UTF-16 mapped spans, including the
     per-cell in-scope `let` summaries.
-- [ ] Through the API (`POST /api/check` and `GET /api/schema`), `from '/etc/passwd' | take 1` and
+- [x] Through the API (`POST /api/check` and `GET /api/schema`), `from '/etc/passwd' | take 1` and
       `from '../x.csv'` fail with `DS3007` (the sandbox is wired to the root; M4-12 covers the
       engine cases).
 
 ## Carried over
-- [ ] (from planning, 2026-11-24) If M7-01 is done, `ExecContext::allow_remote` exists: leave it off for `ds ui` unless started with `--allow-remote`, with an API test that a URL source is rejected without it. (If M7-01 lands after this task, M7-01 does it.)
+- [x] (from planning, 2026-11-24) If M7-01 is done, `ExecContext::allow_remote` exists: leave it off for `ds ui` unless started with `--allow-remote`, with an API test that a URL source is rejected without it. (If M7-01 lands after this task, M7-01 does it.) — M7-01 is still `todo`; handed off to M7-01's "Carried over" section.
 
 ## Follow-ups
+- (Owned by M7-01) Wire `ExecContext::allow_remote` (default off) and `ds ui --allow-remote` once M7-01 adds remote sources, with an API test.
+- (Owned by M4-20) Flip `ServerCapabilities::workspace_files` to `true` in `crates/datascript-server/src/api.rs` when `/api/files` and `/api/file` land.

@@ -50,4 +50,7 @@ and `/api/check`. Rename, delete, and folders are M4-16.
   - the same `PUT` sent twice (second one gets `200` with the current version, not `409`);
   - a `PUT` without `expectedVersion` getting `428`.
 
+## Carried over
+- [ ] (from M4-01) Flip `ServerCapabilities::workspace_files` in `crates/datascript-server/src/api.rs` from `false` to `true` once `/api/files` and `/api/file` are wired up.
+
 ## Follow-ups

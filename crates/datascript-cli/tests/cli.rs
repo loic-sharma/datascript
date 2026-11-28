@@ -59,12 +59,89 @@ fn help_has_examples() {
         &["check", "--help"],
         &["run", "--help"],
         &["explain", "--help"],
+        &["ui", "--help"],
     ] {
         ds().args(args)
             .assert()
             .success()
             .stdout(contains("Examples:\n  ds "));
     }
+}
+
+#[test]
+fn ui_missing_dir_exits_2() {
+    ds().args(["ui", "no-such-workspace-dir", "--no-open"])
+        .assert()
+        .code(2)
+        .stderr(contains("cannot start the UI server"));
+}
+
+#[test]
+fn ui_prints_launch_url_and_serves_requests() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::process::{Child, Stdio};
+    use std::time::Duration;
+
+    struct ChildGuard(Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let mut child = ChildGuard(
+        ds_process()
+            .args(["ui", ".", "--no-open"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+
+    let url = line
+        .trim()
+        .strip_prefix("DataScript UI: ")
+        .expect("expected launch URL line")
+        .to_string();
+    let rest = url
+        .strip_prefix("http://127.0.0.1:")
+        .unwrap_or_else(|| panic!("unexpected launch URL: {url}"));
+    let (port_str, path_and_query) = rest
+        .split_once('/')
+        .unwrap_or_else(|| panic!("missing path in launch URL: {url}"));
+    let port: u16 = port_str.parse().expect("valid port");
+    assert!(
+        path_and_query.starts_with("?token="),
+        "unexpected launch URL: {url}"
+    );
+
+    // Send a real HTTP sign-in request to verify the bound server answers with 302 + cookie.
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "GET /{path_and_query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(
+        response.starts_with("HTTP/1.1 302 Found"),
+        "expected 302 Found, got: {response}"
+    );
+    let lower = response.to_ascii_lowercase();
+    assert!(
+        lower.contains(&format!("set-cookie: ds_session_{port}=")),
+        "expected port-scoped Set-Cookie, got: {response}"
+    );
 }
 
 #[test]

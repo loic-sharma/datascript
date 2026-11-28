@@ -137,7 +137,7 @@ Two shared files are touched by many tasks:
 | [M4-08](M4-08-notebook-stitcher.md) | Notebook `StitchedProgram` & `DS1085` | M1-13, M2-13 | done |
 | [M4-13](M4-13-notebook-parser-serializer.md) | `.dsnb` notebook parser & lossless serializer | M1-13, M2-13 | done |
 | [M4-12](M4-12-sandbox-hardening.md) | Path sandbox hardening & `DS3007` | M1-13, M2-13 | done |
-| [M4-01](M4-01-server-api.md) | Local server foundation (`ds ui`): sign-in, CSP, prefs, check & schema | M4-08, M4-12 | todo |
+| [M4-01](M4-01-server-api.md) | Local server foundation (`ds ui`): sign-in, CSP, prefs, check & schema | M4-08, M4-12 | done |
 | [M4-20](M4-20-workspace-files-api.md) | Local server (`ds ui`): workspace files API (list, read, create, atomic save) | M4-01, M4-13 | todo |
 | [M4-10](M4-10-server-streaming.md) | Local server (`ds ui`): WS streaming runs & row-limit helper | M4-01, M4-20 | todo |
 | [M4-02](M4-02-web-frontend.md) | Web UI: scaffold, `Runtime`, notebook shell & auto-save (v1) | M4-01, M4-20, M2-13 | todo |
