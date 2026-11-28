@@ -1,0 +1,908 @@
+//! Workspace files API (`GET /api/files`, `GET /api/file`, `POST /api/file`, `PUT /api/file`)
+//! (WEB_UI.md §2, §4.1, §6; M4-20).
+//!
+//! - Lists directories under the workspace root (hiding dotfiles and clutter by default).
+//! - Reads `.dsnb` notebooks as parsed `{ kind, text }` cells + optional frontmatter via M4-13
+//!   (`datascript_compiler::notebook`), or `.ds` scripts as raw UTF-8 text, plus an opaque
+//!   `version` token (etag from mtime + SHA-256 content hash).
+//! - Creates `.dsnb`/`.ds` files atomically with `O_CREAT|O_EXCL` (`OpenOptions::create_new`).
+//! - Saves `.dsnb`/`.ds` files under a per-path `tokio::sync::Mutex` with required
+//!   `expectedVersion` (`428` without it), idempotent `200` when disk already matches the request,
+//!   `409` on real external edits, lossless `.dsnb` content diff via
+//!   `datascript_compiler::notebook::serialize_with_base`, atomic temp-file + `sync_all` +
+//!   permission-preserving rename, and last-written version tracking so M4-10's file watcher can
+//!   suppress the server's own saves.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::fs::{File, Metadata};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::UNIX_EPOCH;
+
+use axum::Json;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use datascript_compiler::notebook::{self, Cell};
+use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::AppState;
+use crate::api::ApiError;
+use crate::path_guard::{
+    self, FileEntryKind, PathError, WorkspaceFileKind, classify_entry_kind,
+    create_new_file_nofollow, is_hidden_or_clutter, is_symlink_or_reparse,
+    open_existing_file_nofollow, parse_editable_file_path, parse_workspace_path,
+    resolve_canonical_existing_path, verify_existing_dir, verify_leaf_is_regular_file,
+    verify_parent_dirs_exist,
+};
+
+/// Maximum editable `.dsnb`/`.ds` file size read by `/api/file` (16 MiB). Larger files are
+/// rejected with `413 Payload Too Large` so a misnamed huge file cannot exhaust server memory.
+pub const MAX_EDITABLE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// One entry in a workspace directory listing (`GET /api/files`) or file creation response
+/// (`POST /api/file`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEntry {
+    /// File or directory basename (e.g. `"sales.dsnb"`, `"notebooks"`).
+    pub name: String,
+    /// Normalized workspace-relative POSIX path (e.g. `"notebooks/sales.dsnb"`).
+    pub path: String,
+    /// Visual/semantic classification of this entry.
+    pub kind: FileEntryKind,
+    /// File size in bytes (present for files, omitted for directories).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    /// Whether this entry is hidden or default workspace clutter (e.g. `.git`, `node_modules`).
+    pub is_hidden: bool,
+    /// Initial version token returned on `POST /api/file` (omitted on `GET /api/files`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+/// Response body for `GET /api/files?dir=&includeHidden=`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileListResponse {
+    /// Normalized workspace-relative POSIX path of the listed directory (`""` for workspace root).
+    pub dir: String,
+    /// Sorted entries directly inside `dir` (directories first, then files; symlinks omitted).
+    pub entries: Vec<FileEntry>,
+}
+
+/// Response body for `GET /api/file?path=`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDocument {
+    /// Normalized workspace-relative POSIX path (e.g. `"notebooks/sales.dsnb"`).
+    pub path: String,
+    /// Whether this document is a `.dsnb` notebook or a `.ds` script.
+    pub kind: WorkspaceFileKind,
+    /// Opaque version token (etag from mtime + content hash) to send as `expectedVersion` on save.
+    pub version: String,
+    /// Parsed normalized cells in document order (present for `.dsnb` notebooks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<Vec<Cell>>,
+    /// Verbatim YAML frontmatter block when present on a `.dsnb` notebook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontmatter: Option<String>,
+    /// Raw UTF-8 text (present for `.ds` scripts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// Request body for `POST /api/file`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateFileRequest {
+    /// Workspace-relative path of the new `.dsnb` or `.ds` file.
+    pub path: String,
+    /// Optional initial cells for a `.dsnb` file.
+    #[serde(default)]
+    pub cells: Option<Vec<Cell>>,
+    /// Optional initial text for a `.ds` file.
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+/// Request body for `PUT /api/file`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteFileRequest {
+    /// Workspace-relative path of the existing `.dsnb` or `.ds` file.
+    pub path: String,
+    /// Required version token from `GET /api/file` or the previous `PUT /api/file` (`428` if
+    /// omitted or empty).
+    #[serde(default)]
+    pub expected_version: Option<String>,
+    /// Updated notebook cells in document order (required for `.dsnb` files).
+    #[serde(default)]
+    pub cells: Option<Vec<Cell>>,
+    /// Updated script text (required for `.ds` files).
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+/// Response body for `PUT /api/file`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteResult {
+    /// Current version token of the file on disk after the save.
+    pub version: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ListFilesQuery {
+    #[serde(default)]
+    dir: String,
+    #[serde(
+        default,
+        alias = "include_hidden",
+        deserialize_with = "deserialize_optional_bool"
+    )]
+    include_hidden: bool,
+}
+
+fn deserialize_optional_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    match raw.as_deref().map(str::trim) {
+        None | Some("") | Some("false") | Some("FALSE") | Some("False") | Some("0") => Ok(false),
+        Some("true") | Some("TRUE") | Some("True") | Some("1") => Ok(true),
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected a boolean for `includeHidden`, got `{other}`"
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ReadFileQuery {
+    #[serde(default)]
+    path: String,
+}
+
+/// Per-path async locks and last-written version tracking shared across workspace file handlers
+/// (and M4-10's file watcher).
+///
+/// # Watcher coordination (M4-10)
+///
+/// `PUT /api/file` records the new file's expected version **before** renaming the temp file into
+/// place (and updates or restores it immediately after) while holding `lock_for(rel_posix)`. M4-10's
+/// file watcher should:
+/// 1. Ignore temporary `.ds-tmp-*` files created during atomic saves;
+/// 2. Acquire `lock_for(rel_posix)` before reading a changed file and checking `is_last_written`,
+///    so watch events can never race with an in-flight `PUT` or `POST`.
+#[derive(Debug, Default)]
+pub(crate) struct WorkspaceFiles {
+    /// Weak map of normalized lock key -> per-path async mutex.
+    locks: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+    /// Last `version` written by the server per normalized lock key, so M4-10's file watcher can
+    /// suppress events caused by the server's own saves (WEB_UI.md §2).
+    last_written: Mutex<HashMap<String, String>>,
+}
+
+impl WorkspaceFiles {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Normalizes a POSIX relative path for per-path locking and watcher version lookup.
+    ///
+    /// Case-folds Unicode on macOS and Windows so concurrent requests differing only in letter case
+    /// (`sales.dsnb` vs `Sales.dsnb`) serialize on the same mutex on case-insensitive volumes
+    /// (harmless over-serialization on case-sensitive macOS volumes).
+    fn key_for(rel_posix: &str) -> String {
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            rel_posix.to_lowercase()
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            rel_posix.to_owned()
+        }
+    }
+
+    /// Returns the shared per-path `tokio::sync::Mutex` for normalized POSIX path `rel_posix`.
+    pub(crate) fn lock_for(&self, rel_posix: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let key = Self::key_for(rel_posix);
+        let mut guard = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
+            return existing;
+        }
+        // Opportunistically prune expired entries so long-running sessions do not grow unbounded.
+        if guard.len() >= 64 {
+            guard.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let mutex = Arc::new(tokio::sync::Mutex::new(()));
+        guard.insert(key, Arc::downgrade(&mutex));
+        mutex
+    }
+
+    /// Records the `version` written by the server for normalized POSIX path `rel_posix`,
+    /// returning the previously recorded version (if any) so failed renames can restore it.
+    pub(crate) fn record_written(&self, rel_posix: &str, version: String) -> Option<String> {
+        let mut guard = self.last_written.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(Self::key_for(rel_posix), version)
+    }
+
+    /// Restores or removes the recorded version for `rel_posix` (used on rename rollback and by
+    /// M4-16's `DELETE` / `PATCH` routes).
+    pub(crate) fn restore_written(&self, rel_posix: &str, previous: Option<String>) {
+        let mut guard = self.last_written.lock().unwrap_or_else(|e| e.into_inner());
+        let key = Self::key_for(rel_posix);
+        match previous {
+            Some(prev) => {
+                guard.insert(key, prev);
+            }
+            None => {
+                guard.remove(&key);
+            }
+        }
+    }
+
+    /// Removes any recorded version for `rel_posix` (used by M4-16 on file deletion/rename).
+    #[allow(dead_code)] // Consumed by M4-16; unit-tested below.
+    pub(crate) fn remove_written(&self, rel_posix: &str) {
+        self.restore_written(rel_posix, None);
+    }
+
+    /// Returns whether `version` matches the last version written by the server for `rel_posix`
+    /// (used by M4-10's watcher to drop events caused by the server's own saves).
+    #[allow(dead_code)] // Consumed by M4-10's file watcher; unit-tested below.
+    pub(crate) fn is_last_written(&self, rel_posix: &str, version: &str) -> bool {
+        let guard = self.last_written.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(&Self::key_for(rel_posix))
+            .is_some_and(|v| v == version)
+    }
+
+    /// Returns the last version recorded by the server for `rel_posix`, if any.
+    #[allow(dead_code)] // Consumed by M4-10's file watcher and M4-16; unit-tested below.
+    pub(crate) fn last_written_version(&self, rel_posix: &str) -> Option<String> {
+        let guard = self.last_written.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(&Self::key_for(rel_posix)).cloned()
+    }
+}
+
+/// Computes an opaque version token (etag) from a file's modification time and raw bytes
+/// (WEB_UI.md §2).
+///
+/// Combining mtime and SHA-256 guarantees that even two saves within the same filesystem mtime
+/// tick produce distinct versions whenever content changes, while an identical inode + content
+/// yields the exact same token for M4-10's watcher deduplication.
+pub fn compute_file_version(metadata: &Metadata, bytes: &[u8]) -> String {
+    let mtime = match metadata.modified() {
+        Ok(time) => match time.duration_since(UNIX_EPOCH) {
+            Ok(dur) => format!("{}.{:09}", dur.as_secs(), dur.subsec_nanos()),
+            Err(err) => {
+                let dur = err.duration();
+                format!("-{}.{:09}", dur.as_secs(), dur.subsec_nanos())
+            }
+        },
+        Err(_) => "0.000000000".to_owned(),
+    };
+    let digest = Sha256::digest(bytes);
+    format!("v1:{mtime}:{}", hex::encode(digest))
+}
+
+/// `GET /api/files?dir=&includeHidden=`
+pub(crate) async fn get_files(
+    State(state): State<Arc<AppState>>,
+    query: Result<Query<ListFilesQuery>, QueryRejection>,
+) -> Result<Json<FileListResponse>, Response> {
+    let Query(query) = query.map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError::new(format!("invalid query parameters: {err}"))),
+        )
+            .into_response()
+    })?;
+    let resolved =
+        parse_workspace_path(&state.root, &query.dir, true).map_err(PathError::into_response)?;
+    let root = state.root.clone();
+    let include_hidden = query.include_hidden;
+
+    let result = tokio::task::spawn_blocking(move || -> Result<FileListResponse, PathError> {
+        verify_existing_dir(&root, &resolved)?;
+
+        let read_dir = std::fs::read_dir(&resolved.full_path).map_err(PathError::Io)?;
+        let mut entries = Vec::new();
+        for item in read_dir {
+            let entry = item.map_err(PathError::Io)?;
+            let name = match entry.file_name().into_string() {
+                Ok(name) => name,
+                Err(_) => continue,
+            };
+            // Skip names containing `\` on Unix too: `/api/file` uses POSIX `/` separators and
+            // rejects `\`, so listing such entries would produce unopenable tree items.
+            if name.contains('\\') {
+                continue;
+            }
+            let is_hidden = is_hidden_or_clutter(&name);
+            if !include_hidden && is_hidden {
+                continue;
+            }
+            // `DirEntry::metadata` does not follow symlinks on Unix (`lstat`) or Windows.
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(PathError::Io(e)),
+            };
+            if is_symlink_or_reparse(&meta) {
+                continue;
+            }
+            let is_dir = meta.is_dir();
+            if !is_dir && !meta.is_file() {
+                continue;
+            }
+            let kind = classify_entry_kind(&name, is_dir);
+            let rel_path = if resolved.rel_posix.is_empty() {
+                name.clone()
+            } else {
+                format!("{}/{name}", resolved.rel_posix)
+            };
+            entries.push(FileEntry {
+                name,
+                path: rel_path,
+                kind,
+                size_bytes: if is_dir { None } else { Some(meta.len()) },
+                is_hidden,
+                version: None,
+            });
+        }
+
+        entries.sort_by(|a, b| {
+            let a_dir = a.kind != FileEntryKind::Directory;
+            let b_dir = b.kind != FileEntryKind::Directory;
+            a_dir
+                .cmp(&b_dir)
+                .then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
+                .then_with(|| a.name.cmp(&b.name))
+        });
+
+        Ok(FileListResponse {
+            dir: resolved.rel_posix,
+            entries,
+        })
+    })
+    .await
+    .map_err(join_error_response)?
+    .map_err(PathError::into_response)?;
+
+    Ok(Json(result))
+}
+
+/// `GET /api/file?path=`
+pub(crate) async fn get_file(
+    State(state): State<Arc<AppState>>,
+    query: Result<Query<ReadFileQuery>, QueryRejection>,
+) -> Result<Json<FileDocument>, Response> {
+    let Query(query) = query.map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError::new(format!("invalid query parameters: {err}"))),
+        )
+            .into_response()
+    })?;
+    let editable =
+        parse_editable_file_path(&state.root, &query.path).map_err(PathError::into_response)?;
+    let root = state.root.clone();
+
+    let doc = tokio::task::spawn_blocking(move || -> Result<FileDocument, Response> {
+        let (file, meta, canonical) =
+            open_existing_file_nofollow(&root, &editable.path).map_err(PathError::into_response)?;
+        let text = read_bounded_utf8(file, &meta, &canonical.rel_posix)?;
+        let version = compute_file_version(&meta, text.as_bytes());
+        Ok(match editable.kind {
+            WorkspaceFileKind::Notebook => {
+                let nb = notebook::parse(&text);
+                FileDocument {
+                    path: canonical.rel_posix,
+                    kind: WorkspaceFileKind::Notebook,
+                    version,
+                    cells: Some(nb.to_cells()),
+                    frontmatter: nb.frontmatter.map(|fm| fm.raw),
+                    text: None,
+                }
+            }
+            WorkspaceFileKind::Script => FileDocument {
+                path: canonical.rel_posix,
+                kind: WorkspaceFileKind::Script,
+                version,
+                cells: None,
+                frontmatter: None,
+                text: Some(text),
+            },
+        })
+    })
+    .await
+    .map_err(join_error_response)??;
+
+    Ok(Json(doc))
+}
+
+/// `POST /api/file`
+pub(crate) async fn post_file(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CreateFileRequest>,
+) -> Result<(StatusCode, Json<FileEntry>), Response> {
+    let editable =
+        parse_editable_file_path(&state.root, &req.path).map_err(PathError::into_response)?;
+    let initial_text = validate_create_content(editable.kind, req.cells, req.text)?;
+
+    let path_lock = state.files.lock_for(&editable.path.rel_posix);
+    let guard = path_lock.lock_owned().await;
+
+    let root = state.root.clone();
+    let files = Arc::clone(&state);
+    let entry = tokio::task::spawn_blocking(move || -> Result<FileEntry, PathError> {
+        let _guard = guard;
+        let mut file = create_new_file_nofollow(&root, &editable.path)?;
+        let bytes = initial_text.as_bytes();
+        let meta = match file
+            .write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| file.metadata())
+        {
+            Ok(meta) => meta,
+            Err(err) => {
+                drop(file);
+                let _ = std::fs::remove_file(&editable.path.full_path);
+                return Err(PathError::Io(err));
+            }
+        };
+        drop(file);
+
+        let canonical = resolve_canonical_existing_path(&root, &editable.path)
+            .unwrap_or_else(|_| editable.path.clone());
+        let version = compute_file_version(&meta, bytes);
+        files
+            .files
+            .record_written(&canonical.rel_posix, version.clone());
+
+        let name = canonical
+            .rel_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&canonical.rel_posix)
+            .to_owned();
+        let is_hidden = is_hidden_or_clutter(&name);
+        let kind = match editable.kind {
+            WorkspaceFileKind::Notebook => FileEntryKind::Notebook,
+            WorkspaceFileKind::Script => FileEntryKind::Script,
+        };
+        Ok(FileEntry {
+            name,
+            path: canonical.rel_posix,
+            kind,
+            size_bytes: Some(meta.len()),
+            is_hidden,
+            version: Some(version),
+        })
+    })
+    .await
+    .map_err(join_error_response)?
+    .map_err(PathError::into_response)?;
+
+    Ok((StatusCode::CREATED, Json(entry)))
+}
+
+/// `PUT /api/file`
+pub(crate) async fn put_file(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<WriteFileRequest>,
+) -> Result<Json<WriteResult>, Response> {
+    let editable =
+        parse_editable_file_path(&state.root, &req.path).map_err(PathError::into_response)?;
+    let content = validate_write_content(editable.kind, req.cells, req.text)?;
+
+    let expected_version = req
+        .expected_version
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::PRECONDITION_REQUIRED,
+                Json(ApiError::new(
+                    "`expectedVersion` is required when saving an existing file",
+                )),
+            )
+                .into_response()
+        })?;
+
+    let path_lock = state.files.lock_for(&editable.path.rel_posix);
+    let guard = path_lock.lock_owned().await;
+
+    let state_clone = Arc::clone(&state);
+    let result = tokio::task::spawn_blocking(move || -> Result<WriteResult, Response> {
+        let _guard = guard;
+        let (file, disk_meta, canonical) =
+            open_existing_file_nofollow(&state_clone.root, &editable.path)
+                .map_err(PathError::into_response)?;
+        let disk_text = read_bounded_utf8(file, &disk_meta, &canonical.rel_posix)?;
+        let disk_version = compute_file_version(&disk_meta, disk_text.as_bytes());
+
+        if expected_version != disk_version {
+            // Idempotent PUT (WEB_UI.md §2): if disk already equals the requested normalized
+            // content, answer 200 with the current version instead of 409 so a resent save is
+            // harmless.
+            if disk_matches_request(&disk_text, &content) {
+                return Ok(WriteResult {
+                    version: disk_version,
+                });
+            }
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ApiError::new(format!(
+                    "file `{}` has changed on disk since version `{expected_version}`",
+                    canonical.rel_posix
+                ))),
+            )
+                .into_response());
+        }
+
+        let new_text = match &content {
+            WriteContent::Notebook(cells) => notebook::serialize_with_base(&disk_text, cells),
+            WriteContent::Script(text) => {
+                // Compare LF-normalized text first so saving an unchanged CRLF `.ds` file from an
+                // LF-normalizing editor (CodeMirror) is a true no-op. When the script changed,
+                // preserve the file's dominant line ending so untouched lines keep CRLF.
+                let norm_req = normalize_lf(text);
+                if normalize_lf(&disk_text) == norm_req {
+                    return Ok(WriteResult {
+                        version: disk_version,
+                    });
+                }
+                apply_line_ending(&norm_req, detect_dominant_crlf(&disk_text))
+            }
+        };
+
+        if new_text == disk_text {
+            return Ok(WriteResult {
+                version: disk_version,
+            });
+        }
+
+        let new_version = write_file_atomic(
+            &state_clone.root,
+            &canonical.full_path,
+            &canonical,
+            new_text.as_bytes(),
+            &disk_meta,
+            &state_clone.files,
+        )
+        .map_err(PathError::into_response)?;
+
+        Ok(WriteResult {
+            version: new_version,
+        })
+    })
+    .await
+    .map_err(join_error_response)??;
+
+    Ok(Json(result))
+}
+
+enum WriteContent {
+    Notebook(Vec<Cell>),
+    Script(String),
+}
+
+fn validate_create_content(
+    kind: WorkspaceFileKind,
+    cells: Option<Vec<Cell>>,
+    text: Option<String>,
+) -> Result<String, Response> {
+    if cells.is_some() && text.is_some() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError::new("provide either `cells` or `text`, not both")),
+        )
+            .into_response());
+    }
+    match kind {
+        WorkspaceFileKind::Notebook => {
+            if text.is_some() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(ApiError::new("`.dsnb` files accept `cells`, not `text`")),
+                )
+                    .into_response());
+            }
+            Ok(cells.map(|c| notebook::serialize(&c)).unwrap_or_default())
+        }
+        WorkspaceFileKind::Script => {
+            if cells.is_some() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(ApiError::new("`.ds` files accept `text`, not `cells`")),
+                )
+                    .into_response());
+            }
+            Ok(text.unwrap_or_default())
+        }
+    }
+}
+
+fn validate_write_content(
+    kind: WorkspaceFileKind,
+    cells: Option<Vec<Cell>>,
+    text: Option<String>,
+) -> Result<WriteContent, Response> {
+    if cells.is_some() && text.is_some() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError::new("provide either `cells` or `text`, not both")),
+        )
+            .into_response());
+    }
+    match kind {
+        WorkspaceFileKind::Notebook => match cells {
+            Some(cells) => Ok(WriteContent::Notebook(cells)),
+            None => Err((
+                StatusCode::BAD_REQUEST,
+                Json(ApiError::new("saving a `.dsnb` file requires `cells`")),
+            )
+                .into_response()),
+        },
+        WorkspaceFileKind::Script => match text {
+            Some(text) => Ok(WriteContent::Script(text)),
+            None => Err((
+                StatusCode::BAD_REQUEST,
+                Json(ApiError::new("saving a `.ds` file requires `text`")),
+            )
+                .into_response()),
+        },
+    }
+}
+
+fn disk_matches_request(disk_text: &str, content: &WriteContent) -> bool {
+    match content {
+        WriteContent::Notebook(req_cells) => {
+            let disk_cells = notebook::parse(disk_text).to_cells();
+            let norm_req = notebook::normalize_cells(req_cells);
+            if disk_cells == norm_req {
+                return true;
+            }
+            // Handle the rare case where a cell had an unclosed fence followed by another cell so
+            // the serializer appended a closing fence on the initial save.
+            notebook::parse(&notebook::serialize(&norm_req)).to_cells() == disk_cells
+        }
+        WriteContent::Script(req_text) => normalize_lf(disk_text) == normalize_lf(req_text),
+    }
+}
+
+fn normalize_lf(text: &str) -> Cow<'_, str> {
+    if !text.contains('\r') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Reads `file` up to [`MAX_EDITABLE_FILE_BYTES`] and decodes it as UTF-8, returning `413` for
+/// oversized files and `422` for non-UTF-8 content.
+fn read_bounded_utf8(file: File, meta: &Metadata, rel_posix: &str) -> Result<String, Response> {
+    if meta.len() > MAX_EDITABLE_FILE_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(ApiError::new(format!(
+                "file `{rel_posix}` exceeds the {} MiB editable file size limit",
+                MAX_EDITABLE_FILE_BYTES / (1024 * 1024)
+            ))),
+        )
+            .into_response());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_EDITABLE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| PathError::Io(e).into_response())?;
+    if bytes.len() as u64 > MAX_EDITABLE_FILE_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(ApiError::new(format!(
+                "file `{rel_posix}` exceeds the {} MiB editable file size limit",
+                MAX_EDITABLE_FILE_BYTES / (1024 * 1024)
+            ))),
+        )
+            .into_response());
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError::new(format!(
+                "file `{rel_posix}` is not valid UTF-8"
+            ))),
+        )
+            .into_response()
+    })
+}
+
+/// Returns `true` when CRLF (`\r\n`) line endings outnumber bare LF (`\n`) line endings (matching
+/// `.dsnb`'s dominant-line-ending rule in `datascript_compiler::notebook`).
+fn detect_dominant_crlf(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut crlf = 0usize;
+    let mut lf = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            if i > 0 && bytes[i - 1] == b'\r' {
+                crlf += 1;
+            } else {
+                lf += 1;
+            }
+        }
+    }
+    crlf > lf
+}
+
+/// Converts an LF-normalized string to CRLF when `use_crlf` is `true`, otherwise returns it as LF.
+fn apply_line_ending(lf_text: &str, use_crlf: bool) -> String {
+    if !use_crlf {
+        return lf_text.to_owned();
+    }
+    let mut out = String::with_capacity(lf_text.len() + lf_text.matches('\n').count());
+    for (idx, part) in lf_text.split('\n').enumerate() {
+        if idx > 0 {
+            out.push_str("\r\n");
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// Atomically writes `bytes` to `dest` via a same-directory temp file, preserving existing Unix
+/// rwx permissions (`0o777`) and calling `sync_all()` before renaming into place (WEB_UI.md §2).
+///
+/// Records the new file's expected version in `tracker` **before** the atomic rename so a
+/// concurrent file watcher (M4-10) never observes the rename before `last_written` is updated.
+fn write_file_atomic(
+    root: &Path,
+    dest: &PathBuf,
+    resolved: &path_guard::ResolvedPath,
+    bytes: &[u8],
+    existing_meta: &Metadata,
+    tracker: &WorkspaceFiles,
+) -> Result<String, PathError> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| PathError::Invalid("workspace path has no parent directory".into()))?;
+
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".ds-tmp-")
+        .tempfile_in(parent)
+        .map_err(PathError::Io)?;
+    tmp.write_all(bytes).map_err(PathError::Io)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = existing_meta.permissions().mode() & 0o777;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(mode))
+            .map_err(PathError::Io)?;
+    }
+    #[cfg(not(unix))]
+    let _ = existing_meta;
+
+    tmp.as_file().sync_all().map_err(PathError::Io)?;
+
+    // Re-check parents and leaf right before rename so we refuse if an external process swapped a
+    // parent directory or the leaf to a symlink while we were preparing the temp file.
+    verify_parent_dirs_exist(root, resolved)?;
+    let _ = verify_leaf_is_regular_file(resolved)?;
+
+    // Record the pre-rename version (rename preserves mtime on POSIX/NTFS) before persisting so
+    // M4-10's file watcher cannot beat `record_written` after the OS fires the rename event.
+    let pre_meta = tmp.as_file().metadata().map_err(PathError::Io)?;
+    let pre_version = compute_file_version(&pre_meta, bytes);
+    let previous_recorded = tracker.record_written(&resolved.rel_posix, pre_version.clone());
+
+    let persisted = match tmp.persist(dest) {
+        Ok(file) => file,
+        Err(err) => {
+            tracker.restore_written(&resolved.rel_posix, previous_recorded);
+            return Err(PathError::Io(err.error));
+        }
+    };
+    let new_meta = persisted.metadata().map_err(PathError::Io)?;
+    let new_version = compute_file_version(&new_meta, bytes);
+    if new_version != pre_version {
+        tracker.record_written(&resolved.rel_posix, new_version.clone());
+    }
+    Ok(new_version)
+}
+
+fn join_error_response(err: tokio::task::JoinError) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(ApiError::new(format!("internal file task failed: {err}"))),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_lf_handles_crlf_and_lone_cr() {
+        assert_eq!(normalize_lf("a\nb\n"), "a\nb\n");
+        assert_eq!(normalize_lf("a\r\nb\r\n"), "a\nb\n");
+        assert_eq!(normalize_lf("a\rb\r\nc"), "a\nb\nc");
+    }
+
+    #[test]
+    fn dominant_line_ending_and_apply_preserve_crlf() {
+        assert!(detect_dominant_crlf("a\r\nb\r\n"));
+        assert!(detect_dominant_crlf("a\r\nb\r\nc\n"));
+        assert!(!detect_dominant_crlf("a\nb\n"));
+        assert!(!detect_dominant_crlf("a\r\nb\n"));
+        assert!(!detect_dominant_crlf("single line"));
+
+        assert_eq!(apply_line_ending("a\nb\n", true), "a\r\nb\r\n");
+        assert_eq!(apply_line_ending("a\nb\n", false), "a\nb\n");
+        assert_eq!(apply_line_ending("single", true), "single");
+    }
+
+    #[test]
+    fn workspace_files_tracks_last_written_version_per_path() {
+        let tracker = WorkspaceFiles::new();
+        assert!(!tracker.is_last_written("a.dsnb", "v1:1:abc"));
+        assert_eq!(tracker.last_written_version("a.dsnb"), None);
+
+        tracker.record_written("a.dsnb", "v1:1:abc".into());
+        assert!(tracker.is_last_written("a.dsnb", "v1:1:abc"));
+        assert!(!tracker.is_last_written("a.dsnb", "v1:2:def"));
+        assert!(!tracker.is_last_written("b.dsnb", "v1:1:abc"));
+
+        tracker.record_written("a.dsnb", "v1:2:def".into());
+        assert!(!tracker.is_last_written("a.dsnb", "v1:1:abc"));
+        assert!(tracker.is_last_written("a.dsnb", "v1:2:def"));
+
+        tracker.remove_written("a.dsnb");
+        assert!(!tracker.is_last_written("a.dsnb", "v1:2:def"));
+        assert_eq!(tracker.last_written_version("a.dsnb"), None);
+    }
+
+    #[test]
+    fn compute_file_version_changes_when_content_differs_with_same_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.ds");
+        std::fs::write(&path, "let x = 1;").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let v1 = compute_file_version(&meta, b"let x = 1;");
+        let v2 = compute_file_version(&meta, b"let x = 2;");
+        assert_ne!(v1, v2);
+        assert_eq!(v1, compute_file_version(&meta, b"let x = 1;"));
+    }
+}

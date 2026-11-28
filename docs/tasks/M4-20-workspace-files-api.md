@@ -1,6 +1,6 @@
 # M4-20 — Local server (`ds ui`): workspace files API
 
-**Status:** todo
+**Status:** done — Added reusable `path_guard` (sandbox, symlink/`O_NOFOLLOW`, extension checks) and workspace files API (`GET /api/files`, `GET`/`POST`/`PUT /api/file`) with atomic create/save, lossless `.dsnb` diffing, `428`/`409`/idempotent `200`, per-path locking, and last-written version tracking; flipped `ServerCapabilities::workspace_files` to `true`.
 **Depends on:** M4-01, M4-13
 **Crates:** `datascript-server`
 **Diagnostic codes:** none
@@ -39,7 +39,7 @@ and `/api/check`. Rename, delete, and folders are M4-16.
   reuse them.
 
 ## Acceptance criteria
-- [ ] API integration tests covering:
+- [x] API integration tests covering:
   - `.csv`/`.parquet` write refusal;
   - in-root symlink refusal (`notes.ds -> data/orders.csv`);
   - atomic `O_CREAT|O_EXCL` create refusal on existing files;
@@ -51,6 +51,6 @@ and `/api/check`. Rename, delete, and folders are M4-16.
   - a `PUT` without `expectedVersion` getting `428`.
 
 ## Carried over
-- [ ] (from M4-01) Flip `ServerCapabilities::workspace_files` in `crates/datascript-server/src/api.rs` from `false` to `true` once `/api/files` and `/api/file` are wired up.
+- [x] (from M4-01) Flip `ServerCapabilities::workspace_files` in `crates/datascript-server/src/api.rs` from `false` to `true` once `/api/files` and `/api/file` are wired up.
 
 ## Follow-ups
