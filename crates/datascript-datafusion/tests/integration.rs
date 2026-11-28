@@ -672,6 +672,14 @@ fn sandbox_rejects_escaping_globs_with_zero_or_all_outside_matches() {
     // Zero matches outside root must report DS3007, never DS3004.
     assert_fails_with(&run(&session, "from '../outside/*.nope.csv'", &ctx), DS3007);
     assert_fails_with(&run(&session, "from '../*.nope.csv'", &ctx), DS3007);
+    assert_fails_with(
+        &run(&session, "from '*/../../outside/*.nope.csv'", &ctx),
+        DS3007,
+    );
+    assert_fails_with(
+        &run(&session, "from '**/../outside/*.nope.csv'", &ctx),
+        DS3007,
+    );
     let abs_outside_glob = outside
         .join("*.nope.csv")
         .to_string_lossy()

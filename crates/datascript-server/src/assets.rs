@@ -8,8 +8,6 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::TokioExecutor;
 use rust_embed::Embed;
 
 use crate::AppState;
@@ -25,7 +23,7 @@ pub(crate) async fn serve_frontend(
     request: Request,
 ) -> Response {
     if let Some(proxy_base) = &state.dev_proxy {
-        return proxy_to_dev(proxy_base, request).await;
+        return proxy_to_dev(&state, proxy_base, request).await;
     }
     serve_embedded(request.uri().path())
 }
@@ -66,7 +64,7 @@ fn asset_response(path: &str, bytes: Vec<u8>) -> Response {
     response
 }
 
-async fn proxy_to_dev(proxy_base: &str, request: Request) -> Response {
+async fn proxy_to_dev(state: &AppState, proxy_base: &str, request: Request) -> Response {
     let path_and_query = request.uri().path_and_query().map_or("/", |pq| pq.as_str());
     let base = proxy_base.trim_end_matches('/');
     let target_url = format!("{base}{path_and_query}");
@@ -78,9 +76,8 @@ async fn proxy_to_dev(proxy_base: &str, request: Request) -> Response {
     parts.uri = target_uri;
     parts.headers.remove(header::HOST);
 
-    let client = Client::builder(TokioExecutor::new()).build_http::<Body>();
     let proxied = Request::from_parts(parts, body);
-    match client.request(proxied).await {
+    match state.proxy_client.request(proxied).await {
         Ok(resp) => {
             let (resp_parts, resp_body) = resp.into_parts();
             let body = Body::new(resp_body.map_err(axum::Error::new));

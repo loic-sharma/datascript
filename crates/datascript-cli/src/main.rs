@@ -164,6 +164,14 @@ fn ui(args: UiArgs, color: ColorChoice) -> ExitCode {
     config.sandboxed = !args.allow_outside_root;
     config.default_row_limit = (args.max_rows > 0).then_some(args.max_rows);
     config.port = args.port;
+    if let Some(ref proxy) = args.dev_proxy
+        && let Err(msg) = datascript_server::validate_dev_proxy_url(proxy)
+    {
+        args::usage_error(
+            &msg,
+            "pass an HTTP URL such as `--dev-proxy http://127.0.0.1:5173`",
+        );
+    }
     config.dev_proxy = args.dev_proxy;
     config.tables = args.tables.tables.iter().map(|t| t.name.clone()).collect();
 

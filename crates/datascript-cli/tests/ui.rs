@@ -41,6 +41,26 @@ fn ui_rejects_missing_or_non_directory_root() {
         .assert()
         .code(2)
         .stderr(predicate::str::contains("cannot open"));
+
+    ds().args([
+        "ui",
+        dir.path().to_str().unwrap(),
+        "--no-open",
+        "--dev-proxy",
+        "not-a-url",
+    ])
+    .assert()
+    .code(2)
+    .stderr(predicate::str::contains("missing a scheme"));
+}
+
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 #[test]
@@ -48,14 +68,16 @@ fn ui_starts_prints_tokenized_url_and_serves_api() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("items.csv"), "id,name\n1,apple\n").unwrap();
 
-    let mut child = Command::new(assert_cmd::cargo::cargo_bin!("ds"))
-        .args(["ui", dir.path().to_str().unwrap(), "--no-open"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn ds ui");
+    let mut child = ChildGuard(
+        Command::new(assert_cmd::cargo::cargo_bin!("ds"))
+            .args(["ui", dir.path().to_str().unwrap(), "--no-open"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn ds ui"),
+    );
 
-    let stdout = child.stdout.take().unwrap();
+    let stdout = child.0.stdout.take().unwrap();
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     reader.read_line(&mut line).expect("read startup line");
@@ -86,8 +108,7 @@ fn ui_starts_prints_tokenized_url_and_serves_api() {
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
 
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
 
     assert!(
         response.starts_with("HTTP/1.1 200 OK\r\n"),

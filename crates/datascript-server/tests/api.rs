@@ -233,6 +233,18 @@ async fn auth_rejects_missing_or_wrong_tokens_and_bad_origins() {
     let (status, body) = send_json(&app, authed_get("/api/does-not-exist")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["error"]["code"], "not_found");
+
+    // Malformed JSON request body returns the standard JSON error envelope (docs/API.md).
+    let bad_json = Request::builder()
+        .method(Method::POST)
+        .uri("/api/check")
+        .header(header::AUTHORIZATION, format!("Bearer {TEST_TOKEN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{not valid json"))
+        .unwrap();
+    let (status, body) = send_json(&app, bad_json).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_request");
 }
 
 #[tokio::test]
@@ -1075,6 +1087,38 @@ async fn websocket_cancel_drops_running_query_stream() {
     let _ = ws.close(None).await;
     let _ = stop_tx.send(());
     let _ = server_task.await;
+}
+
+#[tokio::test]
+async fn graceful_shutdown_closes_open_websocket_without_hanging() {
+    let (_dir, root) = make_workspace();
+    let session = make_session(DataFusionConfig::default());
+    let mut cfg = ServerConfig::new(&root);
+    cfg.watch_files = false;
+    let server = bind(session, cfg).await.unwrap();
+    let addr = server.addr();
+    let token = server.token().to_string();
+
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let server_task = tokio::spawn(async move {
+        server
+            .serve_with_graceful_shutdown(async {
+                let _ = stop_rx.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    // Hold a WebSocket connection open while triggering server shutdown.
+    let (_ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/api/ws?token={token}"))
+        .await
+        .unwrap();
+
+    let _ = stop_tx.send(());
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("server should shut down promptly even with an open WebSocket")
+        .unwrap();
 }
 
 // ---- File watcher invalidates schema cache ----

@@ -169,15 +169,7 @@ pub(crate) async fn resolve(
     if ctx.sandbox.is_some() {
         match source {
             SourceRef::Path(path) => check_sandbox(&resolve_path(path, &ctx.base_dir), ctx)?,
-            SourceRef::Glob(pattern) => {
-                let prefix = glob_static_prefix(pattern);
-                let resolved_prefix = if prefix.is_absolute() {
-                    prefix
-                } else {
-                    ctx.base_dir.join(prefix)
-                };
-                check_sandbox(&resolved_prefix, ctx)?;
-            }
+            SourceRef::Glob(pattern) => check_glob_sandbox(pattern, ctx)?,
             _ => {}
         }
     }
@@ -601,17 +593,11 @@ fn glob_files(pattern: &str, ctx: &ExecContext) -> Result<Vec<(PathBuf, String)>
             position: e.pos,
         });
     }
-    // Check the glob's non-wildcard prefix before expanding, so an escaping glob that matches
-    // nothing (`../*.nope`, `/outside/*.csv`, `symlink_out/*.nope`) reports `DS3007` instead of
-    // `DS3004` and never walks directories outside the sandbox (D-016).
+    // Check the glob's non-wildcard prefix and any `..` segments after wildcards before expanding,
+    // so an escaping glob that matches nothing (`../*.nope`, `/outside/*.csv`, `symlink_out/*.nope`,
+    // `*/../../outside/*.nope`) reports `DS3007` instead of `DS3004` (D-016).
     if ctx.sandbox.is_some() {
-        let prefix = glob_static_prefix(pattern);
-        let resolved_prefix = if prefix.is_absolute() {
-            prefix
-        } else {
-            ctx.base_dir.join(prefix)
-        };
-        check_sandbox(&resolved_prefix, ctx)?;
+        check_glob_sandbox(pattern, ctx)?;
     }
     let matches = glob::glob_with(&full, options).map_err(|e| SourceError::BadPattern {
         reason: e.msg.to_string(),
@@ -622,13 +608,11 @@ fn glob_files(pattern: &str, ctx: &ExecContext) -> Result<Vec<(PathBuf, String)>
         // A directory that cannot be listed is skipped, as a shell would.
         let Ok(path) = entry else { continue };
         let is_file = path.is_file();
-        let is_dangling_symlink = !is_file
-            && std::fs::symlink_metadata(&path)
-                .is_ok_and(|meta| meta.file_type().is_symlink() && !path.is_dir());
-        if !is_file && !is_dangling_symlink {
-            continue;
+        let is_symlink =
+            std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink());
+        if is_file || is_symlink {
+            check_sandbox(&path, ctx)?;
         }
-        check_sandbox(&path, ctx)?;
         if !is_file {
             continue;
         }
@@ -643,6 +627,74 @@ fn glob_files(pattern: &str, ctx: &ExecContext) -> Result<Vec<(PathBuf, String)>
     }
     files.sort_by(|a, b| a.1.cmp(&b.1));
     Ok(files)
+}
+
+/// Checks a glob pattern's static prefix and minimum component depth against `ctx.sandbox`.
+fn check_glob_sandbox(pattern: &str, ctx: &ExecContext) -> Result<(), SourceError> {
+    let Some(root) = &ctx.sandbox else {
+        return Ok(());
+    };
+    let prefix = glob_static_prefix(pattern);
+    let resolved_prefix = if prefix.is_absolute() {
+        prefix
+    } else {
+        ctx.base_dir.join(prefix)
+    };
+    check_sandbox(&resolved_prefix, ctx)?;
+
+    // Also reject patterns that use `..` after wildcards to climb above the sandbox root
+    // (e.g., `*/../../outside/*.nope.csv` or `**/../outside/*.csv`).
+    let Some(real_root) = resolve_for_sandbox(root) else {
+        return Err(SourceError::OutsideSandbox {
+            root: root.display().to_string(),
+        });
+    };
+    let Some(real_prefix) = resolve_for_sandbox(&resolved_prefix) else {
+        return Err(SourceError::OutsideSandbox {
+            root: root.display().to_string(),
+        });
+    };
+    let Ok(rel_prefix) = real_prefix.strip_prefix(&real_root) else {
+        return Err(SourceError::OutsideSandbox {
+            root: root.display().to_string(),
+        });
+    };
+    let mut min_depth: isize = rel_prefix.components().count() as isize;
+    let mut in_wildcard_tail = false;
+    for component in Path::new(pattern).components() {
+        if !in_wildcard_tail {
+            if let Component::Normal(part) = component
+                && datascript_compiler::source::is_glob(&part.to_string_lossy())
+            {
+                in_wildcard_tail = true;
+            } else {
+                continue;
+            }
+        }
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                // `**` can match zero directories; any other component matches one directory level.
+                if part != "**" {
+                    min_depth += 1;
+                }
+            }
+            Component::ParentDir => {
+                min_depth -= 1;
+                if min_depth < 0 {
+                    return Err(SourceError::OutsideSandbox {
+                        root: root.display().to_string(),
+                    });
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(SourceError::OutsideSandbox {
+                    root: root.display().to_string(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The leading components of a glob pattern before the first component containing a wildcard.
@@ -673,13 +725,17 @@ const MAX_SYMLINK_HOPS: usize = 40;
 
 /// `OutsideSandbox` if `ctx` has a sandbox and `path` is not inside it (D-016). Paths are
 /// compared after resolving symbolic links (including intermediate and dangling symlinks) and
-/// `..` components.
+/// `..` components. Fails closed if symlink resolution exceeds [`MAX_SYMLINK_HOPS`].
 fn check_sandbox(path: &Path, ctx: &ExecContext) -> Result<(), SourceError> {
     let Some(root) = &ctx.sandbox else {
         return Ok(());
     };
-    let real_path = resolve_for_sandbox(path);
-    let real_root = resolve_for_sandbox(root);
+    let (Some(real_path), Some(real_root)) = (resolve_for_sandbox(path), resolve_for_sandbox(root))
+    else {
+        return Err(SourceError::OutsideSandbox {
+            root: root.display().to_string(),
+        });
+    };
     if real_path.starts_with(&real_root) {
         Ok(())
     } else {
@@ -719,8 +775,9 @@ fn push_components(path: &Path, into: &mut VecDeque<PathSeg>, front: bool) {
 /// Resolves `path` for sandbox comparison: makes it absolute, expands symbolic links component by
 /// component (including dangling symlinks and `..` after a symlink), and canonicalizes the deepest
 /// existing ancestor so platform aliases (such as macOS `/var` -> `/private/var` or Windows
-/// casing/verbatim prefixes) match the sandbox root.
-fn resolve_for_sandbox(path: &Path) -> PathBuf {
+/// casing/verbatim prefixes) match the sandbox root. Returns `None` on symlink loops exceeding
+/// [`MAX_SYMLINK_HOPS`].
+fn resolve_for_sandbox(path: &Path) -> Option<PathBuf> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -742,24 +799,27 @@ fn resolve_for_sandbox(path: &Path) -> PathBuf {
             }
             PathSeg::Normal(name) => {
                 resolved.push(&name);
-                if hops < MAX_SYMLINK_HOPS
-                    && std::fs::symlink_metadata(&resolved)
-                        .is_ok_and(|meta| meta.file_type().is_symlink())
-                    && let Ok(target) = std::fs::read_link(&resolved)
+                if std::fs::symlink_metadata(&resolved)
+                    .is_ok_and(|meta| meta.file_type().is_symlink())
                 {
-                    hops += 1;
-                    resolved.pop();
-                    if target.is_absolute() {
-                        resolved.clear();
+                    if hops >= MAX_SYMLINK_HOPS {
+                        return None;
                     }
-                    push_components(&target, &mut queue, true);
+                    if let Ok(target) = std::fs::read_link(&resolved) {
+                        hops += 1;
+                        resolved.pop();
+                        if target.is_absolute() {
+                            resolved.clear();
+                        }
+                        push_components(&target, &mut queue, true);
+                    }
                 }
             }
         }
     }
 
     if let Ok(canon) = std::fs::canonicalize(&resolved) {
-        return strip_verbatim(&canon);
+        return Some(strip_verbatim(&canon));
     }
     // Canonicalize the deepest existing ancestor and re-attach the non-existent suffix so
     // non-existent paths under an aliased root (e.g. `/var/...` on macOS) match `canonicalize(root)`.
@@ -775,10 +835,10 @@ fn resolve_for_sandbox(path: &Path) -> PathBuf {
             for part in tail.into_iter().rev() {
                 out.push(part);
             }
-            return out;
+            return Some(out);
         }
     }
-    resolved
+    Some(resolved)
 }
 
 /// `path` without a Windows verbatim prefix: `\\?\C:\x` becomes `C:\x` and

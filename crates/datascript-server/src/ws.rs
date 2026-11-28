@@ -112,6 +112,7 @@ enum ServerMessage {
 async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
     let (mut ws_sink, mut ws_stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<ServerMessage>(64);
+    let mut shutdown_rx = state.subscribe_shutdown();
 
     let writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
@@ -122,13 +123,22 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 break;
             }
         }
+        let _ = ws_sink.send(Message::Close(None)).await;
     });
 
     let mut active: HashMap<String, JoinHandle<()>> = HashMap::new();
 
-    while let Some(frame) = ws_stream.next().await {
-        let Ok(frame) = frame else {
+    loop {
+        if *shutdown_rx.borrow() {
             break;
+        }
+        let frame = tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => break,
+            next = ws_stream.next() => match next {
+                Some(Ok(frame)) => frame,
+                _ => break,
+            },
         };
         let text = match frame {
             Message::Text(text) => text,
@@ -186,13 +196,16 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
             ClientMessage::Cancel { id } => {
                 if let Some(handle) = active.remove(&id) {
                     handle.abort();
+                    // Wait for the aborted task to unwind so no late Batch/Done frame can be
+                    // enqueued after `Cancelled`.
+                    let _ = handle.await;
                 }
                 let _ = tx.send(ServerMessage::Cancelled { id }).await;
             }
         }
     }
 
-    // Abort every in-flight query immediately on disconnect, dropping their RunStreams.
+    // Abort every in-flight query immediately on disconnect or shutdown, dropping their RunStreams.
     for (_, handle) in active {
         handle.abort();
     }
@@ -217,22 +230,20 @@ async fn run_streaming(
 
     let mut run = state.session.start(&src, file, &ctx).await;
     let check_has_errors = run.has_errors();
-    let check_diags = diagnostics_to_json(&run.diagnostics, &sources);
-    if (!check_diags.is_empty() || check_has_errors)
-        && tx
+    if check_has_errors {
+        let check_diags = diagnostics_to_json(&run.diagnostics, &sources);
+        if tx
             .send(ServerMessage::Diagnostics {
                 id: id.clone(),
                 version: API_VERSION,
-                has_errors: check_has_errors,
+                has_errors: true,
                 diagnostics: check_diags,
             })
             .await
             .is_err()
-    {
-        return;
-    }
-
-    if check_has_errors {
+        {
+            return;
+        }
         let _ = tx
             .send(ServerMessage::Done {
                 id,
@@ -257,6 +268,21 @@ async fn run_streaming(
             return;
         }
         run.select(index);
+    }
+
+    let check_diags = diagnostics_to_json(&run.diagnostics, &sources);
+    if !check_diags.is_empty()
+        && tx
+            .send(ServerMessage::Diagnostics {
+                id: id.clone(),
+                version: API_VERSION,
+                has_errors: false,
+                diagnostics: check_diags,
+            })
+            .await
+            .is_err()
+    {
+        return;
     }
 
     let mut has_errors = false;

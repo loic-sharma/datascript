@@ -31,11 +31,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::body::Body;
 use axum::middleware;
 use axum::routing::{any, get, post};
 use datascript_engine::printer::DEFAULT_UI_ROW_LIMIT;
 use datascript_engine::{ExecContext, Session};
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::TokioExecutor;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 pub use auth::TOKEN_HEADER;
 pub use watcher::RootWatcher;
@@ -95,7 +100,9 @@ pub struct AppState {
     pub(crate) token: String,
     pub(crate) allowed_origins: Vec<String>,
     pub(crate) dev_proxy: Option<String>,
+    pub(crate) proxy_client: Client<HttpConnector, Body>,
     pub(crate) tables: Vec<String>,
+    pub(crate) shutdown_tx: watch::Sender<bool>,
 }
 
 impl fmt::Debug for AppState {
@@ -126,15 +133,22 @@ impl AppState {
         {
             allowed_origins.push(origin.clone());
             // Also allow the localhost <-> 127.0.0.1 twin of the dev server.
-            if let Some(rest) = origin.strip_prefix("http://127.0.0.1") {
+            let lower = origin.to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix("http://127.0.0.1")
+                && (rest.is_empty() || rest.starts_with(':'))
+            {
                 allowed_origins.push(format!("http://localhost{rest}"));
-            } else if let Some(rest) = origin.strip_prefix("http://localhost") {
+            } else if let Some(rest) = lower.strip_prefix("http://localhost")
+                && (rest.is_empty() || rest.starts_with(':'))
+            {
                 allowed_origins.push(format!("http://127.0.0.1{rest}"));
             }
         }
         let mut tables = config.tables.clone();
         tables.sort();
         tables.dedup();
+        let (shutdown_tx, _) = watch::channel(false);
+        let proxy_client = Client::builder(TokioExecutor::new()).build_http();
         Self {
             session,
             root_dir: config.root_dir.clone(),
@@ -143,8 +157,15 @@ impl AppState {
             token,
             allowed_origins,
             dev_proxy: config.dev_proxy.clone(),
+            proxy_client,
             tables,
+            shutdown_tx,
         }
+    }
+
+    /// Subscribes to server shutdown notifications (used by WebSocket handlers to close cleanly).
+    pub(crate) fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
     }
 
     /// Returns the session token.
@@ -241,7 +262,8 @@ impl RunningServer {
         &self.state
     }
 
-    /// Serves requests until `shutdown` resolves.
+    /// Serves requests until `shutdown` resolves, signalling active WebSocket connections to
+    /// abort running queries and close cleanly.
     pub async fn serve_with_graceful_shutdown<F>(self, shutdown: F) -> io::Result<()>
     where
         F: Future<Output = ()> + Send + 'static,
@@ -252,17 +274,22 @@ impl RunningServer {
             _watcher,
             ..
         } = self;
+        let shutdown_tx = state.shutdown_tx.clone();
         let app = router(state);
         axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown)
+            .with_graceful_shutdown(async move {
+                shutdown.await;
+                let _ = shutdown_tx.send(true);
+            })
             .await
     }
 }
 
 /// Binds the server to `127.0.0.1:<config.port>` and optionally starts the root file watcher.
 pub async fn bind(session: Arc<Session>, config: ServerConfig) -> io::Result<RunningServer> {
-    let root_dir =
-        std::fs::canonicalize(&config.root_dir).unwrap_or_else(|_| config.root_dir.clone());
+    let root_dir = std::fs::canonicalize(&config.root_dir)
+        .map(|p| strip_verbatim(&p))
+        .unwrap_or_else(|_| config.root_dir.clone());
     let config = ServerConfig { root_dir, ..config };
 
     let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), config.port);
@@ -303,6 +330,45 @@ pub fn generate_token() -> String {
         let _ = write!(out, "{b:02x}");
     }
     out
+}
+
+/// Validates a `--dev-proxy` URL: must be an `http://` URL with a host/authority.
+pub fn validate_dev_proxy_url(url: &str) -> Result<(), String> {
+    let uri: axum::http::Uri = url
+        .parse()
+        .map_err(|e| format!("`{url}` is not a valid URL: {e}"))?;
+    match uri.scheme_str() {
+        Some(scheme) if scheme.eq_ignore_ascii_case("http") => {}
+        Some(scheme) => {
+            return Err(format!(
+                "`--dev-proxy` supports `http://` URLs only, got `{scheme}://`"
+            ));
+        }
+        None => {
+            return Err(format!(
+                "`{url}` is missing a scheme (expected e.g. `http://127.0.0.1:5173`)"
+            ));
+        }
+    }
+    if uri.authority().is_none() {
+        return Err(format!("`{url}` is missing a host"));
+    }
+    Ok(())
+}
+
+/// Strips Windows verbatim path prefixes (`\\?\C:\...`, `\\?\UNC\...`) so paths displayed in
+/// `/api/info` and `DS3007` stay readable.
+fn strip_verbatim(path: &std::path::Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\")
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
 }
 
 /// Extracts `scheme://authority` from a URL string (e.g. `http://localhost:5173/foo` ->

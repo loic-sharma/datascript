@@ -25,17 +25,40 @@ pub(crate) async fn require_auth(
 ) -> Response {
     let headers = request.headers();
 
-    if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok())
-        && !is_loopback_host(host)
-    {
+    let hosts: Vec<_> = headers.get_all(header::HOST).iter().collect();
+    if hosts.len() > 1 {
         return api_error(
             StatusCode::FORBIDDEN,
             "forbidden_host",
-            "requests must target a loopback host (127.0.0.1 or localhost)",
+            "duplicate Host headers are not allowed",
         );
     }
+    if let Some(host) = hosts.first() {
+        let Ok(host_str) = host.to_str() else {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "forbidden_host",
+                "Host header is not valid ASCII",
+            );
+        };
+        if !is_loopback_host(host_str) {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "forbidden_host",
+                "requests must target a loopback host (127.0.0.1 or localhost)",
+            );
+        }
+    }
 
-    if let Some(origin) = headers.get(header::ORIGIN) {
+    let origins: Vec<_> = headers.get_all(header::ORIGIN).iter().collect();
+    if origins.len() > 1 {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+            "duplicate Origin headers are not allowed",
+        );
+    }
+    if let Some(origin) = origins.first() {
         let Ok(origin_str) = origin.to_str() else {
             return api_error(
                 StatusCode::FORBIDDEN,
@@ -115,17 +138,33 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Whether a `Host` header names a local loopback interface (`127.0.0.1`, `localhost`, `[::1]`).
+/// Whether a `Host` header names a local loopback interface (`127.0.0.1`, `localhost`, `[::1]`)
+/// with an optional valid numeric port.
 fn is_loopback_host(host: &str) -> bool {
     let host = host.trim();
-    let hostname = if let Some(rest) = host.strip_prefix('[') {
-        rest.split_once(']').map(|(ip, _)| ip).unwrap_or("")
-    } else {
-        host.split_once(':').map_or(host, |(name, _)| name)
+    if let Some(rest) = host.strip_prefix('[') {
+        let Some((ip, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if ip != "::1" {
+            return false;
+        }
+        return after.is_empty()
+            || after
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    }
+    let (hostname, port) = match host.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host, None),
     };
-    hostname.eq_ignore_ascii_case("127.0.0.1")
-        || hostname.eq_ignore_ascii_case("localhost")
-        || hostname == "::1"
+    let port_ok = match port {
+        None => true,
+        Some(p) => !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()),
+    };
+    port_ok
+        && (hostname.eq_ignore_ascii_case("127.0.0.1")
+            || hostname.eq_ignore_ascii_case("localhost"))
 }
 
 /// Minimal percent-decoder for query-string values (`+` is left literal so tokens stay exact).
@@ -186,6 +225,10 @@ mod tests {
         assert!(!is_loopback_host("evil.example:8080"));
         assert!(!is_loopback_host("127.0.0.1.evil.example"));
         assert!(!is_loopback_host("localhost.evil.example"));
+        assert!(!is_loopback_host("[::1]evil.example"));
+        assert!(!is_loopback_host("localhost:notaport"));
+        assert!(!is_loopback_host("127.0.0.1:80@evil.example"));
+        assert!(!is_loopback_host("localhost:"));
     }
 
     #[test]

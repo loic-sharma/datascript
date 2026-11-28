@@ -200,7 +200,8 @@ Response `200 OK`:
 - When `format` is `"arrow"`, `"rows"` is omitted and `"arrowIpc"` holds the base64-encoded Arrow
   IPC file bytes (`arrow_ipc::writer::FileWriter`, readable by Apache Arrow JS `tableFromIPC`).
 - Compile, sandbox (`DS3007`), and runtime (`DS4003`, `DS3008`, …) diagnostics are returned in
-  `"diagnostics"` with `"hasErrors": true`.
+  `"diagnostics"` with `"hasErrors": true`. On a runtime error in a later statement of a
+  multi-statement program, earlier completed statements stay in `"results"` (matching D-055).
 - Truncated results set `"truncated": true` and include a `DS4060` info diagnostic.
 
 ### `POST /api/export`

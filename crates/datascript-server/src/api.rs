@@ -8,7 +8,7 @@ use arrow_array::RecordBatch;
 use arrow_schema::Schema;
 use axum::Json;
 use axum::body::{Body, Bytes};
-use axum::extract::{Query, State};
+use axum::extract::{FromRequest, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
@@ -30,6 +30,29 @@ use crate::auth::api_error;
 use crate::{API_VERSION, AppState};
 
 const DEFAULT_FILENAME: &str = "query.ds";
+
+/// Wrapper around [`axum::Json`] that returns the standard JSON error envelope (`invalid_request`)
+/// instead of plain text when a request body is malformed.
+pub(crate) struct ApiJson<T>(pub(crate) T);
+
+impl<S, T> FromRequest<S> for ApiJson<T>
+where
+    S: Send + Sync,
+    Json<T>: FromRequest<S, Rejection = axum::extract::rejection::JsonRejection>,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(value)) => Ok(ApiJson(value)),
+            Err(rejection) => Err(api_error(
+                rejection.status(),
+                "invalid_request",
+                rejection.body_text(),
+            )),
+        }
+    }
+}
 
 // ---- shared DTOs ----
 
@@ -143,13 +166,13 @@ struct CheckedQuery {
 
 pub(crate) async fn check(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<CheckRequest>,
+    ApiJson(req): ApiJson<CheckRequest>,
 ) -> Response {
     let (sources, src, file) = source_for_request(req.filename.as_deref(), &req.query);
     let ctx = state.exec_context(None);
     let analysis = state.session.check(&src, file, &ctx).await;
-    let has_errors = analysis.has_errors();
-    let diagnostics = diagnostics_to_json(&analysis.diagnostics, &sources);
+    let mut has_errors = analysis.has_errors();
+    let mut raw_diagnostics = analysis.diagnostics.clone();
     let queries = if has_errors {
         Vec::new()
     } else {
@@ -166,13 +189,23 @@ pub(crate) async fn check(
                     render: q.render,
                 })
                 .collect(),
-            _ => Vec::new(),
+            Ok(Err(plan_diags)) => {
+                // `program_of` returns all diagnostics (including check warnings).
+                raw_diagnostics = plan_diags;
+                has_errors = raw_diagnostics.iter().any(Diagnostic::is_error);
+                Vec::new()
+            }
+            Err(panic_diag) => {
+                raw_diagnostics.push(panic_diag);
+                has_errors = true;
+                Vec::new()
+            }
         }
     };
     Json(CheckResponse {
         version: API_VERSION,
         has_errors,
-        diagnostics,
+        diagnostics: diagnostics_to_json(&raw_diagnostics, &sources),
         queries,
     })
     .into_response()
@@ -231,7 +264,7 @@ struct RunQueryResult {
 
 pub(crate) async fn run(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<RunRequest>,
+    ApiJson(req): ApiJson<RunRequest>,
 ) -> Response {
     let (sources, src, file) = source_for_request(req.filename.as_deref(), &req.query);
     let row_limit = state.effective_row_limit(req.row_limit);
@@ -391,7 +424,7 @@ struct DiagnosticsErrorResponse {
 
 pub(crate) async fn export(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ExportRequest>,
+    ApiJson(req): ApiJson<ExportRequest>,
 ) -> Response {
     let (sources, src, file) = source_for_request(req.filename.as_deref(), &req.query);
     // Export is always untruncated (Q-007 / D-062).
@@ -999,6 +1032,13 @@ pub(crate) async fn schema(
             "query parameter `source` is required",
         );
     };
+    if source.contains('\0') {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_source",
+            "`source` contains a NUL byte",
+        );
+    }
 
     let is_table = match query.kind.as_deref() {
         Some("table") => true,
