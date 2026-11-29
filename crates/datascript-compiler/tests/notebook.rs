@@ -1406,3 +1406,13 @@ fn map_stitched_diagnostic_maps_cross_cell_ds1003_and_suggestions_to_dsnb_spans(
     let mapped_ds0004 = md_only.map_stitched_diagnostic(&md_stitched, ds0004, file);
     assert_eq!(mapped_ds0004.file, Some(file));
 }
+
+#[test]
+fn append_closing_fence_after_lone_cr_preserves_trailing_empty_line() {
+    let base = "\n1. ordered\n~~~ds\n```json\n```json\n\n```json\n\r\r\n";
+    let mut cells = parse(base).to_cells();
+    cells.push(Cell::datascript(""));
+    let saved = serialize_with_base(base, &cells);
+    let reparsed = parse(&saved).to_cells();
+    assert_eq!(reparsed, normalize_cells(&cells));
+}

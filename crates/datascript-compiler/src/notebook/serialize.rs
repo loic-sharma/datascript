@@ -368,7 +368,14 @@ fn write_canonical_cell(
 }
 
 fn append_closing_fence(out: &mut String, fence: OpenFence, eol: &str) {
-    out.push_str(eol);
+    // If `out` ends with a lone `\r` (an untouched unclosed DataScript cell whose final body line
+    // was empty after a CR-terminated line), pushing `\n` directly would fuse into a single `\r\n`
+    // and drop that empty line on reparse. Emit `\r\n` so the previous `\r` stays its own break.
+    if out.ends_with('\r') && eol == "\n" {
+        out.push_str("\r\n");
+    } else {
+        out.push_str(eol);
+    }
     let ch = fence.fence_char as char;
     for _ in 0..fence.fence_len {
         out.push(ch);
