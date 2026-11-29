@@ -1,8 +1,8 @@
 import {
   AlertTriangle,
+  ArrowUpDown,
   ChartLine,
   Check,
-  ChevronDown,
   Copy,
   Download,
   FastForward,
@@ -51,6 +51,11 @@ import {
   MenuSurfaceSeparator,
   MenuTrigger,
   NullBadge,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Splitter,
   TextInput,
   Toast,
@@ -358,6 +363,8 @@ export function GalleryPage() {
   const { resolved, setTheme } = useTheme();
   const [filterText, setFilterText] = useState("orders");
   const [uncontrolledMirror, setUncontrolledMirror] = useState("");
+  const [selectSort, setSelectSort] = useState("default");
+  const [selectFolder, setSelectFolder] = useState("notebooks/");
   const [splitWidth, setSplitWidth] = useState(256);
   const [menuAction, setMenuAction] = useState<string | null>(null);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
@@ -807,10 +814,10 @@ export function GalleryPage() {
           </div>
         </Card>
 
-        {/* 4. TreeRow & TextInput */}
+        {/* 4. TreeRow, TextInput & Select */}
         <SectionTitle
-          title="TreeRow & TextInput"
-          note="tree rows 24px · 12px indent + 1px guides · inputs 28px · 2px accent focus"
+          title="TreeRow, TextInput & Select"
+          note="tree rows 24px · 12px indent + 1px guides · inputs & selects 28px · 2px accent focus"
         />
         <div className="grid grid-cols-2 gap-4">
           <Card sunken className="py-2 px-1">
@@ -984,6 +991,103 @@ export function GalleryPage() {
                   disabled
                   leadingIcon={<Icon icon={Search} size={16} />}
                 />
+              </div>
+              <div className="pt-2.5 mt-1 border-t border-border-subtle flex flex-col gap-2.5">
+                <div className="grid grid-cols-[64px_1fr] items-center gap-3">
+                  <span className="text-[11px] text-text-tertiary">Select</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select value={selectSort} onValueChange={setSelectSort}>
+                      <SelectTrigger
+                        aria-label="Sort columns"
+                        data-testid="gallery-select-trigger"
+                        leadingIcon={<Icon icon={ArrowUpDown} size={12} />}
+                        className="w-[140px]"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="default">Default</SelectItem>
+                        <SelectItem value="name">Name</SelectItem>
+                        <SelectItem value="nulls">Null %</SelectItem>
+                        <SelectItem value="distinct">Distinct</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Select defaultValue="notebooks/">
+                      <SelectTrigger
+                        aria-label="Hover select"
+                        mono
+                        previewState="hover"
+                        className="w-[132px]"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="." mono>
+                          / (root)
+                        </SelectItem>
+                        <SelectItem value="notebooks/" mono>
+                          notebooks/
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Select defaultValue="notebooks/">
+                      <SelectTrigger
+                        aria-label="Focus select"
+                        mono
+                        previewState="focus"
+                        className="w-[132px]"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="notebooks/" mono>
+                          notebooks/
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Select defaultValue="notebooks/">
+                      <SelectTrigger
+                        aria-label="Active select"
+                        mono
+                        previewState="active"
+                        className="w-[132px]"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="notebooks/" mono>
+                          notebooks/
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Select defaultValue="outside">
+                      <SelectTrigger
+                        aria-label="Error select"
+                        mono
+                        error
+                        className="w-[132px]"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="outside" mono>
+                          ../outside/
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Select defaultValue="default" disabled>
+                      <SelectTrigger
+                        aria-label="Disabled select"
+                        className="w-[112px]"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="default">Disabled</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
               </div>
             </div>
           </Card>
@@ -1443,16 +1547,26 @@ export function GalleryPage() {
                   <span className="text-[12px] font-medium leading-4 text-text-secondary">
                     Folder
                   </span>
-                  <div className="h-7 px-2 flex items-center justify-between rounded-sm border border-border-default bg-surface-base text-text-primary">
-                    <span className="font-mono text-[12px] leading-4">
-                      notebooks/
-                    </span>
-                    <Icon
-                      icon={ChevronDown}
-                      size={12}
-                      className="text-text-tertiary"
-                    />
-                  </div>
+                  <Select value={selectFolder} onValueChange={setSelectFolder}>
+                    <SelectTrigger
+                      aria-label="Save Scratchpad folder"
+                      mono
+                      className="w-full"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="." mono hint="root">
+                        /
+                      </SelectItem>
+                      <SelectItem value="notebooks/" mono>
+                        notebooks/
+                      </SelectItem>
+                      <SelectItem value="data/" mono>
+                        data/
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div className="flex items-start gap-2 text-[12px] leading-[18px] text-text-secondary">
                   <Icon

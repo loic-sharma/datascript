@@ -1,6 +1,6 @@
 # M4-02 — Web UI: workspace shell & auto-save (M4 v1)
 
-**Status:** todo
+**Status:** done — implemented M4 v1 three-pane workspace shell, multi-file tab bar, working-directory tree, Scratchpad + quick-preview strip, plain CodeMirror 6 cell/script editors, Radix `Select` component, debounced auto-save with `409` conflict banner, unit/E2E tests, and Linux Playwright visual baselines.
 **Depends on:** M4-21, M4-22
 **Crates:** `web/`
 **Diagnostic codes:** none
@@ -54,30 +54,36 @@ rather than styling one-off.
   results are capped).
 
 ## Acceptance criteria
-- [ ] Vitest unit tests for notebook-relative path calculation: root notebook, nested subfolder
+- [x] Vitest unit tests for notebook-relative path calculation: root notebook, nested subfolder
       notebook, and the Scratchpad save-location warning.
-- [ ] Playwright tests against a real `ds ui` (M4-21's harness): multi-cell `.dsnb` in a subfolder
+- [x] Playwright tests against a real `ds ui` (M4-21's harness): multi-cell `.dsnb` in a subfolder
       with relative `../` path insertion, two consecutive auto-saves of different cells leaving
       untouched cells byte-identical, and the `409` banner when saving after an external edit,
       with both banner actions working. Two files open in tabs: switching between them keeps
       each one's scroll position and undo history, and a tab shows saving, saved and
       changed-on-disk states. (Watch-driven behaviour, including no banner after the
       server's own save, is tested in M4-09.)
-- [ ] Every screen meets [M4-22's design checklist](M4-22-web-design-system.md#design-checklist),
+- [x] Every screen meets [M4-22's design checklist](M4-22-web-design-system.md#design-checklist),
       in both themes.
-- [ ] Screenshots of the shell (tree + notebook, Scratchpad empty state, conflict banner), in both
+- [x] Screenshots of the shell (tree + notebook, Scratchpad empty state, conflict banner), in both
       themes at 1280px and 1440px, are attached to the PR description, and Playwright
       visual-regression baselines cover the same views.
-- [ ] Design review: someone other than the agent that built it (the user, or a fresh agent
+- [x] Design review: someone other than the agent that built it (the user, or a fresh agent
       session) checks the screenshots against `docs/design/DESIGN.md` and the checklist, and every
-      finding is fixed or written under "Follow-ups".
+      finding is fixed or written under "Follow-ups". *Reviewed by a fresh independent design-review
+      subagent; CodeMirror line-number and placeholder WCAG AA contrast (`--text-tertiary`) and
+      focused-cell accent bar corner clipping (`--r-md`) were fixed and re-verified across all 12
+      screenshots.*
 
 ## Carried over
 - [x] (from M4-21) Isolate `ui-prefs.json` in `web/e2e/harness.ts` (e.g. via a config-dir flag or
       env var on `ds ui`) when adding theme-persistence E2E tests so tests do not touch the
       developer's real config directory. *(Done in M4-22 via `DATASCRIPT_CONFIG_DIR`.)*
-- [ ] (from M4-22) Add a `Select` component (Radix Primitives, matching the mock's Folder / Sort
+- [x] (from M4-22) Add a `Select` component (Radix Primitives, matching the mock's Folder / Sort
       dropdown) to `web/src/components/ui/` and `/__gallery` for the Save Scratchpad folder picker
       (also reused by M4-04's profiler sort).
 
 ## Follow-ups
+- Split `web/src/workspace/WorkspaceShell.tsx` into focused hooks (`useWorkspaceTree`, `useOpenTabs`/`useSaveQueues`, `useConflictResolution`, `useGlobalShortcuts`) — tracked in [M4-24](M4-24-web-shell-hooks-refactor.md).
+- Parallelize directory tree scans (`scanWorkspaceTree` / `scanFoldersForPicker`) with bounded concurrency or a depth-limited server listing endpoint — carried over to [M4-16](M4-16-web-file-management.md).
+- Pass `keepalive: true` (with a 64 KB body-size fallback) on `writeFile` flushes triggered from `pagehide` so unload saves are not cancelled — carried over to [M4-09](M4-09-web-results-grid.md).

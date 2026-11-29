@@ -71,6 +71,21 @@ export {
   type MenuItemProps,
 } from "./Menu.tsx";
 export {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+  type SelectContentProps,
+  type SelectItemProps,
+  type SelectPreviewState,
+  type SelectSize,
+  type SelectTriggerProps,
+} from "./Select.tsx";
+export {
   Splitter,
   type SplitterPreviewState,
   type SplitterProps,
