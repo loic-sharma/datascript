@@ -308,6 +308,9 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
   raised pill on the top-right edge (pencil, more). Error: outline in `--error-border`.
 - **Run button.** Always visible. Idle: tertiary icon, no border. Hover: primary icon + border.
   Focused cell: accent icon, accent border, `--accent-fill`. Running: stop icon in the same style.
+  Hovering it (after ~400ms) or focusing it with the keyboard shows a tooltip above it:
+  `Run cell ⌘↵` (`Ctrl+↵` off macOS). This tooltip is the only place a cell shows the run shortcut:
+  there is no keycap hint in the cell's top-right toolbar, which keeps only expand and the overflow menu.
 - **Status line.** `4,589 rows · 105ms · 3 sources` in mono meta style. Let-only cells:
   `✓ validated · 3 bindings · 4ms`. Stale is a warning pill. Errors: `⊘ 1 error · not run`.
 - **Grid.** Sticky header on `--surface-overlay` (dark) / `--surface-sunken` (light), glyph + name +
@@ -343,7 +346,7 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | Draw icons from one set at 16px / 1.5 stroke in `currentColor` | Use colored file icons or color emoji anywhere in chrome | Monochrome SVG icons |
 | Put code, data, types, timings, paths in mono; prose and controls in sans | Set grid numbers in a proportional font or without tabular numerals | Typography-led hierarchy |
 | Show cell toolbars, drag handles and close buttons on hover or focus | Show every action on every cell all the time | Low chrome, progressive disclosure |
-| Show keycap hints (`⌘↵`) next to the action they trigger | Add toolbar icons that duplicate a shortcut with no label | Subtle inline keyboard hints |
+| Show a shortcut in the tooltip of the control it triggers (`Run cell ⌘↵` on the Run button), or as a keycap hint where there is no control (empty Scratchpad cell, menus) | Repeat a shortcut as loose text in a toolbar next to unrelated icons | Subtle inline keyboard hints |
 | Show diagnostics twice: squiggle + tooltip inline, rustc card below the cell | Show a bare error string, or a toast for a compile error | Diagnostics as a first-class surface |
 | Reserve red/amber/green for error/warning/success and destructive items | Use status colors for decoration or categories | Restrained accent colors |
 | Step dim text up to secondary on selected fills | Let tertiary text sit on a selected fill below 4.5:1 | Paired high-contrast light theme |
