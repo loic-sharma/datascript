@@ -34,7 +34,8 @@ in the docs show the final generated names and fixture columns.
   example), so their goldens start out snake_case. Leave `done` task files and DECISIONS.md
   history alone.
 - **Function catalog examples.** `crates/datascript-compiler/src/builtins.rs` examples shown in
-  hover and completion use camelCase columns (`take_any(customerName)`, `isnull(shippedAt)`,
+  hover and completion use camelCase columns (M2-38 already renamed the fixture names
+  `customerId` and `orderId`; the rest remain: `take_any(customerName)`, `isnull(shippedAt)`,
   `strcat(firstName, " ", lastName)`, `datetime_diff("day", shippedAt, orderedAt)`). Rename
   them, and check operator docs in `ide/` and any did-you-mean or quick-fix text that builds a
   name. Update the IDE and LSP tests that assert those strings.
@@ -42,22 +43,23 @@ in the docs show the final generated names and fixture columns.
   already lowercase (`name`, `total`, `column`, `key`); confirm, and keep any new placeholder
   snake_case. The LSP's own completion snippets (`let ${1:name} = …`) likewise.
 - **Web UI content.** Sample data in `web/e2e/workspace.spec.ts` (`orderId,customerId,…` CSV
-  headers), the design-system gallery's code sample (`web/src/gallery/GalleryPage.tsx`), and any
+  headers) and `web/src/workspace/__tests__/paths.test.ts`, the design-system gallery's code sample (`web/src/gallery/GalleryPage.tsx`), and any
   Scratchpad or starter template (none existed on 2026-11-29; check again, since M4-15/M4-32 may
   add some). Re-bless Playwright visual baselines only if the change is visible in them; say in
   the PR which baselines changed and why.
-- **Out of scope.** JSON wire keys (`rowLimit`, `sourceCount`, …: camelCase on purpose, D-047,
-  WEB_UI_WIRE.md), TypeScript and Rust identifiers, `spikes/` (archived), and user data.
+- **Out of scope.** JSON wire keys (`rowLimit`, `sourceCount`, …: camelCase on purpose,
+  WEB_UI_WIRE.md, and D-047 for RenderSpec), TypeScript and Rust identifiers, `spikes/` and `docs/spikes/` (archived; the DataFusion
+  spike's `col("customerId")` note is about camelCase on purpose), and user data.
 
 ## Acceptance criteria
 - [ ] No camelCase `let` name remains in examples or docs:
-      `git grep -nE 'let [a-z]+[A-Z]' -- examples docs README.md ':!docs/DECISIONS.md'` finds
+      `git grep -nE 'let [a-z]+[A-Z]' -- examples docs README.md ':!docs/DECISIONS.md' ':!docs/tasks/M2-3[789]-*' ':!docs/spikes'` finds
       only `done` task files.
-- [ ] `git grep -nwE 'orderId|customerId|signupDate|topCustomers' -- README.md docs editors web ':!docs/DECISIONS.md'`
+- [ ] `git grep -nwE 'orderId|customerId|signupDate|topCustomers|customerId[0-9]' -- README.md docs editors web ':!docs/DECISIONS.md' ':!docs/tasks/M2-3[789]-*' ':!docs/spikes'`
       finds only `done` task files.
 - [ ] `git grep -nwE 'Column[0-9]+|ColumnName|ColumnOrdinal|Count' -- README.md docs editors web ':!docs/DECISIONS.md' ':!docs/tasks'`
       finds no column-name uses (wire keys like `resultCount` don't match `-w`).
-- [ ] The README's `ds run -e` output matches what the command prints today.
+- [ ] The README's `ds run -e` output matches what the command prints when this task lands.
 - [ ] Catalog examples are snake_case: `git grep -nE 'examples\(&\[[^]]*[a-z][A-Z]' -- crates/datascript-compiler/src/builtins.rs`
       finds nothing.
 - [ ] `cargo test --workspace`, `npm test` and the Playwright suite in `web/`, and the VS Code

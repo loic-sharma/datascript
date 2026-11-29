@@ -49,7 +49,9 @@ fixture columns and the examples; M2-39 updates docs, editor and web content.
   `main` (renaming `Count` to `count` by hand) showed `| where count > 5`, `| project count,
   c2 = count * 2`, `| sort by count asc`, `| extend y = count + 1`,
   `| summarize s = sum(count), n = count() by count` all work, so no parser change or quoting is
-  expected. Add `.dstest` cases (`tests/cases/operators/count/`) that pin this after `| count`:
+  expected. `describe`'s output already has a `count` column, and `project-rename n = count`,
+  `distinct count`, `top 1 by count`, `project-away count` and `render … with (ycolumns = count)`
+  work on it today. Add `.dstest` cases (`tests/cases/operators/count/`) that pin this after `| count`:
   - `| count | where count > 5`, `| count | project count`, `| count | extend c2 = count * 2`,
     `| count | sort by count asc`, `| count | summarize sum(count) by count`;
   - `| count | count` (the input already has a `count` column; the output is one `count`
@@ -77,6 +79,8 @@ fixture columns and the examples; M2-39 updates docs, editor and web content.
   - DECISIONS.md: a new entry (the next free D-number when this lands; D-072 at planning time)
     that supersedes D-062's PascalCase half and D-040's `Column1`, says why (above), and says it
     is ≠ KQL: KQL queries that read `Count`, `Column1` or `ColumnName` need renaming when pasted.
+    Quote the old KQL names only in DECISIONS.md: LANGUAGE.md's ≠ KQL marks say "KQL uses
+    PascalCase here" without spelling the names, so the acceptance greps stay clean.
     Add a one-line "superseded in part by D-0xx" note to D-040 and D-062; leave their text
     otherwise as history.
   - If M2-25 (`output`) is still `todo`, update its "lowercase, not KQL's PascalCase … naming
@@ -85,16 +89,19 @@ fixture columns and the examples; M2-39 updates docs, editor and web content.
   cases (`DS_BLESS=1 cargo test -p datascript-tests`) and hand-edit queries that read the old
   names (`where Count > 5`, `project ColumnName`). Update Rust tests that assert the old names:
   `crates/datascript-cli/tests/{cli,notebook,repl}.rs`, `crates/datascript-lsp/tests/lsp.rs`,
-  and `editors/vscode/test/e2e/suite/trusted.test.ts`.
-- **Out of scope.** JSON wire keys (camelCase, D-047, WEB_UI_WIRE.md), Rust and TypeScript
+  and `editors/vscode/test/e2e/suite/trusted.test.ts` (M2-38 also edits that file).
+- **Out of scope.** JSON wire keys (camelCase: WEB_UI_WIRE.md, and D-047 for RenderSpec), Rust and TypeScript
   identifiers, user data, and the fixture columns (`orderId`, `customerId`, M2-38).
 
 ## Acceptance criteria
 - [ ] `git grep -nwE 'Column[0-9]+|ColumnName|ColumnOrdinal' -- ':!docs/DECISIONS.md' ':!docs/tasks' ':!spikes'`
       finds nothing.
-- [ ] `git grep -nw 'Count' -- tests editors 'crates/*/tests'` finds only user-written text (such
-      as `ytitle="Count"` in `tests/cases/render/piechart_explicit.dstest`), and every remaining
-      `"Count"`/`DataType` string in `crates/` is an Arrow type or AST variant, not a column name.
+- [ ] `git grep -nE '(^|[^A-Za-z_]|\\n)Count([^A-Za-z0-9_]|$)' -- tests editors 'crates/*/tests/**'`
+      (not `-w`, which misses `"\nCount\n"` in Rust strings; 41 hits on 2026-11-29) finds only the `Operator::Count` AST variant in
+      `datascript-syntax` tests and user-written text such as `ytitle="Count"` in
+      `tests/cases/render/piechart_explicit.dstest`. In `crates/*/src`, the only remaining
+      `Count`/`DataType` uses are AST/HIR variants, Arrow's `DataType`, and comments that are not
+      column names (such as `datascript-server/src/ws.rs`'s "Count target-cell …").
 - [ ] `from 'orders.csv' | count` gives one `long` column named `count`, and the `count` cases
       in Scope pass as `.dstest` cases, including `| count | where count > 5`.
 - [ ] `getschema` returns `column_name: string, column_ordinal: long, data_type: string`.

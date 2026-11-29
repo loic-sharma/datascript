@@ -256,7 +256,8 @@ M2-37…M2-39 move DataScript to snake_case names (planned 2026-11-29): generate
 (M2-37, ≠ KQL), the test fixture columns and examples (M2-38), then docs, catalog examples,
 editor and web content (M2-39, after both). M2-37 and M2-38 can run in parallel, but both
 re-bless `.dstest` files and many cases use both a generated name and a fixture column; whichever
-lands second rebases and re-runs `DS_BLESS=1`. M2-38 rewrites roughly 280 files that name
+lands second rebases and re-runs `DS_BLESS=1`. Both also edit
+`editors/vscode/test/e2e/suite/trusted.test.ts`. M2-38 rewrites roughly 280 files that name
 `orderId` or `customerId`, so any open branch that adds golden cases over the fixtures must apply
 the same rename when it rebases; prefer landing M2-38 between other test-heavy tasks. M2-37 and
 M2-38 can run alongside M4 web work (they touch no `web/` code); M2-39 edits
