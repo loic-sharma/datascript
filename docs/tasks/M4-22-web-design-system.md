@@ -29,7 +29,7 @@ assign them before M4-21 is done; steps 3–4 need M4-21's scaffold.
      row heights (tree rows, grid rows, toolbar), corner radii, border widths, the focus ring, and
      animation durations and easing;
    - one icon set with a fixed size and stroke (for example Lucide at 16px and 1.5px stroke), and
-     one headless component library for menus, dialogs and tooltips (for example Radix), so later
+     one headless component library for menus, dialogs and tooltips (Radix Primitives, D-070), so later
      tasks don't each pick their own;
    - for each inspiration in WEB_UI.md §1 (DuckDB UI, Obsidian, VS Code, ADX, Claude Code), one
      line on what we take from it. If `docs/design/refs/` has reference screenshots, use them.
@@ -69,9 +69,10 @@ meet this checklist; their task files point here.
   (WEB_UI.md §1).
 
 ## Acceptance criteria
-- [ ] `docs/design/DESIGN.md` and `docs/design/mock/index.html` exist, and the user has approved both (say so,
+- [x] `docs/design/DESIGN.md` and `docs/design/mock/index.html` exist, and the user has approved both (say so,
       with the date, in this file when marking the task done). Fonts, icon set and component
-      library are recorded in DECISIONS.md.
+      library are recorded in DECISIONS.md. *Approved by the user on 2026-11-28; recorded as
+      D-070 (Inter + JetBrains Mono, Lucide, Radix Primitives).*
 - [ ] The gallery shows every component above in every state, in both themes.
 - [ ] Playwright visual-regression baselines for the gallery in dark and light, using M4-21's
       harness.

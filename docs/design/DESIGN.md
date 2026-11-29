@@ -1,6 +1,7 @@
-# DataScript UI design system (proposal)
+# DataScript UI design system
 
-Status: **draft for review**. Nothing here is implemented yet. The static mock that shows every
+Status: **approved by the user on 2026-11-28** (D-070). Nothing here is implemented yet; M4-22
+steps 3–4 build the tokens and components in `web/`. The static mock that shows every
 value in use is [mock/index.html](mock/index.html); screenshots are in
 [mock/screenshots/](mock/screenshots/). Where this file and [WEB_UI.md](../WEB_UI.md) disagree,
 WEB_UI.md wins. Reference images and what to take from them are in [refs/README.md](refs/README.md).
@@ -325,6 +326,10 @@ File types are told apart by shape plus a dim extension label, never by color:
 `notebook` → `.dsnb`, `file-code` → `.ds`, `table` → data files (`.parquet .csv .tsv .json .jsonl
 .ndjson .xlsx`), `folder` / `folder-open`, `file` → other files (dimmed), `database` → attached
 tables. Type glyphs in grid headers and the profiler are text, not icons: `T # dt ts b id {}`.
+
+**Headless components:** dialogs, menus, popovers and tooltips are built on **Radix Primitives**
+(MIT, D-070), unstyled and themed with the tokens above, so every overlay shares focus handling,
+keyboard behaviour and dismissal.
 
 ## 6. Components (as mocked)
 

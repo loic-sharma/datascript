@@ -1248,6 +1248,31 @@ its save state at a glance, avoid redesigning the header after v1, and cost no e
 is scope: M4-02 must keep several files' state alive instead of one.
 *(M4-22 design review, 2026-11-28.)*
 
+### D-070 — Web UI design system: fonts, icons, component library and visual direction (M4-22)
+**Accepted.** The user approved the design spec [docs/design/DESIGN.md](design/DESIGN.md) and the
+static mock `docs/design/mock/index.html` (M4-22 steps 1–2). Later UI tasks build from them.
+- **Fonts:** Inter (sans: UI and prose) and JetBrains Mono (mono: code, grids, types, timings),
+  both SIL OFL 1.1. They are self-hosted from `@fontsource-variable/inter` and
+  `@fontsource-variable/jetbrains-mono`, one variable `woff2` per script subset (Latin, Latin Ext,
+  Cyrillic, Greek, Vietnamese; Greek Ext for Inter), each behind `unicode-range`. A Latin-only
+  page loads 88 KB; all subsets add about 305 KB to the binary. CJK falls back to the system font.
+  Mono ligatures are off.
+- **Icons:** Lucide (ISC), 16px at 1.5 stroke (12px at 1.75 inside 24px controls), monochrome
+  `currentColor` only. File types are told apart by shape and a dim extension label, never color.
+- **Headless components:** Radix Primitives (MIT) for dialogs, menus, popovers and tooltips,
+  styled with Tailwind on the semantic tokens.
+- **Visual direction:** dark-first warm charcoal with a warm light theme, an indigo accent
+  (`#7d7cf0` dark, `#4f4cc9` light) used only for focus, selection, execution state and the
+  dialog primary button, and colors only from semantic tokens (`--surface-*`, `--border-*`,
+  `--text-*`, `--accent-*`, status, syntax, data viz). Every text pair meets WCAG AA. The other
+  choices made in review (filled cells, grey banners with a severity edge, shortcuts in
+  tooltips, end-truncated names, open-file tabs per D-069, and more) are listed with their
+  alternatives in DESIGN.md §8.
+
+Why: these were compared side by side during the review. The comparisons are kept in
+`docs/design/mock/screenshots/decide/`.
+*(M4-22 design review, 2026-11-28.)*
+
 ## Proposed (open questions)
 
 ### Q-003 — `dynamic` representation
