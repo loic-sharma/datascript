@@ -1,0 +1,45 @@
+# M4-31 — Local server: text file watcher & listing performance follow-ups
+
+**Status:** todo
+**Depends on:** M4-25
+**Crates:** `datascript-server`
+**Diagnostic codes:** none
+
+## Goal
+Tighten the server performance characteristics introduced by M4-25's byte-based text file support
+so large directories, iCloud-evicted folders on macOS, and bulk package installs (such as
+`pip install` into `.venv/`) stay fast and avoid unnecessary disk I/O or cloud downloads.
+
+## Scope
+- **Reduce watcher hashing work on text-file bursts** (`crates/datascript-server/src/watcher.rs`):
+  - Today `flush_batch` evaluates every non-data path sequentially and hashes up to
+    `MAX_EDITABLE_FILE_BYTES` (16 MiB) for every changed text file; folders like `.venv/` are not
+    filtered by `normalize_watched_path`, so a `pip install` can hash thousands of `.py` files.
+  - Skip full-file version hashing for paths that cannot be saved by `PUT /api/file` (hidden or
+    clutter segments per `is_hidden_or_clutter_path`, or Unix executable files) when
+    `last_written` has no entry for them, filter common Python virtualenv clutter (`.venv`/
+    `venv` adjacent to `pyvenv.cfg`) in `normalize_watched_path`, and/or bound concurrent hashing
+    in `flush_batch` so a burst of text changes cannot stall the watcher loop.
+- **Avoid triggering cloud downloads and slow listings for unclassified files**
+  (`crates/datascript-server/src/files.rs`, `path_guard.rs`):
+  - Today `GET /api/files` opens every unclassified file to read up to 8 KiB. On macOS iCloud
+    "Optimize Storage" folders, opening a dataless placeholder file forces macOS to download it.
+  - On macOS, inspect `MetadataExt::st_flags()` for `SF_DATALESS` before opening an unclassified
+    file and classify dataless files as `FileEntryKind::Other` without opening them.
+  - Evaluate whether large directories with thousands of unclassified files need bounded
+    concurrency or a cap on per-listing probes, and document any new rule in D-071.
+
+## Acceptance criteria
+- [ ] Unit/integration tests in `crates/datascript-server`:
+  - [ ] Watcher skips hashing read-only hidden/clutter text files (and filters `.venv` with
+        `pyvenv.cfg`) while still suppressing server-initiated `PUT /api/file` saves on writable
+        text/Markdown files and emitting `version` on external edits to them.
+  - [ ] On macOS, `SF_DATALESS` detection is unit-tested and skips opening dataless files during
+        `GET /api/files` (classifying them as `Other`).
+- [ ] `docs/DECISIONS.md` (D-071) updated if listing or watcher behavior changes.
+
+## Carried over
+- [ ] (from M4-25 PR #53 review) Address watcher sequential hashing of changed text files (e.g. `.venv/` / `pip install`).
+- [ ] (from M4-25 PR #53 review) Address `GET /api/files` opening every unclassified file (macOS iCloud `SF_DATALESS` files and large-directory overhead).
+
+## Follow-ups

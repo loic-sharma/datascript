@@ -1,6 +1,6 @@
 # M4-25 — Local server: text file detection, reading and saving
 
-**Status:** done — Added byte-based text/Markdown detection (8 KiB prefix on `GET /api/files`, whole-file UTF-8/no-NUL check with `422` on `GET`/`PUT /api/file`), `Text`/`Markdown` variants in Rust and TypeScript, CRLF/UTF-8 BOM preservation, NUL-body refusal, hidden-path save refusal with `readOnly: true`, watcher suppression for text/Markdown saves, D-071, and updated `WEB_UI.md`/`WEB_UI_WIRE.md`.
+**Status:** done — Added byte-based text/Markdown detection (8 KiB prefix on `GET /api/files`, whole-file UTF-8/no-NUL check with `422` on `GET`/`PUT /api/file`), `Text`/`Markdown` variants in Rust and TypeScript, `DataScriptFileKind`, CRLF/UTF-8 BOM preservation, NUL-body refusal, hidden/clutter-path and Unix executable save refusal with `readOnly: true`, watcher suppression for text/Markdown saves, D-071, and updated `WEB_UI.md`/`WEB_UI_WIRE.md`.
 **Depends on:** M4-20
 **Crates:** `datascript-server`
 **Diagnostic codes:** none
@@ -89,3 +89,4 @@ text editor (M4-26) or as Markdown (M4-27). Planned from the File Explorer click
 
 ## Follow-ups
 - Kept `"text"` and `"markdown"` visually dimmed like `"other"` in `TreeRow.tsx` and `FileIcon.tsx` so M4-02's Playwright visual baselines stay intact until text/Markdown tabs are openable; handed off to M4-26 and M4-27 ("Carried over").
+- Watcher hashing bursts on text files (e.g. `.venv/` / `pip install`) and listing `SF_DATALESS` iCloud / large-directory probe overhead; handed off to [M4-31](M4-31-server-text-file-followups.md).

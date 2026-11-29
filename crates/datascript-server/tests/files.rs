@@ -1976,11 +1976,11 @@ async fn late_nul_file_listed_as_text_but_rejected_with_422_on_get_and_put() {
         assert!(
             body.get("error")
                 .and_then(|v| v.as_str())
-                .is_some_and(|s| s.contains("NUL")),
+                .is_some_and(|s| s.contains("is not a text file (it contains NUL bytes)")),
             "expected NUL ApiError for {path}, got {body}"
         );
 
-        // PUT also refuses with 422 and never overwrites disk.
+        // PUT also refuses with 422 using the same wording and never overwrites disk.
         let put_resp = client
             .put(server.url("/api/file"))
             .header(ORIGIN, server.origin())
@@ -1996,6 +1996,14 @@ async fn late_nul_file_listed_as_text_but_rejected_with_422_on_get_and_put() {
             put_resp.status(),
             StatusCode::UNPROCESSABLE_ENTITY,
             "PUT {path}"
+        );
+        let put_body: serde_json::Value = put_resp.json().await.unwrap();
+        assert!(
+            put_body
+                .get("error")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.contains("is not a text file (it contains NUL bytes)")),
+            "expected NUL ApiError for PUT {path}, got {put_body}"
         );
     }
     assert_eq!(std::fs::read(&txt_path).unwrap(), late_nul);
@@ -2171,6 +2179,223 @@ async fn hidden_path_text_files_are_read_only_while_hidden_datascript_files_save
             .unwrap()
             .contains("let x = 2;")
     );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn clutter_folders_and_executable_text_files_are_read_only_while_datascript_saves() {
+    let (tmp, root) = setup_workspace();
+    std::fs::create_dir_all(root.join("web/node_modules/pkg")).unwrap();
+    std::fs::create_dir_all(root.join("target/debug")).unwrap();
+    std::fs::create_dir_all(root.join("scripts")).unwrap();
+
+    std::fs::write(root.join("web/package.json"), "{\"name\":\"app\"}\n").unwrap();
+    std::fs::write(
+        root.join("web/node_modules/pkg/index.js"),
+        "module.exports = 1;\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("target/debug/build.txt"), "artifact log\n").unwrap();
+    std::fs::write(root.join("web/node_modules/pkg/query.ds"), "let a = 1;\n").unwrap();
+    std::fs::write(root.join("target/query.ds"), "let b = 1;\n").unwrap();
+    std::fs::write(root.join("target/nb.dsnb"), "```ds\nlet c = 1;\n```\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let deploy = root.join("scripts/deploy.sh");
+        std::fs::write(&deploy, "#!/bin/sh\necho deploy\n").unwrap();
+        std::fs::set_permissions(&deploy, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let plain = root.join("scripts/plain.sh");
+        std::fs::write(&plain, "#!/bin/sh\necho plain\n").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let exec_ds = root.join("scripts/exec_query.ds");
+        std::fs::write(&exec_ds, "let x = 1;\n").unwrap();
+        std::fs::set_permissions(&exec_ds, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let client = server.signed_in_client().await;
+
+    // Text files under `node_modules/` and `target/` are read-only on GET and 403 on PUT.
+    for (path, expected_body) in [
+        ("web/node_modules/pkg/index.js", "module.exports = 1;\n"),
+        ("target/debug/build.txt", "artifact log\n"),
+    ] {
+        let doc: FileDocument = client
+            .get(server.url("/api/file"))
+            .query(&[("path", path)])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(doc.read_only, "GET {path} should be readOnly");
+        assert_eq!(doc.text.as_deref(), Some(expected_body));
+
+        let put_resp = client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": path,
+                "expectedVersion": doc.version,
+                "text": "tampered\n",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_resp.status(), StatusCode::FORBIDDEN, "PUT {path}");
+        assert_eq!(
+            std::fs::read_to_string(root.join(path)).unwrap(),
+            expected_body
+        );
+    }
+
+    // `.ds` and `.dsnb` inside `node_modules/` and `target/` still save normally.
+    for path in ["web/node_modules/pkg/query.ds", "target/query.ds"] {
+        let doc: FileDocument = client
+            .get(server.url("/api/file"))
+            .query(&[("path", path)])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!doc.read_only, "GET {path} should stay writable");
+        let put_resp = client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": path,
+                "expectedVersion": doc.version,
+                "text": "let updated = 2;\n",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_resp.status(), StatusCode::OK, "PUT {path}");
+        assert_eq!(
+            std::fs::read_to_string(root.join(path)).unwrap(),
+            "let updated = 2;\n"
+        );
+    }
+
+    let target_nb: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "target/nb.dsnb")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!target_nb.read_only);
+    assert_eq!(
+        client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": "target/nb.dsnb",
+                "expectedVersion": target_nb.version,
+                "cells": [Cell::datascript("let c = 2;")],
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    // On Unix, executable text files are read-only while non-executable text and `+x` `.ds` save.
+    #[cfg(unix)]
+    {
+        let deploy_doc: FileDocument = client
+            .get(server.url("/api/file"))
+            .query(&[("path", "scripts/deploy.sh")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            deploy_doc.read_only,
+            "GET executable .sh should be readOnly"
+        );
+        let put_deploy = client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": "scripts/deploy.sh",
+                "expectedVersion": deploy_doc.version,
+                "text": "#!/bin/sh\necho pwned\n",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_deploy.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            std::fs::read_to_string(root.join("scripts/deploy.sh")).unwrap(),
+            "#!/bin/sh\necho deploy\n"
+        );
+
+        let plain_doc: FileDocument = client
+            .get(server.url("/api/file"))
+            .query(&[("path", "scripts/plain.sh")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!plain_doc.read_only);
+        assert_eq!(
+            client
+                .put(server.url("/api/file"))
+                .header(ORIGIN, server.origin())
+                .json(&json!({
+                    "path": "scripts/plain.sh",
+                    "expectedVersion": plain_doc.version,
+                    "text": "#!/bin/sh\necho updated\n",
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        let exec_ds: FileDocument = client
+            .get(server.url("/api/file"))
+            .query(&[("path", "scripts/exec_query.ds")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!exec_ds.read_only);
+        assert_eq!(
+            client
+                .put(server.url("/api/file"))
+                .header(ORIGIN, server.origin())
+                .json(&json!({
+                    "path": "scripts/exec_query.ds",
+                    "expectedVersion": exec_ds.version,
+                    "text": "let x = 2;\n",
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+    }
 
     server.stop().await;
 }

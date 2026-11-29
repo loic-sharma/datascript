@@ -36,12 +36,13 @@ use sha2::{Digest, Sha256};
 use crate::AppState;
 use crate::api::ApiError;
 use crate::path_guard::{
-    self, FileEntryKind, PathError, WorkspaceFileKind, classify_entry_kind,
-    classify_entry_kind_by_name, create_new_file_nofollow, is_hidden_or_clutter, is_read_only_file,
-    is_symlink_open_error, is_symlink_or_reparse, open_entry_file_nofollow,
+    self, DataScriptFileKind, FileEntryKind, PathError, ReadOnlyReason, WorkspaceFileKind,
+    classify_entry_kind, classify_entry_kind_by_name, create_new_file_nofollow,
+    is_hidden_or_clutter, is_symlink_open_error, is_symlink_or_reparse, open_entry_file_nofollow,
     open_existing_file_nofollow, parse_accessible_file_path, parse_creatable_file_path,
-    parse_workspace_path, read_text_check_prefix, resolve_canonical_existing_path,
-    verify_existing_dir, verify_leaf_is_regular_file, verify_parent_dirs_exist,
+    parse_workspace_path, read_only_file_reason, read_only_path_reason, read_text_check_prefix,
+    resolve_canonical_existing_path, verify_existing_dir, verify_leaf_is_regular_file,
+    verify_parent_dirs_exist,
 };
 
 const UTF8_BOM: &str = "\u{FEFF}";
@@ -375,9 +376,11 @@ pub(crate) async fn get_files(
                             continue;
                         }
                         match read_text_check_prefix(&file) {
-                            Ok((prefix, truncated)) => {
-                                classify_entry_kind(&name, false, Some((&prefix, truncated)))
-                            }
+                            Ok(probe) => classify_entry_kind(
+                                &name,
+                                false,
+                                Some((probe.prefix(), probe.truncated)),
+                            ),
                             Err(_) => FileEntryKind::Other,
                         }
                     }
@@ -450,7 +453,7 @@ pub(crate) async fn get_file(
         let reject_nul = matches!(kind, WorkspaceFileKind::Text | WorkspaceFileKind::Markdown);
         let raw_text = read_bounded_utf8(file, &meta, &canonical.rel_posix, reject_nul)?;
         let version = compute_file_version(&meta, raw_text.as_bytes());
-        let read_only = is_read_only_file(kind, &canonical.rel_path);
+        let read_only = read_only_file_reason(kind, &canonical.rel_path, &meta).is_some();
         Ok(match kind {
             WorkspaceFileKind::Notebook => {
                 let nb = notebook::parse(&raw_text);
@@ -540,9 +543,8 @@ pub(crate) async fn post_file(
             .to_owned();
         let is_hidden = is_hidden_or_clutter(&name);
         let kind = match editable.kind {
-            WorkspaceFileKind::Notebook => FileEntryKind::Notebook,
-            WorkspaceFileKind::Script => FileEntryKind::Script,
-            WorkspaceFileKind::Text | WorkspaceFileKind::Markdown => unreachable!(),
+            DataScriptFileKind::Notebook => FileEntryKind::Notebook,
+            DataScriptFileKind::Script => FileEntryKind::Script,
         };
         Ok(FileEntry {
             name,
@@ -568,15 +570,8 @@ pub(crate) async fn put_file(
     let target =
         parse_accessible_file_path(&state.root, &req.path).map_err(PathError::into_response)?;
     let kind = target.category.workspace_kind();
-    if is_read_only_file(kind, &target.path.rel_path) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(ApiError::new(format!(
-                "cannot save `{}`: text and Markdown files under hidden paths are read-only",
-                target.path.rel_posix
-            ))),
-        )
-            .into_response());
+    if let Some(reason) = read_only_path_reason(kind, &target.path.rel_path) {
+        return Err(read_only_response(&target.path.rel_posix, reason));
     }
     let content = validate_write_content(kind, req.cells, req.text)?;
 
@@ -602,15 +597,8 @@ pub(crate) async fn put_file(
         let (file, disk_meta, canonical) =
             open_existing_file_nofollow(&state_clone.root, &target.path)
                 .map_err(PathError::into_response)?;
-        if is_read_only_file(kind, &canonical.rel_path) {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(ApiError::new(format!(
-                    "cannot save `{}`: text and Markdown files under hidden paths are read-only",
-                    canonical.rel_posix
-                ))),
-            )
-                .into_response());
+        if let Some(reason) = read_only_file_reason(kind, &canonical.rel_path, &disk_meta) {
+            return Err(read_only_response(&canonical.rel_posix, reason));
         }
         let reject_nul = matches!(kind, WorkspaceFileKind::Text | WorkspaceFileKind::Markdown);
         let disk_text = read_bounded_utf8(file, &disk_meta, &canonical.rel_posix, reject_nul)?;
@@ -687,8 +675,24 @@ enum WriteContent {
     Markdown(String),
 }
 
+fn read_only_response(rel_posix: &str, reason: ReadOnlyReason) -> Response {
+    let detail = match reason {
+        ReadOnlyReason::HiddenOrClutterPath => {
+            "text and Markdown files under hidden or clutter paths are read-only"
+        }
+        ReadOnlyReason::Executable => "executable text and Markdown files are read-only",
+    };
+    (
+        StatusCode::FORBIDDEN,
+        Json(ApiError::new(format!(
+            "cannot save `{rel_posix}`: {detail}"
+        ))),
+    )
+        .into_response()
+}
+
 fn validate_create_content(
-    kind: WorkspaceFileKind,
+    kind: DataScriptFileKind,
     cells: Option<Vec<Cell>>,
     text: Option<String>,
 ) -> Result<String, Response> {
@@ -700,7 +704,7 @@ fn validate_create_content(
             .into_response());
     }
     match kind {
-        WorkspaceFileKind::Notebook => {
+        DataScriptFileKind::Notebook => {
             if text.is_some() {
                 return Err((
                     StatusCode::BAD_REQUEST,
@@ -710,7 +714,7 @@ fn validate_create_content(
             }
             Ok(cells.map(|c| notebook::serialize(&c)).unwrap_or_default())
         }
-        WorkspaceFileKind::Script => {
+        DataScriptFileKind::Script => {
             if cells.is_some() {
                 return Err((
                     StatusCode::BAD_REQUEST,
@@ -720,7 +724,6 @@ fn validate_create_content(
             }
             Ok(text.unwrap_or_default())
         }
-        WorkspaceFileKind::Text | WorkspaceFileKind::Markdown => unreachable!(),
     }
 }
 
@@ -898,7 +901,7 @@ fn read_bounded_utf8(
         return Err((
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(ApiError::new(format!(
-                "file `{rel_posix}` contains NUL bytes and cannot be opened as text"
+                "file `{rel_posix}` is not a text file (it contains NUL bytes)"
             ))),
         )
             .into_response());

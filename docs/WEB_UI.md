@@ -401,8 +401,9 @@ clicking a column header's stats trigger.
   - M4 v1 (`M4-20`, `M4-21`, `M4-02`) supports creating and saving `.dsnb`/`.ds` files; `M4-25`
     adds reading and saving existing non-data UTF-8 text and Markdown files (preserving dominant
     line endings and any leading UTF-8 BOM, refusing NUL bytes in disk or request bodies, and
-    refusing saves to text/Markdown files under any hidden `.`-prefixed path segment such as
-    `.git/hooks/pre-commit` or `.env` while returning them with `readOnly: true` on `GET`, D-071).
+    refusing saves to text/Markdown files under hidden or clutter path segments such as
+    `.git/hooks/pre-commit`, `.env`, `node_modules`, or `target`, or with Unix executable bits
+    `mode & 0o111 != 0`, while returning them with `readOnly: true` on `GET`, D-071).
     Creating (`POST`), folder creation, rename, and delete (`M4-16`) continue allowing only
     `.dsnb`/`.ds` files.
   - **The workspace file API never writes, renames, or deletes data files** (explicit query
@@ -724,8 +725,8 @@ How each target plugs in:
 | `GET /api/info` | M4-01 | Root folder name, capabilities, persisted preferences (`row_limit`, theme), registered host tables, and `exportFormats` (the formats this server can write; added by M4-14) |
 | `PATCH /api/prefs` | M4-01 | Persist per-root UI preferences (`row_limit`, theme) in the user's OS config dir (`dirs::config_dir()`) |
 | `GET /api/files?dir=&includeHidden=` | M4-20, M4-25 | Directory tree under root (sandboxed, D-016); classifies `.dsnb`/`.ds`/data by extension (data takes precedence) and other regular files as `text`, `markdown` (`.md`), or `other` via an 8 KiB UTF-8/no-NUL prefix probe (D-071) |
-| `GET /api/file?path=` | M4-20, M4-25 | Read a `.dsnb` (parsed cells `{ kind, text }` + frontmatter), `.ds` script, or non-data UTF-8 text/Markdown file + `version` (etag; leading UTF-8 BOM stripped on `text`/`markdown`; `readOnly: true` for hidden text/Markdown paths; `403` for data files, `422` for invalid UTF-8 or NUL bytes, D-071) |
-| `PUT /api/file` | M4-20, M4-25 | Atomic save (per-path lock, required `expectedVersion` (`428` without it), `409` check, idempotent `200` on match, lossless `.dsnb` content diff via `datascript-compiler`, line-ending and UTF-8 BOM preservation on text/Markdown/script saves, temp file + `sync_all` + rename; refuses data files, hidden text/Markdown paths (`403`), NUL bytes (`400`/`422`), and symlink components, D-071). Returns `WriteResult { version }` |
+| `GET /api/file?path=` | M4-20, M4-25 | Read a `.dsnb` (parsed cells `{ kind, text }` + frontmatter), `.ds` script, or non-data UTF-8 text/Markdown file + `version` (etag; leading UTF-8 BOM stripped on `text`/`markdown`; `readOnly: true` for hidden/clutter or Unix-executable text/Markdown files; `403` for data files, `422` for invalid UTF-8 or NUL bytes, D-071) |
+| `PUT /api/file` | M4-20, M4-25 | Atomic save (per-path lock, required `expectedVersion` (`428` without it), `409` check, idempotent `200` on match, lossless `.dsnb` content diff via `datascript-compiler`, line-ending and UTF-8 BOM preservation on text/Markdown/script saves, temp file + `sync_all` + rename; refuses data files, hidden/clutter or Unix-executable text/Markdown files (`403`), NUL bytes (`400`/`422`), and symlink components, D-071). Returns `WriteResult { version }` |
 | `POST /api/file` | M4-20 | Create a new `.dsnb` or `.ds` file atomically (`O_CREAT\|O_EXCL`; refuses non-`.dsnb`/`.ds` paths, existing files, and symlink components) |
 | `POST /api/dir`, `PATCH /api/file`, `DELETE /api/file` | M4-16 | Create folders, rename (no-clobber: `rustix` no-replace rename / `MoveFileExW` for files and folders, `hard_link` fallback for files only), or delete `.dsnb`/`.ds` files or safe folders (verify the whole tree first, then per-file unlink + bottom-up `rmdir`; refuses symlinks and any folder containing files other than `.dsnb`/`.ds` and OS clutter such as `.DS_Store`) |
 | `GET /api/schema?source=` | M4-01 | Inspect schema of a file or host table via `Session` |

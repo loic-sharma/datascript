@@ -26,8 +26,8 @@ use tokio::sync::{broadcast, mpsc};
 use crate::AppState;
 use crate::files::{MAX_EDITABLE_FILE_BYTES, compute_file_version};
 use crate::path_guard::{
-    PathError, TEXT_CHECK_PREFIX_BYTES, editable_file_kind, is_data_file_path,
-    is_symlink_or_reparse, is_text_bytes, open_existing_file_nofollow, parse_workspace_path,
+    PathError, editable_file_kind, is_data_file_path, is_symlink_or_reparse, is_text_bytes,
+    open_existing_file_nofollow, parse_workspace_path, read_text_check_prefix,
     verify_parent_dirs_exist,
 };
 
@@ -595,24 +595,22 @@ fn read_editable_version(
         return None;
     }
     if require_text_check {
-        let mut bytes = Vec::with_capacity((meta.len() as usize).min(TEXT_CHECK_PREFIX_BYTES + 1));
-        (&file)
-            .take((TEXT_CHECK_PREFIX_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        let truncated = bytes.len() > TEXT_CHECK_PREFIX_BYTES;
-        let prefix = &bytes[..bytes.len().min(TEXT_CHECK_PREFIX_BYTES)];
-        if !is_text_bytes(prefix, truncated) {
+        let mut probe = read_text_check_prefix(&file).ok()?;
+        if !probe.is_text() {
             return None;
         }
-        if truncated {
-            let remaining = MAX_EDITABLE_FILE_BYTES - bytes.len() as u64;
-            file.take(remaining + 1).read_to_end(&mut bytes).ok()?;
-            if bytes.len() as u64 > MAX_EDITABLE_FILE_BYTES || !is_text_bytes(&bytes, false) {
+        if probe.truncated {
+            let remaining = MAX_EDITABLE_FILE_BYTES - probe.bytes.len() as u64;
+            file.take(remaining + 1)
+                .read_to_end(&mut probe.bytes)
+                .ok()?;
+            if probe.bytes.len() as u64 > MAX_EDITABLE_FILE_BYTES
+                || !is_text_bytes(&probe.bytes, false)
+            {
                 return None;
             }
         }
-        return Some(compute_file_version(&meta, &bytes));
+        return Some(compute_file_version(&meta, &probe.bytes));
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_EDITABLE_FILE_BYTES + 1)
@@ -741,6 +739,8 @@ mod tests {
 
     #[test]
     fn read_editable_version_handles_large_text_boundary_utf8_binary_and_late_nul() {
+        use crate::path_guard::TEXT_CHECK_PREFIX_BYTES;
+
         let dir = tempfile::tempdir().unwrap();
         let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
 

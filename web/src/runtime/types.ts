@@ -66,7 +66,7 @@ export interface TextFileDocument {
   kind: "text";
   version: string;
   text: string;
-  /** `true` when `PUT /api/file` refuses saves (e.g. under a hidden path such as `.env`). */
+  /** `true` when `PUT /api/file` refuses saves (hidden/clutter path or Unix executable file). */
   readOnly?: boolean;
 }
 
@@ -75,7 +75,7 @@ export interface MarkdownFileDocument {
   kind: "markdown";
   version: string;
   text: string;
-  /** `true` when `PUT /api/file` refuses saves (e.g. under a hidden path such as `.hidden/README.md`). */
+  /** `true` when `PUT /api/file` refuses saves (hidden/clutter path or Unix executable file). */
   readOnly?: boolean;
 }
 

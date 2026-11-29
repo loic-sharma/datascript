@@ -76,12 +76,54 @@ pub(crate) struct ResolvedPath {
     pub(crate) full_path: PathBuf,
 }
 
+/// Kind of DataScript source file (`.dsnb` or `.ds`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum DataScriptFileKind {
+    /// A `.dsnb` Markdown notebook.
+    Notebook,
+    /// A plain `.ds` DataScript script.
+    Script,
+}
+
 /// A validated `.dsnb` or `.ds` file path under canonical `root` (for `POST /api/file` creation
 /// and M4-16 file management).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedEditableFile {
     pub(crate) path: ResolvedPath,
-    pub(crate) kind: WorkspaceFileKind,
+    pub(crate) kind: DataScriptFileKind,
+}
+
+/// Why a text or Markdown file is read-only through `/api/file` (D-071).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadOnlyReason {
+    /// At least one path segment is hidden or default workspace clutter (dotfiles, `node_modules`,
+    /// `target`, or OS clutter).
+    HiddenOrClutterPath,
+    /// On Unix, the file has an executable permission bit set (`mode & 0o111 != 0`).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Executable,
+}
+
+/// Leading bytes read from a file for [`TEXT_CHECK_PREFIX_BYTES`]-bounded text detection without
+/// discarding the overflow byte used to detect truncation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TextCheckPrefix {
+    /// Up to `TEXT_CHECK_PREFIX_BYTES + 1` bytes read from the start of the file.
+    pub(crate) bytes: Vec<u8>,
+    /// `true` iff the file had at least one byte beyond [`TEXT_CHECK_PREFIX_BYTES`].
+    pub(crate) truncated: bool,
+}
+
+impl TextCheckPrefix {
+    /// Returns the leading prefix slice (at most [`TEXT_CHECK_PREFIX_BYTES`] bytes).
+    pub(crate) fn prefix(&self) -> &[u8] {
+        &self.bytes[..self.bytes.len().min(TEXT_CHECK_PREFIX_BYTES)]
+    }
+
+    /// Returns whether the leading prefix passes [`is_text_bytes`].
+    pub(crate) fn is_text(&self) -> bool {
+        is_text_bytes(self.prefix(), self.truncated)
+    }
 }
 
 /// File category determined from a workspace path's extension before inspecting file bytes.
@@ -126,7 +168,7 @@ pub(crate) enum PathError {
     Invalid(String),
     /// Sandbox or safety policy refusal (`403 Forbidden`): absolute path, `..` traversal,
     /// symlink component, disallowed file type (such as data files on `/api/file` or non-`.dsnb`/
-    /// `.ds` paths on `POST /api/file`), or hidden text/Markdown path on `PUT /api/file`.
+    /// `.ds` paths on `POST /api/file`), or a read-only text/Markdown file on `PUT /api/file`.
     Forbidden(String),
     /// Target file or parent directory does not exist (`404 Not Found`).
     NotFound(String),
@@ -163,12 +205,12 @@ impl PathError {
 /// Returns the DataScript file kind if `path` has a `.dsnb` or `.ds` extension (case-insensitive),
 /// or `None` for any other extension (including data files such as `.csv` / `.parquet`, extensionless
 /// files, and bare dotfiles like `".ds"`).
-pub(crate) fn editable_file_kind(path: &Path) -> Option<WorkspaceFileKind> {
+pub(crate) fn editable_file_kind(path: &Path) -> Option<DataScriptFileKind> {
     let ext = path.extension()?.to_str()?;
     if ext.eq_ignore_ascii_case("dsnb") {
-        Some(WorkspaceFileKind::Notebook)
+        Some(DataScriptFileKind::Notebook)
     } else if ext.eq_ignore_ascii_case("ds") {
-        Some(WorkspaceFileKind::Script)
+        Some(DataScriptFileKind::Script)
     } else {
         None
     }
@@ -217,19 +259,17 @@ pub(crate) fn is_text_bytes(bytes: &[u8], truncated: bool) -> bool {
     }
 }
 
-/// Reads up to [`TEXT_CHECK_PREFIX_BYTES`] leading bytes from `file` without reading the whole
-/// file, returning `(prefix, truncated)` where `truncated` is `true` iff the file has more bytes
-/// beyond [`TEXT_CHECK_PREFIX_BYTES`].
-pub(crate) fn read_text_check_prefix(mut file: &File) -> io::Result<(Vec<u8>, bool)> {
-    let mut buf = Vec::with_capacity(TEXT_CHECK_PREFIX_BYTES + 1);
+/// Reads up to `TEXT_CHECK_PREFIX_BYTES + 1` leading bytes from `file` without reading the whole
+/// file, returning a [`TextCheckPrefix`] that records whether the file extends past
+/// [`TEXT_CHECK_PREFIX_BYTES`] while keeping the overflow byte so callers (such as `watcher.rs`)
+/// can continue reading the remainder of `file` without losing a byte.
+pub(crate) fn read_text_check_prefix(mut file: &File) -> io::Result<TextCheckPrefix> {
+    let mut bytes = Vec::with_capacity(TEXT_CHECK_PREFIX_BYTES + 1);
     file.by_ref()
         .take((TEXT_CHECK_PREFIX_BYTES + 1) as u64)
-        .read_to_end(&mut buf)?;
-    let truncated = buf.len() > TEXT_CHECK_PREFIX_BYTES;
-    if truncated {
-        buf.truncate(TEXT_CHECK_PREFIX_BYTES);
-    }
-    Ok((buf, truncated))
+        .read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > TEXT_CHECK_PREFIX_BYTES;
+    Ok(TextCheckPrefix { bytes, truncated })
 }
 
 /// Classifies an entry when its kind is decided purely by directory status or extension
@@ -242,9 +282,8 @@ pub(crate) fn classify_entry_kind_by_name(name: &str, is_dir: bool) -> Option<Fi
     let path = Path::new(name);
     if let Some(editable) = editable_file_kind(path) {
         return Some(match editable {
-            WorkspaceFileKind::Notebook => FileEntryKind::Notebook,
-            WorkspaceFileKind::Script => FileEntryKind::Script,
-            WorkspaceFileKind::Text | WorkspaceFileKind::Markdown => unreachable!(),
+            DataScriptFileKind::Notebook => FileEntryKind::Notebook,
+            DataScriptFileKind::Script => FileEntryKind::Script,
         });
     }
     if is_data_file_path(path) {
@@ -298,23 +337,64 @@ pub(crate) fn is_hidden_or_clutter(name: &str) -> bool {
     name.starts_with('.') || name == "node_modules" || name == "target" || is_os_clutter(name)
 }
 
-/// Returns whether any segment of `rel_path` starts with `.` (e.g. `.env`, `.git/config`,
-/// `.git/hooks/pre-commit`, `.hidden/notes.txt`, `.vscode/settings.json`).
-pub(crate) fn is_hidden_path(rel_path: &Path) -> bool {
+/// Returns whether any segment of `rel_path` is hidden or default workspace clutter
+/// (dotfiles such as `.env`, `.git/hooks/pre-commit`, `.hidden/notes.txt`, plus `node_modules`,
+/// `target`, and OS clutter).
+pub(crate) fn is_hidden_or_clutter_path(rel_path: &Path) -> bool {
     rel_path.components().any(|c| match c {
-        Component::Normal(part) => part.to_str().is_some_and(|s| s.starts_with('.')),
+        Component::Normal(part) => part.to_str().is_some_and(is_hidden_or_clutter),
         _ => false,
     })
 }
 
-/// Returns whether `PUT /api/file` must refuse saves for `(kind, rel_path)` and `GET /api/file`
-/// should mark the response `readOnly: true` (D-071).
-///
-/// Text and Markdown files under any hidden path segment (starting with `.`) are read-only;
-/// `.dsnb` notebooks and `.ds` scripts under hidden folders remain writable.
-pub(crate) fn is_read_only_file(kind: WorkspaceFileKind, rel_path: &Path) -> bool {
-    matches!(kind, WorkspaceFileKind::Text | WorkspaceFileKind::Markdown)
-        && is_hidden_path(rel_path)
+/// Returns whether `meta` has any Unix executable permission bit set (`mode & 0o111 != 0`).
+pub(crate) fn is_executable_file(meta: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// Path-only read-only check before opening disk (D-071): text and Markdown files under any hidden
+/// or clutter path segment (dotfiles, `node_modules`, `target`, OS clutter) are read-only; `.dsnb`
+/// notebooks and `.ds` scripts remain writable.
+pub(crate) fn read_only_path_reason(
+    kind: WorkspaceFileKind,
+    rel_path: &Path,
+) -> Option<ReadOnlyReason> {
+    if matches!(kind, WorkspaceFileKind::Text | WorkspaceFileKind::Markdown)
+        && is_hidden_or_clutter_path(rel_path)
+    {
+        Some(ReadOnlyReason::HiddenOrClutterPath)
+    } else {
+        None
+    }
+}
+
+/// Full read-only check for an opened file (D-071): text and Markdown files are read-only when any
+/// path segment is hidden/clutter or (on Unix) any executable bit is set (`mode & 0o111 != 0`).
+/// `.dsnb` notebooks and `.ds` scripts remain writable.
+pub(crate) fn read_only_file_reason(
+    kind: WorkspaceFileKind,
+    rel_path: &Path,
+    meta: &Metadata,
+) -> Option<ReadOnlyReason> {
+    if !matches!(kind, WorkspaceFileKind::Text | WorkspaceFileKind::Markdown) {
+        return None;
+    }
+    if is_hidden_or_clutter_path(rel_path) {
+        return Some(ReadOnlyReason::HiddenOrClutterPath);
+    }
+    if is_executable_file(meta) {
+        return Some(ReadOnlyReason::Executable);
+    }
+    None
 }
 
 /// Returns whether a filename is OS-generated clutter allowed inside folders deleted or renamed by
@@ -432,9 +512,8 @@ pub(crate) fn parse_accessible_file_path(
     let path = parse_workspace_path(root, raw, false)?;
     if let Some(kind) = editable_file_kind(&path.rel_path) {
         let category = match kind {
-            WorkspaceFileKind::Notebook => AccessibleFileCategory::Notebook,
-            WorkspaceFileKind::Script => AccessibleFileCategory::Script,
-            WorkspaceFileKind::Text | WorkspaceFileKind::Markdown => unreachable!(),
+            DataScriptFileKind::Notebook => AccessibleFileCategory::Notebook,
+            DataScriptFileKind::Script => AccessibleFileCategory::Script,
         };
         return Ok(ResolvedAccessibleFile { path, category });
     }
@@ -876,19 +955,19 @@ mod tests {
     fn editable_extension_checks_only_dsnb_and_ds() {
         assert_eq!(
             editable_file_kind(Path::new("notes.dsnb")),
-            Some(WorkspaceFileKind::Notebook)
+            Some(DataScriptFileKind::Notebook)
         );
         assert_eq!(
             editable_file_kind(Path::new("dir/query.ds")),
-            Some(WorkspaceFileKind::Script)
+            Some(DataScriptFileKind::Script)
         );
         assert_eq!(
             editable_file_kind(Path::new("NOTES.DSNB")),
-            Some(WorkspaceFileKind::Notebook)
+            Some(DataScriptFileKind::Notebook)
         );
         assert_eq!(
             editable_file_kind(Path::new("QUERY.DS")),
-            Some(WorkspaceFileKind::Script)
+            Some(DataScriptFileKind::Script)
         );
         for refused in [
             "data/orders.csv",
@@ -972,10 +1051,11 @@ mod tests {
         bytes.extend_from_slice("🦀more".as_bytes());
         std::fs::write(&boundary_path, &bytes).unwrap();
         let file = File::open(&boundary_path).unwrap();
-        let (prefix, truncated) = read_text_check_prefix(&file).unwrap();
-        assert_eq!(prefix.len(), TEXT_CHECK_PREFIX_BYTES);
-        assert!(truncated);
-        assert!(is_text_bytes(&prefix, truncated));
+        let probe = read_text_check_prefix(&file).unwrap();
+        assert_eq!(probe.prefix().len(), TEXT_CHECK_PREFIX_BYTES);
+        assert_eq!(probe.bytes.len(), TEXT_CHECK_PREFIX_BYTES + 1);
+        assert!(probe.truncated);
+        assert!(probe.is_text());
 
         // File with valid UTF-8 for the first 8 KiB and a NUL byte right after.
         let late_nul_path = dir.path().join("late_nul.txt");
@@ -983,10 +1063,11 @@ mod tests {
         late_nul.push(0);
         std::fs::write(&late_nul_path, &late_nul).unwrap();
         let file = File::open(&late_nul_path).unwrap();
-        let (prefix, truncated) = read_text_check_prefix(&file).unwrap();
-        assert_eq!(prefix.len(), TEXT_CHECK_PREFIX_BYTES);
-        assert!(truncated);
-        assert!(is_text_bytes(&prefix, truncated));
+        let probe = read_text_check_prefix(&file).unwrap();
+        assert_eq!(probe.prefix().len(), TEXT_CHECK_PREFIX_BYTES);
+        assert_eq!(probe.bytes.len(), TEXT_CHECK_PREFIX_BYTES + 1);
+        assert!(probe.truncated);
+        assert!(probe.is_text());
 
         // Exact 8 KiB file ending in a cut-off UTF-8 sequence is NOT truncated -> binary.
         let exact_bad_path = dir.path().join("exact_bad.txt");
@@ -994,10 +1075,11 @@ mod tests {
         exact_bad.extend_from_slice(&"🦀".as_bytes()[..2]);
         std::fs::write(&exact_bad_path, &exact_bad).unwrap();
         let file = File::open(&exact_bad_path).unwrap();
-        let (prefix, truncated) = read_text_check_prefix(&file).unwrap();
-        assert_eq!(prefix.len(), TEXT_CHECK_PREFIX_BYTES);
-        assert!(!truncated);
-        assert!(!is_text_bytes(&prefix, truncated));
+        let probe = read_text_check_prefix(&file).unwrap();
+        assert_eq!(probe.prefix().len(), TEXT_CHECK_PREFIX_BYTES);
+        assert_eq!(probe.bytes.len(), TEXT_CHECK_PREFIX_BYTES);
+        assert!(!probe.truncated);
+        assert!(!probe.is_text());
     }
 
     #[test]
@@ -1090,36 +1172,86 @@ mod tests {
     }
 
     #[test]
-    fn hidden_path_and_read_only_rules() {
-        for hidden in [
+    fn hidden_clutter_and_read_only_rules() {
+        for protected in [
             ".env",
             ".git/config",
             ".git/hooks/pre-commit",
             ".hidden/notes.txt",
             "sub/.vscode/settings.json",
             "a/b/.secret.md",
+            "node_modules/pkg/index.js",
+            "web/node_modules/pkg/README.md",
+            "target/debug/out.txt",
+            "sub/target/notes.md",
+            "Thumbs.db",
+            "desktop.ini",
         ] {
-            let p = Path::new(hidden);
-            assert!(is_hidden_path(p), "{hidden}");
-            assert!(is_read_only_file(WorkspaceFileKind::Text, p), "{hidden}");
-            assert!(
-                is_read_only_file(WorkspaceFileKind::Markdown, p),
-                "{hidden}"
+            let p = Path::new(protected);
+            assert!(is_hidden_or_clutter_path(p), "{protected}");
+            assert_eq!(
+                read_only_path_reason(WorkspaceFileKind::Text, p),
+                Some(ReadOnlyReason::HiddenOrClutterPath),
+                "{protected}"
             );
-            // `.ds` and `.dsnb` under hidden folders stay writable.
-            assert!(!is_read_only_file(WorkspaceFileKind::Script, p), "{hidden}");
-            assert!(
-                !is_read_only_file(WorkspaceFileKind::Notebook, p),
-                "{hidden}"
+            assert_eq!(
+                read_only_path_reason(WorkspaceFileKind::Markdown, p),
+                Some(ReadOnlyReason::HiddenOrClutterPath),
+                "{protected}"
+            );
+            // `.ds` and `.dsnb` under hidden/clutter folders stay writable.
+            assert_eq!(
+                read_only_path_reason(WorkspaceFileKind::Script, p),
+                None,
+                "{protected}"
+            );
+            assert_eq!(
+                read_only_path_reason(WorkspaceFileKind::Notebook, p),
+                None,
+                "{protected}"
             );
         }
         for visible in ["notes.txt", "README.md", "docs/guide.md", "src/main.rs"] {
             let p = Path::new(visible);
-            assert!(!is_hidden_path(p), "{visible}");
-            assert!(!is_read_only_file(WorkspaceFileKind::Text, p), "{visible}");
-            assert!(
-                !is_read_only_file(WorkspaceFileKind::Markdown, p),
+            assert!(!is_hidden_or_clutter_path(p), "{visible}");
+            assert_eq!(
+                read_only_path_reason(WorkspaceFileKind::Text, p),
+                None,
                 "{visible}"
+            );
+            assert_eq!(
+                read_only_path_reason(WorkspaceFileKind::Markdown, p),
+                None,
+                "{visible}"
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let exec_path = dir.path().join("deploy.sh");
+            std::fs::write(&exec_path, "#!/bin/sh\necho hi\n").unwrap();
+            std::fs::set_permissions(&exec_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let exec_meta = std::fs::metadata(&exec_path).unwrap();
+            assert!(is_executable_file(&exec_meta));
+            assert_eq!(
+                read_only_file_reason(WorkspaceFileKind::Text, Path::new("deploy.sh"), &exec_meta),
+                Some(ReadOnlyReason::Executable)
+            );
+            assert_eq!(
+                read_only_file_reason(WorkspaceFileKind::Script, Path::new("query.ds"), &exec_meta),
+                None
+            );
+
+            let plain_path = dir.path().join("notes.txt");
+            std::fs::write(&plain_path, "hello\n").unwrap();
+            std::fs::set_permissions(&plain_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let plain_meta = std::fs::metadata(&plain_path).unwrap();
+            assert!(!is_executable_file(&plain_meta));
+            assert_eq!(
+                read_only_file_reason(WorkspaceFileKind::Text, Path::new("notes.txt"), &plain_meta),
+                None
             );
         }
     }
