@@ -1,0 +1,382 @@
+# DataScript UI design system (proposal)
+
+Status: **draft for review**. Nothing here is implemented yet. The static mock that shows every
+value in use is [mock/index.html](mock/index.html); screenshots are in
+[mock/screenshots/](mock/screenshots/). Where this file and [WEB_UI.md](../WEB_UI.md) disagree,
+WEB_UI.md wins. Reference images and what to take from them are in [refs/README.md](refs/README.md).
+
+## 1. Direction
+
+A terminal-quality code tool, not a SaaS dashboard. The mock follows four rules:
+
+1. **Steps of value, not shadows.** Four warm-neutral surfaces set panes and cells apart, plus 1px
+   hairlines. Only floating overlays (menus, tooltips, hover cards, toasts) get a shadow.
+2. **Contrast does the hierarchy.** Code and data use `--text-primary`. Line numbers, timings, row
+   counts, type glyphs, extension labels and shortcut hints use `--text-tertiary`. Disabled and
+   decorative text uses `--text-disabled`.
+3. **Accent is a signal.** The indigo accent appears only on focus rings, the focused cell's left bar
+   and Run button, the active file's tree marker, the sorted column header, the selected profiler
+   column, and the primary button. No main screen has a solid accent area larger than a 24px button.
+4. **Mono for machine text, sans for human text.** Code, grid cells, types, timings, paths in
+   tables and diagnostics use mono. Prose, labels, buttons and headings use sans.
+
+## 2. Color
+
+All colors are CSS custom properties on `[data-theme="dark"]` (default) and `[data-theme="light"]`.
+Tailwind gets them through `theme.extend.colors` (for example `surface.base: "var(--surface-base)"`),
+so no class names carry raw hex values.
+
+### 2.1 Tokens
+
+| Token | Dark | Light |
+|---|---|---|
+| `--surface-sunken` | `#181817` | `#f3f2ef` |
+| `--surface-base` | `#1e1e1d` | `#fafaf8` |
+| `--surface-raised` | `#242423` | `#ffffff` |
+| `--surface-overlay` | `#2b2b2a` | `#ffffff` |
+| `--fill-hover` | `rgba(255, 255, 255, 0.05)` | `rgba(0, 0, 0, 0.045)` |
+| `--fill-selected` | `rgba(255, 255, 255, 0.09)` | `rgba(0, 0, 0, 0.08)` |
+| `--fill-pressed` | `rgba(255, 255, 255, 0.13)` | `rgba(0, 0, 0, 0.11)` |
+| `--border-subtle` | `#2a2a29` | `#ebe9e5` |
+| `--border-default` | `#353533` | `#dcd9d3` |
+| `--border-strong` | `#4b4b48` | `#bcb8b0` |
+| `--text-primary` | `#e6e4df` | `#1c1b19` |
+| `--text-secondary` | `#b4b1ab` | `#55524c` |
+| `--text-tertiary` | `#96938d` | `#6c6963` |
+| `--text-disabled` | `#5f5d59` | `#a9a59e` |
+| `--text-on-accent` | `#ffffff` | `#ffffff` |
+| `--accent` | `#7d7cf0` | `#4f4cc9` |
+| `--accent-hover` | `#6765dd` | `#403db0` |
+| `--accent-strong` | `#5b59d6` | `#4f4cc9` |
+| `--accent-fill` | `rgba(125, 124, 240, 0.16)` | `rgba(79, 76, 201, 0.10)` |
+| `--accent-fill-strong` | `rgba(125, 124, 240, 0.26)` | `rgba(79, 76, 201, 0.17)` |
+| `--error` | `#f07a71` | `#c0392f` |
+| `--error-fill` | `rgba(240, 122, 113, 0.10)` | `rgba(192, 57, 47, 0.07)` |
+| `--error-border` | `rgba(240, 122, 113, 0.38)` | `rgba(192, 57, 47, 0.32)` |
+| `--warning` | `#e0a94f` | `#8c5d00` |
+| `--warning-fill` | `rgba(224, 169, 79, 0.10)` | `rgba(176, 118, 0, 0.09)` |
+| `--warning-border` | `rgba(224, 169, 79, 0.38)` | `rgba(176, 118, 0, 0.36)` |
+| `--success` | `#6dc287` | `#2a7942` |
+| `--success-fill` | `rgba(109, 194, 135, 0.10)` | `rgba(42, 121, 66, 0.07)` |
+| `--success-border` | `rgba(109, 194, 135, 0.38)` | `rgba(42, 121, 66, 0.32)` |
+| `--info` | `#63b9c6` | `#157385` |
+| `--info-fill` | `rgba(99, 185, 198, 0.10)` | `rgba(21, 115, 133, 0.07)` |
+| `--info-border` | `rgba(99, 185, 198, 0.38)` | `rgba(21, 115, 133, 0.32)` |
+| `--syn-keyword` | `#93b4ea` | `#2a5fb5` |
+| `--syn-function` | `#dcc48f` | `#865e00` |
+| `--syn-string` | `#a8d09e` | `#3a7630` |
+| `--syn-number` | `#e8a780` | `#ad501c` |
+| `--syn-type` | `#8ac5cd` | `#1d717d` |
+| `--syn-operator` | `#b4b1ab` | `#55524c` |
+| `--syn-comment` | `#96938d` | `#6c6963` |
+| `--viz-1` | `#5b8ff0` | `#2c62c9` |
+| `--viz-2` | `#e3a640` | `#b87500` |
+| `--viz-3` | `#4cb5a3` | `#13806f` |
+| `--viz-4` | `#e27a92` | `#c2456a` |
+| `--viz-5` | `#a28ce6` | `#6e55c7` |
+| `--viz-6` | `#96c160` | `#5a8a1f` |
+| `--viz-7` | `#e08b55` | `#c25e1f` |
+| `--viz-8` | `#70b4de` | `#2a83b5` |
+| `--shadow-overlay` | `0 8px 24px -6px rgba(0, 0, 0, 0.55)` | `0 8px 24px -6px rgba(30, 28, 24, 0.16)` |
+
+What each group is for:
+
+| Group | Use |
+|---|---|
+| `--surface-sunken` | Left file tree, right inspector, diagnostic cards (one step below the canvas) |
+| `--surface-base` | Notebook canvas, inputs, the component sheet |
+| `--surface-raised` | DataScript cells, secondary buttons, keycaps |
+| `--surface-overlay` | Menus, tooltips, hover cards, completion, toasts, grid header (dark) |
+| `--fill-hover / -selected / -pressed` | Translucent fills that work on any surface: hovered row, selected row, pressed button |
+| `--border-subtle` | Grid lines, separators inside a pane, unfocused cell outline |
+| `--border-default` | Pane splitters, control outlines, hovered cell |
+| `--border-strong` | Focused cell outline, hovered input |
+| `--accent` | Focus rings, focus bars, selection outlines (lines and icons only, never body text on dark) |
+| `--accent-strong` | Primary button fill; `--text-on-accent` sits on it |
+| `--accent-fill(-strong)` | 10–26% fills for a focused Run button, a selected grid cell, a "Running" pill |
+| `--error / --warning / --success / --info` | Text and icons for that severity. `info` is teal, so it never reads as the accent |
+| `--*-fill / --*-border` | Banner and pill backgrounds and outlines for that severity |
+| `--syn-*` | CodeMirror highlighting. Low saturation; keywords are soft blue, never the indigo accent hue |
+| `--viz-1…8` | Categorical series colors for ECharts, in this order. Profiler sparkbars stay neutral grey (`--text-tertiary`) and use `--accent` only for the selected column |
+
+### 2.2 Contrast
+
+WCAG 2.1 ratios, computed from the token values above (script: composite translucent fills over
+their surface, then the relative-luminance formula). Body text needs 4.5:1. The accent and
+data-viz series are non-text graphics and need 3:1. Disabled text is exempt.
+
+**Dark**
+
+| Foreground | Background | Ratio | Target | |
+|---|---|---|---|---|
+| `--text-primary` | `--surface-base` | 13.13 | 4.5:1 | pass |
+| `--text-primary` | `--surface-sunken` | 13.98 | 4.5:1 | pass |
+| `--text-primary` | `--surface-raised` | 12.23 | 4.5:1 | pass |
+| `--text-primary` | `--surface-overlay` | 11.15 | 4.5:1 | pass |
+| `--text-primary` | `--fill-selected over --surface-sunken` | 10.88 | 4.5:1 | pass |
+| `--text-secondary` | `--surface-base` | 7.80 | 4.5:1 | pass |
+| `--text-secondary` | `--surface-sunken` | 8.31 | 4.5:1 | pass |
+| `--text-secondary` | `--surface-raised` | 7.26 | 4.5:1 | pass |
+| `--text-secondary` | `--surface-overlay` | 6.63 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-base` | 5.45 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-sunken` | 5.80 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-raised` | 5.07 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-overlay` | 4.63 | 4.5:1 | pass |
+| `--text-secondary` | `--fill-selected over --surface-raised` | 5.51 | 4.5:1 | pass |
+| `--text-secondary` | `--fill-selected over --surface-overlay` | 5.00 | 4.5:1 | pass |
+| `--text-secondary` | `--fill-selected over --surface-sunken` | 6.46 | 4.5:1 | pass |
+| `--text-on-accent` | `--accent-strong` | 5.46 | 4.5:1 | pass |
+| `--text-on-accent` | `--accent-hover` | 4.69 | 4.5:1 | pass |
+| `--error` | `--surface-raised` | 5.72 | 4.5:1 | pass |
+| `--error` | `--error-fill over --surface-raised` | 4.91 | 4.5:1 | pass |
+| `--error` | `--surface-sunken` | 6.54 | 4.5:1 | pass |
+| `--warning` | `--surface-base` | 7.91 | 4.5:1 | pass |
+| `--warning` | `--warning-fill over --surface-base` | 6.57 | 4.5:1 | pass |
+| `--success` | `--surface-raised` | 7.19 | 4.5:1 | pass |
+| `--info` | `--surface-sunken` | 7.86 | 4.5:1 | pass |
+| `--info` | `--info-fill over --surface-base` | 6.19 | 4.5:1 | pass |
+| `--syn-keyword` | `--surface-raised` | 7.37 | 4.5:1 | pass |
+| `--syn-function` | `--surface-raised` | 9.13 | 4.5:1 | pass |
+| `--syn-string` | `--surface-raised` | 9.01 | 4.5:1 | pass |
+| `--syn-number` | `--surface-raised` | 7.60 | 4.5:1 | pass |
+| `--syn-type` | `--surface-raised` | 8.10 | 4.5:1 | pass |
+| `--syn-operator` | `--surface-raised` | 7.26 | 4.5:1 | pass |
+| `--syn-comment` | `--surface-raised` | 5.07 | 4.5:1 | pass |
+| `--accent` | `--surface-base` | 4.78 | 3:1 | pass |
+| `--accent` | `--surface-raised` | 4.45 | 3:1 | pass |
+| `--accent` | `--surface-sunken` | 5.09 | 3:1 | pass |
+| `--border-strong` | `--surface-raised` | 1.78 | — | exempt |
+| `--viz-1` | `--surface-raised` | 4.91 | 3:1 | pass |
+| `--viz-2` | `--surface-raised` | 7.25 | 3:1 | pass |
+| `--viz-3` | `--surface-raised` | 6.25 | 3:1 | pass |
+| `--viz-4` | `--surface-raised` | 5.50 | 3:1 | pass |
+| `--viz-5` | `--surface-raised` | 5.50 | 3:1 | pass |
+| `--viz-6` | `--surface-raised` | 7.47 | 3:1 | pass |
+| `--viz-7` | `--surface-raised` | 5.91 | 3:1 | pass |
+| `--viz-8` | `--surface-raised` | 6.86 | 3:1 | pass |
+| `--text-disabled` | `--surface-base` | 2.54 | — | exempt |
+
+**Light**
+
+| Foreground | Background | Ratio | Target | |
+|---|---|---|---|---|
+| `--text-primary` | `--surface-base` | 16.47 | 4.5:1 | pass |
+| `--text-primary` | `--surface-sunken` | 15.37 | 4.5:1 | pass |
+| `--text-primary` | `--surface-raised` | 17.21 | 4.5:1 | pass |
+| `--text-primary` | `--surface-overlay` | 17.21 | 4.5:1 | pass |
+| `--text-primary` | `--fill-selected over --surface-sunken` | 12.87 | 4.5:1 | pass |
+| `--text-secondary` | `--surface-base` | 7.45 | 4.5:1 | pass |
+| `--text-secondary` | `--surface-sunken` | 6.95 | 4.5:1 | pass |
+| `--text-secondary` | `--surface-raised` | 7.78 | 4.5:1 | pass |
+| `--text-secondary` | `--surface-overlay` | 7.78 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-base` | 5.24 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-sunken` | 4.89 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-raised` | 5.47 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-overlay` | 5.47 | 4.5:1 | pass |
+| `--text-secondary` | `--fill-selected over --surface-raised` | 6.51 | 4.5:1 | pass |
+| `--text-secondary` | `--fill-selected over --surface-overlay` | 6.51 | 4.5:1 | pass |
+| `--text-secondary` | `--fill-selected over --surface-sunken` | 5.82 | 4.5:1 | pass |
+| `--text-on-accent` | `--accent-strong` | 6.54 | 4.5:1 | pass |
+| `--text-on-accent` | `--accent-hover` | 8.36 | 4.5:1 | pass |
+| `--error` | `--surface-raised` | 5.43 | 4.5:1 | pass |
+| `--error` | `--error-fill over --surface-raised` | 4.90 | 4.5:1 | pass |
+| `--error` | `--surface-sunken` | 4.85 | 4.5:1 | pass |
+| `--warning` | `--surface-base` | 5.46 | 4.5:1 | pass |
+| `--warning` | `--warning-fill over --surface-base` | 4.93 | 4.5:1 | pass |
+| `--success` | `--surface-raised` | 5.37 | 4.5:1 | pass |
+| `--info` | `--surface-sunken` | 4.91 | 4.5:1 | pass |
+| `--info` | `--info-fill over --surface-base` | 4.78 | 4.5:1 | pass |
+| `--syn-keyword` | `--surface-raised` | 6.17 | 4.5:1 | pass |
+| `--syn-function` | `--surface-raised` | 5.81 | 4.5:1 | pass |
+| `--syn-string` | `--surface-raised` | 5.51 | 4.5:1 | pass |
+| `--syn-number` | `--surface-raised` | 5.33 | 4.5:1 | pass |
+| `--syn-type` | `--surface-raised` | 5.66 | 4.5:1 | pass |
+| `--syn-operator` | `--surface-raised` | 7.78 | 4.5:1 | pass |
+| `--syn-comment` | `--surface-raised` | 5.47 | 4.5:1 | pass |
+| `--accent` | `--surface-base` | 6.26 | 3:1 | pass |
+| `--accent` | `--surface-raised` | 6.54 | 3:1 | pass |
+| `--accent` | `--surface-sunken` | 5.84 | 3:1 | pass |
+| `--border-strong` | `--surface-raised` | 1.98 | — | exempt |
+| `--viz-1` | `--surface-raised` | 5.68 | 3:1 | pass |
+| `--viz-2` | `--surface-raised` | 3.76 | 3:1 | pass |
+| `--viz-3` | `--surface-raised` | 4.83 | 3:1 | pass |
+| `--viz-4` | `--surface-raised` | 4.82 | 3:1 | pass |
+| `--viz-5` | `--surface-raised` | 5.55 | 3:1 | pass |
+| `--viz-6` | `--surface-raised` | 4.13 | 3:1 | pass |
+| `--viz-7` | `--surface-raised` | 4.27 | 3:1 | pass |
+| `--viz-8` | `--surface-raised` | 4.19 | 3:1 | pass |
+| `--text-disabled` | `--surface-base` | 2.35 | — | exempt |
+
+### 2.3 Contrast rules the tokens rely on
+
+- `--text-tertiary` passes on every surface, but **not** on `--fill-selected` over a raised surface
+  (3.8:1 in dark). Dim text inside a selected row (extension label, null %, shortcut in a
+  highlighted menu item) steps up to `--text-secondary`. The mock does this with one CSS rule.
+- The accent is 4.1–5.1:1 in dark and 5.8–6.5:1 in light. That is enough for rings, bars and
+  icons; it is still not used for text, so links use `--text-primary` with an underline in
+  `--border-strong`, and the accent stays a signal rather than a text color.
+- `--text-on-accent` (white) on `--accent-strong` is 5.5:1 dark / 6.5:1 light. Primary hover
+  lightens slightly to `--accent-hover` in dark (white on it is 4.7:1) and darkens in light (8.4:1).
+
+## 3. Typography
+
+| Role | Font | License |
+|---|---|---|
+| Sans (UI, prose) | **Inter**, variable (100–900), Latin subset `inter.woff2`, 48 KB | SIL OFL 1.1 |
+| Mono (code, data) | **JetBrains Mono**, variable (100–800), Latin subset `jetbrains-mono.woff2`, 40 KB | SIL OFL 1.1 |
+
+The files in [mock/fonts/](mock/fonts/) come from `@fontsource-variable/inter` and
+`@fontsource-variable/jetbrains-mono` 5.3.0 on npm, with their license files. The app serves the same
+files from `web/dist/fonts/`, so they satisfy `default-src 'self'`. The Latin subset covers
+U+0000–00FF plus common punctuation (enough for `régions_ventes_2026`). Fallbacks:
+`-apple-system, "Segoe UI", system-ui, sans-serif` and `ui-monospace, "SF Mono", Menlo, Consolas,
+monospace`. CJK and other scripts fall through to the system font. Inter features: `cv11`
+(single-storey a) and `ss01` (open digits); JetBrains Mono ligatures (`calt`) are **off** so `!=`,
+`>=` and `|` stay as typed.
+
+| Role | Size / line-height | Weight | Font | Notes |
+|---|---|---|---|---|
+| heading-1 (Markdown `#`) | 22 / 28 | 600 | sans | letter-spacing −0.01em |
+| heading-2 (Markdown `##`) | 16 / 24 | 600 | sans | |
+| heading-3 / pane title | 13 / 20 | 600 | sans | |
+| prose (Markdown body) | 14 / 24 | 400 | sans | `--text-secondary`, max width 760px |
+| ui (buttons, tree, labels) | 13 / 20 | 400–500 | sans | buttons 500 |
+| ui-small | 12 / 16 | 400 | sans | small buttons, footers, hints |
+| label-caps | 11 / 16 | 600 | sans | uppercase, +0.06em, `--text-tertiary` |
+| micro | 11 / 16 | 500 | sans | column headers in the profiler, keycaps |
+| code (editor) | 13 / 20 | 400 | mono | |
+| data (grid cells, profiler) | 12 / 16 | 400 | mono | tabular numerals |
+| meta (cell status line) | 12 / 16 | 400 | mono | `--text-tertiary`, row count in `--text-secondary` |
+| extension label | 10 / 16 | 500 | sans | uppercase, +0.04em |
+
+**`font-variant-numeric: tabular-nums`** applies to: every grid cell, the row-number gutter, editor
+line numbers, the cell status line, profiler counts and stats, row counts in headers and footers,
+file sizes, and toasts that mention counts. Numbers are right-aligned in grids; text is left-aligned.
+
+## 4. Space, size and shape
+
+**Spacing** is a 4px grid: `--sp-1` 4 · `--sp-2` 8 · `--sp-3` 12 · `--sp-4` 16 · `--sp-5` 20 ·
+`--sp-6` 24 · `--sp-8` 32 · `--sp-10` 40 · `--sp-12` 48. Every padding, gap and fixed height in the
+mock is a multiple of 4 (the only exceptions are 1px borders, 2px focus bars and 6px icon/text
+gaps inside a control).
+
+| Fixed size | Value |
+|---|---|
+| Pane header (left, center breadcrumb, right) | 40px |
+| Tree row | 24px; indent 12px per level; indent guides 1px `--border-subtle` |
+| Tab (M4-17) | 32px |
+| Cell header (Run, status, toolbar) | 32px |
+| Grid header / grid row | 32px / 28px; row-number gutter 48px |
+| Grid footer, pane footer | 32px |
+| Button / input / select | 28px (small 24px) |
+| Icon button | 24px (28px in pane headers when needed) |
+| Keycap | 18px high, min 18px wide |
+| Left pane / right pane | 256px / 320px default, drag-resizable |
+| Cell gutter (drag handle) | 28px |
+| Canvas padding | 24px top, 32px right, 16px left (+28px gutter); content max width 1120px |
+
+| Shape | Value |
+|---|---|
+| Radius | `--r-sm` 4px (controls, pills, keycaps, tree rows) · `--r-md` 6px (cells, cards, banners) · `--r-lg` 8px (overlays) |
+| Border | 1px everywhere; keycaps have a 2px bottom border |
+| Focus ring | `outline: 2px solid var(--accent); outline-offset: 1px` on `:focus-visible` only. Inputs use a 1px accent border plus a 1px accent box-shadow (2px total, no offset). Tree rows use an inset 1px accent ring |
+| Focused cell | `--border-strong` outline + 2px `--accent` bar on the left edge |
+| Elevation | One level: `--shadow-overlay` (dark `0 8px 24px -6px rgb(0 0 0 / .55)`, light `… rgb(30 28 24 / .16)`) on overlays only. Cells, cards and panes have no shadow |
+
+**Motion.** `--dur-fast` 100ms (hover fills, toolbar fade-in), `--dur-base` 160ms (sidebar
+collapse, banner enter), `--dur-slow` 240ms (inspector open). Easing `cubic-bezier(0.2, 0, 0, 1)`.
+No bounce, no motion on scroll. Under `prefers-reduced-motion: reduce`, transitions are removed and
+the saving spinner stops.
+
+## 5. Icons
+
+**Lucide** (ISC license), inline SVG via a sprite or `lucide-react` with tree-shaking.
+One size and stroke: **16px, stroke-width 1.5**, round caps and joins, `currentColor`, no fill.
+12px icons (stroke 1.75) only inside 24px buttons and status lines. Icons are always monochrome;
+color comes from the parent's text color (tertiary by default, severity color for diagnostics).
+
+File types are told apart by shape plus a dim extension label, never by color:
+`notebook` → `.dsnb`, `file-code` → `.ds`, `table` → data files (`.parquet .csv .tsv .json .jsonl
+.ndjson .xlsx`), `folder` / `folder-open`, `file` → other files (dimmed), `database` → attached
+tables. Type glyphs in grid headers and the profiler are text, not icons: `T # dt ts b id {}`.
+
+## 6. Components (as mocked)
+
+- **Cells.** Unfocused: `--border-subtle` outline on `--surface-raised`. Hovered: `--border-default`,
+  gutter drag handle and toolbar fade in. Focused: `--border-strong` + accent bar, Run button turns
+  accent. Markdown cells have no outline or fill until hovered; their toolbar floats as a small
+  raised pill on the top-right edge (pencil, more). Error: outline in `--error-border`.
+- **Run button.** Always visible. Idle: tertiary icon, no border. Hover: primary icon + border.
+  Focused cell: accent icon, accent border, `--accent-fill`. Running: stop icon in the same style.
+- **Status line.** `4,589 rows · 105ms · 3 sources` in mono meta style. Let-only cells:
+  `✓ validated · 3 bindings · 4ms`. Stale is a warning pill. Errors: `⊘ 1 error · not run`.
+- **Grid.** Sticky header on `--surface-overlay` (dark) / `--surface-sunken` (light), glyph + name +
+  a dim `∅` when the column has nulls. Hairline row and column lines, no zebra. `NULL` is italic
+  mono 11px in `--text-tertiary` on a `--fill-hover` pill. Long values truncate with an ellipsis.
+  Sorted column: 2px accent underline and an arrow. Selected cell (proposal): 1px accent inset
+  ring + `--accent-fill`.
+- **Diagnostic card.** Sits on `--surface-sunken` inside the cell. First line: `error[DS1001]` in
+  the severity color (mono, 600), message at full contrast, location dim on the right. Then the
+  rustc-style snippet in mono 12/20: gutter in `--text-disabled`, carets and label in severity
+  color, `help:` label in `--info`, `note:` in secondary. Action row under a hairline: **Apply fix**
+  (secondary button) with an inline `amout → amount` diff, Copy on the right. The hover tooltip on
+  the squiggle (component sheet) repeats the message and code with "Change to …" and "Quick fix… ⌘."
+- **Blocked cell (`DS1085`).** One line under the editor: error icon, code dim, plain sentence, and a
+  jump link to the cell that has the error.
+- **Banners.** 1px tinted border, ~10% tinted fill, colored icon; text stays primary/secondary.
+  Destructive action (Overwrite disk) is a secondary button with `--error` text.
+- **Save indicator.** In the breadcrumb, 12px: `✓ Saved` (tertiary) → `◌ Saving…` (tertiary, spinning)
+  → `⏸ Auto-save paused` (warning). Scratchpads show an `Unsaved` pill and a `Save… ⌘S` ghost button.
+- **Insert divider.** Hairline with `+ DataScript` / `+ Markdown` small buttons; accent line on hover.
+- **Tree.** Selected = `--fill-selected`; active (open) file adds a 2px accent marker at the pane edge;
+  focused = inset accent ring; hover = `--fill-hover`. Other files and their icons are dimmed. Long
+  names are truncated **in the middle**: a flex row with an ellipsizing head and a fixed tail (the
+  last ~6–8 characters), with the extension label outside the name.
+
+## 7. Do / don't
+
+| Do | Don't | WEB_UI.md §1 principle |
+|---|---|---|
+| Separate panes with a 1px border and one surface step | Use drop shadows on cells, cards or panes | Dark-first, hairline borders |
+| Use `#1e1e1d`-range charcoal for dark surfaces | Use `#000`, pure greys, or Tailwind's default slate/zinc/blue | Deep charcoal, not pure black |
+| Use the accent for focus, the focused cell, running state, selection, primary button | Color links, keywords, info banners or large areas with the accent | Restrained accent |
+| Draw icons from one set at 16px / 1.5 stroke in `currentColor` | Use colored file icons or color emoji anywhere in chrome | Monochrome SVG icons |
+| Put code, data, types, timings, paths in mono; prose and controls in sans | Set grid numbers in a proportional font or without tabular numerals | Typography-led hierarchy |
+| Show cell toolbars, drag handles and close buttons on hover or focus | Show every action on every cell all the time | Low chrome, progressive disclosure |
+| Show keycap hints (`⌘↵`) next to the action they trigger | Add toolbar icons that duplicate a shortcut with no label | Subtle inline keyboard hints |
+| Show diagnostics twice: squiggle + tooltip inline, rustc card below the cell | Show a bare error string, or a toast for a compile error | Diagnostics as a first-class surface |
+| Reserve red/amber/green for error/warning/success and destructive items | Use status colors for decoration or categories | Restrained accent colors |
+| Step dim text up to secondary on selected fills | Let tertiary text sit on a selected fill below 4.5:1 | Paired high-contrast light theme |
+
+## 8. Decisions
+
+| Date | Decision | Alternatives considered | Consequence |
+|---|---|---|---|
+| 2026-11-28 | **Accent: indigo** (`#7d7cf0` dark / `#4f4cc9` light). This replaces the medium blue suggested in [refs/README.md](refs/README.md) | Blue, teal, mono (no hue) | `--syn-keyword` moves from violet to soft blue (`#93b4ea` / `#2a5fb5`) so keywords never share the accent hue. `--info` stays teal |
+| 2026-11-28 | **Fonts: Inter + JetBrains Mono**, Latin subsets, 88 KB together | Geist + Geist Mono, IBM Plex Sans + Plex Mono | Best legibility at 12–13px; the tall mono lowercase suits dense grids. All three monos have the same character width, so this choice doesn't change grid layout |
+
+The side-by-side comparison used for these decisions is kept in
+[mock/screenshots/decide/](mock/screenshots/decide/).
+
+## 9. Open questions
+
+1. **Non-Latin text in mono.** The Latin subset falls back to the system mono for Cyrillic, Greek
+   and accented Latin beyond Latin-1. JetBrains Mono's other subsets (Latin Ext, Cyrillic, Greek,
+   Vietnamese) add about 46 KB, loaded only when a page uses those characters (`unicode-range`).
+   Ship them, or accept the fallback? CJK (`日本` in the mock) always falls back: neither font has it.
+2. **Grid header background.** Dark uses `--surface-overlay`, light uses `--surface-sunken` so the
+   header reads as a band in both. Acceptable, or should both themes use one token?
+3. **Primary button.** No main v1 screen needs one (Run is the per-cell button; banners use
+   secondary). Keep `btn-primary` only for dialogs (Save As, confirm), or drop it entirely?
+4. **Cell fill.** DataScript cells sit on `--surface-raised` (one step lighter than the canvas).
+   Alternative: same as canvas, outline only (calmer, closer to VS Code). Preference?
+5. **Markdown cell outline on hover.** The mock shows a faint outline plus the floating toolbar.
+   Toolbar only (no outline) would be even quieter.
+6. **Profiler distributions.** Neutral grey sparkbars, accent only for the selected column. Should
+   string columns show a stacked top-values bar (as mocked) or a ranked bar list everywhere?
+7. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
+   keycap hint (`⇧⌘↵`, not yet in WEB_UI.md §5)?
+8. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
+   Should it instead keep a date/number suffix whole when one is detected (for example `…_2026-09-30`)?
+9. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
+   (`#ffffff` canvas) would be crisper but colder than the dark theme. Keep warm?
