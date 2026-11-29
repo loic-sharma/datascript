@@ -34,6 +34,7 @@ so no class names carry raw hex values.
 | `--surface-base` | `#1e1e1d` | `#fafaf8` |
 | `--surface-raised` | `#242423` | `#ffffff` |
 | `--surface-overlay` | `#2b2b2a` | `#ffffff` |
+| `--surface-grid-header` | `#2b2b2a` | `#f3f2ef` |
 | `--fill-hover` | `rgba(255, 255, 255, 0.05)` | `rgba(0, 0, 0, 0.045)` |
 | `--fill-selected` | `rgba(255, 255, 255, 0.09)` | `rgba(0, 0, 0, 0.08)` |
 | `--fill-pressed` | `rgba(255, 255, 255, 0.13)` | `rgba(0, 0, 0, 0.11)` |
@@ -87,7 +88,8 @@ What each group is for:
 | `--surface-sunken` | Left file tree, right inspector, diagnostic cards (one step below the canvas) |
 | `--surface-base` | Notebook canvas, inputs, the component sheet |
 | `--surface-raised` | DataScript cells, secondary buttons, keycaps |
-| `--surface-overlay` | Menus, tooltips, hover cards, completion, toasts, grid header (dark) |
+| `--surface-overlay` | Menus, tooltips, hover cards, completion, toasts |
+| `--surface-grid-header` | Sticky header rows over scrolling content (result grid header and row-number corner). Opaque, and a visible band in both themes: lighter than cells in dark, darker in light |
 | `--fill-hover / -selected / -pressed` | Translucent fills that work on any surface: hovered row, selected row, pressed button |
 | `--border-subtle` | Grid lines, separators inside a pane, unfocused cell outline |
 | `--border-default` | Pane splitters, control outlines, hovered cell |
@@ -124,6 +126,8 @@ data-viz series are non-text graphics and need 3:1. Disabled text is exempt.
 | `--text-tertiary` | `--surface-sunken` | 5.80 | 4.5:1 | pass |
 | `--text-tertiary` | `--surface-raised` | 5.07 | 4.5:1 | pass |
 | `--text-tertiary` | `--surface-overlay` | 4.63 | 4.5:1 | pass |
+| `--text-primary` | `--surface-grid-header` | 11.15 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-grid-header` | 4.63 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-raised` | 5.51 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-overlay` | 5.00 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-sunken` | 6.46 | 4.5:1 | pass |
@@ -175,6 +179,8 @@ data-viz series are non-text graphics and need 3:1. Disabled text is exempt.
 | `--text-tertiary` | `--surface-sunken` | 4.89 | 4.5:1 | pass |
 | `--text-tertiary` | `--surface-raised` | 5.47 | 4.5:1 | pass |
 | `--text-tertiary` | `--surface-overlay` | 5.47 | 4.5:1 | pass |
+| `--text-primary` | `--surface-grid-header` | 15.37 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-grid-header` | 4.89 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-raised` | 6.51 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-overlay` | 6.51 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-sunken` | 5.82 | 4.5:1 | pass |
@@ -319,7 +325,7 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
   there is no keycap hint in the cell's top-right toolbar, which keeps only expand and the overflow menu.
 - **Status line.** `4,589 rows · 105ms · 3 sources` in mono meta style. Let-only cells:
   `✓ validated · 3 bindings · 4ms`. Stale is a warning pill. Errors: `⊘ 1 error · not run`.
-- **Grid.** Sticky header on `--surface-overlay` (dark) / `--surface-sunken` (light), glyph + name +
+- **Grid.** Sticky header on `--surface-grid-header`, glyph + name +
   a dim `∅` when the column has nulls. Hairline row and column lines, no zebra. `NULL` is italic
   mono 11px in `--text-tertiary` on a `--fill-hover` pill. Long values truncate with an ellipsis.
   Sorted column: 2px accent underline and an arrow. Selected cell (proposal): 1px accent inset
@@ -394,32 +400,31 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | 2026-11-28 | **Accent: indigo** (`#7d7cf0` dark / `#4f4cc9` light). This replaces the medium blue suggested in [refs/README.md](refs/README.md) | Blue, teal, mono (no hue) | `--syn-keyword` moves from violet to soft blue (`#93b4ea` / `#2a5fb5`) so keywords never share the accent hue. `--info` stays teal |
 | 2026-11-28 | **Fonts: Inter + JetBrains Mono** | Geist + Geist Mono, IBM Plex Sans + Plex Mono | Best legibility at 12–13px; the tall mono lowercase suits dense grids. All three monos have the same character width, so this choice doesn't change grid layout |
 | 2026-11-28 | **Ship every script subset of both fonts** (Latin Ext, Cyrillic, Greek, Vietnamese), each behind `unicode-range` | Latin only; mono subsets only | +216 KB in the binary, nothing extra downloaded for Latin-only pages. File names, column names and grid values in European and Vietnamese text render in the product fonts. CJK still falls back |
+| 2026-11-28 | **Grid header gets its own token**, `--surface-grid-header` (`#2b2b2a` dark / `#f3f2ef` light) | Per-theme override in component CSS; no band, border only | Same look as before, with no theme check in component code. Must stay opaque because rows scroll under it |
 
 The side-by-side comparison used for these decisions is kept in
 [mock/screenshots/decide/](mock/screenshots/decide/).
 
 ## 9. Open questions
 
-1. **Grid header background.** Dark uses `--surface-overlay`, light uses `--surface-sunken` so the
-   header reads as a band in both. Acceptable, or should both themes use one token?
-2. **Primary button.** No main v1 screen needs one (Run is the per-cell button; banners use
+1. **Primary button.** No main v1 screen needs one (Run is the per-cell button; banners use
    secondary). Keep `btn-primary` only for dialogs (Save As, confirm), or drop it entirely?
-3. **Cell fill.** DataScript cells sit on `--surface-raised` (one step lighter than the canvas).
+2. **Cell fill.** DataScript cells sit on `--surface-raised` (one step lighter than the canvas).
    Alternative: same as canvas, outline only (calmer, closer to VS Code). Preference?
-4. **Markdown cell outline on hover.** The mock shows a faint outline plus the floating toolbar.
+3. **Markdown cell outline on hover.** The mock shows a faint outline plus the floating toolbar.
    Toolbar only (no outline) would be even quieter.
-5. **Profiler distributions.** Neutral grey sparkbars, accent only for the selected column. Should
+4. **Profiler distributions.** Neutral grey sparkbars, accent only for the selected column. Should
    string columns show a stacked top-values bar (as mocked) or a ranked bar list everywhere?
-6. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
+5. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
    keycap hint (`⇧⌘↵`, not yet in WEB_UI.md §5)?
-7. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
+6. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
    Should it instead keep a date/number suffix whole when one is detected (for example `…_2026-09-30`)?
-8. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
+7. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
    (`#ffffff` canvas) would be crisper but colder than the dark theme. Keep warm?
-9. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
+8. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
    Alternatives: `↵` inserts a preview cell (`from '<rel>' | take 100`), or data files are left out
    of Quick Open so it only opens notebooks and scripts. Which should it be?
-10. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
-    glance, but drop the folder path (it moves to a tooltip) and need overflow handling. Adopt tabs
-    when M4-17 lands, ship them in v1 instead of the breadcrumb, or keep the breadcrumb and add tabs
-    as a separate row?
+9. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
+   glance, but drop the folder path (it moves to a tooltip) and need overflow handling. Adopt tabs
+   when M4-17 lands, ship them in v1 instead of the breadcrumb, or keep the breadcrumb and add tabs
+   as a separate row?
