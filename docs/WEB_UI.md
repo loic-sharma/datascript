@@ -465,9 +465,14 @@ clicking a column header's stats trigger.
     `http(s)://` images and relative workspace image files are not loaded in v1** (inline `data:`/
     `blob:` images only; prevents tracking pixels from cloned repos and avoids exposing an
     arbitrary file-serving route).
-  - Click/double-click or press `Enter` (in Command Mode) to edit raw Markdown in CodeMirror.
-  - `Cmd/Ctrl+Enter` renders in place; `Shift+Enter` renders and advances to the next cell; `Esc`
-    renders and exits to Command Mode on that cell.
+  - Click/double-click, press `Enter` (in Command Mode), or click the cell toolbar's **pencil
+    (Edit)** button to edit raw Markdown in CodeMirror, with Markdown syntax highlighting.
+  - `Cmd/Ctrl+Enter` or the toolbar's **check (Render)** button renders in place; `Shift+Enter`
+    renders and advances to the next cell; `Esc` renders and exits to Command Mode on that cell.
+  - The toolbar (shown on hover/focus, like other cell actions) has no Run button on Markdown
+    cells; the check button takes its place while editing.
+- **Cell kind switch**: While a cell is being edited, a quiet kind label in its corner
+  (`Markdown` / `DataScript`) switches the cell between Markdown and DataScript, keeping its text.
 - **DataScript cells**:
   - **Editor**: CodeMirror 6 with DataScript syntax highlighting (matching D-026), inline
     diagnostic squiggles, hover documentation, signature help, and context-aware autocomplete
