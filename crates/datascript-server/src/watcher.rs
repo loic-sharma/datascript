@@ -8,16 +8,20 @@
 //! 1. Temporary `.ds-tmp-*` files created during atomic saves are ignored.
 //! 2. Directory `Modify` events that are not renames (e.g. parent-directory mtime bumps caused by
 //!    temp-file renames) are ignored.
-//! 3. For editable files (`.dsnb`, `.ds`, and UTF-8 text/Markdown files), the watcher acquires
-//!    `WorkspaceFiles::lock_for(path)` before reading the file and computing its version, and
-//!    drops any event whose resulting version matches `WorkspaceFiles::is_last_written`.
+//! 3. For writable editable files (`.dsnb`, `.ds`, and writable UTF-8 text/Markdown files), the
+//!    watcher acquires `WorkspaceFiles::lock_for(path)` before reading the file and computing its
+//!    version, and drops any event whose resulting version matches `WorkspaceFiles::is_last_written`.
+//!    Read-only text/Markdown paths (hidden/clutter segments or Unix executable files with no
+//!    `last_written` entry), oversized files, and macOS `SF_DATALESS` files skip full-file hashing
+//!    and emit `version: None`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use futures::stream::{self, StreamExt};
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -26,9 +30,9 @@ use tokio::sync::{broadcast, mpsc};
 use crate::AppState;
 use crate::files::{MAX_EDITABLE_FILE_BYTES, compute_file_version};
 use crate::path_guard::{
-    PathError, editable_file_kind, is_data_file_path, is_symlink_or_reparse, is_text_bytes,
-    open_existing_file_nofollow, parse_workspace_path, read_text_check_prefix,
-    verify_parent_dirs_exist,
+    PathError, editable_file_kind, is_data_file_path, is_dataless_file, is_executable_file,
+    is_hidden_or_clutter_path, is_symlink_or_reparse, is_text_bytes, open_existing_file_nofollow,
+    parse_workspace_path, read_text_check_prefix, verify_parent_dirs_exist,
 };
 
 /// Coalescing debounce window for bursts of OS file-watch events.
@@ -40,6 +44,16 @@ const MAX_COALESCE_WAIT: Duration = Duration::from_millis(200);
 /// Maximum distinct paths buffered in one coalesced burst before collapsing to `rescan: true`
 /// (guards against huge `tar xf` or `git checkout` bursts).
 const MAX_BATCH_PATHS: usize = 256;
+
+/// Maximum number of paths evaluated concurrently during one watcher batch flush, bounding disk
+/// I/O, SHA-256 hashing concurrency, and transient memory (at most `4 × MAX_EDITABLE_FILE_BYTES` =
+/// 64 MiB even if every concurrent file is a maximum-size writable text file).
+const MAX_CONCURRENT_WATCH_EVALS: usize = 4;
+
+/// How long a previously observed plain `venv/` directory (identified by `venv/pyvenv.cfg`) stays
+/// in the watcher's filter set after the directory disappears from disk, so trailing OS removal
+/// events from `rm -rf venv` are still suppressed after `pyvenv.cfg` is deleted.
+const VENV_REMOVAL_GRACE: Duration = Duration::from_secs(2);
 
 /// Broadcast channel capacity for [`WorkspaceChangedEvent`]s delivered to WebSocket clients.
 pub(crate) const WORKSPACE_EVENTS_CAPACITY: usize = 64;
@@ -64,9 +78,10 @@ pub struct WorkspaceFileChange {
     pub path: String,
     /// What happened on disk.
     pub kind: FileChangeKind,
-    /// Current on-disk file version token for existing editable files (`.dsnb`, `.ds`, and UTF-8
-    /// text/Markdown files), matching `GET /api/file` so clients can detect external edits without
-    /// an extra round-trip.
+    /// Current on-disk file version token for existing writable editable files (`.dsnb`, `.ds`,
+    /// and writable UTF-8 text/Markdown files), matching `GET /api/file` so clients can detect
+    /// external edits without an extra round-trip. Omitted for data files, binary files, read-only
+    /// hidden/clutter or Unix executable text files, oversized files, and macOS dataless files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
 }
@@ -239,12 +254,66 @@ fn classify_notify_event(event: Event) -> Option<RawEvent> {
     Some(RawEvent::Entries { entries, rescan })
 }
 
+/// Tracks plain `venv/` directories confirmed to be Python virtualenvs via `pyvenv.cfg`, so
+/// removal bursts (`rm -rf venv`) keep being filtered even after `pyvenv.cfg` is unlinked before
+/// child `site-packages` events are processed.
+#[derive(Debug, Default)]
+struct KnownVenvs(HashMap<PathBuf, Option<Instant>>);
+
+impl KnownVenvs {
+    fn seed(root: &Path) -> Self {
+        let mut map = HashMap::new();
+        let top_venv = root.join("venv");
+        if top_venv.join("pyvenv.cfg").is_file() {
+            map.insert(top_venv, None);
+        }
+        Self(map)
+    }
+
+    fn is_or_record(&mut self, venv_dir: &Path) -> bool {
+        if self.0.contains_key(venv_dir) {
+            return true;
+        }
+        if venv_dir.join("pyvenv.cfg").is_file() {
+            self.0.insert(venv_dir.to_path_buf(), None);
+            return true;
+        }
+        false
+    }
+
+    fn prune_expired(&mut self, now: Instant) {
+        self.0.retain(|_, missing_since| {
+            missing_since
+                .is_none_or(|since| now.saturating_duration_since(since) < VENV_REMOVAL_GRACE)
+        });
+    }
+
+    fn refresh_after_flush(&mut self, now: Instant) {
+        for (dir, missing_since) in &mut self.0 {
+            if dir.exists() {
+                *missing_since = None;
+            } else if missing_since.is_none() {
+                *missing_since = Some(now);
+            }
+        }
+        self.prune_expired(now);
+    }
+}
+
 async fn run_processor(state: Arc<AppState>, mut raw_rx: mpsc::UnboundedReceiver<RawEvent>) {
     let mut pending: BTreeMap<String, PendingHint> = BTreeMap::new();
     let mut rescan = false;
+    let mut known_venvs = KnownVenvs::seed(&state.root);
 
     while let Some(first) = raw_rx.recv().await {
-        absorb_raw(&state.root, first, &mut pending, &mut rescan);
+        known_venvs.prune_expired(Instant::now());
+        absorb_raw(
+            &state.root,
+            first,
+            &mut pending,
+            &mut rescan,
+            &mut known_venvs,
+        );
 
         let burst_start = tokio::time::Instant::now();
         let max_deadline = burst_start + MAX_COALESCE_WAIT;
@@ -253,7 +322,13 @@ async fn run_processor(state: Arc<AppState>, mut raw_rx: mpsc::UnboundedReceiver
             let deadline = debounce_deadline.min(max_deadline);
             match tokio::time::timeout_at(deadline, raw_rx.recv()).await {
                 Ok(Some(next)) => {
-                    absorb_raw(&state.root, next, &mut pending, &mut rescan);
+                    absorb_raw(
+                        &state.root,
+                        next,
+                        &mut pending,
+                        &mut rescan,
+                        &mut known_venvs,
+                    );
                     if tokio::time::Instant::now() >= max_deadline {
                         break;
                     }
@@ -268,6 +343,7 @@ async fn run_processor(state: Arc<AppState>, mut raw_rx: mpsc::UnboundedReceiver
         }
 
         flush_batch(&state, &mut pending, &mut rescan).await;
+        known_venvs.refresh_after_flush(Instant::now());
     }
 }
 
@@ -276,6 +352,7 @@ fn absorb_raw(
     raw: RawEvent,
     pending: &mut BTreeMap<String, PendingHint>,
     rescan: &mut bool,
+    known_venvs: &mut KnownVenvs,
 ) {
     match raw {
         RawEvent::Rescan => {
@@ -295,7 +372,7 @@ fn absorb_raw(
                 return;
             }
             for (path, hint) in entries {
-                if let Some(rel_posix) = normalize_watched_path(root, &path) {
+                if let Some(rel_posix) = normalize_watched_path(root, &path, known_venvs) {
                     if !pending.contains_key(&rel_posix) && pending.len() >= MAX_BATCH_PATHS {
                         *rescan = true;
                         pending.clear();
@@ -313,9 +390,16 @@ fn absorb_raw(
 
 /// Converts an OS path reported by `notify` to a normalized workspace-relative POSIX path,
 /// returning `None` for the root directory itself, paths outside `root`, atomic-save temp files
-/// (`.ds-tmp-*`), top-level `.git`, Rust `target` directories adjacent to a `Cargo.toml`, and
-/// JS `node_modules` directories adjacent to a `package.json`.
-fn normalize_watched_path(root: &Path, raw_path: &Path) -> Option<String> {
+/// (`.ds-tmp-*`), top-level `.git`, hidden Python virtualenv `.venv` directories (unconditionally,
+/// covering creation before `pyvenv.cfg` is written and `rm -rf .venv` after it is unlinked),
+/// Rust `target` directories adjacent to a `Cargo.toml`, JS `node_modules` directories adjacent to
+/// a `package.json`, and plain `venv` directories containing a `pyvenv.cfg` (remembered in
+/// `known_venvs` across `rm -rf venv` removal bursts).
+fn normalize_watched_path(
+    root: &Path,
+    raw_path: &Path,
+    known_venvs: &mut KnownVenvs,
+) -> Option<String> {
     let stripped_path = crate::strip_verbatim(raw_path);
     let rel = stripped_path.strip_prefix(root).ok()?;
     let mut segments = Vec::new();
@@ -328,6 +412,9 @@ fn normalize_watched_path(root: &Path, raw_path: &Path) -> Option<String> {
         if idx == 0 && s == ".git" {
             return None;
         }
+        if s == ".venv" {
+            return None;
+        }
         if s == "target" && parent_dir.join("Cargo.toml").is_file() {
             return None;
         }
@@ -335,6 +422,9 @@ fn normalize_watched_path(root: &Path, raw_path: &Path) -> Option<String> {
             return None;
         }
         parent_dir.push(part);
+        if s == "venv" && known_venvs.is_or_record(&parent_dir) {
+            return None;
+        }
         segments.push(s);
     }
     let last = *segments.last()?;
@@ -364,8 +454,16 @@ async fn flush_batch(
     let mut changes = Vec::new();
     let mut invalidate_schemas = was_rescan;
 
-    for (rel_posix, hint) in batch {
-        match evaluate_path_change(state, &rel_posix, hint).await {
+    // Evaluate paths with bounded concurrency while preserving the BTreeMap's sorted order.
+    let mut evals = stream::iter(batch)
+        .map(|(rel_posix, hint)| {
+            let state = Arc::clone(state);
+            async move { evaluate_path_change(&state, &rel_posix, hint).await }
+        })
+        .buffered(MAX_CONCURRENT_WATCH_EVALS);
+
+    while let Some(outcome) = evals.next().await {
+        match outcome {
             EvaluatedChange::Emit {
                 change,
                 invalidate_schemas: inv,
@@ -392,6 +490,25 @@ async fn flush_batch(
     }
 }
 
+/// Returns whether the watcher should skip opening and hashing a regular file for `version`:
+/// - Always skipped for macOS `SF_DATALESS` files (opening would trigger a cloud download) and
+///   files above [`MAX_EDITABLE_FILE_BYTES`].
+/// - For non-DataScript files (neither `.dsnb` nor `.ds`) with no `last_written` entry, skipped
+///   when `PUT /api/file` cannot save them (hidden/clutter path segments or Unix executable bits).
+fn should_skip_version_hash(
+    is_datascript: bool,
+    rel_path: &Path,
+    meta: &std::fs::Metadata,
+    has_last_written: bool,
+) -> bool {
+    if is_dataless_file(meta) || meta.len() > MAX_EDITABLE_FILE_BYTES {
+        return true;
+    }
+    !is_datascript
+        && !has_last_written
+        && (is_hidden_or_clutter_path(rel_path) || is_executable_file(meta))
+}
+
 async fn evaluate_path_change(
     state: &Arc<AppState>,
     rel_posix: &str,
@@ -400,113 +517,138 @@ async fn evaluate_path_change(
     let path = Path::new(rel_posix);
     let is_datascript = editable_file_kind(path).is_some();
     let is_data = !is_datascript && is_data_file_path(path);
+    // Hidden/clutter non-DataScript files are refused by `PUT /api/file` before locking disk, so
+    // when `last_written` has no entry we can inspect metadata only without lock-map churn or
+    // full-file hashing.
+    let is_readonly_hidden_text = !is_datascript
+        && !is_data
+        && is_hidden_or_clutter_path(path)
+        && !state.files.has_last_written(rel_posix);
 
-    if !is_data {
-        // Hold the per-path lock so we never race with an in-flight `PUT` or `POST` (files.rs).
-        let lock = state.files.lock_for(rel_posix);
-        let guard = lock.lock_owned().await;
-        let state_clone = Arc::clone(state);
-        let rel = rel_posix.to_owned();
+    if is_data || is_readonly_hidden_text {
+        return evaluate_metadata_only_change(state, rel_posix, hint).await;
+    }
 
-        return tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            let Ok(resolved) = parse_workspace_path(&state_clone.root, &rel, false) else {
-                return EvaluatedChange::Suppress;
-            };
-            match verify_parent_dirs_exist(&state_clone.root, &resolved) {
-                Ok(()) => {}
-                Err(PathError::NotFound(_)) => {
-                    state_clone.files.remove_written(&rel);
-                    return EvaluatedChange::Emit {
-                        change: WorkspaceFileChange {
-                            path: rel,
-                            kind: FileChangeKind::Removed,
-                            version: None,
-                        },
-                        invalidate_schemas: true,
-                    };
-                }
-                // Refuse symlinked parent directories or escapes.
-                Err(_) => return EvaluatedChange::Suppress,
+    // Hold the per-path lock so we never race with an in-flight `PUT` or `POST` (files.rs).
+    let lock = state.files.lock_for(rel_posix);
+    let guard = lock.lock_owned().await;
+    let state_clone = Arc::clone(state);
+    let rel = rel_posix.to_owned();
+
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        let Ok(resolved) = parse_workspace_path(&state_clone.root, &rel, false) else {
+            return EvaluatedChange::Suppress;
+        };
+        match verify_parent_dirs_exist(&state_clone.root, &resolved) {
+            Ok(()) => {}
+            Err(PathError::NotFound(_)) => {
+                state_clone.files.remove_written(&rel);
+                return EvaluatedChange::Emit {
+                    change: WorkspaceFileChange {
+                        path: rel,
+                        kind: FileChangeKind::Removed,
+                        version: None,
+                    },
+                    invalidate_schemas: true,
+                };
             }
-            let meta = match std::fs::symlink_metadata(&resolved.full_path) {
-                Ok(meta) => meta,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    state_clone.files.remove_written(&rel);
-                    return EvaluatedChange::Emit {
-                        change: WorkspaceFileChange {
-                            path: rel,
-                            kind: FileChangeKind::Removed,
-                            version: None,
-                        },
-                        invalidate_schemas: true,
-                    };
-                }
-                Err(_) => {
-                    return if is_datascript {
-                        EvaluatedChange::Suppress
-                    } else {
-                        EvaluatedChange::InvalidateOnly
-                    };
-                }
-            };
-
-            if is_symlink_or_reparse(&meta) {
+            // Refuse symlinked parent directories or escapes.
+            Err(_) => return EvaluatedChange::Suppress,
+        }
+        let meta = match std::fs::symlink_metadata(&resolved.full_path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                state_clone.files.remove_written(&rel);
+                return EvaluatedChange::Emit {
+                    change: WorkspaceFileChange {
+                        path: rel,
+                        kind: FileChangeKind::Removed,
+                        version: None,
+                    },
+                    invalidate_schemas: true,
+                };
+            }
+            Err(_) => {
                 return if is_datascript {
                     EvaluatedChange::Suppress
                 } else {
                     EvaluatedChange::InvalidateOnly
                 };
             }
-            if meta.is_dir() {
-                return match hint {
-                    PendingHint::Created | PendingHint::Renamed => EvaluatedChange::Emit {
-                        change: WorkspaceFileChange {
-                            path: rel,
-                            kind: FileChangeKind::Created,
-                            version: None,
-                        },
-                        invalidate_schemas: true,
-                    },
-                    PendingHint::Modified | PendingHint::Removed => EvaluatedChange::Suppress,
-                };
-            }
-            if !meta.is_file() {
-                return EvaluatedChange::Suppress;
-            }
+        };
 
-            let version = read_editable_version(&state_clone.root, &resolved, !is_datascript);
-            if let Some(ref v) = version
-                && state_clone.files.is_last_written(&rel, v)
-            {
-                return EvaluatedChange::Suppress;
-            }
-
-            // An external write superseded any previous server save; clear the stale entry so a
-            // later mtime-preserving restore cannot be misclassified as our own save.
-            state_clone.files.remove_written(&rel);
-
-            let kind = match hint {
-                PendingHint::Created => FileChangeKind::Created,
-                PendingHint::Renamed | PendingHint::Modified | PendingHint::Removed => {
-                    FileChangeKind::Modified
-                }
+        if is_symlink_or_reparse(&meta) {
+            return if is_datascript {
+                EvaluatedChange::Suppress
+            } else {
+                EvaluatedChange::InvalidateOnly
             };
-            EvaluatedChange::Emit {
-                change: WorkspaceFileChange {
-                    path: rel,
-                    kind,
-                    version,
+        }
+        if meta.is_dir() {
+            return match hint {
+                PendingHint::Created | PendingHint::Renamed => EvaluatedChange::Emit {
+                    change: WorkspaceFileChange {
+                        path: rel,
+                        kind: FileChangeKind::Created,
+                        version: None,
+                    },
+                    invalidate_schemas: true,
                 },
-                invalidate_schemas: true,
-            }
-        })
-        .await
-        .unwrap_or(EvaluatedChange::Suppress);
-    }
+                PendingHint::Modified | PendingHint::Removed => EvaluatedChange::Suppress,
+            };
+        }
+        if !meta.is_file() {
+            return EvaluatedChange::Suppress;
+        }
 
-    // Data files: never hash large data files; verify parents against symlinks and inspect leaf
-    // via `symlink_metadata` only.
+        let has_last_written = state_clone.files.has_last_written(&rel);
+        let version =
+            if should_skip_version_hash(is_datascript, &resolved.rel_path, &meta, has_last_written)
+            {
+                None
+            } else {
+                read_editable_version(&state_clone.root, &resolved, !is_datascript)
+            };
+        if let Some(ref v) = version
+            && state_clone.files.is_last_written(&rel, v)
+        {
+            return EvaluatedChange::Suppress;
+        }
+
+        // An external write superseded any previous server save; clear the stale entry so a
+        // later mtime-preserving restore cannot be misclassified as our own save.
+        if has_last_written {
+            state_clone.files.remove_written(&rel);
+        }
+
+        let kind = match hint {
+            PendingHint::Created => FileChangeKind::Created,
+            PendingHint::Renamed | PendingHint::Modified | PendingHint::Removed => {
+                FileChangeKind::Modified
+            }
+        };
+        EvaluatedChange::Emit {
+            change: WorkspaceFileChange {
+                path: rel,
+                kind,
+                version,
+            },
+            invalidate_schemas: true,
+        }
+    })
+    .await
+    .unwrap_or(EvaluatedChange::Suppress)
+}
+
+/// Evaluates a workspace change using `symlink_metadata` only (never opens or hashes the file).
+/// Used for data files and read-only hidden/clutter non-DataScript paths without a `last_written`
+/// entry.
+async fn evaluate_metadata_only_change(
+    state: &Arc<AppState>,
+    rel_posix: &str,
+    hint: PendingHint,
+) -> EvaluatedChange {
     let root = state.root.clone();
     let rel = rel_posix.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -636,42 +778,54 @@ mod tests {
     fn normalize_watched_path_filters_tmp_clutter_and_keeps_user_target_dirs() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        let mut known_venvs = KnownVenvs::default();
 
         assert_eq!(
-            normalize_watched_path(root, &root.join("notebooks/sales.dsnb")),
+            normalize_watched_path(root, &root.join("notebooks/sales.dsnb"), &mut known_venvs),
             Some("notebooks/sales.dsnb".into())
         );
         assert_eq!(
-            normalize_watched_path(root, &root.join("data/orders.csv")),
+            normalize_watched_path(root, &root.join("data/orders.csv"), &mut known_venvs),
             Some("data/orders.csv".into())
         );
         // User data folders named `target` or `node_modules` without Cargo.toml/package.json are kept!
         assert_eq!(
-            normalize_watched_path(root, &root.join("data/target/sales.csv")),
+            normalize_watched_path(root, &root.join("data/target/sales.csv"), &mut known_venvs),
             Some("data/target/sales.csv".into())
         );
         assert_eq!(
-            normalize_watched_path(root, &root.join("target/q1.csv")),
+            normalize_watched_path(root, &root.join("target/q1.csv"), &mut known_venvs),
             Some("target/q1.csv".into())
         );
         assert_eq!(
-            normalize_watched_path(root, &root.join("data/node_modules/x.csv")),
+            normalize_watched_path(
+                root,
+                &root.join("data/node_modules/x.csv"),
+                &mut known_venvs
+            ),
             Some("data/node_modules/x.csv".into())
         );
         // Root directory itself is ignored.
-        assert_eq!(normalize_watched_path(root, root), None);
+        assert_eq!(normalize_watched_path(root, root, &mut known_venvs), None);
         // Paths outside root are ignored.
         assert_eq!(
-            normalize_watched_path(root, Path::new("/tmp/other/a.dsnb")),
+            normalize_watched_path(root, Path::new("/tmp/other/a.dsnb"), &mut known_venvs),
             None
         );
         // Server atomic-save temp files are ignored.
         assert_eq!(
-            normalize_watched_path(root, &root.join("notebooks/.ds-tmp-abc123")),
+            normalize_watched_path(
+                root,
+                &root.join("notebooks/.ds-tmp-abc123"),
+                &mut known_venvs
+            ),
             None
         );
         // Top-level `.git` is ignored.
-        assert_eq!(normalize_watched_path(root, &root.join(".git/index")), None);
+        assert_eq!(
+            normalize_watched_path(root, &root.join(".git/index"), &mut known_venvs),
+            None
+        );
 
         // Once Cargo.toml / package.json exist beside `target` / `node_modules`, those build/dep
         // trees are ignored while unrelated `data/target/sales.csv` stays watched.
@@ -679,15 +833,19 @@ mod tests {
         std::fs::create_dir_all(root.join("web")).unwrap();
         std::fs::write(root.join("web/package.json"), "{}\n").unwrap();
         assert_eq!(
-            normalize_watched_path(root, &root.join("target/debug/ds")),
+            normalize_watched_path(root, &root.join("target/debug/ds"), &mut known_venvs),
             None
         );
         assert_eq!(
-            normalize_watched_path(root, &root.join("web/node_modules/pkg/a.js")),
+            normalize_watched_path(
+                root,
+                &root.join("web/node_modules/pkg/a.js"),
+                &mut known_venvs
+            ),
             None
         );
         assert_eq!(
-            normalize_watched_path(root, &root.join("data/target/sales.csv")),
+            normalize_watched_path(root, &root.join("data/target/sales.csv"), &mut known_venvs),
             Some("data/target/sales.csv".into())
         );
     }
@@ -721,6 +879,7 @@ mod tests {
         let root = Path::new("/tmp/workspace");
         let mut pending = BTreeMap::new();
         let mut rescan = false;
+        let mut known_venvs = KnownVenvs::default();
         let entries: Vec<(PathBuf, PendingHint)> = (0..=MAX_BATCH_PATHS)
             .map(|i| (root.join(format!("file_{i}.csv")), PendingHint::Created))
             .collect();
@@ -732,6 +891,7 @@ mod tests {
             },
             &mut pending,
             &mut rescan,
+            &mut known_venvs,
         );
         assert!(rescan);
         assert!(pending.is_empty());
@@ -770,5 +930,321 @@ mod tests {
         std::fs::write(root.join("late_nul.txt"), &late_nul).unwrap();
         let resolved = parse_workspace_path(&root, "late_nul.txt", false).unwrap();
         assert_eq!(read_editable_version(&root, &resolved, true), None);
+    }
+
+    #[test]
+    fn normalize_watched_path_filters_python_venv_including_creation_and_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut known_venvs = KnownVenvs::default();
+
+        // Hidden `.venv` directories are always filtered (both root and nested), even before
+        // `pyvenv.cfg` is written or after `rm -rf .venv` deletes `pyvenv.cfg`.
+        assert_eq!(
+            normalize_watched_path(root, &root.join(".venv/lib/pkg.py"), &mut known_venvs),
+            None
+        );
+        assert_eq!(
+            normalize_watched_path(
+                root,
+                &root.join("sub/.venv/lib/site-packages/b.py"),
+                &mut known_venvs
+            ),
+            None
+        );
+
+        // Plain `venv` folders without `pyvenv.cfg` stay watched (e.g. user data folders).
+        assert_eq!(
+            normalize_watched_path(root, &root.join("venv/lib/pkg.py"), &mut known_venvs),
+            Some("venv/lib/pkg.py".into())
+        );
+        assert_eq!(
+            normalize_watched_path(root, &root.join("data/venv/sales.csv"), &mut known_venvs),
+            Some("data/venv/sales.csv".into())
+        );
+
+        // Once `venv/pyvenv.cfg` exists, `venv` is filtered and recorded in `known_venvs`, while
+        // unrelated `data/venv/sales.csv` stays watched.
+        std::fs::create_dir_all(root.join("venv")).unwrap();
+        std::fs::write(root.join("venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        assert_eq!(
+            normalize_watched_path(root, &root.join("venv/bin/pip"), &mut known_venvs),
+            None
+        );
+        assert_eq!(
+            normalize_watched_path(root, &root.join("data/venv/sales.csv"), &mut known_venvs),
+            Some("data/venv/sales.csv".into())
+        );
+
+        // Startup seeding recognizes an existing top-level `venv/pyvenv.cfg` immediately, so even
+        // `rm -rf venv` deleting `pyvenv.cfg` before any event arrives stays filtered.
+        let mut seeded = KnownVenvs::seed(root);
+        std::fs::remove_file(root.join("venv/pyvenv.cfg")).unwrap();
+        assert_eq!(
+            normalize_watched_path(root, &root.join("venv/lib/site-packages/a.py"), &mut seeded),
+            None
+        );
+        assert_eq!(
+            normalize_watched_path(
+                root,
+                &root.join("venv/lib/site-packages/a.py"),
+                &mut known_venvs
+            ),
+            None
+        );
+
+        // After `venv/` itself is removed, trailing events within `VENV_REMOVAL_GRACE` remain
+        // filtered; once the grace period expires, a brand-new non-venv `venv/` is watched again.
+        std::fs::remove_dir_all(root.join("venv")).unwrap();
+        let t0 = Instant::now();
+        seeded.refresh_after_flush(t0);
+        assert_eq!(
+            normalize_watched_path(
+                root,
+                &root.join("venv/lib/site-packages/trailing.py"),
+                &mut seeded
+            ),
+            None
+        );
+        seeded.prune_expired(t0 + VENV_REMOVAL_GRACE);
+        assert_eq!(
+            normalize_watched_path(root, &root.join("venv/sales.csv"), &mut seeded),
+            Some("venv/sales.csv".into())
+        );
+    }
+
+    #[test]
+    fn should_skip_version_hash_skips_readonly_hidden_clutter_executable_and_oversized() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain_path = dir.path().join("notes.txt");
+        std::fs::write(&plain_path, "hello\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&plain_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let plain_meta = std::fs::symlink_metadata(&plain_path).unwrap();
+
+        // Writable text/Markdown files are hashed.
+        assert!(!should_skip_version_hash(
+            false,
+            Path::new("notes.txt"),
+            &plain_meta,
+            false
+        ));
+        assert!(!should_skip_version_hash(
+            false,
+            Path::new("README.md"),
+            &plain_meta,
+            false
+        ));
+
+        // Hidden/clutter text files are skipped when `last_written` has no entry, and hashed if
+        // `last_written` has an entry.
+        for hidden in [
+            ".env",
+            ".hidden/notes.txt",
+            "node_modules/pkg/index.js",
+            "target/out.txt",
+        ] {
+            assert!(
+                should_skip_version_hash(false, Path::new(hidden), &plain_meta, false),
+                "{hidden} should skip hashing"
+            );
+            assert!(
+                !should_skip_version_hash(false, Path::new(hidden), &plain_meta, true),
+                "{hidden} with last_written should still check version"
+            );
+            // DataScript files under hidden folders stay writable and hashed.
+            assert!(
+                !should_skip_version_hash(true, Path::new(hidden), &plain_meta, false),
+                "datascript file at {hidden} must still be hashed"
+            );
+        }
+
+        // Oversized file skips hashing even for DataScript files.
+        let big_path = dir.path().join("huge.txt");
+        let big_file = std::fs::File::create(&big_path).unwrap();
+        big_file.set_len(MAX_EDITABLE_FILE_BYTES + 1).unwrap();
+        drop(big_file);
+        let big_meta = std::fs::symlink_metadata(&big_path).unwrap();
+        assert!(should_skip_version_hash(
+            false,
+            Path::new("huge.txt"),
+            &big_meta,
+            false
+        ));
+        assert!(should_skip_version_hash(
+            true,
+            Path::new("huge.ds"),
+            &big_meta,
+            false
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let exec_path = dir.path().join("deploy.sh");
+            std::fs::write(&exec_path, "#!/bin/sh\necho hi\n").unwrap();
+            std::fs::set_permissions(&exec_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let exec_meta = std::fs::symlink_metadata(&exec_path).unwrap();
+            assert!(should_skip_version_hash(
+                false,
+                Path::new("deploy.sh"),
+                &exec_meta,
+                false
+            ));
+            assert!(!should_skip_version_hash(
+                false,
+                Path::new("deploy.sh"),
+                &exec_meta,
+                true
+            ));
+            assert!(!should_skip_version_hash(
+                true,
+                Path::new("run.ds"),
+                &exec_meta,
+                false
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn flush_batch_skips_hashing_readonly_text_and_preserves_writable_suppression_and_order()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
+        let cfg_dir = dir.path().join("cfg");
+
+        std::fs::create_dir_all(root.join(".hidden")).unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+
+        std::fs::write(root.join(".hidden/secret.txt"), "secret\n").unwrap();
+        std::fs::write(root.join(".hidden/query.ds"), "let x = 1;\n").unwrap();
+        std::fs::write(root.join("README.md"), "# Readme\n").unwrap();
+        std::fs::write(root.join("data/orders.csv"), "a,b\n1,2\n").unwrap();
+        std::fs::write(root.join("server_saved.txt"), "saved by put\n").unwrap();
+
+        // Create > MAX_CONCURRENT_WATCH_EVALS writable text files to exercise concurrent batching
+        // and deterministic sorted output.
+        for i in 0..10 {
+            let p = root.join(format!("note_{i:02}.txt"));
+            std::fs::write(&p, format!("note {i}\n")).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for rel in ["README.md", "server_saved.txt", ".hidden/secret.txt"] {
+                std::fs::set_permissions(root.join(rel), std::fs::Permissions::from_mode(0o644))
+                    .unwrap();
+            }
+            let exec_path = root.join("scripts/deploy.sh");
+            std::fs::write(&exec_path, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&exec_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let session = Arc::new(datascript_engine::Session::new(
+            Arc::new(datascript_datafusion::DataFusionEngine::default()),
+            Arc::new(datascript_engine::SystemClock),
+        ));
+        let state = Arc::new(AppState {
+            session,
+            root: root.clone(),
+            root_name: "test".into(),
+            host_tables: Vec::new(),
+            auth: crate::auth::AuthState::new(0).unwrap(),
+            prefs: crate::prefs::PrefsStore::new(root.clone(), Some(cfg_dir)),
+            files: crate::files::WorkspaceFiles::new(),
+            workspace_events: channel(),
+        });
+
+        let saved_version = compute_file_version(
+            &std::fs::metadata(root.join("server_saved.txt")).unwrap(),
+            b"saved by put\n",
+        );
+        state
+            .files
+            .record_written("server_saved.txt", saved_version);
+
+        let mut rx = state.workspace_events.subscribe();
+        let mut pending = BTreeMap::new();
+        for rel in [
+            ".hidden/secret.txt",
+            ".hidden/query.ds",
+            "README.md",
+            "data/orders.csv",
+            "server_saved.txt",
+        ] {
+            pending.insert(rel.to_owned(), PendingHint::Modified);
+        }
+        for i in 0..10 {
+            pending.insert(format!("note_{i:02}.txt"), PendingHint::Modified);
+        }
+        #[cfg(unix)]
+        pending.insert("scripts/deploy.sh".to_owned(), PendingHint::Modified);
+
+        let mut rescan = false;
+        flush_batch(&state, &mut pending, &mut rescan).await;
+
+        let event = rx.try_recv().expect("expected WorkspaceChangedEvent");
+        assert!(!event.rescan);
+
+        // Strictly sorted by path.
+        let paths: Vec<&str> = event.changes.iter().map(|c| c.path.as_str()).collect();
+        let mut sorted_paths = paths.clone();
+        sorted_paths.sort();
+        assert_eq!(paths, sorted_paths);
+
+        // Server-saved writable text file is suppressed.
+        assert!(
+            !event.changes.iter().any(|c| c.path == "server_saved.txt"),
+            "server_saved.txt should be suppressed"
+        );
+
+        // Hidden text file and data file skip hashing -> version is None.
+        let hidden_txt = event
+            .changes
+            .iter()
+            .find(|c| c.path == ".hidden/secret.txt")
+            .unwrap();
+        assert_eq!(hidden_txt.version, None);
+
+        let data_csv = event
+            .changes
+            .iter()
+            .find(|c| c.path == "data/orders.csv")
+            .unwrap();
+        assert_eq!(data_csv.version, None);
+
+        #[cfg(unix)]
+        {
+            let exec_sh = event
+                .changes
+                .iter()
+                .find(|c| c.path == "scripts/deploy.sh")
+                .unwrap();
+            assert_eq!(exec_sh.version, None);
+        }
+
+        // Hidden `.ds`, writable `README.md`, and all writable `note_XX.txt` emit exact versions.
+        for rel in [
+            ".hidden/query.ds",
+            "README.md",
+            "note_00.txt",
+            "note_09.txt",
+        ] {
+            let change = event.changes.iter().find(|c| c.path == rel).unwrap();
+            let expected = compute_file_version(
+                &std::fs::metadata(root.join(rel)).unwrap(),
+                &std::fs::read(root.join(rel)).unwrap(),
+            );
+            assert_eq!(change.version.as_deref(), Some(expected.as_str()), "{rel}");
+        }
     }
 }

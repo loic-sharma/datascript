@@ -1629,6 +1629,228 @@ async fn file_watcher_invalidates_schema_cache_and_suppresses_server_own_saves()
 }
 
 #[tokio::test]
+async fn workspace_watcher_filters_venv_and_skips_hashing_readonly_text_files() {
+    let (tmp, root) = setup_workspace();
+
+    // Set up populated Python virtualenvs (`.venv` and `venv` with `pyvenv.cfg`, > MAX_BATCH_PATHS
+    // files each so an unfiltered `rm -rf` would trip `rescan: true`), a nested control folder
+    // `.venv2/` without `pyvenv.cfg` at the same depth, a hidden folder, an executable script (on
+    // Unix), and a writable Markdown file before starting the watcher.
+    std::fs::create_dir_all(root.join(".venv/lib/site-packages")).unwrap();
+    std::fs::write(root.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    std::fs::create_dir_all(root.join("venv/lib/site-packages")).unwrap();
+    std::fs::write(root.join("venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    for i in 0..300 {
+        std::fs::write(
+            root.join(format!(".venv/lib/site-packages/mod_{i:03}.py")),
+            "x = 1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(format!("venv/lib/site-packages/mod_{i:03}.py")),
+            "x = 1\n",
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(root.join(".venv2/lib/site-packages")).unwrap();
+    std::fs::create_dir_all(root.join(".hidden")).unwrap();
+    std::fs::write(root.join(".hidden/notes.txt"), "initial hidden\n").unwrap();
+    std::fs::write(root.join("README.md"), "# Initial\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            root.join("README.md"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let exec_path = root.join("deploy.sh");
+        std::fs::write(&exec_path, "#!/bin/sh\necho v1\n").unwrap();
+        std::fs::set_permissions(&exec_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, client) = server.sign_in().await;
+    let mut ws = server
+        .connect_ws(Some(&cookie), Some(&server.origin()))
+        .await
+        .unwrap();
+
+    // Give the OS watcher a brief moment to settle after initial workspace setup.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // 1. Writing into `.venv/` and `venv/` (with `pyvenv.cfg`) must be filtered out while a
+    //    control write at the same nesting depth (`.venv2/lib/site-packages/pkg.py`) IS broadcast.
+    std::fs::write(
+        root.join(".venv/lib/site-packages/pkg.py"),
+        "print('installed')\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("venv/lib/site-packages/pkg.py"),
+        "print('installed')\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".venv2/lib/site-packages/pkg.py"),
+        "print('control')\n",
+    )
+    .unwrap();
+    let control_events = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes
+            .iter()
+            .any(|c| c.path == ".venv2/lib/site-packages/pkg.py")
+    })
+    .await;
+    assert!(
+        !control_events.iter().any(|e| e.rescan),
+        "control write must not trigger rescan, saw: {control_events:?}"
+    );
+    let leaked_venv: Vec<_> = control_events
+        .iter()
+        .flat_map(|e| &e.changes)
+        .filter(|c| {
+            c.path == ".venv"
+                || c.path.starts_with(".venv/")
+                || c.path == "venv"
+                || c.path.starts_with("venv/")
+        })
+        .collect();
+    assert!(
+        leaked_venv.is_empty(),
+        "changes inside `.venv` or `venv` must be ignored, saw: {leaked_venv:?}"
+    );
+
+    // 1b. Removing populated `.venv/` and `venv/` (deleting `pyvenv.cfg` first, as `rm -rf` often
+    //     does before child removals are handled) must NOT leak `.venv/...`/`venv/...` changes or
+    //     trip `MAX_BATCH_PATHS` into `rescan: true`.
+    std::fs::remove_file(root.join(".venv/pyvenv.cfg")).unwrap();
+    std::fs::remove_dir_all(root.join(".venv")).unwrap();
+    std::fs::remove_file(root.join("venv/pyvenv.cfg")).unwrap();
+    std::fs::remove_dir_all(root.join("venv")).unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    std::fs::write(root.join("after_venv_rm.txt"), "sentinel\n").unwrap();
+    let rm_events = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes.iter().any(|c| c.path == "after_venv_rm.txt")
+    })
+    .await;
+    assert!(
+        !rm_events.iter().any(|e| e.rescan),
+        "removing `.venv`/`venv` must not trigger rescan, saw: {rm_events:?}"
+    );
+    let leaked_rm: Vec<_> = rm_events
+        .iter()
+        .flat_map(|e| &e.changes)
+        .filter(|c| {
+            c.path == ".venv"
+                || c.path.starts_with(".venv/")
+                || c.path == "venv"
+                || c.path.starts_with("venv/")
+        })
+        .collect();
+    assert!(
+        leaked_rm.is_empty(),
+        "removing `.venv`/`venv` must not leak events after `pyvenv.cfg` is unlinked, saw: {leaked_rm:?}"
+    );
+
+    // 2. External edits to a hidden text file emit `workspaceChanged` with `version: None`
+    //    (skipping full-file hashing because `PUT /api/file` refuses hidden text files).
+    std::fs::write(root.join(".hidden/notes.txt"), "updated hidden\n").unwrap();
+    let hidden_events = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes.iter().any(|c| c.path == ".hidden/notes.txt")
+    })
+    .await;
+    let hidden_change = hidden_events
+        .iter()
+        .flat_map(|e| &e.changes)
+        .find(|c| c.path == ".hidden/notes.txt")
+        .unwrap();
+    assert_eq!(hidden_change.version, None);
+
+    // 3. On Unix, external edits to an executable text file also emit `version: None`.
+    #[cfg(unix)]
+    {
+        std::fs::write(root.join("deploy.sh"), "#!/bin/sh\necho v2\n").unwrap();
+        let exec_events = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+            ev.changes.iter().any(|c| c.path == "deploy.sh")
+        })
+        .await;
+        let exec_change = exec_events
+            .iter()
+            .flat_map(|e| &e.changes)
+            .find(|c| c.path == "deploy.sh")
+            .unwrap();
+        assert_eq!(exec_change.version, None);
+    }
+
+    // 4. Writable Markdown file still suppresses server `PUT /api/file` saves and emits `version`
+    //    matching `GET /api/file` on external edits.
+    let md_doc: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "README.md")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let put_resp = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "README.md",
+            "expectedVersion": md_doc.version,
+            "text": "# Saved via API\n",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), StatusCode::OK);
+
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    std::fs::write(root.join("md_flush.txt"), "flush\n").unwrap();
+    let md_flush = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes.iter().any(|c| c.path == "md_flush.txt")
+    })
+    .await;
+    let leaked_md: Vec<_> = md_flush
+        .iter()
+        .flat_map(|e| &e.changes)
+        .filter(|c| c.path == "README.md")
+        .collect();
+    assert!(
+        leaked_md.is_empty(),
+        "server PUT on README.md must be suppressed, saw: {leaked_md:?}"
+    );
+
+    std::fs::write(root.join("README.md"), "# External edit\n").unwrap();
+    let ext_md = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes.iter().any(|c| c.path == "README.md")
+    })
+    .await;
+    let ext_md_change = ext_md
+        .iter()
+        .flat_map(|e| &e.changes)
+        .find(|c| c.path == "README.md")
+        .unwrap();
+    let reloaded_md: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "README.md")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        ext_md_change.version.as_deref(),
+        Some(reloaded_md.version.as_str())
+    );
+
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn runtime_error_and_protocol_validation_errors_are_reported_cleanly() {
     let (tmp, root) = setup_workspace();
     let server = TestServer::start(&root, tmp.path().join("cfg")).await;
