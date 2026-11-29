@@ -7,8 +7,12 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use predicates::str::contains;
 
+fn repo_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
 fn data_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data")
+    repo_dir().join("tests/data")
 }
 
 fn copy_orders(dir: &Path) {
@@ -463,4 +467,48 @@ from 'sales.csv' | project nope
         .code(1)
         .stdout("")
         .stderr(contains("error[DS1001]").and(contains("bad-plan.dsnb:4:")));
+}
+
+#[test]
+fn example_sales_analysis_notebook_checks_runs_and_explains() {
+    let example = repo_dir().join("examples/sales_analysis.dsnb");
+
+    ds().current_dir(std::env::temp_dir())
+        .args(["check", "--deny-warnings"])
+        .arg(&example)
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+
+    ds().current_dir(std::env::temp_dir())
+        .arg("run")
+        .arg(&example)
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(
+            contains("== query 1")
+                .and(contains("c-042      | Hana Sato"))
+                .and(contains("== query 2"))
+                .and(contains("JP      |      7 | 1250.5")),
+        );
+
+    ds().current_dir(std::env::temp_dir())
+        .args(["run", "--statement", "1", "--format", "csv"])
+        .arg(&example)
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(contains(
+            "customerId,name,orders,revenue\nc-042,Hana Sato,7,1250.5\n",
+        ));
+
+    ds().current_dir(std::env::temp_dir())
+        .arg("explain")
+        .arg(&example)
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(contains("Join:").and(contains("Aggregate:")));
 }
