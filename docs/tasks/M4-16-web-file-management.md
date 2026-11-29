@@ -34,7 +34,7 @@ Split out of M4-05.
       notebook (the view follows the new path, no banner).
 
 ## Carried over
-- [ ] (from M4-02) Parallelize directory tree scans in `WorkspaceShell.tsx` (`scanWorkspaceTree` and `scanFoldersForPicker`, which currently await `listFiles` one directory at a time) with a small concurrency cap (e.g. 6), or add a depth-limited recursive listing endpoint in `datascript-server`.
+- [ ] (from M4-02) Parallelize directory tree scans in `useWorkspaceTree.ts` (`runWorkspaceTreeScan` and `runPickerFolderScan`, which currently await `listFiles` one directory at a time) with a small concurrency cap (e.g. 6), or add a depth-limited recursive listing endpoint in `datascript-server`.
 - [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
 
 ## Follow-ups
