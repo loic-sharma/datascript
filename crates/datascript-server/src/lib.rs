@@ -42,8 +42,8 @@ pub use path_guard::{FileEntryKind, WorkspaceFileKind};
 pub use prefs::{DEFAULT_ROW_LIMIT, PrefsPatch, Theme, WorkspacePrefs};
 pub use watcher::{FileChangeKind, WorkspaceChangedEvent, WorkspaceFileChange};
 pub use ws::{
-    RunMode, WsBatchHeader, WsClientMessage, WsRunRequest, WsServerMessage, decode_batch_frame,
-    encode_batch_frame,
+    MAX_CONCURRENT_RUNS, RunMode, WsBatchHeader, WsClientMessage, WsRunRequest, WsServerMessage,
+    decode_batch_frame, encode_batch_frame,
 };
 
 /// Server capabilities reported by `GET /api/info` (WEB_UI.md §6).

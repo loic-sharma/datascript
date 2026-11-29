@@ -16,8 +16,8 @@ use datascript_datafusion::DataFusionEngine;
 use datascript_diagnostics::{Diagnostic, Severity};
 use datascript_engine::{Engine, ExecContext, ResultStream, Session, SystemClock};
 use datascript_server::{
-    BoundServer, DEFAULT_ROW_LIMIT, FileChangeKind, FileDocument, RunMode, ServerConfig,
-    WorkspaceChangedEvent, WriteResult, WsBatchHeader, WsClientMessage, WsRunRequest,
+    BoundServer, DEFAULT_ROW_LIMIT, FileChangeKind, FileDocument, MAX_CONCURRENT_RUNS, RunMode,
+    ServerConfig, WorkspaceChangedEvent, WriteResult, WsBatchHeader, WsClientMessage, WsRunRequest,
     WsServerMessage, decode_batch_frame,
 };
 use futures::{SinkExt, StreamExt};
@@ -1133,6 +1133,40 @@ async fn cancel_and_disconnect_drop_run_stream_immediately_and_check_only_never_
         }) if diagnostics.iter().any(|d| d.code == "DS1085")
     )));
 
+    // 1b. `CellRunPlan::CheckOnly` on a `bindings`-mode and `let`-only cell emits `DS1085` and
+    //     never emits `DS0004`.
+    for (run_id, mode) in [
+        ("r-check-only-bindings", RunMode::Bindings),
+        ("r-check-only-let-cell", RunMode::Cell),
+    ] {
+        send_client(
+            &mut ws,
+            &WsClientMessage::Run(WsRunRequest {
+                run_id: run_id.into(),
+                path: None,
+                cells: vec![Cell::datascript(")))"), Cell::datascript("let x = 1;")],
+                target_cell_index: 1,
+                mode,
+                statement_index: None,
+                now_micros: None,
+                row_limit: None,
+            }),
+        )
+        .await;
+        let frames = collect_run(&mut ws, run_id).await;
+        assert!(frames.iter().any(|f| matches!(
+            f,
+            Frame::Json(WsServerMessage::Done {
+                ok: false,
+                result_count: 0,
+                diagnostics,
+                ..
+            }) if diagnostics.iter().any(|d| d.code == "DS1085")
+                && !diagnostics.iter().any(|d| d.code == "DS0004")
+        )));
+    }
+    assert_eq!(engine.executions.load(Ordering::SeqCst), 0);
+
     // 2. Explicit `cancel` message drops `RunStream` immediately and sends `cancelled`.
     send_client(
         &mut ws,
@@ -1915,7 +1949,8 @@ async fn multiplexed_runs_duplicate_run_id_and_query_start_error() {
         }
     }
 
-    // Sending a duplicate active `runId` returns `Error` without disturbing the active run.
+    // Sending a duplicate active `runId` returns `Error` with `runId: None` (naming the colliding
+    // id in the message) so a client routing by `runId` never terminates the healthy active run.
     send_client(
         &mut ws,
         &WsClientMessage::Run(WsRunRequest {
@@ -1936,17 +1971,78 @@ async fn multiplexed_runs_duplicate_run_id_and_query_start_error() {
             other => break other,
         }
     };
-    assert!(matches!(
-        dup_err,
-        Frame::Json(WsServerMessage::Error {
-            run_id: Some(ref id),
-            ..
-        }) if id == "mux-1"
-    ));
+    assert!(
+        matches!(
+            dup_err,
+            Frame::Json(WsServerMessage::Error {
+                run_id: None,
+                ref error,
+            }) if error.contains("mux-1")
+        ),
+        "expected unattached Error naming `mux-1`, got {dup_err:?}"
+    );
 
-    // Both active runs can still be cancelled cleanly.
-    for id in ["mux-1", "mux-2"] {
-        send_client(&mut ws, &WsClientMessage::Cancel { run_id: id.into() }).await;
+    // Fill up to `MAX_CONCURRENT_RUNS` active runs (2 are already running: `mux-1` and `mux-2`),
+    // then verify the next run is rejected with `Error { runId: Some(...) }`.
+    let mut extra_ids = Vec::new();
+    for i in 3..=MAX_CONCURRENT_RUNS {
+        let id = format!("mux-{i}");
+        send_client(
+            &mut ws,
+            &WsClientMessage::Run(WsRunRequest {
+                run_id: id.clone(),
+                path: None,
+                cells: vec![Cell::datascript("from 'data/orders.csv'")],
+                target_cell_index: 0,
+                mode: RunMode::Cell,
+                statement_index: None,
+                now_micros: None,
+                row_limit: None,
+            }),
+        )
+        .await;
+        extra_ids.push(id);
+    }
+    let mut seen_extra = std::collections::HashSet::new();
+    while seen_extra.len() < extra_ids.len() {
+        if let Frame::Batch { header, .. } = recv_frame(&mut ws, Duration::from_secs(5)).await
+            && extra_ids.contains(&header.run_id)
+        {
+            seen_extra.insert(header.run_id);
+        }
+    }
+
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "mux-overflow".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let overflow_frames = collect_run(&mut ws, "mux-overflow").await;
+    assert!(
+        matches!(
+            &overflow_frames[0],
+            Frame::Json(WsServerMessage::Error {
+                run_id: Some(id),
+                error,
+            }) if id == "mux-overflow" && error.contains("too many concurrent runs")
+        ),
+        "expected concurrency-cap Error, got {overflow_frames:?}"
+    );
+
+    // Cancel all active runs cleanly.
+    let mut all_ids = vec!["mux-1".to_owned(), "mux-2".to_owned()];
+    all_ids.extend(extra_ids);
+    for id in all_ids {
+        send_client(&mut ws, &WsClientMessage::Cancel { run_id: id.clone() }).await;
         let frame = loop {
             match recv_frame(&mut ws, Duration::from_secs(5)).await {
                 Frame::Json(WsServerMessage::WorkspaceChanged(_)) => continue,
@@ -1955,7 +2051,7 @@ async fn multiplexed_runs_duplicate_run_id_and_query_start_error() {
         };
         assert!(matches!(
             frame,
-            Frame::Json(WsServerMessage::Cancelled { ref run_id }) if run_id == id
+            Frame::Json(WsServerMessage::Cancelled { ref run_id }) if run_id == &id
         ));
     }
     server.stop().await;

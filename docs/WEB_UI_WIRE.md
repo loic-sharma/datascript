@@ -147,8 +147,9 @@ Plain error envelope for HTTP-level errors (`400`, `401`, `403`, `404`, `409`, `
 A single WebSocket connection per browser tab multiplexes:
 
 1. **Streaming query execution** (`run` / `cancel` → `started`, `resultStarted`, binary `batch`,
-   `resultDone`, `done` / `cancelled`). Multiple runs with distinct `runId`s may be active on the
-   same connection.
+   `resultDone`, `done` / `cancelled`). Up to `8` concurrent runs with distinct `runId`s may be
+   active on one connection (`MAX_CONCURRENT_RUNS`); additional `run` requests past the cap are
+   rejected with `error`.
 2. **Live workspace file-change notifications** (`workspaceChanged`), broadcast to every connected
    client whenever workspace files change externally.
 
@@ -449,8 +450,11 @@ externally. The server automatically invalidates `Session`'s schema cache before
 #### `error`
 
 Sent for protocol-level or request-validation errors (malformed JSON, unexpected binary client
-frame, empty/duplicate `runId`, `rowLimit: 0`, missing/extra `statementIndex`, out-of-bounds
-`targetCellIndex` or `statementIndex`, non-DataScript target cell, or sandbox-violating `path`).
+frame, empty/duplicate `runId`, exceeding the `8` concurrent-run limit, `rowLimit: 0`,
+missing/extra `statementIndex`, out-of-bounds `targetCellIndex` or `statementIndex`,
+non-DataScript target cell, or sandbox-violating notebook `path`). Program and query-source errors
+(such as `from '../outside.csv'` → `DS3007`) are reported as `CellDiagnostic`s inside `done` /
+`resultDone` instead (D-068).
 
 ```json
 {
@@ -460,11 +464,11 @@ frame, empty/duplicate `runId`, `rowLimit: 0`, missing/extra `statementIndex`, o
 }
 ```
 
-- `runId` *(optional)*: omitted when the error is not associated with a specific run.
-- An `error` carrying a `runId` is terminal for that request (no `resultDone` or `done` follows),
-  including in the rare case of a fatal mid-stream IPC encoding failure. The one exception is
-  rejecting a duplicate `runId`, which reports `error` for the rejected request without disturbing
-  the already-active run.
+- `runId` *(optional)*: omitted when the error is not associated with a specific run, including
+  when rejecting a duplicate `runId` (which names the colliding id in `error` so clients routing by
+  `runId` never terminate the healthy active run).
+- An `error` carrying a `runId` is always strictly terminal for that run (no `resultDone` or `done`
+  follows), including in the rare case of a fatal mid-stream IPC encoding failure.
 
 ### 3.3 Reserved Future Server Events
 

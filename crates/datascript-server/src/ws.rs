@@ -36,6 +36,9 @@ use crate::watcher::WorkspaceChangedEvent;
 /// consumers while still allowing `cancel` messages to abort active query tasks immediately.
 const OUTBOUND_CHANNEL_CAPACITY: usize = 64;
 
+/// Maximum concurrent active runs allowed on one WebSocket connection.
+pub const MAX_CONCURRENT_RUNS: usize = 8;
+
 /// Which part of the target cell a `run` request executes (WEB_UI.md §3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -270,7 +273,6 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         let mut workspace_open = true;
         loop {
             tokio::select! {
-                biased;
                 out = out_rx.recv() => {
                     let Some(msg) = out else {
                         break;
@@ -374,8 +376,21 @@ async fn handle_client_text(
                 let _ = send_json(
                     out_tx,
                     &WsServerMessage::Error {
+                        run_id: None,
+                        error: format!("a run with `runId` `{}` is already active", req.run_id),
+                    },
+                )
+                .await;
+                return;
+            }
+            if active_runs.len() >= MAX_CONCURRENT_RUNS {
+                let _ = send_json(
+                    out_tx,
+                    &WsServerMessage::Error {
                         run_id: Some(req.run_id),
-                        error: "a run with this `runId` is already active".into(),
+                        error: format!(
+                            "too many concurrent runs on this connection (limit is {MAX_CONCURRENT_RUNS}); wait for a run to finish or cancel one"
+                        ),
                     },
                 )
                 .await;
@@ -467,14 +482,19 @@ async fn execute_run(
         }
     };
 
-    let root_for_path = state.root.clone();
+    let state_for_blocking = Arc::clone(&state);
     let path_for_check = req.path.clone();
-    let base_dir = match tokio::task::spawn_blocking(move || {
-        resolve_notebook_base_dir(&root_for_path, path_for_check.as_deref())
+    let explicit_row_limit = req.row_limit;
+    let (base_dir, row_limit) = match tokio::task::spawn_blocking(move || {
+        let base_dir =
+            resolve_notebook_base_dir(&state_for_blocking.root, path_for_check.as_deref())?;
+        let row_limit =
+            explicit_row_limit.unwrap_or_else(|| state_for_blocking.prefs.load().row_limit);
+        Ok::<_, PathError>((base_dir, row_limit))
     })
     .await
     {
-        Ok(Ok(dir)) => dir,
+        Ok(Ok(resolved)) => resolved,
         Ok(Err(path_err)) => {
             send_terminal(
                 &out_tx,
@@ -535,9 +555,6 @@ async fn execute_run(
         ctx.now_micros = now_micros;
     }
     ctx.sandbox = Some(state.root.clone());
-    let row_limit = req
-        .row_limit
-        .unwrap_or_else(|| state.prefs.load().row_limit);
     ctx.row_limit = Some(row_limit);
     let now_micros = ctx.now_micros;
 
@@ -560,10 +577,13 @@ async fn execute_run(
     match stitched.into_run_plan() {
         CellRunPlan::CheckOnly(stitched) => {
             let src = stitched.source(display_name);
-            let analysis = state
+            let mut analysis = state
                 .session
                 .check(&src, StitchedProgram::FILE_ID, &ctx)
                 .await;
+            if suppress_ds0004 {
+                analysis.diagnostics.retain(|d| d.code != DS0004);
+            }
             let diagnostics = stitched.map_cell_diagnostics_utf16(analysis.diagnostics, &req.cells);
             send_terminal(
                 &out_tx,

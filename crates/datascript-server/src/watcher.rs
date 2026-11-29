@@ -311,19 +311,28 @@ fn absorb_raw(
 
 /// Converts an OS path reported by `notify` to a normalized workspace-relative POSIX path,
 /// returning `None` for the root directory itself, paths outside `root`, atomic-save temp files
-/// (`.ds-tmp-*`), and ignored VCS/build directories (`.git`, `node_modules`, `target`).
+/// (`.ds-tmp-*`), top-level `.git`, Rust `target` directories adjacent to a `Cargo.toml`, and
+/// JS `node_modules` directories adjacent to a `package.json`.
 fn normalize_watched_path(root: &Path, raw_path: &Path) -> Option<String> {
     let stripped_path = crate::strip_verbatim(raw_path);
     let rel = stripped_path.strip_prefix(root).ok()?;
     let mut segments = Vec::new();
-    for component in rel.components() {
+    let mut parent_dir = root.to_path_buf();
+    for (idx, component) in rel.components().enumerate() {
         let Component::Normal(part) = component else {
             return None;
         };
         let s = part.to_str()?;
-        if s == ".git" || s == "node_modules" || s == "target" {
+        if idx == 0 && s == ".git" {
             return None;
         }
+        if s == "target" && parent_dir.join("Cargo.toml").is_file() {
+            return None;
+        }
+        if s == "node_modules" && parent_dir.join("package.json").is_file() {
+            return None;
+        }
+        parent_dir.push(part);
         segments.push(s);
     }
     let last = *segments.last()?;
@@ -591,15 +600,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_watched_path_filters_tmp_clutter_and_outside_paths() {
-        let root = Path::new("/tmp/workspace");
+    fn normalize_watched_path_filters_tmp_clutter_and_keeps_user_target_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
         assert_eq!(
-            normalize_watched_path(root, Path::new("/tmp/workspace/notebooks/sales.dsnb")),
+            normalize_watched_path(root, &root.join("notebooks/sales.dsnb")),
             Some("notebooks/sales.dsnb".into())
         );
         assert_eq!(
-            normalize_watched_path(root, Path::new("/tmp/workspace/data/orders.csv")),
+            normalize_watched_path(root, &root.join("data/orders.csv")),
             Some("data/orders.csv".into())
+        );
+        // User data folders named `target` or `node_modules` without Cargo.toml/package.json are kept!
+        assert_eq!(
+            normalize_watched_path(root, &root.join("data/target/sales.csv")),
+            Some("data/target/sales.csv".into())
+        );
+        assert_eq!(
+            normalize_watched_path(root, &root.join("target/q1.csv")),
+            Some("target/q1.csv".into())
+        );
+        assert_eq!(
+            normalize_watched_path(root, &root.join("data/node_modules/x.csv")),
+            Some("data/node_modules/x.csv".into())
         );
         // Root directory itself is ignored.
         assert_eq!(normalize_watched_path(root, root), None);
@@ -610,21 +634,28 @@ mod tests {
         );
         // Server atomic-save temp files are ignored.
         assert_eq!(
-            normalize_watched_path(root, Path::new("/tmp/workspace/notebooks/.ds-tmp-abc123")),
+            normalize_watched_path(root, &root.join("notebooks/.ds-tmp-abc123")),
             None
         );
-        // VCS and build clutter subtrees are ignored.
+        // Top-level `.git` is ignored.
+        assert_eq!(normalize_watched_path(root, &root.join(".git/index")), None);
+
+        // Once Cargo.toml / package.json exist beside `target` / `node_modules`, those build/dep
+        // trees are ignored while unrelated `data/target/sales.csv` stays watched.
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        std::fs::write(root.join("web/package.json"), "{}\n").unwrap();
         assert_eq!(
-            normalize_watched_path(root, Path::new("/tmp/workspace/.git/index")),
+            normalize_watched_path(root, &root.join("target/debug/ds")),
             None
         );
         assert_eq!(
-            normalize_watched_path(root, Path::new("/tmp/workspace/node_modules/pkg/a.js")),
+            normalize_watched_path(root, &root.join("web/node_modules/pkg/a.js")),
             None
         );
         assert_eq!(
-            normalize_watched_path(root, Path::new("/tmp/workspace/target/debug/ds")),
-            None
+            normalize_watched_path(root, &root.join("data/target/sales.csv")),
+            Some("data/target/sales.csv".into())
         );
     }
 
