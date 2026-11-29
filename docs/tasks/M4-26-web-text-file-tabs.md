@@ -1,0 +1,62 @@
+# M4-26 — Web UI: plain text file tabs
+
+**Status:** todo
+**Depends on:** M4-25
+**Crates:** `web/`
+**Diagnostic codes:** none
+
+## Goal
+Clicking a text file (`.txt`, `.yaml`, any file M4-25 lists as `text`) in the File Explorer opens it
+in a tab as a basic text editor with debounced auto-save. Planned from the File Explorer click
+feedback (2026-11-29).
+
+## Scope
+- **Opening**: a single click (or `Enter`/`Space` on the focused row) on a `text` entry opens a
+  tab. If a tab for that path is already open, focus it instead of opening a second one (same rule
+  `.ds`/`.dsnb` already follow). This needs changes in two places that only know notebooks,
+  scripts and data files today: the click, double-click and key handlers in `FileTreePane.tsx`,
+  and `handleOpenFile` in `WorkspaceShell.tsx`, which returns early for any other kind.
+- **Editor**: one CodeMirror editor with the file's content as plain text. No syntax highlighting,
+  no DataScript checking, no Run controls.
+- **Saving**: edits auto-save with the usual debounce through the existing `FileSaveQueue` /
+  `ServerRuntime` save path (extend it for text documents; don't add a second save mechanism).
+  There is no manual save step; `Cmd/Ctrl+S` flushes right away, as for `.ds`. `409` shows the
+  usual "changed on disk" banner.
+- **Line endings**: the editor must not lose CRLF line endings. The server (M4-25) restores the
+  file's line ending on save; make sure the client sends text the server can map back.
+- **Closing**: closing a tab with a pending debounced save writes it right away (the existing
+  close-flush in `WorkspaceShell.tsx`). No edits may be lost.
+- **Read-only hidden files**: a text file M4-25 marks read-only (under a hidden path such as
+  `.env`, listed when hidden files are shown) opens read-only, with a quiet note in the tab saying
+  why it can't be edited. It never queues saves.
+- **Grayed-out files**: `other` entries (binary, non-UTF-8, contain a NUL byte) stay grayed out and
+  do nothing on click or `Enter`, as today. If `GET /api/file` answers `422` (a file listed as text
+  turned out to be binary), show its message and don't open an editor.
+- `.ds`, `.dsnb` and data files keep their current click behavior.
+- Update WEB_UI.md §4.1 and §4.2 for text file tabs.
+
+## Acceptance criteria
+- [ ] Playwright tests against a real `ds ui`:
+  - [ ] Clicking a `.txt` and a `.yaml` file opens it as plain text with no highlighting.
+  - [ ] Editing a text file auto-saves to disk after the debounce, with no manual save.
+  - [ ] `Cmd/Ctrl+S` saves right away, before the debounce.
+  - [ ] Editing a file and closing its tab before the debounce fires still saves the edit.
+  - [ ] Changing the file on disk and then editing it in the tab shows the "changed on disk"
+        banner.
+  - [ ] A non-UTF-8 file stays grayed out and does nothing when clicked.
+  - [ ] A valid UTF-8 file that contains a NUL byte stays grayed out and does nothing when
+        clicked.
+  - [ ] An empty file opens as text.
+  - [ ] With hidden files shown, `.env` opens read-only with the note, and typing changes nothing
+        on disk.
+  - [ ] Clicking a text file that already has an open tab focuses that tab.
+  - [ ] `.ds` and `.dsnb` files still open the way they did before.
+  - [ ] Editing a CRLF file keeps CRLF on disk.
+- [ ] Keyboard: `Enter` and `Space` on a text row open it.
+- [ ] WEB_UI.md §4.1 and §4.2 are updated.
+
+## Carried over
+- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+- [ ] (from M4-05 planning, 2026-11-29) If M4-05 has landed, Quick Open opens text files the same way a click in the File Explorer does (focusing an already open tab), with a Playwright test. (If M4-05 lands after this task, M4-05 does it.)
+
+## Follow-ups

@@ -28,5 +28,6 @@ management is M4-16; tabs are M4-02 (D-069); tab pinning and Outline/Scope are M
 
 ## Carried over
 - [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+- [ ] (from M4-26…M4-28 planning, 2026-11-29) For each of M4-26 (text tabs), M4-27 (Markdown tabs) and M4-28 (data file tabs) that has landed, Quick Open opens that kind of file the same way a click in the File Explorer does, focusing an already open tab, with a Playwright test. Grayed-out (`other`) files are listed as not openable or not at all. (Any of those tasks that lands after this one does its own part.)
 
 ## Follow-ups
