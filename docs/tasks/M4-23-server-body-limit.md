@@ -29,4 +29,7 @@ can be opened can also be checked and saved.
       `POST /api/check`, and `PUT /api/file`.
 - [ ] A payload exceeding the configured cap returns `413 Payload Too Large` with a JSON `ApiError`.
 
+## Carried over
+- [ ] (from M4-25 planning, 2026-11-29) If M4-25 has landed, the raised body limit also covers `PUT /api/file` for text and Markdown files, with a >2 MiB `.txt` round-trip test. (If M4-25 lands after this task, M4-25 checks it.)
+
 ## Follow-ups

@@ -158,6 +158,11 @@ Two shared files are touched by many tasks:
 | [M4-19](M4-19-sandbox-fd-object-store.md) | Handle-based sandboxed `ObjectStore` (TOCTOU defense) | M4-12 | todo |
 | [M4-23](M4-23-server-body-limit.md) | Local server: align JSON body limit with `MAX_EDITABLE_FILE_BYTES` | M4-20 | todo |
 | [M4-24](M4-24-web-shell-hooks-refactor.md) | Web UI: extract workspace shell state into focused hooks | M4-02 | todo |
+| [M4-25](M4-25-server-text-files.md) | Local server: text file detection, reading and saving | M4-20 | todo |
+| [M4-26](M4-26-web-text-file-tabs.md) | Web UI: plain text file tabs | M4-25 | todo |
+| [M4-27](M4-27-web-markdown-file-tabs.md) | Web UI: Markdown file tabs | M4-26, M4-15 | todo |
+| [M4-28](M4-28-web-data-file-tabs.md) | Web UI: data file tabs (temporary, run on open) | M4-09 | todo |
+| [M4-29](M4-29-web-large-file-guard.md) | Web UI: size cap or warning for large text, Markdown and data files | M4-26, M4-27, M4-28 | todo |
 
 ## M5 — In-browser runtime (WASM)
 
@@ -226,6 +231,12 @@ in order M4-21 → M4-22 → M4-02. M4-22 starts with a written design spec and 
 the user must approve before any components are built; those first steps touch no code, so the user
 may assign them before M4-21 is done. Every later UI task carries M4-22's design checklist. M4-10
 can still run in parallel with all three.
+
+M4-25…M4-29 change what clicking a file in the File Explorer does (planned 2026-11-29). M4-25
+touches only `datascript-server` (plus wire types in `web/src/runtime/types.ts`), so it can run in
+parallel with M4-15. M4-26 and M4-27 edit `WorkspaceShell.tsx` like M4-15, M4-09 and M4-24, so run
+them one at a time with those. M4-28 also edits `FileTreePane.tsx`; run it after M4-09 and not in
+parallel with M4-26 or M4-27.
 
 M2-29, M2-31, M2-32 and M3-10 can run in parallel: they touch `datascript-datafusion`/
 `datascript-engine` tests; `datascript-cli`; `datascript-compiler`/`datascript-diagnostics` (and

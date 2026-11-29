@@ -1,0 +1,42 @@
+# M4-27 — Web UI: Markdown file tabs
+
+**Status:** todo
+**Depends on:** M4-26, M4-15
+**Crates:** `web/`
+**Diagnostic codes:** none
+
+## Goal
+Clicking a `.md` file (M4-25 kind `markdown`) opens it in a tab that looks and behaves like a
+notebook Markdown cell: rendered by default, a pencil to edit the source, a check to go back to the
+rendered view, and debounced auto-save. Planned from the File Explorer click feedback (2026-11-29).
+
+## Scope
+- **Reuse, don't rebuild**: use M4-15's Markdown cell renderer (GFM + DOMPurify, same image rules)
+  and its pencil/check edit-view toggle, so the two look and behave the same. If M4-15 left them
+  tied to the notebook canvas, extract a shared component here.
+- **View**: the tab shows rendered Markdown by default. The pencil switches to edit mode with the
+  raw source in CodeMirror (Markdown highlighting, as in a notebook Markdown cell). The check
+  switches back to the rendered view. `Cmd/Ctrl+Enter` and `Esc` render, as in a cell. Notebook-only
+  shortcuts (`Shift+Enter` advancing to the next cell, the cell kind switch) don't apply.
+- **Saving**: the check only switches the view; it is not a save button. Edits auto-save with the
+  debounce through the same save path as M4-26, and closing the tab writes a pending save right
+  away.
+- **Opening**: single click or `Enter` opens the tab; an open tab for the same path is focused
+  instead of opening a second one.
+- ` ```ds ` fences in a `.md` file render as plain code blocks. They are not cells and never run.
+- Update WEB_UI.md §4.2 for Markdown file tabs.
+
+## Acceptance criteria
+- [ ] Playwright tests against a real `ds ui`:
+  - [ ] Clicking a `.md` file shows rendered Markdown.
+  - [ ] Pencil → edit → check returns to the rendered view showing the edits, and the edits are
+        saved to disk.
+  - [ ] Editing and closing the tab before the debounce fires still saves the edit.
+  - [ ] Clicking a `.md` file that already has an open tab focuses that tab.
+- [ ] A Vitest or Playwright check that a Markdown file tab and a notebook Markdown cell render the
+      same source the same way.
+
+## Carried over
+- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+
+## Follow-ups
