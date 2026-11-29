@@ -336,6 +336,12 @@ body[data-screen="inspector"] .workspace { grid-template-columns: var(--w-left) 
   background: none; color: var(--text-tertiary); padding: 0;
 }
 .run { position: relative; }
+/* Every button shows its shortcut in a tooltip on hover (~400ms) or keyboard focus; header buttons open it below. */
+.has-tip { position: relative; }
+.has-tip .tip-pop { position: absolute; top: calc(100% + 6px); z-index: 60; display: none; font-weight: 400; white-space: nowrap; }
+.has-tip .tip-pop.tip-r { right: 0; }
+.has-tip .tip-pop.tip-l { left: 0; }
+.has-tip:hover .tip-pop, .has-tip:focus-visible .tip-pop, .has-tip.is-hover .tip-pop { display: inline-flex; }
 .run .i { width: 14px; height: 14px; }
 /* Shortcut lives in the Run button's tooltip (no keycap hint in the cell corner). Shown after ~400ms hover, or on keyboard focus. */
 .run .run-tip { position: absolute; left: -5px; bottom: calc(100% + 6px); z-index: 5; display: none; font-weight: 400; white-space: nowrap; }
@@ -710,7 +716,7 @@ body.clean .mockbar { display: none; }
   <!-- Center pane -->
   <main class="pane pane-center">
     <div class="pane-head">
-      <button class="ibtn" title="Toggle files (⌘B)"><svg class="i"><use href="#i-panel-l"/></svg></button>
+      <button class="ibtn has-tip" aria-label="Toggle files"><svg class="i"><use href="#i-panel-l"/></svg><span class="tooltip tip-pop tip-l" role="tooltip">Toggle files <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">B</span></span></span></button>
       <div class="crumbs" style="margin-left:4px">
         <span class="seg-c">acme-analytics</span><span class="sep">/</span><span class="seg-c">notebooks</span><span class="sep">/</span><span class="cur">sales.dsnb</span>
         <span class="save not-inspector not-conflict"><svg class="i i-12"><use href="#i-check"/></svg>Saved</span>
@@ -725,10 +731,10 @@ body.clean .mockbar { display: none; }
         <button class="ibtn tab-new" title="New Scratchpad (Alt+N)"><svg class="i"><use href="#i-plus"/></svg></button>
       </div>
       <div class="head-actions">
-        <button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-play-all"/></svg>Run all</button>
+        <button class="btn btn-ghost btn-sm has-tip"><svg class="i i-12"><use href="#i-play-all"/></svg>Run all<span class="tooltip tip-pop tip-r" role="tooltip">Run all <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">↵</span></span></span></button>
         <span class="vr"></span>
-        <button class="ibtn not-inspector" title="Toggle inspector (⇧⌘B)"><svg class="i"><use href="#i-panel-r"/></svg></button>
-        <button class="ibtn only-inspector" aria-pressed="true" title="Toggle inspector (⇧⌘B)"><svg class="i"><use href="#i-panel-r"/></svg></button>
+        <button class="ibtn not-inspector has-tip" aria-label="Toggle inspector"><svg class="i"><use href="#i-panel-r"/></svg><span class="tooltip tip-pop tip-r" role="tooltip">Toggle inspector <span class="kbd-group"><span class="kbd">⇧</span><span class="kbd">⌘</span><span class="kbd">B</span></span></span></button>
+        <button class="ibtn only-inspector has-tip" aria-pressed="true" aria-label="Toggle inspector"><svg class="i"><use href="#i-panel-r"/></svg><span class="tooltip tip-pop tip-r" role="tooltip">Toggle inspector <span class="kbd-group"><span class="kbd">⇧</span><span class="kbd">⌘</span><span class="kbd">B</span></span></span></button>
       </div>
     </div>
 
@@ -1030,7 +1036,7 @@ body.clean .mockbar { display: none; }
   </aside>
   <main class="pane pane-center">
     <div class="pane-head">
-      <button class="ibtn" title="Toggle files (⌘B)"><svg class="i"><use href="#i-panel-l"/></svg></button>
+      <button class="ibtn has-tip" aria-label="Toggle files"><svg class="i"><use href="#i-panel-l"/></svg><span class="tooltip tip-pop tip-l" role="tooltip">Toggle files <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">B</span></span></span></button>
       <div class="crumbs" style="margin-left:4px">
         <span class="seg-c">q3-exports</span><span class="sep">/</span><span class="cur">Scratchpad</span>
         <span class="pill" style="margin-left:8px">Unsaved</span>
@@ -1040,9 +1046,9 @@ body.clean .mockbar { display: none; }
         <button class="ibtn tab-new" title="New Scratchpad (Alt+N)"><svg class="i"><use href="#i-plus"/></svg></button>
       </div>
       <div class="head-actions">
-        <button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-save"/></svg>Save… <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">S</span></span></button>
+        <button class="btn btn-ghost btn-sm has-tip"><svg class="i i-12"><use href="#i-save"/></svg>Save…<span class="tooltip tip-pop tip-r" role="tooltip">Save <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">S</span></span></span></button>
         <span class="vr"></span>
-        <button class="ibtn" title="Toggle inspector (⇧⌘B)"><svg class="i"><use href="#i-panel-r"/></svg></button>
+        <button class="ibtn has-tip" aria-label="Toggle inspector"><svg class="i"><use href="#i-panel-r"/></svg><span class="tooltip tip-pop tip-r" role="tooltip">Toggle inspector <span class="kbd-group"><span class="kbd">⇧</span><span class="kbd">⌘</span><span class="kbd">B</span></span></span></button>
       </div>
     </div>
     <div class="scroll">
@@ -1203,6 +1209,7 @@ body.clean .mockbar { display: none; }
     <div class="card">
       <div class="stack" style="gap:16px">
         <div class="hstack" style="padding-top:32px;gap:24px"><span class="cell is-focused" style="display:inline-block;margin:0"><button class="run is-hover" aria-label="Run cell"><svg class="i"><use href="#i-play"/></svg><span class="tooltip run-tip" role="tooltip">Run cell <span class="kbd">⌘↵</span></span></button></span><span class="dim" style="font-size:12px">Run button on hover / keyboard focus: the only place the run shortcut is shown in a cell</span></div>
+        <div class="hstack" style="gap:24px;padding-bottom:36px;align-items:flex-start"><button class="btn btn-ghost btn-sm has-tip is-hover" style="background:var(--fill-hover);color:var(--text-primary)"><svg class="i i-12"><use href="#i-play-all"/></svg>Run all<span class="tooltip tip-pop tip-l" role="tooltip">Run all <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">↵</span></span></span></button><button class="btn btn-ghost btn-sm has-tip is-hover" style="background:var(--fill-hover);color:var(--text-primary);margin-left:80px"><svg class="i i-12"><use href="#i-save"/></svg>Save…<span class="tooltip tip-pop tip-l" role="tooltip">Save <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">S</span></span></span></button><span class="dim" style="font-size:12px;margin-left:40px">Header buttons: tooltip opens below</span></div>
         <div class="hstack"><span class="tooltip">Toggle inspector <span class="kbd-group"><span class="kbd">⇧</span><span class="kbd">⌘</span><span class="kbd">B</span></span></span><span class="tooltip">Copy schema</span></div>
         <div class="toast overlay"><svg class="i ok"><use href="#i-ok"/></svg><span>Exported <span class="mono">revenue_by_region.csv</span> · 4,589 rows</span><button class="btn btn-ghost btn-sm">Show</button><button class="ibtn"><svg class="i"><use href="#i-x"/></svg></button></div>
       </div>

@@ -323,6 +323,13 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
   Hovering it (after ~400ms) or focusing it with the keyboard shows a tooltip above it:
   `Run cell ⌘↵` (`Ctrl+↵` off macOS). This tooltip is the only place a cell shows the run shortcut:
   there is no keycap hint in the cell's top-right toolbar, which keeps only expand and the overflow menu.
+- **Shortcuts live in tooltips.** Every button that has a shortcut shows it in its own tooltip, on
+  hover (after ~400ms) or keyboard focus, never as keycaps inside the button: `Run cell ⌘↵`,
+  `Run all ⌘⇧↵`, `Save ⌘S`, `Toggle files ⌘B`, `Toggle inspector ⇧⌘B`, `New Scratchpad Alt+N`.
+  Header tooltips open below the button, aligned to its outer edge; cell tooltips open above.
+  Visible keycaps are kept only where there is no button to hover: menu items, the footer hints of
+  Quick Open and of an empty Scratchpad cell, a dialog's default action (`Save ↵`), and the
+  filter box's `⌘P`.
 - **Status line.** `4,589 rows · 105ms · 3 sources` in mono meta style. Let-only cells:
   `✓ validated · 3 bindings · 4ms`. Stale is a warning pill. Errors: `⊘ 1 error · not run`.
 - **Grid.** Sticky header on `--surface-grid-header`, glyph + name +
@@ -406,7 +413,7 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | Draw icons from one set at 16px / 1.5 stroke in `currentColor` | Use colored file icons or color emoji anywhere in chrome | Monochrome SVG icons |
 | Put code, data, types, timings, paths in mono; prose and controls in sans | Set grid numbers in a proportional font or without tabular numerals | Typography-led hierarchy |
 | Show cell toolbars, drag handles and close buttons on hover or focus | Show every action on every cell all the time | Low chrome, progressive disclosure |
-| Show a shortcut in the tooltip of the control it triggers (`Run cell ⌘↵` on the Run button), or as a keycap hint where there is no control (empty Scratchpad cell, menus) | Repeat a shortcut as loose text in a toolbar next to unrelated icons | Subtle inline keyboard hints |
+| Show a shortcut in the tooltip of the button it triggers (`Run cell ⌘↵`, `Run all ⌘⇧↵`), or as a keycap hint where there is no button (menus, empty Scratchpad cell, Quick Open footer) | Put keycaps inside buttons, or as loose text in a toolbar next to unrelated icons | Subtle inline keyboard hints |
 | Show diagnostics twice: squiggle + tooltip inline, rustc card below the cell | Show a bare error string, or a toast for a compile error | Diagnostics as a first-class surface |
 | Reserve red/amber/green for error/warning/success and destructive items | Use status colors for decoration or categories | Restrained accent colors |
 | Use a primary button only for a dialog's `↵` action, one per dialog | Put a solid primary button on the workspace, or on a destructive confirm | Restrained accent colors |
@@ -424,22 +431,21 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | 2026-11-28 | **DataScript cells keep a fill**: `--surface-raised` with a faint `--border-subtle` outline, stronger on hover and focus | Outline only on the canvas color (always `--border-default`) | Cells read as distinct blocks with hairline outlines. The difference shows mostly in dark; in light, white cells on `#fafaf8` look almost the same either way. Markdown cells stay unfilled |
 | 2026-11-28 | **Hovered Markdown cells keep a faint outline** (`--border-subtle`) alongside the floating toolbar and drag handle | Toolbar only | The outline anchors the toolbar to its cell and shows the area a click (edit) or drag (reorder) acts on. Rendered Markdown has no other visible bounds |
 | 2026-11-28 | **Profiler text columns: compact share bar, ranked list on expand**, plus word labels for ≈ unique / single value / all NULL | Ranked list always shown; top value as text | Every column stays one 36px row, so 9+ columns fit the pane. The bar still shows at a glance whether one value dominates |
+| 2026-11-28 | **Header buttons show shortcuts in tooltips** (`Run all ⌘⇧↵`, `Save ⌘S`); Save… loses its inline keycaps | Inline keycaps in both buttons | The same rule as the Run button everywhere: the header stays word-only, and shortcuts appear where the pointer or focus already is |
 
 The side-by-side comparisons used for these decisions (accent, fonts, cell fill, Markdown hover) are kept in
 [mock/screenshots/decide/](mock/screenshots/decide/).
 
 ## 9. Open questions
 
-1. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
-   keycap hint (`⇧⌘↵`, not yet in WEB_UI.md §5)?
-2. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
+1. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
    Should it instead keep a date/number suffix whole when one is detected (for example `…_2026-09-30`)?
-3. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
+2. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
    (`#ffffff` canvas) would be crisper but colder than the dark theme. Keep warm?
-4. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
+3. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
    Alternatives: `↵` inserts a preview cell (`from '<rel>' | take 100`), or data files are left out
    of Quick Open so it only opens notebooks and scripts. Which should it be?
-5. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
+4. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
    glance, but drop the folder path (it moves to a tooltip) and need overflow handling. Adopt tabs
    when M4-17 lands, ship them in v1 instead of the breadcrumb, or keep the breadcrumb and add tabs
    as a separate row?
