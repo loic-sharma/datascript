@@ -35,6 +35,7 @@ so no class names carry raw hex values.
 | `--surface-raised` | `#242423` | `#ffffff` |
 | `--surface-overlay` | `#2b2b2a` | `#ffffff` |
 | `--surface-grid-header` | `#2b2b2a` | `#f3f2ef` |
+| `--surface-banner` | `#242423` | `#f3f2ef` |
 | `--fill-hover` | `rgba(255, 255, 255, 0.05)` | `rgba(0, 0, 0, 0.045)` |
 | `--fill-selected` | `rgba(255, 255, 255, 0.09)` | `rgba(0, 0, 0, 0.08)` |
 | `--fill-pressed` | `rgba(255, 255, 255, 0.13)` | `rgba(0, 0, 0, 0.11)` |
@@ -89,6 +90,7 @@ What each group is for:
 | `--surface-base` | Notebook canvas, inputs, the component sheet |
 | `--surface-raised` | DataScript cells, secondary buttons, keycaps |
 | `--surface-overlay` | Menus, tooltips, hover cards, completion, toasts |
+| `--surface-banner` | Banner background: neutral grey in both themes (raised in dark, sunken in light) |
 | `--surface-grid-header` | Sticky header rows over scrolling content (result grid header and row-number corner). Opaque, and a visible band in both themes: lighter than cells in dark, darker in light |
 | `--fill-hover / -selected / -pressed` | Translucent fills that work on any surface: hovered row, selected row, pressed button |
 | `--border-subtle` | Grid lines, separators inside a pane, unfocused cell outline |
@@ -98,7 +100,7 @@ What each group is for:
 | `--accent-strong` | Primary button fill; `--text-on-accent` sits on it |
 | `--accent-fill(-strong)` | 10–26% fills for a focused Run button, a selected grid cell, a "Running" pill |
 | `--error / --warning / --success / --info` | Text and icons for that severity. `info` is teal, so it never reads as the accent |
-| `--*-fill / --*-border` | Banner and pill backgrounds and outlines for that severity |
+| `--*-fill / --*-border` | Pill backgrounds (Stale, `2 errors`) and the error cell outline for that severity. Banners don't use them |
 | `--syn-*` | CodeMirror highlighting. Low saturation; keywords are soft blue, never the indigo accent hue |
 | `--scrim` | Flat dimming layer behind modal overlays (Quick Open, Command Palette). No blur, no gradient |
 | `--viz-1…8` | Categorical series colors for ECharts, in this order. Profiler sparkbars stay neutral grey (`--text-tertiary`) and use `--accent` only for the selected column |
@@ -127,6 +129,12 @@ data-viz series are non-text graphics and need 3:1. Disabled text is exempt.
 | `--text-tertiary` | `--surface-raised` | 5.07 | 4.5:1 | pass |
 | `--text-tertiary` | `--surface-overlay` | 4.63 | 4.5:1 | pass |
 | `--text-primary` | `--surface-grid-header` | 11.15 | 4.5:1 | pass |
+| `--text-primary` | `--surface-banner` | 12.23 | 4.5:1 | pass |
+| `--text-secondary` | `--surface-banner` | 7.26 | 4.5:1 | pass |
+| `--warning` | `--surface-banner` | 7.37 | 3:1 | pass |
+| `--error` | `--surface-banner` | 5.72 | 3:1 | pass |
+| `--info` | `--surface-banner` | 6.87 | 3:1 | pass |
+| `--success` | `--surface-banner` | 7.19 | 3:1 | pass |
 | `--text-tertiary` | `--surface-grid-header` | 4.63 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-raised` | 5.51 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-overlay` | 5.00 | 4.5:1 | pass |
@@ -180,6 +188,12 @@ data-viz series are non-text graphics and need 3:1. Disabled text is exempt.
 | `--text-tertiary` | `--surface-raised` | 5.47 | 4.5:1 | pass |
 | `--text-tertiary` | `--surface-overlay` | 5.47 | 4.5:1 | pass |
 | `--text-primary` | `--surface-grid-header` | 15.37 | 4.5:1 | pass |
+| `--text-primary` | `--surface-banner` | 15.37 | 4.5:1 | pass |
+| `--text-secondary` | `--surface-banner` | 6.95 | 4.5:1 | pass |
+| `--warning` | `--surface-banner` | 5.10 | 3:1 | pass |
+| `--error` | `--surface-banner` | 4.85 | 3:1 | pass |
+| `--info` | `--surface-banner` | 4.91 | 3:1 | pass |
+| `--success` | `--surface-banner` | 4.79 | 3:1 | pass |
 | `--text-tertiary` | `--surface-grid-header` | 4.89 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-raised` | 6.51 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-overlay` | 6.51 | 4.5:1 | pass |
@@ -345,7 +359,10 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
   the squiggle (component sheet) repeats the message and code with "Change to …" and "Quick fix… ⌘."
 - **Blocked cell (`DS1085`).** One line under the editor: error icon, code dim, plain sentence, and a
   jump link to the cell that has the error.
-- **Banners.** 1px tinted border, ~10% tinted fill, colored icon; text stays primary/secondary.
+- **Banners.** Neutral: `--surface-banner` fill and a `--border-default` hairline. Severity shows
+  only as a 3px left edge and the icon, both in the severity color. The edge is clipped by the
+  banner's rounded corners, so it reads as one straight bar. Text stays primary/secondary. A
+  banner with no severity (for example "Too many series to chart") has no edge and a dim icon.
   Destructive action (Overwrite disk) is a secondary button with `--error` text.
 - **Save state.** Shown as an icon in the open file's tab (see Center header): nothing extra when
   saved, a spinner while saving, an amber warning while auto-save is paused because the file
@@ -439,8 +456,9 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | 2026-11-28 | **Light theme stays warm**: canvas `#fafaf8`, sidebars `#f3f2ef`, warm grey borders and text | Neutral greys with a white `#ffffff` canvas | Light and dark read as one product, since dark is warm charcoal too, and there are no large pure-white areas to glare. The difference is subtle either way |
 | 2026-11-28 | **Quick Open on a data file: `↵` shows its schema, `⇧↵` inserts `from '<rel>'`**, mirroring single and double click in the tree (WEB_UI.md §4.1) | `↵` creates and runs a `take 100` preview cell; leave data files out of Quick Open | `↵` stays a safe navigation action for every file type: it never edits the notebook or starts a query. The footer shows the exact relative path `⇧↵` inserts |
 | 2026-11-28 | **Open-file tabs replace the breadcrumb, in M4 v1** (D-069) | Breadcrumb in v1 with tabs in M4-17; breadcrumb and tabs as two rows | Every open file and its save state are visible at a glance, in the same 40px row. The folder path moves to the tab tooltip and Quick Open. The tab bar moves from M4-17 into M4-02; pinning stays in M4-17 |
+| 2026-11-28 | **Banners are grey with a colored left edge**: `--surface-banner` fill, neutral border, 3px severity edge, colored icon | Tinted fill with a tinted border (previous); grey with a full colored border | Least color of the three while severity still scans at a glance. Banners match the rest of the system: neutral surfaces with hairlines |
 
-The side-by-side comparisons used for these decisions (accent, fonts, cell fill, Markdown hover, light-theme warmth, header) are kept in
+The side-by-side comparisons used for these decisions (accent, fonts, cell fill, Markdown hover, light-theme warmth, header, banners) are kept in
 [mock/screenshots/decide/](mock/screenshots/decide/).
 
 ## 9. Open questions
