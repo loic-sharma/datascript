@@ -9,7 +9,8 @@
 Make DataScript cells feel like an editor: syntax highlighting, and whole-notebook live checking
 with inline squiggles and rustc/Claude-Code-style diagnostic cards that offer one-click fixes
 ([WEB_UI.md §4.2](../WEB_UI.md#42-center-pane--notebook-canvas), D-064). Split out of M4-15
-(2026-11-29).
+(2026-11-29). The split also widened the original scope from notebook cells to `.ds` files and
+Scratchpads, and added the stale-revision guards for check responses and **Apply fix**.
 
 ## Scope
 - **Highlighting**: CodeMirror 6 DataScript syntax highlighting for DataScript cells, `.ds` files
@@ -38,6 +39,6 @@ with inline squiggles and rustc/Claude-Code-style diagnostic cards that offer on
       the keyboard).
 
 ## Carried over
-- [ ] (from M4-22, via M4-15) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR (a diagnostics screen matching `#screen=diagnostics` in `docs/design/mock/index.html`).
+- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR (a diagnostics screen matching `#screen=diagnostics` in `docs/design/mock/index.html`, and updated `shell-workspace-*`, `shell-conflict-*` and `shell-scratchpad-*` Linux baselines for highlighting and any squiggles). Copied when M4-15 was split.
 
 ## Follow-ups

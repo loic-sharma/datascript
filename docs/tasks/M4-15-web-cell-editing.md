@@ -25,6 +25,8 @@ split again (2026-11-29): DataScript highlighting and live checking moved to
     CodeMirror with Markdown syntax highlighting. `Cmd/Ctrl+Enter` or the **check (Render)**
     button renders in place; `Shift+Enter` renders and advances to the next cell; `Esc` renders
     (the notebook-specific parts, advancing and Command Mode focus, are passed in by the canvas).
+    Command Mode lands in M4-05: until then `Esc` renders and leaves focus on the cell container,
+    and `Enter` in Command Mode to start editing is M4-05's job.
     Markdown cells have no Run button; the check takes its place while editing.
 - **Vitest DOM environment**: add `jsdom` or `happy-dom` as a per-file Vitest environment
   (`// @vitest-environment …` comment or `environmentMatchGlobs`), so the DOMPurify tests run in a
@@ -49,7 +51,7 @@ split again (2026-11-29): DataScript highlighting and live checking moved to
 - [ ] Keyboard accessibility of cells and insert dividers, covered by a Playwright test.
 
 ## Carried over
-- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR (update the `shell-workspace-*-linux.png` baselines for the new cells).
+- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR (update the `shell-workspace-*` and `shell-conflict-*` Linux baselines, which both show the Markdown cell).
 - [ ] (from M4-27 planning, 2026-11-29) Build the Markdown renderer (GFM + DOMPurify) and the pencil/check edit-view toggle as a component that doesn't depend on the notebook canvas, so M4-27's `.md` file tabs can reuse it unchanged.
 - [ ] (from M4-24) Split snippet insertion (`insertSnippetIntoActiveEditor`, `handleInsertDataFile`, `handleInsertHostTable`, `handleInsertSelectedSource`, `handlePreviewDataFile`) into `useSnippetInsertion.ts` and notebook creation / Scratchpad saving (`handleCreateNotebook`, `handleSaveScratchpad`) into `useFileCreation.ts` so `useOpenTabs.ts` stays focused as M4-15/M4-32/M4-09/M4-16/M4-05 add tab and cell features.
 

@@ -11,9 +11,8 @@ notebook Markdown cell: rendered by default, a pencil to edit the source, a chec
 rendered view, and debounced auto-save. Planned from the File Explorer click feedback (2026-11-29).
 
 ## Scope
-- **Reuse, don't rebuild**: use M4-15's Markdown cell renderer (GFM + DOMPurify, same image rules)
-  and its pencil/check edit-view toggle, so the two look and behave the same. If M4-15 left them
-  tied to the notebook canvas, extract a shared component here.
+- **Reuse, don't rebuild**: use M4-15's standalone Markdown viewer/editor component (GFM +
+  DOMPurify, same image rules, pencil/check edit-view toggle), so the two look and behave the same.
 - **View**: the tab shows rendered Markdown by default. The pencil switches to edit mode with the
   raw source in CodeMirror (Markdown highlighting, as in a notebook Markdown cell). The check
   switches back to the rendered view. `Cmd/Ctrl+Enter` and `Esc` render, as in a cell. Notebook-only

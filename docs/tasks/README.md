@@ -245,7 +245,8 @@ both record a decision; whichever lands second takes the next free D-number.
 M4-15 was split (2026-11-29) into M4-15 (the reusable Markdown viewer/editor, drag-and-drop
 reordering, cell-kind switching, keyboard-accessible cells and dividers, and the `useOpenTabs.ts`
 hook split carried over from M4-24) and M4-32 (DataScript highlighting and whole-notebook live
-checking with diagnostic cards and **Apply fix**). They run in order M4-15 → M4-32 → M4-09. M4-27
+checking with diagnostic cards and **Apply fix**, widened to `.ds` files and Scratchpads with
+stale-revision guards). They run in order M4-15 → M4-32 → M4-09. M4-27
 needs only M4-15 (and M4-26), not M4-32.
 
 M2-29, M2-31, M2-32 and M3-10 can run in parallel: they touch `datascript-datafusion`/
