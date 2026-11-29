@@ -58,5 +58,6 @@ feedback (2026-11-29).
 ## Carried over
 - [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
 - [ ] (from M4-05 planning, 2026-11-29) If M4-05 has landed, Quick Open opens text files the same way a click in the File Explorer does (focusing an already open tab), with a Playwright test. (If M4-05 lands after this task, M4-05 does it.)
+- [ ] (from M4-25) Un-dim `"text"` rows in `web/src/components/ui/TreeRow.tsx` and update `getFileKindIcon`/`splitFileExtension` in `web/src/components/ui/FileIcon.tsx` for `"text"` (M4-25 kept `"text"` styled like `"other"` so M4-02's Playwright visual baselines stay green until text tabs are openable).
 
 ## Follow-ups

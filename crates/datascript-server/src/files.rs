@@ -1,15 +1,18 @@
 //! Workspace files API (`GET /api/files`, `GET /api/file`, `POST /api/file`, `PUT /api/file`)
-//! (WEB_UI.md §2, §4.1, §6; M4-20).
+//! (WEB_UI.md §2, §4.1, §6; M4-20, M4-25).
 //!
-//! - Lists directories under the workspace root (hiding dotfiles and clutter by default).
+//! - Lists directories under the workspace root (hiding dotfiles and clutter by default),
+//!   classifying `.dsnb`, `.ds`, and data files by extension and probing other regular files over
+//!   their first 8 KiB for valid UTF-8 without NUL bytes (`text`, `markdown`, or `other`).
 //! - Reads `.dsnb` notebooks as parsed `{ kind, text }` cells + optional frontmatter via M4-13
-//!   (`datascript_compiler::notebook`), or `.ds` scripts as raw UTF-8 text, plus an opaque
-//!   `version` token (etag from mtime + SHA-256 content hash).
+//!   (`datascript_compiler::notebook`), or `.ds` scripts and non-data UTF-8 text/Markdown files as
+//!   UTF-8 text, plus an opaque `version` token (etag from mtime + SHA-256 content hash).
 //! - Creates `.dsnb`/`.ds` files atomically with `O_CREAT|O_EXCL` (`OpenOptions::create_new`).
-//! - Saves `.dsnb`/`.ds` files under a per-path `tokio::sync::Mutex` with required
-//!   `expectedVersion` (`428` without it), idempotent `200` when disk already matches the request,
-//!   `409` on real external edits, lossless `.dsnb` content diff via
-//!   `datascript_compiler::notebook::serialize_with_base`, atomic temp-file + `sync_all` +
+//! - Saves existing `.dsnb`, `.ds`, and non-hidden UTF-8 text/Markdown files under a per-path
+//!   `tokio::sync::Mutex` with required `expectedVersion` (`428` without it), idempotent `200`
+//!   when disk already matches the request, `409` on real external edits, lossless `.dsnb` content
+//!   diff via `datascript_compiler::notebook::serialize_with_base`, dominant line-ending and
+//!   leading UTF-8 BOM preservation on text/Markdown/script saves, atomic temp-file + `sync_all` +
 //!   permission-preserving rename, and last-written version tracking so M4-10's file watcher can
 //!   suppress the server's own saves.
 
@@ -33,15 +36,24 @@ use sha2::{Digest, Sha256};
 use crate::AppState;
 use crate::api::ApiError;
 use crate::path_guard::{
-    self, FileEntryKind, PathError, WorkspaceFileKind, classify_entry_kind,
-    create_new_file_nofollow, is_hidden_or_clutter, is_symlink_or_reparse,
-    open_existing_file_nofollow, parse_editable_file_path, parse_workspace_path,
+    self, DataScriptFileKind, FileEntryKind, PathError, ReadOnlyReason, WorkspaceFileKind,
+    classify_entry_kind, classify_entry_kind_by_name, create_new_file_nofollow,
+    is_hidden_or_clutter, is_symlink_open_error, is_symlink_or_reparse, open_entry_file_nofollow,
+    open_existing_file_nofollow, parse_accessible_file_path, parse_creatable_file_path,
+    parse_workspace_path, read_only_file_reason, read_only_path_reason, read_text_check_prefix,
     resolve_canonical_existing_path, verify_existing_dir, verify_leaf_is_regular_file,
     verify_parent_dirs_exist,
 };
 
-/// Maximum editable `.dsnb`/`.ds` file size read by `/api/file` (16 MiB). Larger files are
-/// rejected with `413 Payload Too Large` so a misnamed huge file cannot exhaust server memory.
+const UTF8_BOM: &str = "\u{FEFF}";
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Maximum editable file size read by `/api/file` (16 MiB, covering `.dsnb`, `.ds`, and text/
+/// Markdown files). Larger files are rejected with `413 Payload Too Large` so a huge file cannot
+/// exhaust server memory.
 pub const MAX_EDITABLE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// One entry in a workspace directory listing (`GET /api/files`) or file creation response
@@ -81,9 +93,10 @@ pub struct FileListResponse {
 pub struct FileDocument {
     /// Normalized workspace-relative POSIX path (e.g. `"notebooks/sales.dsnb"`).
     pub path: String,
-    /// Whether this document is a `.dsnb` notebook or a `.ds` script.
+    /// Document kind: `.dsnb` notebook, `.ds` script, plain UTF-8 text, or UTF-8 Markdown.
     pub kind: WorkspaceFileKind,
-    /// Opaque version token (etag from mtime + content hash) to send as `expectedVersion` on save.
+    /// Opaque version token (etag from mtime + raw content hash) to send as `expectedVersion` on
+    /// save.
     pub version: String,
     /// Parsed normalized cells in document order (present for `.dsnb` notebooks).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,9 +104,14 @@ pub struct FileDocument {
     /// Verbatim YAML frontmatter block when present on a `.dsnb` notebook.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frontmatter: Option<String>,
-    /// Raw UTF-8 text (present for `.ds` scripts).
+    /// UTF-8 text (present for `.ds` scripts, plain text files, and Markdown files; any leading
+    /// UTF-8 BOM is stripped on `text` and `markdown` files and preserved on save).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Set to `true` when `PUT /api/file` refuses saves to this path (for example, a text or
+    /// Markdown file under a hidden path such as `.env` or `.git/config`); omitted when `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
 }
 
 /// Request body for `POST /api/file`.
@@ -114,7 +132,7 @@ pub struct CreateFileRequest {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteFileRequest {
-    /// Workspace-relative path of the existing `.dsnb` or `.ds` file.
+    /// Workspace-relative path of the existing `.dsnb`, `.ds`, text, or Markdown file.
     pub path: String,
     /// Required version token from `GET /api/file` or the previous `PUT /api/file` (`428` if
     /// omitted or empty).
@@ -123,7 +141,7 @@ pub struct WriteFileRequest {
     /// Updated notebook cells in document order (required for `.dsnb` files).
     #[serde(default)]
     pub cells: Option<Vec<Cell>>,
-    /// Updated script text (required for `.ds` files).
+    /// Updated text content (required for `.ds`, text, and Markdown files).
     #[serde(default)]
     pub text: Option<String>,
 }
@@ -349,7 +367,29 @@ pub(crate) async fn get_files(
             if !is_dir && !meta.is_file() {
                 continue;
             }
-            let kind = classify_entry_kind(&name, is_dir);
+            let kind = if let Some(kind) = classify_entry_kind_by_name(&name, is_dir) {
+                kind
+            } else {
+                match open_entry_file_nofollow(&entry.path()) {
+                    Ok((file, file_meta)) => {
+                        if is_symlink_or_reparse(&file_meta) || !file_meta.is_file() {
+                            continue;
+                        }
+                        match read_text_check_prefix(&file) {
+                            Ok(probe) => classify_entry_kind(
+                                &name,
+                                false,
+                                Some((probe.prefix(), probe.truncated)),
+                            ),
+                            Err(_) => FileEntryKind::Other,
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound || is_symlink_open_error(&e) => {
+                        continue;
+                    }
+                    Err(_) => FileEntryKind::Other,
+                }
+            };
             let rel_path = if resolved.rel_posix.is_empty() {
                 name.clone()
             } else {
@@ -402,18 +442,21 @@ pub(crate) async fn get_file(
         )
             .into_response()
     })?;
-    let editable =
-        parse_editable_file_path(&state.root, &query.path).map_err(PathError::into_response)?;
+    let target =
+        parse_accessible_file_path(&state.root, &query.path).map_err(PathError::into_response)?;
     let root = state.root.clone();
 
     let doc = tokio::task::spawn_blocking(move || -> Result<FileDocument, Response> {
         let (file, meta, canonical) =
-            open_existing_file_nofollow(&root, &editable.path).map_err(PathError::into_response)?;
-        let text = read_bounded_utf8(file, &meta, &canonical.rel_posix)?;
-        let version = compute_file_version(&meta, text.as_bytes());
-        Ok(match editable.kind {
+            open_existing_file_nofollow(&root, &target.path).map_err(PathError::into_response)?;
+        let kind = target.category.workspace_kind();
+        let reject_nul = matches!(kind, WorkspaceFileKind::Text | WorkspaceFileKind::Markdown);
+        let raw_text = read_bounded_utf8(file, &meta, &canonical.rel_posix, reject_nul)?;
+        let version = compute_file_version(&meta, raw_text.as_bytes());
+        let read_only = read_only_file_reason(kind, &canonical.rel_path, &meta).is_some();
+        Ok(match kind {
             WorkspaceFileKind::Notebook => {
-                let nb = notebook::parse(&text);
+                let nb = notebook::parse(&raw_text);
                 FileDocument {
                     path: canonical.rel_posix,
                     kind: WorkspaceFileKind::Notebook,
@@ -421,6 +464,7 @@ pub(crate) async fn get_file(
                     cells: Some(nb.to_cells()),
                     frontmatter: nb.frontmatter.map(|fm| fm.raw),
                     text: None,
+                    read_only: false,
                 }
             }
             WorkspaceFileKind::Script => FileDocument {
@@ -429,8 +473,21 @@ pub(crate) async fn get_file(
                 version,
                 cells: None,
                 frontmatter: None,
-                text: Some(text),
+                text: Some(raw_text),
+                read_only: false,
             },
+            WorkspaceFileKind::Text | WorkspaceFileKind::Markdown => {
+                let (body, _) = strip_utf8_bom(&raw_text);
+                FileDocument {
+                    path: canonical.rel_posix,
+                    kind,
+                    version,
+                    cells: None,
+                    frontmatter: None,
+                    text: Some(body.to_owned()),
+                    read_only,
+                }
+            }
         })
     })
     .await
@@ -445,7 +502,7 @@ pub(crate) async fn post_file(
     Json(req): Json<CreateFileRequest>,
 ) -> Result<(StatusCode, Json<FileEntry>), Response> {
     let editable =
-        parse_editable_file_path(&state.root, &req.path).map_err(PathError::into_response)?;
+        parse_creatable_file_path(&state.root, &req.path).map_err(PathError::into_response)?;
     let initial_text = validate_create_content(editable.kind, req.cells, req.text)?;
 
     let path_lock = state.files.lock_for(&editable.path.rel_posix);
@@ -486,8 +543,8 @@ pub(crate) async fn post_file(
             .to_owned();
         let is_hidden = is_hidden_or_clutter(&name);
         let kind = match editable.kind {
-            WorkspaceFileKind::Notebook => FileEntryKind::Notebook,
-            WorkspaceFileKind::Script => FileEntryKind::Script,
+            DataScriptFileKind::Notebook => FileEntryKind::Notebook,
+            DataScriptFileKind::Script => FileEntryKind::Script,
         };
         Ok(FileEntry {
             name,
@@ -510,9 +567,13 @@ pub(crate) async fn put_file(
     State(state): State<Arc<AppState>>,
     Json(req): Json<WriteFileRequest>,
 ) -> Result<Json<WriteResult>, Response> {
-    let editable =
-        parse_editable_file_path(&state.root, &req.path).map_err(PathError::into_response)?;
-    let content = validate_write_content(editable.kind, req.cells, req.text)?;
+    let target =
+        parse_accessible_file_path(&state.root, &req.path).map_err(PathError::into_response)?;
+    let kind = target.category.workspace_kind();
+    if let Some(reason) = read_only_path_reason(kind, &target.path.rel_path) {
+        return Err(read_only_response(&target.path.rel_posix, reason));
+    }
+    let content = validate_write_content(kind, req.cells, req.text)?;
 
     let expected_version = req
         .expected_version
@@ -527,16 +588,20 @@ pub(crate) async fn put_file(
                 .into_response()
         })?;
 
-    let path_lock = state.files.lock_for(&editable.path.rel_posix);
+    let path_lock = state.files.lock_for(&target.path.rel_posix);
     let guard = path_lock.lock_owned().await;
 
     let state_clone = Arc::clone(&state);
     let result = tokio::task::spawn_blocking(move || -> Result<WriteResult, Response> {
         let _guard = guard;
         let (file, disk_meta, canonical) =
-            open_existing_file_nofollow(&state_clone.root, &editable.path)
+            open_existing_file_nofollow(&state_clone.root, &target.path)
                 .map_err(PathError::into_response)?;
-        let disk_text = read_bounded_utf8(file, &disk_meta, &canonical.rel_posix)?;
+        if let Some(reason) = read_only_file_reason(kind, &canonical.rel_path, &disk_meta) {
+            return Err(read_only_response(&canonical.rel_posix, reason));
+        }
+        let reject_nul = matches!(kind, WorkspaceFileKind::Text | WorkspaceFileKind::Markdown);
+        let disk_text = read_bounded_utf8(file, &disk_meta, &canonical.rel_posix, reject_nul)?;
         let disk_version = compute_file_version(&disk_meta, disk_text.as_bytes());
 
         if expected_version != disk_version {
@@ -560,17 +625,20 @@ pub(crate) async fn put_file(
 
         let new_text = match &content {
             WriteContent::Notebook(cells) => notebook::serialize_with_base(&disk_text, cells),
-            WriteContent::Script(text) => {
-                // Compare LF-normalized text first so saving an unchanged CRLF `.ds` file from an
-                // LF-normalizing editor (CodeMirror) is a true no-op. When the script changed,
-                // preserve the file's dominant line ending so untouched lines keep CRLF.
-                let norm_req = normalize_lf(text);
-                if normalize_lf(&disk_text) == norm_req {
-                    return Ok(WriteResult {
-                        version: disk_version,
-                    });
+            WriteContent::Script(text)
+            | WriteContent::Text(text)
+            | WriteContent::Markdown(text) => {
+                // Compare LF-normalized text (ignoring a leading UTF-8 BOM if disk has one) so
+                // saving an unchanged CRLF/BOM file is a true no-op. When changed, preserve the
+                // file's dominant line ending and any leading UTF-8 BOM.
+                match apply_text_preservation(&disk_text, text) {
+                    Some(updated) => updated,
+                    None => {
+                        return Ok(WriteResult {
+                            version: disk_version,
+                        });
+                    }
                 }
-                apply_line_ending(&norm_req, detect_dominant_crlf(&disk_text))
             }
         };
 
@@ -603,10 +671,28 @@ pub(crate) async fn put_file(
 enum WriteContent {
     Notebook(Vec<Cell>),
     Script(String),
+    Text(String),
+    Markdown(String),
+}
+
+fn read_only_response(rel_posix: &str, reason: ReadOnlyReason) -> Response {
+    let detail = match reason {
+        ReadOnlyReason::HiddenOrClutterPath => {
+            "text and Markdown files under hidden or clutter paths are read-only"
+        }
+        ReadOnlyReason::Executable => "executable text and Markdown files are read-only",
+    };
+    (
+        StatusCode::FORBIDDEN,
+        Json(ApiError::new(format!(
+            "cannot save `{rel_posix}`: {detail}"
+        ))),
+    )
+        .into_response()
 }
 
 fn validate_create_content(
-    kind: WorkspaceFileKind,
+    kind: DataScriptFileKind,
     cells: Option<Vec<Cell>>,
     text: Option<String>,
 ) -> Result<String, Response> {
@@ -618,7 +704,7 @@ fn validate_create_content(
             .into_response());
     }
     match kind {
-        WorkspaceFileKind::Notebook => {
+        DataScriptFileKind::Notebook => {
             if text.is_some() {
                 return Err((
                     StatusCode::BAD_REQUEST,
@@ -628,7 +714,7 @@ fn validate_create_content(
             }
             Ok(cells.map(|c| notebook::serialize(&c)).unwrap_or_default())
         }
-        WorkspaceFileKind::Script => {
+        DataScriptFileKind::Script => {
             if cells.is_some() {
                 return Err((
                     StatusCode::BAD_REQUEST,
@@ -670,6 +756,34 @@ fn validate_write_content(
             )
                 .into_response()),
         },
+        WorkspaceFileKind::Text | WorkspaceFileKind::Markdown => {
+            let Some(text) = text else {
+                let label = if kind == WorkspaceFileKind::Markdown {
+                    "a Markdown file"
+                } else {
+                    "a text file"
+                };
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(ApiError::new(format!("saving {label} requires `text`"))),
+                )
+                    .into_response());
+            };
+            if text.contains('\0') {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(ApiError::new(
+                        "text file content must not contain NUL bytes",
+                    )),
+                )
+                    .into_response());
+            }
+            Ok(if kind == WorkspaceFileKind::Markdown {
+                WriteContent::Markdown(text)
+            } else {
+                WriteContent::Text(text)
+            })
+        }
     }
 }
 
@@ -685,7 +799,49 @@ fn disk_matches_request(disk_text: &str, content: &WriteContent) -> bool {
             // the serializer appended a closing fence on the initial save.
             notebook::parse(&notebook::serialize(&norm_req)).to_cells() == disk_cells
         }
-        WriteContent::Script(req_text) => normalize_lf(disk_text) == normalize_lf(req_text),
+        WriteContent::Script(req_text)
+        | WriteContent::Text(req_text)
+        | WriteContent::Markdown(req_text) => {
+            let (disk_body, has_bom) = strip_utf8_bom(disk_text);
+            let req_body = if has_bom {
+                req_text.strip_prefix(UTF8_BOM).unwrap_or(req_text)
+            } else {
+                req_text
+            };
+            normalize_lf(disk_body) == normalize_lf(req_body)
+        }
+    }
+}
+
+fn strip_utf8_bom(text: &str) -> (&str, bool) {
+    match text.strip_prefix(UTF8_BOM) {
+        Some(rest) => (rest, true),
+        None => (text, false),
+    }
+}
+
+/// Compares `disk_text` and `req_text` ignoring line endings (and a single leading UTF-8 BOM when
+/// `disk_text` has one). Returns `None` if the logical text is unchanged; otherwise returns the
+/// updated text preserving `disk_text`'s dominant line ending and any leading UTF-8 BOM.
+fn apply_text_preservation(disk_text: &str, req_text: &str) -> Option<String> {
+    let (disk_body, has_bom) = strip_utf8_bom(disk_text);
+    let req_body = if has_bom {
+        req_text.strip_prefix(UTF8_BOM).unwrap_or(req_text)
+    } else {
+        req_text
+    };
+    let norm_req = normalize_lf(req_body);
+    if normalize_lf(disk_body) == norm_req {
+        return None;
+    }
+    let body_with_eol = apply_line_ending(&norm_req, detect_dominant_crlf(disk_body));
+    if has_bom {
+        let mut out = String::with_capacity(UTF8_BOM.len() + body_with_eol.len());
+        out.push_str(UTF8_BOM);
+        out.push_str(&body_with_eol);
+        Some(out)
+    } else {
+        Some(body_with_eol)
     }
 }
 
@@ -709,8 +865,14 @@ fn normalize_lf(text: &str) -> Cow<'_, str> {
 }
 
 /// Reads `file` up to [`MAX_EDITABLE_FILE_BYTES`] and decodes it as UTF-8, returning `413` for
-/// oversized files and `422` for non-UTF-8 content.
-fn read_bounded_utf8(file: File, meta: &Metadata, rel_posix: &str) -> Result<String, Response> {
+/// oversized files and `422` for non-UTF-8 content (and, when `reject_nul` is `true`, for files
+/// containing NUL bytes).
+fn read_bounded_utf8(
+    file: File,
+    meta: &Metadata,
+    rel_posix: &str,
+    reject_nul: bool,
+) -> Result<String, Response> {
     if meta.len() > MAX_EDITABLE_FILE_BYTES {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -731,6 +893,15 @@ fn read_bounded_utf8(file: File, meta: &Metadata, rel_posix: &str) -> Result<Str
             Json(ApiError::new(format!(
                 "file `{rel_posix}` exceeds the {} MiB editable file size limit",
                 MAX_EDITABLE_FILE_BYTES / (1024 * 1024)
+            ))),
+        )
+            .into_response());
+    }
+    if reject_nul && bytes.contains(&0) {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError::new(format!(
+                "file `{rel_posix}` is not a text file (it contains NUL bytes)"
             ))),
         )
             .into_response());
@@ -871,6 +1042,44 @@ mod tests {
         assert_eq!(apply_line_ending("a\nb\n", true), "a\r\nb\r\n");
         assert_eq!(apply_line_ending("a\nb\n", false), "a\nb\n");
         assert_eq!(apply_line_ending("single", true), "single");
+    }
+
+    #[test]
+    fn text_preservation_keeps_bom_and_crlf_and_skips_noops() {
+        // Unchanged CRLF + BOM -> None (no-op).
+        assert_eq!(
+            apply_text_preservation("\u{FEFF}a\r\nb\r\n", "a\nb\n"),
+            None
+        );
+        assert_eq!(
+            apply_text_preservation("\u{FEFF}a\r\nb\r\n", "\u{FEFF}a\nb\n"),
+            None
+        );
+        // Changed CRLF + BOM -> preserves both BOM (single) and CRLF.
+        assert_eq!(
+            apply_text_preservation("\u{FEFF}a\r\nb\r\n", "a\nc\n"),
+            Some("\u{FEFF}a\r\nc\r\n".to_owned())
+        );
+        assert_eq!(
+            apply_text_preservation("\u{FEFF}a\r\nb\r\n", "\u{FEFF}a\nc\n"),
+            Some("\u{FEFF}a\r\nc\r\n".to_owned())
+        );
+        // BOM + LF -> preserves BOM and LF.
+        assert_eq!(
+            apply_text_preservation("\u{FEFF}a\nb\n", "a\nc\n"),
+            Some("\u{FEFF}a\nc\n".to_owned())
+        );
+        // BOM-only file edited -> preserves BOM.
+        assert_eq!(
+            apply_text_preservation("\u{FEFF}", "hello\n"),
+            Some("\u{FEFF}hello\n".to_owned())
+        );
+        assert_eq!(apply_text_preservation("\u{FEFF}", ""), None);
+        // Plain LF file without BOM -> no BOM added.
+        assert_eq!(
+            apply_text_preservation("a\nb\n", "a\nc\n"),
+            Some("a\nc\n".to_owned())
+        );
     }
 
     #[test]

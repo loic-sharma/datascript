@@ -226,7 +226,7 @@ async fn list_files_hides_clutter_by_default_classifies_entries_and_blocks_escap
     assert_eq!(names, vec!["data", "notebooks", "README.md"]);
     assert_eq!(root_list.entries[0].kind, FileEntryKind::Directory);
     assert_eq!(root_list.entries[0].size_bytes, None);
-    assert_eq!(root_list.entries[2].kind, FileEntryKind::Other);
+    assert_eq!(root_list.entries[2].kind, FileEntryKind::Markdown);
     assert!(root_list.entries[2].size_bytes.is_some());
 
     // includeHidden=true surfaces dotfiles and clutter with `isHidden: true`.
@@ -322,24 +322,28 @@ async fn list_files_hides_clutter_by_default_classifies_entries_and_blocks_escap
 }
 
 #[tokio::test]
-async fn refuses_csv_parquet_and_other_non_datascript_paths() {
+async fn refuses_data_files_and_non_datascript_creates() {
     let (tmp, root) = setup_workspace();
+    std::fs::write(root.join("data/events.json"), "[{\"id\":1}]\n").unwrap();
+    std::fs::write(root.join("data/sheet.xlsx"), b"xlsx").unwrap();
+    std::fs::write(root.join("data/orders.csv.gz"), b"gz").unwrap();
     let server = TestServer::start(&root, tmp.path().join("cfg")).await;
     let client = server.signed_in_client().await;
 
     let original_csv = std::fs::read(root.join("data/orders.csv")).unwrap();
     let original_parquet = std::fs::read(root.join("data/orders.parquet")).unwrap();
+    let original_json = std::fs::read(root.join("data/events.json")).unwrap();
 
+    // Data files are refused on GET, POST, and PUT.
     for path in [
         "data/orders.csv",
         "data/orders.parquet",
+        "data/events.json",
+        "data/events.ndjson",
+        "data/sheet.xlsx",
+        "data/orders.csv.gz",
         "data/new.csv",
         "data/new.parquet",
-        "README.md",
-        "notes.txt",
-        "plainfile",
-        ".ds",
-        ".dsnb",
     ] {
         // GET refused.
         let get_resp = client
@@ -375,7 +379,28 @@ async fn refuses_csv_parquet_and_other_non_datascript_paths() {
         assert_eq!(put_resp.status(), StatusCode::FORBIDDEN, "PUT {path}");
     }
 
-    // Data files must be completely untouched.
+    // POST /api/file still refuses `.txt`, `.md`, extensionless, and bare dotfile paths.
+    for path in [
+        "README.md",
+        "new.md",
+        "notes.txt",
+        "config.yaml",
+        "plainfile",
+        ".env",
+        ".ds",
+        ".dsnb",
+    ] {
+        let post_resp = client
+            .post(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({ "path": path, "text": "created" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(post_resp.status(), StatusCode::FORBIDDEN, "POST {path}");
+    }
+
+    // Data files must be completely untouched and no non-DataScript files were created.
     assert_eq!(
         std::fs::read(root.join("data/orders.csv")).unwrap(),
         original_csv
@@ -384,8 +409,14 @@ async fn refuses_csv_parquet_and_other_non_datascript_paths() {
         std::fs::read(root.join("data/orders.parquet")).unwrap(),
         original_parquet
     );
+    assert_eq!(
+        std::fs::read(root.join("data/events.json")).unwrap(),
+        original_json
+    );
     assert!(!root.join("data/new.csv").exists());
     assert!(!root.join("data/new.parquet").exists());
+    assert!(!root.join("notes.txt").exists());
+    assert!(!root.join("new.md").exists());
 
     server.stop().await;
 }
@@ -1487,6 +1518,982 @@ async fn review_edge_cases_queries_noop_unclosed_fence_dir_named_ds_and_cleanup(
             .status(),
         StatusCode::PAYLOAD_TOO_LARGE
     );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn list_files_classifies_text_markdown_empty_binary_and_data_files() {
+    let (tmp, root) = setup_workspace();
+    std::fs::write(root.join("notes.txt"), "hello world\n").unwrap();
+    std::fs::write(root.join("config.yaml"), "port: 8080\n").unwrap();
+    std::fs::write(root.join("GUIDE.MD"), "# Guide\n").unwrap();
+    std::fs::write(root.join("empty.txt"), b"").unwrap();
+    std::fs::write(root.join("empty.md"), b"").unwrap();
+    std::fs::write(root.join("bom.txt"), b"\xEF\xBB\xBFhello bom\n").unwrap();
+    std::fs::write(root.join("Makefile"), "all:\n\techo ok\n").unwrap();
+    std::fs::write(root.join("binary.bin"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+    std::fs::write(root.join("bad_utf8.txt"), b"hello\xFFworld").unwrap();
+    std::fs::write(root.join("utf16.txt"), b"\xFF\xFEH\x00i\x00").unwrap();
+    std::fs::write(root.join("corrupt.md"), b"# bad\0md").unwrap();
+    // Multi-byte UTF-8 character straddling the 8 KiB boundary is still classified as text.
+    let mut boundary_bytes = vec![b'a'; 8190];
+    boundary_bytes.extend_from_slice("🦀 trailing\n".as_bytes());
+    std::fs::write(root.join("boundary.txt"), &boundary_bytes).unwrap();
+    // Data files remain `data` even though they are valid UTF-8.
+    std::fs::write(root.join("data/events.json"), "[{\"id\":1}]\n").unwrap();
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let client = server.signed_in_client().await;
+
+    let root_list: FileListResponse = client
+        .get(server.url("/api/files"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let kind_of = |name: &str| {
+        root_list
+            .entries
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap_or_else(|| panic!("missing `{name}` in {:?}", root_list.entries))
+            .kind
+    };
+
+    assert_eq!(kind_of("notes.txt"), FileEntryKind::Text);
+    assert_eq!(kind_of("config.yaml"), FileEntryKind::Text);
+    assert_eq!(kind_of("empty.txt"), FileEntryKind::Text);
+    assert_eq!(kind_of("bom.txt"), FileEntryKind::Text);
+    assert_eq!(kind_of("Makefile"), FileEntryKind::Text);
+    assert_eq!(kind_of("boundary.txt"), FileEntryKind::Text);
+    assert_eq!(kind_of("README.md"), FileEntryKind::Markdown);
+    assert_eq!(kind_of("GUIDE.MD"), FileEntryKind::Markdown);
+    assert_eq!(kind_of("empty.md"), FileEntryKind::Markdown);
+    assert_eq!(kind_of("binary.bin"), FileEntryKind::Other);
+    assert_eq!(kind_of("bad_utf8.txt"), FileEntryKind::Other);
+    assert_eq!(kind_of("utf16.txt"), FileEntryKind::Other);
+    assert_eq!(kind_of("corrupt.md"), FileEntryKind::Other);
+
+    let data_list: FileListResponse = client
+        .get(server.url("/api/files"))
+        .query(&[("dir", "data")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        data_list
+            .entries
+            .iter()
+            .all(|e| e.kind == FileEntryKind::Data),
+        "data files must stay `data`: {:?}",
+        data_list.entries
+    );
+    assert!(data_list.entries.iter().any(|e| e.name == "orders.csv"));
+    assert!(data_list.entries.iter().any(|e| e.name == "events.json"));
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn text_and_markdown_round_trip_crlf_bom_and_idempotent_put() {
+    let (tmp, root) = setup_workspace();
+    let txt_path = root.join("notes.txt");
+    let md_path = root.join("README.md");
+    let crlf_path = root.join("win.txt");
+    let bom_path = root.join("bom.txt");
+    let bom_crlf_path = root.join("bom_crlf.md");
+
+    std::fs::write(&txt_path, "first line\nsecond line\n").unwrap();
+    std::fs::write(&crlf_path, "line 1\r\nline 2\r\nline 3\r\n").unwrap();
+    std::fs::write(&bom_path, "\u{FEFF}alpha\nbeta\n").unwrap();
+    std::fs::write(&bom_crlf_path, "\u{FEFF}# Title\r\nBody\r\n").unwrap();
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let client = server.signed_in_client().await;
+
+    // 1. Plain `.txt` round-trip (GET -> PUT -> GET), plus `readOnly` omitted when false.
+    let txt_raw: serde_json::Value = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "notes.txt")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        txt_raw.get("readOnly").is_none(),
+        "readOnly should be omitted for writable files: {txt_raw}"
+    );
+    let txt_doc: FileDocument = serde_json::from_value(txt_raw).unwrap();
+    assert_eq!(txt_doc.path, "notes.txt");
+    assert_eq!(txt_doc.kind, WorkspaceFileKind::Text);
+    assert_eq!(txt_doc.text.as_deref(), Some("first line\nsecond line\n"));
+    assert!(!txt_doc.read_only);
+
+    // PUT without expectedVersion -> 428.
+    assert_eq!(
+        client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({ "path": "notes.txt", "text": "updated\n" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::PRECONDITION_REQUIRED
+    );
+    // PUT with `cells` instead of `text` -> 400.
+    assert_eq!(
+        client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": "notes.txt",
+                "expectedVersion": txt_doc.version,
+                "cells": [Cell::markdown("wrong")],
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let save_txt: WriteResult = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "notes.txt",
+            "expectedVersion": txt_doc.version,
+            "text": "first line\nedited line\n",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(save_txt.version, txt_doc.version);
+    assert_eq!(
+        std::fs::read_to_string(&txt_path).unwrap(),
+        "first line\nedited line\n"
+    );
+
+    // Idempotent retry with old expectedVersion and identical text -> 200 with current version.
+    let retry_txt: WriteResult = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "notes.txt",
+            "expectedVersion": txt_doc.version,
+            "text": "first line\nedited line\n",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(retry_txt.version, save_txt.version);
+
+    // Stale expectedVersion with different text -> 409 Conflict.
+    assert_eq!(
+        client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": "notes.txt",
+                "expectedVersion": txt_doc.version,
+                "text": "conflicting edit\n",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+
+    // 2. Markdown `.md` round-trip.
+    let md_doc: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "README.md")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(md_doc.kind, WorkspaceFileKind::Markdown);
+    assert_eq!(md_doc.text.as_deref(), Some("# Workspace\n"));
+    assert!(!md_doc.read_only);
+
+    let save_md: WriteResult = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "README.md",
+            "expectedVersion": md_doc.version,
+            "text": "# Workspace\n\nUpdated notes.\n",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(save_md.version, md_doc.version);
+    assert_eq!(
+        std::fs::read_to_string(&md_path).unwrap(),
+        "# Workspace\n\nUpdated notes.\n"
+    );
+
+    // 3. CRLF preservation on no-op and edit.
+    let crlf_doc: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "win.txt")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let crlf_noop: WriteResult = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "win.txt",
+            "expectedVersion": crlf_doc.version,
+            "text": "line 1\nline 2\nline 3\n",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(crlf_noop.version, crlf_doc.version);
+    assert_eq!(
+        std::fs::read(&crlf_path).unwrap(),
+        b"line 1\r\nline 2\r\nline 3\r\n"
+    );
+
+    let crlf_edit: WriteResult = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "win.txt",
+            "expectedVersion": crlf_doc.version,
+            "text": "line 1\nline TWO\nline 3\n",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(crlf_edit.version, crlf_doc.version);
+    assert_eq!(
+        std::fs::read(&crlf_path).unwrap(),
+        b"line 1\r\nline TWO\r\nline 3\r\n"
+    );
+
+    // 4. UTF-8 BOM preservation (LF and CRLF+BOM).
+    let bom_doc: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "bom.txt")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bom_doc.kind, WorkspaceFileKind::Text);
+    assert_eq!(bom_doc.text.as_deref(), Some("alpha\nbeta\n"));
+    let expected_bom_v0 = compute_file_version(
+        &std::fs::metadata(&bom_path).unwrap(),
+        &std::fs::read(&bom_path).unwrap(),
+    );
+    assert_eq!(bom_doc.version, expected_bom_v0);
+
+    // No-op save keeps exact BOM bytes and version.
+    let bom_noop: WriteResult = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "bom.txt",
+            "expectedVersion": bom_doc.version,
+            "text": "alpha\nbeta\n",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bom_noop.version, bom_doc.version);
+    assert_eq!(
+        std::fs::read(&bom_path).unwrap(),
+        b"\xEF\xBB\xBFalpha\nbeta\n"
+    );
+
+    // Edit keeps a single leading UTF-8 BOM.
+    let bom_edit: WriteResult = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "bom.txt",
+            "expectedVersion": bom_doc.version,
+            "text": "alpha\ngamma\n",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(bom_edit.version, bom_doc.version);
+    assert_eq!(
+        std::fs::read(&bom_path).unwrap(),
+        b"\xEF\xBB\xBFalpha\ngamma\n"
+    );
+
+    // Idempotent retry on BOM file with old expectedVersion returns 200.
+    let bom_retry: WriteResult = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "bom.txt",
+            "expectedVersion": bom_doc.version,
+            "text": "alpha\ngamma\n",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bom_retry.version, bom_edit.version);
+
+    // Combined BOM + CRLF on a `.md` file preserves both BOM and CRLF after an LF edit.
+    let bom_crlf_doc: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "bom_crlf.md")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bom_crlf_doc.kind, WorkspaceFileKind::Markdown);
+    assert_eq!(bom_crlf_doc.text.as_deref(), Some("# Title\r\nBody\r\n"));
+    let bom_crlf_save = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "bom_crlf.md",
+            "expectedVersion": bom_crlf_doc.version,
+            "text": "# Title\nUpdated body\n",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bom_crlf_save.status(), StatusCode::OK);
+    assert_eq!(
+        std::fs::read(&bom_crlf_path).unwrap(),
+        b"\xEF\xBB\xBF# Title\r\nUpdated body\r\n"
+    );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn late_nul_file_listed_as_text_but_rejected_with_422_on_get_and_put() {
+    let (tmp, root) = setup_workspace();
+    let mut late_nul = vec![b'a'; 8 * 1024];
+    late_nul.extend_from_slice(b"after8k\0tail");
+    let txt_path = root.join("sneaky.txt");
+    let md_path = root.join("sneaky.md");
+    std::fs::write(&txt_path, &late_nul).unwrap();
+    std::fs::write(&md_path, &late_nul).unwrap();
+
+    // Oversized text file keeps 413 Payload Too Large.
+    let huge_txt = root.join("huge.txt");
+    let f = std::fs::File::create(&huge_txt).unwrap();
+    f.set_len(MAX_EDITABLE_FILE_BYTES + 1).unwrap();
+    drop(f);
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let client = server.signed_in_client().await;
+
+    // Listing only checks the first 8 KiB, so both are listed as text/markdown.
+    let list: FileListResponse = client
+        .get(server.url("/api/files"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        list.entries
+            .iter()
+            .find(|e| e.name == "sneaky.txt")
+            .unwrap()
+            .kind,
+        FileEntryKind::Text
+    );
+    assert_eq!(
+        list.entries
+            .iter()
+            .find(|e| e.name == "sneaky.md")
+            .unwrap()
+            .kind,
+        FileEntryKind::Markdown
+    );
+
+    // GET checks the entire file and returns 422 with a plain ApiError JSON envelope.
+    for path in ["sneaky.txt", "sneaky.md"] {
+        let resp = client
+            .get(server.url("/api/file"))
+            .query(&[("path", path)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "GET {path}"
+        );
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert!(
+            body.get("error")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.contains("is not a text file (it contains NUL bytes)")),
+            "expected NUL ApiError for {path}, got {body}"
+        );
+
+        // PUT also refuses with 422 using the same wording and never overwrites disk.
+        let put_resp = client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": path,
+                "expectedVersion": "v1:0:abc",
+                "text": "overwrite attempt",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            put_resp.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "PUT {path}"
+        );
+        let put_body: serde_json::Value = put_resp.json().await.unwrap();
+        assert!(
+            put_body
+                .get("error")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.contains("is not a text file (it contains NUL bytes)")),
+            "expected NUL ApiError for PUT {path}, got {put_body}"
+        );
+    }
+    assert_eq!(std::fs::read(&txt_path).unwrap(), late_nul);
+    assert_eq!(std::fs::read(&md_path).unwrap(), late_nul);
+
+    // Oversized text file returns 413 Payload Too Large.
+    assert_eq!(
+        client
+            .get(server.url("/api/file"))
+            .query(&[("path", "huge.txt")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn hidden_path_text_files_are_read_only_while_hidden_datascript_files_save() {
+    let (tmp, root) = setup_workspace();
+    std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+    std::fs::create_dir_all(root.join(".hidden")).unwrap();
+    std::fs::create_dir_all(root.join("sub/.vscode")).unwrap();
+
+    std::fs::write(root.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+    std::fs::write(root.join(".git/hooks/pre-commit"), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::write(root.join(".env"), "API_KEY=secret\n").unwrap();
+    std::fs::write(root.join(".hidden/notes.txt"), "private notes\n").unwrap();
+    std::fs::write(root.join(".hidden/README.md"), "# Secret\n").unwrap();
+    std::fs::write(root.join("sub/.vscode/settings.json"), "{}\n").unwrap();
+    std::fs::write(root.join(".hidden/query.ds"), "let x = 1;\n").unwrap();
+    std::fs::write(root.join(".hidden/nb.dsnb"), "```ds\nlet x = 1;\n```\n").unwrap();
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let client = server.signed_in_client().await;
+
+    // GET on `.env` returns text with `readOnly: true`.
+    let env_raw: serde_json::Value = client
+        .get(server.url("/api/file"))
+        .query(&[("path", ".env")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(env_raw.get("readOnly"), Some(&json!(true)));
+    let env_doc: FileDocument = serde_json::from_value(env_raw).unwrap();
+    assert_eq!(env_doc.kind, WorkspaceFileKind::Text);
+    assert_eq!(env_doc.text.as_deref(), Some("API_KEY=secret\n"));
+    assert!(env_doc.read_only);
+
+    // PUT to hidden text/Markdown paths is refused with 403 and leaves disk untouched.
+    for (path, expected_body) in [
+        (".git/config", "[core]\n\tbare = false\n"),
+        (".git/hooks/pre-commit", "#!/bin/sh\nexit 0\n"),
+        (".env", "API_KEY=secret\n"),
+        (".hidden/notes.txt", "private notes\n"),
+        (".hidden/README.md", "# Secret\n"),
+    ] {
+        let doc: FileDocument = client
+            .get(server.url("/api/file"))
+            .query(&[("path", path)])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(doc.read_only, "GET {path} should be readOnly");
+        assert_eq!(doc.text.as_deref(), Some(expected_body));
+
+        let put_resp = client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": path,
+                "expectedVersion": doc.version,
+                "text": "tampered\n",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_resp.status(), StatusCode::FORBIDDEN, "PUT {path}");
+        assert_eq!(
+            std::fs::read_to_string(root.join(path)).unwrap(),
+            expected_body
+        );
+    }
+
+    // `.json` under a hidden folder is still refused as a data file on both GET and PUT.
+    assert_eq!(
+        client
+            .get(server.url("/api/file"))
+            .query(&[("path", "sub/.vscode/settings.json")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": "sub/.vscode/settings.json",
+                "expectedVersion": "v1:0:abc",
+                "text": "{\"tampered\":true}\n",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // `.ds` and `.dsnb` under `.hidden/` are NOT read-only and still save normally.
+    let hidden_ds: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", ".hidden/query.ds")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!hidden_ds.read_only);
+    let save_ds = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": ".hidden/query.ds",
+            "expectedVersion": hidden_ds.version,
+            "text": "let x = 2;\n",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_ds.status(), StatusCode::OK);
+    assert_eq!(
+        std::fs::read_to_string(root.join(".hidden/query.ds")).unwrap(),
+        "let x = 2;\n"
+    );
+
+    let hidden_nb: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", ".hidden/nb.dsnb")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!hidden_nb.read_only);
+    let save_nb = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": ".hidden/nb.dsnb",
+            "expectedVersion": hidden_nb.version,
+            "cells": [Cell::datascript("let x = 2;")],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_nb.status(), StatusCode::OK);
+    assert!(
+        std::fs::read_to_string(root.join(".hidden/nb.dsnb"))
+            .unwrap()
+            .contains("let x = 2;")
+    );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn clutter_folders_and_executable_text_files_are_read_only_while_datascript_saves() {
+    let (tmp, root) = setup_workspace();
+    std::fs::create_dir_all(root.join("web/node_modules/pkg")).unwrap();
+    std::fs::create_dir_all(root.join("target/debug")).unwrap();
+    std::fs::create_dir_all(root.join("scripts")).unwrap();
+
+    std::fs::write(root.join("web/package.json"), "{\"name\":\"app\"}\n").unwrap();
+    std::fs::write(
+        root.join("web/node_modules/pkg/index.js"),
+        "module.exports = 1;\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("target/debug/build.txt"), "artifact log\n").unwrap();
+    std::fs::write(root.join("web/node_modules/pkg/query.ds"), "let a = 1;\n").unwrap();
+    std::fs::write(root.join("target/query.ds"), "let b = 1;\n").unwrap();
+    std::fs::write(root.join("target/nb.dsnb"), "```ds\nlet c = 1;\n```\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let deploy = root.join("scripts/deploy.sh");
+        std::fs::write(&deploy, "#!/bin/sh\necho deploy\n").unwrap();
+        std::fs::set_permissions(&deploy, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let plain = root.join("scripts/plain.sh");
+        std::fs::write(&plain, "#!/bin/sh\necho plain\n").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let exec_ds = root.join("scripts/exec_query.ds");
+        std::fs::write(&exec_ds, "let x = 1;\n").unwrap();
+        std::fs::set_permissions(&exec_ds, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let client = server.signed_in_client().await;
+
+    // Text files under `node_modules/` and `target/` are read-only on GET and 403 on PUT.
+    for (path, expected_body) in [
+        ("web/node_modules/pkg/index.js", "module.exports = 1;\n"),
+        ("target/debug/build.txt", "artifact log\n"),
+    ] {
+        let doc: FileDocument = client
+            .get(server.url("/api/file"))
+            .query(&[("path", path)])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(doc.read_only, "GET {path} should be readOnly");
+        assert_eq!(doc.text.as_deref(), Some(expected_body));
+
+        let put_resp = client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": path,
+                "expectedVersion": doc.version,
+                "text": "tampered\n",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_resp.status(), StatusCode::FORBIDDEN, "PUT {path}");
+        assert_eq!(
+            std::fs::read_to_string(root.join(path)).unwrap(),
+            expected_body
+        );
+    }
+
+    // `.ds` and `.dsnb` inside `node_modules/` and `target/` still save normally.
+    for path in ["web/node_modules/pkg/query.ds", "target/query.ds"] {
+        let doc: FileDocument = client
+            .get(server.url("/api/file"))
+            .query(&[("path", path)])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!doc.read_only, "GET {path} should stay writable");
+        let put_resp = client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": path,
+                "expectedVersion": doc.version,
+                "text": "let updated = 2;\n",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_resp.status(), StatusCode::OK, "PUT {path}");
+        assert_eq!(
+            std::fs::read_to_string(root.join(path)).unwrap(),
+            "let updated = 2;\n"
+        );
+    }
+
+    let target_nb: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "target/nb.dsnb")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!target_nb.read_only);
+    assert_eq!(
+        client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": "target/nb.dsnb",
+                "expectedVersion": target_nb.version,
+                "cells": [Cell::datascript("let c = 2;")],
+            }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    // On Unix, executable text files are read-only while non-executable text and `+x` `.ds` save.
+    #[cfg(unix)]
+    {
+        let deploy_doc: FileDocument = client
+            .get(server.url("/api/file"))
+            .query(&[("path", "scripts/deploy.sh")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            deploy_doc.read_only,
+            "GET executable .sh should be readOnly"
+        );
+        let put_deploy = client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": "scripts/deploy.sh",
+                "expectedVersion": deploy_doc.version,
+                "text": "#!/bin/sh\necho pwned\n",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_deploy.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            std::fs::read_to_string(root.join("scripts/deploy.sh")).unwrap(),
+            "#!/bin/sh\necho deploy\n"
+        );
+
+        let plain_doc: FileDocument = client
+            .get(server.url("/api/file"))
+            .query(&[("path", "scripts/plain.sh")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!plain_doc.read_only);
+        assert_eq!(
+            client
+                .put(server.url("/api/file"))
+                .header(ORIGIN, server.origin())
+                .json(&json!({
+                    "path": "scripts/plain.sh",
+                    "expectedVersion": plain_doc.version,
+                    "text": "#!/bin/sh\necho updated\n",
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        let exec_ds: FileDocument = client
+            .get(server.url("/api/file"))
+            .query(&[("path", "scripts/exec_query.ds")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!exec_ds.read_only);
+        assert_eq!(
+            client
+                .put(server.url("/api/file"))
+                .header(ORIGIN, server.origin())
+                .json(&json!({
+                    "path": "scripts/exec_query.ds",
+                    "expectedVersion": exec_ds.version,
+                    "text": "let x = 2;\n",
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+    }
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn put_refuses_nul_byte_in_text_and_markdown_bodies() {
+    let (tmp, root) = setup_workspace();
+    let txt_path = root.join("notes.txt");
+    let md_path = root.join("README.md");
+    std::fs::write(&txt_path, "clean text\n").unwrap();
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let client = server.signed_in_client().await;
+
+    for (path, disk_path, original) in [
+        ("notes.txt", &txt_path, "clean text\n"),
+        ("README.md", &md_path, "# Workspace\n"),
+    ] {
+        let doc: FileDocument = client
+            .get(server.url("/api/file"))
+            .query(&[("path", path)])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        let resp = client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": path,
+                "expectedVersion": doc.version,
+                "text": "before\0after",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "PUT NUL {path}");
+        assert_eq!(std::fs::read_to_string(disk_path).unwrap(), original);
+    }
+
+    server.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn text_file_symlinks_are_omitted_from_listing_and_refused_on_get_and_put() {
+    use std::os::unix::fs::symlink;
+
+    let (tmp, root) = setup_workspace();
+    symlink(root.join("data/orders.csv"), root.join("leak.txt")).unwrap();
+    symlink(root.join("README.md"), root.join("alias.md")).unwrap();
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let client = server.signed_in_client().await;
+
+    let list: FileListResponse = client
+        .get(server.url("/api/files"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!list.entries.iter().any(|e| e.name == "leak.txt"));
+    assert!(!list.entries.iter().any(|e| e.name == "alias.md"));
+
+    for path in ["leak.txt", "alias.md"] {
+        assert_eq!(
+            client
+                .get(server.url("/api/file"))
+                .query(&[("path", path)])
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN,
+            "GET {path}"
+        );
+        assert_eq!(
+            client
+                .put(server.url("/api/file"))
+                .header(ORIGIN, server.origin())
+                .json(&json!({
+                    "path": path,
+                    "expectedVersion": "v1:0:abc",
+                    "text": "tampered",
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN,
+            "PUT {path}"
+        );
+    }
 
     server.stop().await;
 }

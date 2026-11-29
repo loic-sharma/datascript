@@ -5,7 +5,7 @@ This document defines the exact JSON and WebSocket wire protocol spoken by `data
 
 Related documents: [WEB_UI.md](WEB_UI.md), [ARCHITECTURE.md](ARCHITECTURE.md),
 [DIAGNOSTICS.md](DIAGNOSTICS.md), and [DECISIONS.md](DECISIONS.md) (D-015, D-016, D-025, D-047,
-D-055, D-064–D-067).
+D-055, D-064–D-068, D-071).
 
 ---
 
@@ -135,10 +135,10 @@ Plain error envelope for HTTP-level errors (`400`, `401`, `403`, `404`, `409`, `
 | `PATCH /api/prefs` | `{ rowLimit?, theme? }` (`rowLimit >= 1`; `theme`: `"dark" \| "light" \| "system"`) | `{ rowLimit, theme }` |
 | `POST /api/check` | `{ path?, cells? \| text? }` (provide `cells` or `text`, not both) | `{ version: 1, cells: [{ cellIndex, diagnostics: CellDiagnostic[], inScopeLets: LetSummary[] }], unattachedDiagnostics?: CellDiagnostic[] }` |
 | `GET /api/schema?source=` | query param `source` | `{ source, kind: "file" \| "table", format?, sizeBytes?, columns: SchemaColumn[] }` (errors return `JsonReport` with status `403` for `DS3007`, `404` for `DS3001`/`DS3004`/`DS1002`, `400` otherwise) |
-| `GET /api/files?dir=&includeHidden=` | optional `dir`, `includeHidden` | `{ dir, entries: [{ name, path, kind, sizeBytes?, isHidden }] }` |
-| `GET /api/file?path=` | query param `path` (`.dsnb` or `.ds`) | `{ path, kind: "notebook" \| "script", version, cells?, frontmatter?, text? }` |
-| `POST /api/file` | `{ path, cells? \| text? }` | `201 Created` with `FileEntry` including initial `version` |
-| `PUT /api/file` | `{ path, expectedVersion, cells? \| text? }` (`428` without `expectedVersion`, `409` on external edit, idempotent `200` if disk matches) | `{ version }` |
+| `GET /api/files?dir=&includeHidden=` | optional `dir`, `includeHidden` | `{ dir, entries: [{ name, path, kind, sizeBytes?, isHidden }] }` (`kind`: `"directory" \| "notebook" \| "script" \| "data" \| "text" \| "markdown" \| "other"`; non-`.dsnb`/`.ds`/data files probed over their first 8 KiB for valid UTF-8 without NUL bytes, D-071) |
+| `GET /api/file?path=` | query param `path` (`.dsnb`, `.ds`, or non-data UTF-8 text/Markdown file; `403` for data files, `422` for invalid UTF-8 or NUL bytes, `413` above `MAX_EDITABLE_FILE_BYTES`) | `{ path, kind: "notebook" \| "script" \| "text" \| "markdown", version, cells?, frontmatter?, text?, readOnly? }` (leading UTF-8 BOM stripped on `text`/`markdown`, `version` computed over raw bytes; `readOnly: true` for hidden/clutter or Unix-executable text/Markdown files, omitted when `false`) |
+| `POST /api/file` | `{ path, cells? \| text? }` (`.dsnb` or `.ds` only; `403` for all other extensions) | `201 Created` with `FileEntry` including initial `version` |
+| `PUT /api/file` | `{ path, expectedVersion, cells? \| text? }` (`.dsnb`, `.ds`, or existing writable UTF-8 text/Markdown file; `403` for data files or hidden/clutter/Unix-executable text/Markdown files, `400` for NUL bytes in body, `422` if on-disk file is invalid UTF-8 or has NUL bytes, `428` without `expectedVersion`, `409` on external edit, idempotent `200` if disk matches; preserves dominant line ending and leading UTF-8 BOM) | `{ version }` |
 
 ---
 
@@ -436,9 +436,9 @@ externally. The server automatically invalidates `Session`'s schema cache before
 - `changes`: coalesced list of path changes, sorted by `path`:
   - `path`: normalized workspace-relative POSIX path.
   - `kind`: `"created" | "modified" | "removed"`.
-  - `version` *(optional)*: present for existing editable `.dsnb`/`.ds` files (same opaque version
-    token as `GET /api/file`), allowing the UI to detect whether an open file actually changed on
-    disk.
+  - `version` *(optional)*: present for existing editable files (`.dsnb`, `.ds`, and UTF-8
+    text/Markdown files — same opaque version token as `GET /api/file`), allowing the UI to detect
+    whether an open file actually changed on disk.
 - `rescan` *(optional boolean, omitted when `false`)*: `true` when the OS watcher overflowed or a
   slow WebSocket client lagged past the broadcast buffer; clients should refresh their file tree
   and re-check open files.

@@ -1,6 +1,6 @@
 # M4-25 — Local server: text file detection, reading and saving
 
-**Status:** todo
+**Status:** done — Added byte-based text/Markdown detection (8 KiB prefix on `GET /api/files`, whole-file UTF-8/no-NUL check with `422` on `GET`/`PUT /api/file`), `Text`/`Markdown` variants in Rust and TypeScript, `DataScriptFileKind`, CRLF/UTF-8 BOM preservation, NUL-body refusal, hidden/clutter-path and Unix executable save refusal with `readOnly: true`, watcher suppression for text/Markdown saves, D-071, and updated `WEB_UI.md`/`WEB_UI_WIRE.md`.
 **Depends on:** M4-20
 **Crates:** `datascript-server`
 **Diagnostic codes:** none
@@ -67,24 +67,26 @@ text editor (M4-26) or as Markdown (M4-27). Planned from the File Explorer click
   precedence.
 
 ## Acceptance criteria
-- [ ] Unit tests for the text check: ASCII, multi-byte UTF-8, a multi-byte character cut off at
+- [x] Unit tests for the text check: ASCII, multi-byte UTF-8, a multi-byte character cut off at
       the 8 KiB boundary (still text), invalid UTF-8, a valid UTF-8 file containing a NUL byte,
       an empty file, UTF-16 with a BOM (binary), and a UTF-8 BOM (text).
-- [ ] Integration tests in `crates/datascript-server/tests/files.rs`:
-  - [ ] `GET /api/files` classifies `.txt`, `.yaml`, `.md`, empty files, binary files and `.csv`
+- [x] Integration tests in `crates/datascript-server/tests/files.rs`:
+  - [x] `GET /api/files` classifies `.txt`, `.yaml`, `.md`, empty files, binary files and `.csv`
         / `.json` (still `data`).
-  - [ ] A `.txt` and a `.md` round-trip through `GET` and `PUT`.
-  - [ ] A CRLF file and a file with a BOM keep their line endings and BOM after an edit.
-  - [ ] A file with valid UTF-8 for its first 8 KiB and a NUL byte later is listed as text, and
+  - [x] A `.txt` and a `.md` round-trip through `GET` and `PUT`.
+  - [x] A CRLF file and a file with a BOM keep their line endings and BOM after an edit.
+  - [x] A file with valid UTF-8 for its first 8 KiB and a NUL byte later is listed as text, and
         `GET` answers `422`.
-  - [ ] `PUT` to `.git/config`, `.env` and `.hidden/notes.txt` is refused with `403`; `GET` of
+  - [x] `PUT` to `.git/config`, `.env` and `.hidden/notes.txt` is refused with `403`; `GET` of
         `.env` returns its text marked read-only; a `.ds` under `.hidden/` still saves.
-  - [ ] `GET`/`PUT` on a data file are still refused.
-  - [ ] A `PUT` body with a NUL byte is refused.
-  - [ ] `POST /api/file` still refuses `.txt` and `.md`.
-- [ ] The decision, WEB_UI.md and WEB_UI_WIRE.md are updated.
+  - [x] `GET`/`PUT` on a data file are still refused.
+  - [x] A `PUT` body with a NUL byte is refused.
+  - [x] `POST /api/file` still refuses `.txt` and `.md`.
+- [x] The decision, WEB_UI.md and WEB_UI_WIRE.md are updated.
 
 ## Carried over
-- [ ] (from M4-23 planning, 2026-11-29) If M4-23 has landed, check that its raised body limit also covers `PUT /api/file` for text and Markdown files, with a >2 MiB `.txt` round-trip test. (If M4-23 lands after this task, M4-23 does it.)
+- [x] (from M4-23 planning, 2026-11-29) If M4-23 has landed, check that its raised body limit also covers `PUT /api/file` for text and Markdown files, with a >2 MiB `.txt` round-trip test. (If M4-23 lands after this task, M4-23 does it.) *(M4-23 has not landed yet; M4-23 retains its matching carried-over item.)*
 
 ## Follow-ups
+- Kept `"text"` and `"markdown"` visually dimmed like `"other"` in `TreeRow.tsx` and `FileIcon.tsx` so M4-02's Playwright visual baselines stay intact until text/Markdown tabs are openable; handed off to M4-26 and M4-27 ("Carried over").
+- Watcher hashing bursts on text files (e.g. `.venv/` / `pip install`) and listing `SF_DATALESS` iCloud / large-directory probe overhead; handed off to [M4-31](M4-31-server-text-file-followups.md).

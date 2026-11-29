@@ -64,6 +64,9 @@ export function getFileKindIcon(
       return open ? FolderOpen : Folder;
     case "table":
       return Database;
+    // M4-26 / M4-27 add plain text and Markdown tab UI and dedicated tree styling.
+    case "text":
+    case "markdown":
     case "other":
       return File;
   }
@@ -108,7 +111,14 @@ export function splitFileExtension(
   name: string,
   kind: FileIconKind,
 ): { stem: string; extension: string | null } {
-  if (kind === "directory" || kind === "folder" || kind === "table" || kind === "other") {
+  if (
+    kind === "directory" ||
+    kind === "folder" ||
+    kind === "table" ||
+    kind === "text" ||
+    kind === "markdown" ||
+    kind === "other"
+  ) {
     return { stem: name, extension: null };
   }
   const dot = name.lastIndexOf(".");
