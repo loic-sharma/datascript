@@ -619,6 +619,179 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       await instance.stop();
     }
   });
+
+  test("edits during Save Scratchpad are preserved, conflicted tab close prompts, beforeunload guards unsaved edits, and deep expanded folders survive hidden toggle", async ({
+    page,
+  }) => {
+    const instance = await startDsUi({
+      rootName: "deep-and-races",
+      files: {
+        "orders.csv": SAMPLE_ORDERS_CSV,
+        "conflict.dsnb": "```ds\nfrom 'orders.csv' | take 1\n```\n",
+        "d1/d2/d3/d4/d5/deep.dsnb": "# Deep notebook\n",
+        "d1/d2/d3/d4/d5/.deep-hidden.dsnb": "# Deep hidden\n",
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+
+      // 1. Truncated filename filter notice for folders deeper than MAX_SCAN_DEPTH (4).
+      await page.getByTestId("file-filter-input").fill("deep");
+      await expect(
+        page.getByText(/Only loaded.*folders were searched/),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Clear filter" }).click();
+
+      // Expand down to depth 5 (`d1/d2/d3/d4/d5`) and verify toggling hidden files reloads it.
+      for (const dir of [
+        "d1",
+        "d1/d2",
+        "d1/d2/d3",
+        "d1/d2/d3/d4",
+        "d1/d2/d3/d4/d5",
+      ]) {
+        await page.getByTestId(`tree-row-${dir}`).click();
+      }
+      await expect(
+        page.getByTestId("tree-row-d1/d2/d3/d4/d5/deep.dsnb"),
+      ).toBeVisible();
+      await expect(
+        page.getByTestId("tree-row-d1/d2/d3/d4/d5/.deep-hidden.dsnb"),
+      ).toBeHidden();
+
+      await page.getByTestId("toggle-hidden-files").click();
+      await expect(
+        page.getByTestId("tree-row-d1/d2/d3/d4/d5/deep.dsnb"),
+      ).toBeVisible();
+      await expect(
+        page.getByTestId("tree-row-d1/d2/d3/d4/d5/.deep-hidden.dsnb"),
+      ).toBeVisible();
+
+      // 2. Edits made while Save Scratchpad `POST /api/file` is in flight are reconciled & saved.
+      const scratchEditor = page
+        .getByTestId("notebook-cell")
+        .first()
+        .locator(".cm-content");
+      await scratchEditor.click();
+      await page.keyboard.type("from 'orders.csv' | take 5");
+
+      let releaseCreate: (() => void) | null = null;
+      let resolveCreateStarted!: () => void;
+      const createInFlight = new Promise<void>((resolve) => {
+        resolveCreateStarted = resolve;
+      });
+      await page.route("**/api/file", async (route) => {
+        if (route.request().method() === "POST") {
+          resolveCreateStarted();
+          await new Promise<void>((done) => {
+            releaseCreate = done;
+          });
+        }
+        await route.continue();
+      });
+
+      await page.getByTestId("save-scratchpad-button").click();
+      await page
+        .getByTestId("save-scratchpad-name-input")
+        .fill("raced-save.dsnb");
+      await page.getByTestId("save-scratchpad-submit").click();
+      await createInFlight;
+
+      // Mutate the underlying CodeMirror editor text while `POST /api/file` is still in flight.
+      await scratchEditor.evaluate((el) => {
+        const textNode = el.querySelector(".cm-line");
+        if (textNode) {
+          textNode.textContent = `${textNode.textContent ?? ""} // typed-during-save`;
+        }
+      });
+
+      releaseCreate!();
+      await expect(page.getByTestId("save-scratchpad-dialog")).toBeHidden();
+      await page.unroute("**/api/file");
+
+      const racedPath = path.join(instance.workspaceDir, "raced-save.dsnb");
+      await expect
+        .poll(() =>
+          fs.existsSync(racedPath) ? fs.readFileSync(racedPath, "utf8") : "",
+        )
+        .toContain("// typed-during-save");
+      await expect(
+        page.getByTestId("open-tab").filter({ hasText: "raced-save.dsnb" }),
+      ).toHaveAttribute("data-save-status", "saved");
+
+      // 3. `beforeunload` prevents silent unload while debounced edits are pending, and allows
+      // clean unload once saved.
+      const savedBeforeUnloadPrevented = await page.evaluate(() => {
+        const ev = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      expect(savedBeforeUnloadPrevented).toBe(false);
+
+      await page.getByTestId("tree-row-conflict.dsnb").click();
+      const conflictEditor = page
+        .getByTestId("notebook-cell")
+        .first()
+        .locator(".cm-content");
+      await conflictEditor.click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" // unsaved-window");
+
+      const unsavedBeforeUnloadPrevented = await page.evaluate(() => {
+        const ev = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      expect(unsavedBeforeUnloadPrevented).toBe(true);
+
+      // Wait for the flush triggered by `beforeunload` (or debounce) to finish cleanly.
+      const conflictTab = page
+        .getByTestId("open-tab")
+        .filter({ hasText: "conflict.dsnb" });
+      await expect(conflictTab).toHaveAttribute("data-save-status", "saved");
+
+      // 4. Closing a conflicted tab opens an alertdialog defaulting to Cancel and discards only on confirm.
+      const conflictDiskPath = path.join(
+        instance.workspaceDir,
+        "conflict.dsnb",
+      );
+      fs.writeFileSync(
+        conflictDiskPath,
+        "```ds\nfrom 'orders.csv' | take 77\n```\n",
+        "utf8",
+      );
+      await conflictEditor.click();
+      await page.keyboard.type(" // local-conflict");
+      await page.keyboard.press(`${MOD_KEY}+s`);
+      await expect(page.getByTestId("conflict-banner")).toBeVisible();
+
+      await page.getByRole("button", { name: "Close conflict.dsnb" }).click();
+      const discardDialog = page.getByTestId("confirm-discard-dialog");
+      await expect(discardDialog).toBeVisible();
+      await expect(page.getByTestId("confirm-discard-cancel")).toBeFocused();
+
+      // Cancel keeps the conflicted tab and its unsaved edits open.
+      await page.getByTestId("confirm-discard-cancel").click();
+      await expect(discardDialog).toBeHidden();
+      await expect(conflictTab).toBeVisible();
+      await expect(conflictEditor).toContainText("// local-conflict");
+
+      // Confirm closes the tab without overwriting the external disk version.
+      await page.getByRole("button", { name: "Close conflict.dsnb" }).click();
+      await expect(discardDialog).toBeVisible();
+      await page.getByTestId("confirm-discard-confirm").click();
+      await expect(discardDialog).toBeHidden();
+      await expect(conflictTab).toHaveCount(0);
+      expect(fs.readFileSync(conflictDiskPath, "utf8")).toContain("take 77");
+
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
 });
 
 test.describe("M4-02 visual-regression baselines (both themes @ 1280 & 1440)", () => {

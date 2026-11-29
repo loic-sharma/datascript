@@ -392,3 +392,77 @@ export function SaveScratchpadDialog({
     </Dialog>
   );
 }
+
+export interface ConfirmDiscardTabDialogProps {
+  /** Tab title pending confirmation, or `null` when closed. */
+  tabTitle: string | null;
+  /** Whether the tab is in `conflict` (`409`) or terminal save `error` state. */
+  reason: "conflict" | "error";
+  onCancel: () => void;
+  onConfirmDiscard: () => void;
+}
+
+/**
+ * Destructive confirmation dialog shown before closing a tab with unsaved edits that cannot
+ * be auto-flushed (`409` conflict or failed save). Uses `variant="alert"` (`role="alertdialog"`),
+ * defaults focus to `Cancel` (never primary), and styles `Discard & close` with `--error` text
+ * per `DESIGN.md §6`.
+ */
+export function ConfirmDiscardTabDialog({
+  tabTitle,
+  reason,
+  onCancel,
+  onConfirmDiscard,
+}: ConfirmDiscardTabDialogProps) {
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+
+  return (
+    <Dialog
+      open={tabTitle !== null}
+      onOpenChange={(next) => {
+        if (!next) {
+          onCancel();
+        }
+      }}
+    >
+      <DialogContent
+        variant="alert"
+        data-testid="confirm-discard-dialog"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          cancelRef.current?.focus();
+        }}
+      >
+        <DialogTitle>Discard unsaved changes in {tabTitle}?</DialogTitle>
+        <DialogBody>
+          <DialogDescription>
+            {reason === "conflict"
+              ? `${tabTitle} changed on disk and auto-save is paused. Closing this tab will discard your unsaved local edits.`
+              : `Recent changes to ${tabTitle} could not be saved to disk. Closing this tab will discard your unsaved local edits.`}
+          </DialogDescription>
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            ref={cancelRef}
+            variant="secondary"
+            size="sm"
+            data-testid="confirm-discard-cancel"
+            trailing={<Kbd>↵</Kbd>}
+            onClick={onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            tone="danger"
+            data-testid="confirm-discard-confirm"
+            onClick={onConfirmDiscard}
+          >
+            Discard &amp; close
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

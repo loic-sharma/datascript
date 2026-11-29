@@ -18,6 +18,7 @@ import {
 import {
   FileSaveQueue,
   isRuntimeError,
+  type Cell,
   type CellKind,
   type FileEntry,
   type Runtime,
@@ -25,7 +26,11 @@ import {
 } from "../runtime/index.ts";
 import { useTheme } from "../theme/index.ts";
 import type { CodeMirrorHandle } from "./CodeMirrorEditor.tsx";
-import { NewNotebookDialog, SaveScratchpadDialog } from "./Dialogs.tsx";
+import {
+  ConfirmDiscardTabDialog,
+  NewNotebookDialog,
+  SaveScratchpadDialog,
+} from "./Dialogs.tsx";
 import { FileTreePane } from "./FileTreePane.tsx";
 import { InspectorPane } from "./InspectorPane.tsx";
 import { NotebookCanvas } from "./NotebookCanvas.tsx";
@@ -87,6 +92,18 @@ function isPristineScratchpad(tab: OpenTab): boolean {
     tab.cells[0]!.kind === "datascript" &&
     tab.cells[0]!.text.length === 0
   );
+}
+
+function cellsEqual(a: readonly Cell[], b: readonly Cell[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.kind !== b[i]!.kind || a[i]!.text !== b[i]!.text) {
+      return false;
+    }
+  }
+  return true;
 }
 
 interface ToastMessage {
@@ -182,6 +199,13 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const [saveScratchpadOpen, setSaveScratchpadOpen] = useState(false);
   const saveScratchpadOpenRef = useRef(saveScratchpadOpen);
   saveScratchpadOpenRef.current = saveScratchpadOpen;
+  const [pendingDiscardTab, setPendingDiscardTab] = useState<{
+    readonly id: string;
+    readonly title: string;
+    readonly reason: "conflict" | "error";
+  } | null>(null);
+  const pendingDiscardTabRef = useRef(pendingDiscardTab);
+  pendingDiscardTabRef.current = pendingDiscardTab;
   const [resolvingConflictByTab, setResolvingConflictByTab] = useState<
     Record<string, "reload" | "overwrite">
   >({});
@@ -190,18 +214,60 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     undefined,
   );
 
-  // Cleanup queues and timers on unmount
+  // Flush pending debounced edits on unmount rather than discarding them silently.
   useEffect(() => {
     const queues = saveQueuesRef.current;
     return () => {
       for (const entry of queues.values()) {
         entry.unsubscribe();
-        entry.queue.dispose();
+        const state = entry.queue.getState();
+        if (state.hasUnsavedChanges && state.status !== "conflict") {
+          void entry.queue.flush().finally(() => {
+            entry.queue.dispose();
+          });
+        } else {
+          entry.queue.dispose();
+        }
       }
       queues.clear();
       if (toastTimerRef.current !== undefined) {
         clearTimeout(toastTimerRef.current);
       }
+    };
+  }, []);
+
+  // Warn before page unload and flush pending saves when any file has unsaved changes.
+  useEffect(() => {
+    const flushPendingQueues = (): boolean => {
+      let anyUnsaved = false;
+      for (const entry of saveQueuesRef.current.values()) {
+        const state = entry.queue.getState();
+        if (state.hasUnsavedChanges) {
+          anyUnsaved = true;
+          if (state.status !== "conflict" && state.status !== "error") {
+            void entry.queue.flush();
+          }
+        }
+      }
+      return anyUnsaved;
+    };
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (flushPendingQueues()) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+
+    const handlePageHide = () => {
+      flushPendingQueues();
+    };
+
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("pagehide", handlePageHide);
     };
   }, []);
 
@@ -375,6 +441,27 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         if (scanGen !== treeScanGenRef.current) {
           return;
         }
+
+        // Reload any deep expanded folders that fell outside the bounded BFS scan so toggling
+        // hidden files never leaves expanded directories visually empty.
+        const missingExpanded = [...expandedDirsRef.current]
+          .filter((dir) => !(dir in scannedMap))
+          .sort((a, b) => a.split("/").length - b.split("/").length);
+
+        for (const dir of missingExpanded) {
+          if (scanGen !== treeScanGenRef.current) {
+            return;
+          }
+          try {
+            scannedMap[dir] = await runtime.listFiles(dir, { includeHidden });
+          } catch {
+            // Directory may have been removed or hidden when hidden files were toggled off.
+          }
+        }
+
+        if (scanGen !== treeScanGenRef.current) {
+          return;
+        }
         // Merge so any directory loaded concurrently by `loadDirectory` is preserved.
         setEntriesByDir((prev) => ({ ...scannedMap, ...prev }));
       } catch (err: unknown) {
@@ -500,30 +587,38 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     setExpandedDirs(empty);
   }, []);
 
-  // Derive flat sorted lists of workspace folders & data files from scanned entries.
-  const { workspaceFolders, workspaceDataFiles } = useMemo(() => {
-    const folders: string[] = [];
-    const dataFiles: FileEntry[] = [];
+  // Derive flat sorted lists of workspace folders & data files from scanned entries, plus
+  // whether any discovered directory has not yet been listed (for honest filter messaging).
+  const { workspaceFolders, workspaceDataFiles, treeScanTruncated } =
+    useMemo(() => {
+      const folders: string[] = [];
+      const dataFiles: FileEntry[] = [];
+      let hasUnloadedDirs = false;
 
-    const visit = (dir: string) => {
-      const entries = entriesByDir[dir];
-      if (!entries) return;
-      for (const entry of entries) {
-        if (entry.kind === "directory") {
-          folders.push(entry.path);
-          visit(entry.path);
-        } else if (entry.kind === "data") {
-          dataFiles.push(entry);
+      const visit = (dir: string) => {
+        const entries = entriesByDir[dir];
+        if (!entries) return;
+        for (const entry of entries) {
+          if (entry.kind === "directory") {
+            folders.push(entry.path);
+            if (entriesByDir[entry.path] === undefined) {
+              hasUnloadedDirs = true;
+            } else {
+              visit(entry.path);
+            }
+          } else if (entry.kind === "data") {
+            dataFiles.push(entry);
+          }
         }
-      }
-    };
-    visit("");
+      };
+      visit("");
 
-    return {
-      workspaceFolders: folders,
-      workspaceDataFiles: dataFiles.slice(0, MAX_PREVIEW_DATA_FILES),
-    };
-  }, [entriesByDir]);
+      return {
+        workspaceFolders: folders,
+        workspaceDataFiles: dataFiles.slice(0, MAX_PREVIEW_DATA_FILES),
+        treeScanTruncated: hasUnloadedDirs,
+      };
+    }, [entriesByDir]);
 
   // ---------------------------------------------------------------------------
   // Tab lifecycle: open, switch, close, create Scratchpad
@@ -662,15 +757,15 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     }
   }, [updateTabs]);
 
-  const handleCloseTab = useCallback(
-    (tabId: string) => {
+  const closeTabImmediately = useCallback(
+    (tabId: string, options: { flushPending: boolean }) => {
       const current = tabsRef.current;
       const idx = current.findIndex((t) => t.id === tabId);
       if (idx === -1) {
         return;
       }
       const closing = current[idx]!;
-      disposeTabResources(closing, { flushPending: true });
+      disposeTabResources(closing, options);
 
       const remaining = current.filter((t) => t.id !== tabId);
       if (remaining.length === 0) {
@@ -687,6 +782,31 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       }
     },
     [disposeTabResources, updateTabs],
+  );
+
+  const handleCloseTab = useCallback(
+    (tabId: string) => {
+      const closing = tabsRef.current.find((t) => t.id === tabId);
+      if (!closing) {
+        return;
+      }
+      const queueEntry = saveQueuesRef.current.get(tabId);
+      const state = queueEntry?.queue.getState();
+      if (
+        state &&
+        state.hasUnsavedChanges &&
+        (state.status === "conflict" || state.status === "error")
+      ) {
+        setPendingDiscardTab({
+          id: closing.id,
+          title: closing.title,
+          reason: state.status,
+        });
+        return;
+      }
+      closeTabImmediately(tabId, { flushPending: true });
+    },
+    [closeTabImmediately],
   );
 
   // ---------------------------------------------------------------------------
@@ -1115,21 +1235,36 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   // Creating a new notebook & saving a Scratchpad
   // ---------------------------------------------------------------------------
 
-  const expandParentDirs = useCallback((filePath: string) => {
-    const parent = dirnamePosix(filePath);
-    if (!parent) {
-      return;
-    }
-    const parts = parent.split("/");
-    const next = new Set(expandedDirsRef.current);
-    let acc = "";
-    for (const part of parts) {
-      acc = acc ? `${acc}/${part}` : part;
-      next.add(acc);
-    }
-    expandedDirsRef.current = next;
-    setExpandedDirs(next);
-  }, []);
+  const expandAndRefreshParentChain = useCallback(
+    async (filePath: string) => {
+      const parent = dirnamePosix(filePath);
+      const ancestors: string[] = [];
+      if (parent) {
+        const parts = parent.split("/");
+        const next = new Set(expandedDirsRef.current);
+        let acc = "";
+        for (const part of parts) {
+          acc = acc ? `${acc}/${part}` : part;
+          next.add(acc);
+          ancestors.push(acc);
+        }
+        expandedDirsRef.current = next;
+        setExpandedDirs(next);
+      }
+
+      // Ensure every intermediate ancestor folder is loaded, and always refresh the direct parent.
+      const dirsToLoad = new Set<string>([parent]);
+      for (const dir of ["", ...ancestors]) {
+        if (entriesByDirRef.current[dir] === undefined) {
+          dirsToLoad.add(dir);
+        }
+      }
+      await Promise.all(
+        [...dirsToLoad].map((dir) => loadDirectory(dir, showHiddenRef.current)),
+      );
+    },
+    [loadDirectory],
+  );
 
   const handleCreateNotebook = useCallback(
     async (fullPath: string) => {
@@ -1138,9 +1273,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         cells: initialCells,
       });
 
-      const parentDir = dirnamePosix(created.path);
-      expandParentDirs(created.path);
-      await loadDirectory(parentDir, showHiddenRef.current);
+      await expandAndRefreshParentChain(created.path);
 
       const firstCell: EditableCell = {
         id: nextClientId("cell"),
@@ -1183,8 +1316,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     },
     [
       runtime,
-      expandParentDirs,
-      loadDirectory,
+      expandAndRefreshParentChain,
       disposeTabResources,
       updateTabs,
       attachSaveQueue,
@@ -1200,14 +1332,16 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         return;
       }
       const targetTabId = tab.id;
+      const sentCells: Cell[] = tab.cells.map(({ kind, text }) => ({
+        kind,
+        text,
+      }));
 
       const created = await runtime.createFile(fullPath, {
-        cells: tab.cells.map(({ kind, text }) => ({ kind, text })),
+        cells: sentCells,
       });
 
-      const parentDir = dirnamePosix(created.path);
-      expandParentDirs(created.path);
-      await loadDirectory(parentDir, showHiddenRef.current);
+      await expandAndRefreshParentChain(created.path);
 
       // Guard in case the tab was somehow closed before completion.
       if (!tabsRef.current.some((t) => t.id === targetTabId)) {
@@ -1228,14 +1362,27 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         ),
       );
 
+      let queue: FileSaveQueue;
       if (created.version) {
-        attachSaveQueue(targetTabId, created.path, created.version);
+        queue = attachSaveQueue(targetTabId, created.path, created.version);
       } else {
         const fresh = await runtime.readFile(created.path);
         if (!tabsRef.current.some((t) => t.id === targetTabId)) {
           return;
         }
-        attachSaveQueue(targetTabId, created.path, fresh.version);
+        queue = attachSaveQueue(targetTabId, created.path, fresh.version);
+      }
+
+      // Reconcile any edits made while `createFile` / directory refresh was in flight.
+      const latestTab = tabsRef.current.find((t) => t.id === targetTabId);
+      if (latestTab) {
+        const latestCells: Cell[] = latestTab.cells.map(({ kind, text }) => ({
+          kind,
+          text,
+        }));
+        if (!cellsEqual(sentCells, latestCells)) {
+          queue.enqueue({ cells: latestCells });
+        }
       }
 
       const savedDir = dirnamePosix(created.path);
@@ -1247,8 +1394,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     },
     [
       runtime,
-      expandParentDirs,
-      loadDirectory,
+      expandAndRefreshParentChain,
       updateTabs,
       attachSaveQueue,
       showToast,
@@ -1298,7 +1444,11 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
 
       if (event.code === "KeyS" && !event.shiftKey) {
         event.preventDefault();
-        if (newNotebookOpenRef.current || saveScratchpadOpenRef.current) {
+        if (
+          newNotebookOpenRef.current ||
+          saveScratchpadOpenRef.current ||
+          pendingDiscardTabRef.current !== null
+        ) {
           return;
         }
         const tab = tabsRef.current.find(
@@ -1397,6 +1547,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             loadingDirs={loadingDirs}
             expandedDirs={expandedDirs}
             showHidden={showHidden}
+            treeScanTruncated={treeScanTruncated}
             treeError={treeError}
             activeFilePath={activeTab.path}
             selectedSource={selectedSource}
@@ -1498,6 +1649,19 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         folders={workspaceFolders}
         cells={activeTab.cells}
         onSave={handleSaveScratchpad}
+      />
+
+      <ConfirmDiscardTabDialog
+        tabTitle={pendingDiscardTab?.title ?? null}
+        reason={pendingDiscardTab?.reason ?? "conflict"}
+        onCancel={() => setPendingDiscardTab(null)}
+        onConfirmDiscard={() => {
+          const target = pendingDiscardTab;
+          setPendingDiscardTab(null);
+          if (target) {
+            closeTabImmediately(target.id, { flushPending: false });
+          }
+        }}
       />
 
       {/* Floating toast notification */}

@@ -33,6 +33,8 @@ export interface FileTreePaneProps {
   expandedDirs: ReadonlySet<string>;
   /** Whether hidden files and workspace clutter are included. */
   showHidden: boolean;
+  /** True when the initial bounded scan stopped before visiting every nested folder. */
+  treeScanTruncated?: boolean;
   /** Error loading the root directory, if any. */
   treeError: string | null;
   /** Workspace-relative path of the active open document (or `null` for Scratchpad). */
@@ -142,6 +144,7 @@ export function FileTreePane({
   loadingDirs,
   expandedDirs,
   showHidden,
+  treeScanTruncated = false,
   treeError,
   activeFilePath,
   selectedSource,
@@ -307,9 +310,13 @@ export function FileTreePane({
             icon={Search}
             title={`No files match “${trimmedFilter}”`}
             description={
-              showHidden
-                ? "Try a different filename or clear the filter."
-                : "Hidden files are not searched. Clear the filter or show hidden files."
+              treeScanTruncated
+                ? showHidden
+                  ? "Only loaded folders were searched. Clear the filter and expand deeper folders to include them."
+                  : "Only loaded, non-hidden folders were searched. Clear the filter, show hidden files, or expand deeper folders."
+                : showHidden
+                  ? "Try a different filename or clear the filter."
+                  : "Hidden files are not searched. Clear the filter or show hidden files."
             }
             action={
               <Button
@@ -323,6 +330,15 @@ export function FileTreePane({
           />
         ) : (
           <div role="tree" aria-label="Workspace files" className="pb-2">
+            {isFiltering && treeScanTruncated && (
+              <p
+                data-testid="filter-truncated-notice"
+                className="m-0 px-3 py-1 text-[11px] leading-4 text-text-tertiary"
+              >
+                Searching loaded folders only; expand deeper folders to include
+                them.
+              </p>
+            )}
             {visibleItems.map(({ entry, depth, expanded }) => {
               const isOpenDoc = activeFilePath === entry.path;
               const isSelectedData =
