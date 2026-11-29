@@ -1,0 +1,149 @@
+import type { ToastVariant } from "../components/ui/index.ts";
+import type { Cell, CellKind } from "../runtime/index.ts";
+import type { EditableCell, OpenTab } from "./types.ts";
+
+export type ShowToast = (text: string, variant?: ToastVariant) => void;
+
+export interface PendingDiscardTab {
+  readonly id: string;
+  readonly title: string;
+  readonly reason: "conflict" | "error" | "unsaved";
+}
+
+let idCounter = 0;
+
+/** Returns a monotonically increasing client-side identifier for tabs, cells, and editors. */
+export function nextClientId(prefix: string): string {
+  idCounter += 1;
+  return `${prefix}-${idCounter}`;
+}
+
+export function createScratchpadTab(): OpenTab {
+  const firstCell: EditableCell = {
+    id: nextClientId("cell"),
+    kind: "datascript",
+    text: "",
+  };
+  return {
+    id: nextClientId("tab"),
+    kind: "scratchpad",
+    path: null,
+    title: "Scratchpad",
+    loading: false,
+    loadError: null,
+    cells: [firstCell],
+    scriptText: "",
+    scriptEditorId: nextClientId("script"),
+    activeCellId: firstCell.id,
+    quickPreviewDismissed: false,
+    saveState: null,
+  };
+}
+
+export function isPristineScratchpad(tab: OpenTab): boolean {
+  return (
+    tab.kind === "scratchpad" &&
+    tab.path === null &&
+    tab.cells.length === 1 &&
+    tab.cells[0]!.kind === "datascript" &&
+    tab.cells[0]!.text.length === 0
+  );
+}
+
+export function cellsEqual(a: readonly Cell[], b: readonly Cell[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.kind !== b[i]!.kind || a[i]!.text !== b[i]!.text) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function applyCellChange(
+  cells: readonly EditableCell[],
+  cellId: string,
+  nextText: string,
+): EditableCell[] {
+  return cells.map((c) => (c.id === cellId ? { ...c, text: nextText } : c));
+}
+
+export function applyAddCell(
+  cells: readonly EditableCell[],
+  kind: CellKind,
+  afterIndex?: number,
+): { readonly nextCells: EditableCell[]; readonly newCell: EditableCell } {
+  const newCell: EditableCell = {
+    id: nextClientId("cell"),
+    kind,
+    text: "",
+  };
+  const insertAt =
+    afterIndex !== undefined
+      ? Math.max(0, Math.min(afterIndex + 1, cells.length))
+      : cells.length;
+  const nextCells = [
+    ...cells.slice(0, insertAt),
+    newCell,
+    ...cells.slice(insertAt),
+  ];
+  return { nextCells, newCell };
+}
+
+export function applyDeleteCell(
+  cells: readonly EditableCell[],
+  activeCellId: string | null,
+  cellId: string,
+): {
+  readonly nextCells: EditableCell[];
+  readonly nextActiveCellId: string | null;
+} | null {
+  const idx = cells.findIndex((c) => c.id === cellId);
+  if (idx === -1) {
+    return null;
+  }
+  const nextCells = cells.filter((c) => c.id !== cellId);
+  const nextActiveCellId =
+    activeCellId === cellId
+      ? (nextCells[Math.min(idx, nextCells.length - 1)]?.id ?? null)
+      : activeCellId;
+  return { nextCells, nextActiveCellId };
+}
+
+/**
+ * Picks the next active tab ID when closing the tab at `closingIndex` in `tabs`.
+ * Returns `null` when closing the last remaining tab (caller creates a fresh Scratchpad).
+ */
+export function selectNextActiveTabOnClose(
+  tabs: readonly OpenTab[],
+  closingIndex: number,
+  activeTabId: string,
+): string | null {
+  const closing = tabs[closingIndex];
+  if (!closing) {
+    return activeTabId;
+  }
+  const remaining = tabs.filter((t) => t.id !== closing.id);
+  if (remaining.length === 0) {
+    return null;
+  }
+  if (activeTabId !== closing.id) {
+    return activeTabId;
+  }
+  return remaining[Math.min(closingIndex, remaining.length - 1)]!.id;
+}
+
+/**
+ * Picks the target DataScript cell for snippet insertion in a notebook or Scratchpad:
+ * prefers the active cell if it is a DataScript cell, otherwise falls back to the last
+ * DataScript cell in the tab.
+ */
+export function findSnippetTargetCell(tab: OpenTab): EditableCell | undefined {
+  const activeCell = tab.cells.find((c) => c.id === tab.activeCellId);
+  if (activeCell?.kind === "datascript") {
+    return activeCell;
+  }
+  return [...tab.cells].reverse().find((c) => c.kind === "datascript");
+}

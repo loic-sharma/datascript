@@ -157,7 +157,7 @@ Two shared files are touched by many tasks:
 | [M4-18](M4-18-notebook-commonmark-blocks.md) | `.dsnb` scanner: lazy list continuation and multi-line HTML blocks | M4-13 | todo |
 | [M4-19](M4-19-sandbox-fd-object-store.md) | Handle-based sandboxed `ObjectStore` (TOCTOU defense) | M4-12 | todo |
 | [M4-23](M4-23-server-body-limit.md) | Local server: align JSON body limit with `MAX_EDITABLE_FILE_BYTES` | M4-20 | todo |
-| [M4-24](M4-24-web-shell-hooks-refactor.md) | Web UI: extract workspace shell state into focused hooks | M4-02 | todo |
+| [M4-24](M4-24-web-shell-hooks-refactor.md) | Web UI: extract workspace shell state into focused hooks | M4-02 | done |
 | [M4-25](M4-25-server-text-files.md) | Local server: text file detection, reading and saving | M4-20 | todo |
 | [M4-26](M4-26-web-text-file-tabs.md) | Web UI: plain text file tabs | M4-25 | todo |
 | [M4-27](M4-27-web-markdown-file-tabs.md) | Web UI: Markdown file tabs | M4-26, M4-15 | todo |

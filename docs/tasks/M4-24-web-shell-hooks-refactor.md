@@ -1,9 +1,10 @@
 # M4-24 — Web UI: extract workspace shell state into focused hooks
 
-**Status:** todo
+**Status:** done
 **Depends on:** M4-02
 **Crates:** `web/`
 **Diagnostic codes:** none
+**Summary:** Extracted `useWorkspaceTree`, `useSaveQueues`, `useOpenTabs`, `useConflictResolution`, `useGlobalShortcuts`, and `tabHelpers` under `web/src/workspace/`, slimmed `WorkspaceShell.tsx` from ~1,933 to ~372 lines, and added 45 Vitest unit tests covering the extracted hook logic.
 
 ## Goal
 `web/src/workspace/WorkspaceShell.tsx` grew to ~1,900 lines during M4-02 because it coordinates
@@ -29,9 +30,9 @@ hooks while keeping existing behaviour and visual baselines unchanged.
   Playwright suites passing with zero visual diffs.
 
 ## Acceptance criteria
-- [ ] `WorkspaceShell.tsx` delegates tree scanning, tab/save-queue lifecycle, conflict resolution,
+- [x] `WorkspaceShell.tsx` delegates tree scanning, tab/save-queue lifecycle, conflict resolution,
       and global shortcuts to dedicated hooks under `web/src/workspace/`.
-- [ ] `cd web && npm test` (typecheck, Vitest unit tests, production build, and Playwright E2E
+- [x] `cd web && npm test` (typecheck, Vitest unit tests, production build, and Playwright E2E
       including visual baselines) passes with no regressions.
 
 ## Follow-ups

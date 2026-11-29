@@ -15,7 +15,7 @@ feedback (2026-11-29).
   tab. If a tab for that path is already open, focus it instead of opening a second one (same rule
   `.ds`/`.dsnb` already follow). This needs changes in two places that only know notebooks,
   scripts and data files today: the click, double-click and key handlers in `FileTreePane.tsx`,
-  and `handleOpenFile` in `WorkspaceShell.tsx`, which returns early for any other kind.
+  and `handleOpenFile` in `useOpenTabs.ts`, which returns early for any other kind.
 - **Editor**: one CodeMirror editor with the file's content as plain text. No syntax highlighting,
   no DataScript checking, no Run controls.
 - **Saving**: edits auto-save with the usual debounce through the existing `FileSaveQueue` /
@@ -25,7 +25,7 @@ feedback (2026-11-29).
 - **Line endings**: the editor must not lose CRLF line endings. The server (M4-25) restores the
   file's line ending on save; make sure the client sends text the server can map back.
 - **Closing**: closing a tab with a pending debounced save writes it right away (the existing
-  close-flush in `WorkspaceShell.tsx`). No edits may be lost.
+  close-flush in `useOpenTabs.ts`). No edits may be lost.
 - **Read-only hidden files**: a text file M4-25 marks read-only (under a hidden path such as
   `.env`, listed when hidden files are shown) opens read-only, with a quiet note in the tab saying
   why it can't be edited. It never queues saves.
