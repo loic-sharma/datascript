@@ -224,13 +224,17 @@ data-viz series are non-text graphics and need 3:1. Disabled text is exempt.
 
 | Role | Font | License |
 |---|---|---|
-| Sans (UI, prose) | **Inter**, variable (100–900), Latin subset `inter.woff2`, 48 KB | SIL OFL 1.1 |
-| Mono (code, data) | **JetBrains Mono**, variable (100–800), Latin subset `jetbrains-mono.woff2`, 40 KB | SIL OFL 1.1 |
+| Sans (UI, prose) | **Inter**, variable (100–900), 7 script subsets, 219 KB in all (Latin 48 KB) | SIL OFL 1.1 |
+| Mono (code, data) | **JetBrains Mono**, variable (100–800), 6 script subsets, 86 KB in all (Latin 40 KB) | SIL OFL 1.1 |
 
 The files in [mock/fonts/](mock/fonts/) come from `@fontsource-variable/inter` and
-`@fontsource-variable/jetbrains-mono` 5.3.0 on npm, with their license files. The app serves the same
-files from `web/dist/fonts/`, so they satisfy `default-src 'self'`. The Latin subset covers
-U+0000–00FF plus common punctuation (enough for `régions_ventes_2026`). Fallbacks:
+`@fontsource-variable/jetbrains-mono` 5.3.0 on npm, with their license files. There is one file per
+script: Latin, Latin Ext, Cyrillic, Cyrillic Ext, Greek, Greek Ext (Inter only) and Vietnamese.
+Each has its own `@font-face` with the subset's `unicode-range`, so the browser downloads a subset
+only when the page contains one of its characters. An English-only notebook loads the two Latin
+files (88 KB). The app serves the same files from `web/dist/fonts/`, so they satisfy
+`default-src 'self'`; together they add about 305 KB to the `ds` binary. CJK has no subset in
+either font and always uses the system font. Fallbacks:
 `-apple-system, "Segoe UI", system-ui, sans-serif` and `ui-monospace, "SF Mono", Menlo, Consolas,
 monospace`. CJK and other scripts fall through to the system font. Inter features: `cv11`
 (single-storey a) and `ss01` (open digits); JetBrains Mono ligatures (`calt`) are **off** so `!=`,
@@ -388,37 +392,34 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | Date | Decision | Alternatives considered | Consequence |
 |---|---|---|---|
 | 2026-11-28 | **Accent: indigo** (`#7d7cf0` dark / `#4f4cc9` light). This replaces the medium blue suggested in [refs/README.md](refs/README.md) | Blue, teal, mono (no hue) | `--syn-keyword` moves from violet to soft blue (`#93b4ea` / `#2a5fb5`) so keywords never share the accent hue. `--info` stays teal |
-| 2026-11-28 | **Fonts: Inter + JetBrains Mono**, Latin subsets, 88 KB together | Geist + Geist Mono, IBM Plex Sans + Plex Mono | Best legibility at 12–13px; the tall mono lowercase suits dense grids. All three monos have the same character width, so this choice doesn't change grid layout |
+| 2026-11-28 | **Fonts: Inter + JetBrains Mono** | Geist + Geist Mono, IBM Plex Sans + Plex Mono | Best legibility at 12–13px; the tall mono lowercase suits dense grids. All three monos have the same character width, so this choice doesn't change grid layout |
+| 2026-11-28 | **Ship every script subset of both fonts** (Latin Ext, Cyrillic, Greek, Vietnamese), each behind `unicode-range` | Latin only; mono subsets only | +216 KB in the binary, nothing extra downloaded for Latin-only pages. File names, column names and grid values in European and Vietnamese text render in the product fonts. CJK still falls back |
 
 The side-by-side comparison used for these decisions is kept in
 [mock/screenshots/decide/](mock/screenshots/decide/).
 
 ## 9. Open questions
 
-1. **Non-Latin text in mono.** The Latin subset falls back to the system mono for Cyrillic, Greek
-   and accented Latin beyond Latin-1. JetBrains Mono's other subsets (Latin Ext, Cyrillic, Greek,
-   Vietnamese) add about 46 KB, loaded only when a page uses those characters (`unicode-range`).
-   Ship them, or accept the fallback? CJK (`日本` in the mock) always falls back: neither font has it.
-2. **Grid header background.** Dark uses `--surface-overlay`, light uses `--surface-sunken` so the
+1. **Grid header background.** Dark uses `--surface-overlay`, light uses `--surface-sunken` so the
    header reads as a band in both. Acceptable, or should both themes use one token?
-3. **Primary button.** No main v1 screen needs one (Run is the per-cell button; banners use
+2. **Primary button.** No main v1 screen needs one (Run is the per-cell button; banners use
    secondary). Keep `btn-primary` only for dialogs (Save As, confirm), or drop it entirely?
-4. **Cell fill.** DataScript cells sit on `--surface-raised` (one step lighter than the canvas).
+3. **Cell fill.** DataScript cells sit on `--surface-raised` (one step lighter than the canvas).
    Alternative: same as canvas, outline only (calmer, closer to VS Code). Preference?
-5. **Markdown cell outline on hover.** The mock shows a faint outline plus the floating toolbar.
+4. **Markdown cell outline on hover.** The mock shows a faint outline plus the floating toolbar.
    Toolbar only (no outline) would be even quieter.
-6. **Profiler distributions.** Neutral grey sparkbars, accent only for the selected column. Should
+5. **Profiler distributions.** Neutral grey sparkbars, accent only for the selected column. Should
    string columns show a stacked top-values bar (as mocked) or a ranked bar list everywhere?
-7. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
+6. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
    keycap hint (`⇧⌘↵`, not yet in WEB_UI.md §5)?
-8. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
+7. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
    Should it instead keep a date/number suffix whole when one is detected (for example `…_2026-09-30`)?
-9. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
+8. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
    (`#ffffff` canvas) would be crisper but colder than the dark theme. Keep warm?
-10. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
-    Alternatives: `↵` inserts a preview cell (`from '<rel>' | take 100`), or data files are left out
-    of Quick Open so it only opens notebooks and scripts. Which should it be?
-11. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
+9. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
+   Alternatives: `↵` inserts a preview cell (`from '<rel>' | take 100`), or data files are left out
+   of Quick Open so it only opens notebooks and scripts. Which should it be?
+10. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
     glance, but drop the folder path (it moves to a tooltip) and need overflow handling. Adopt tabs
     when M4-17 lands, ship them in v1 instead of the breadcrumb, or keep the breadcrumb and add tabs
     as a separate row?
