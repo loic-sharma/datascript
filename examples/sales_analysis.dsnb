@@ -1,0 +1,68 @@
+# Sales Analysis
+
+This is a DataScript notebook (`.dsnb`): a plain Markdown file whose fenced `ds` code blocks are
+executed top-to-bottom as a single program. Relative file paths resolve against this notebook's
+directory (`examples/`), and `let` bindings declared in earlier cells are visible to all cells
+below them.
+
+## Running this notebook from the CLI
+
+From the repository root, run every query cell in order:
+
+```bash
+ds run examples/sales_analysis.dsnb
+```
+
+Other useful CLI commands:
+
+```bash
+# Select a single query (1-based) and choose an output format (table, csv, json, ndjson, arrow)
+ds run examples/sales_analysis.dsnb --statement 1 --format csv
+
+# Export all query results as JSON
+ds run examples/sales_analysis.dsnb --format json
+
+# Type-check all cells without executing queries (diagnostics point to exact .dsnb lines)
+ds check examples/sales_analysis.dsnb
+
+# Inspect the logical plan for each query cell
+ds explain examples/sales_analysis.dsnb
+```
+
+If `ds` is not installed on your `PATH`, replace `ds` with `cargo run -p datascript-cli --`.
+
+## 1. Load and enrich orders
+
+Bind the shared fixture paths and join orders with customer records. Because these are `let`
+declarations rather than query statements, this cell produces no output on its own.
+
+```ds
+let orders = '../tests/data/orders.parquet';
+let customers = '../tests/data/customers.csv';
+
+let enrichedOrders = from orders
+| where isnotnull(amount)
+| join kind = inner customers on customerId;
+```
+
+## 2. Top customers by revenue
+
+Find the top 5 customers ranked by total order revenue.
+
+```ds
+from enrichedOrders
+| summarize orders = count(), revenue = sum(amount) by customerId, name
+| sort by revenue desc, customerId asc
+| take 5
+```
+
+## 3. Revenue by country
+
+Break down completed order volume and revenue by customer country.
+
+```ds
+from enrichedOrders
+| where isnotnull(country)
+| summarize orders = count(), revenue = sum(amount) by country
+| sort by revenue desc, country asc
+```
