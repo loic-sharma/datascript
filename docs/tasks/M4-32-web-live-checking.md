@@ -1,0 +1,43 @@
+# M4-32 — Web UI: DataScript syntax highlighting & live notebook checking (M4 v1)
+
+**Status:** todo
+**Depends on:** M4-15
+**Crates:** `web/`
+**Diagnostic codes:** none
+
+## Goal
+Make DataScript cells feel like an editor: syntax highlighting, and whole-notebook live checking
+with inline squiggles and rustc/Claude-Code-style diagnostic cards that offer one-click fixes
+([WEB_UI.md §4.2](../WEB_UI.md#42-center-pane--notebook-canvas), D-064). Split out of M4-15
+(2026-11-29).
+
+## Scope
+- **Highlighting**: CodeMirror 6 DataScript syntax highlighting for DataScript cells, `.ds` files
+  and Scratchpads. Token classes match `editors/vscode/syntaxes/datascript.tmLanguage.json` and
+  D-026 (context-free lexing; hyphenated operator names such as `project-away` highlight as one
+  keyword), and colors come only from the `--syn-*` tokens in `web/src/styles/tokens.css`.
+- **Live checking**: debounced whole-notebook `POST /api/check` for `.dsnb` notebooks, `.ds` files
+  and Scratchpads. Each tab tracks a document revision (generation): a response for an older
+  revision is discarded, so diagnostics never point at text that has since changed.
+- **Inline diagnostics**: squiggles and hover messages in CodeMirror, mapped from the grouped
+  diagnostics onto the right cell.
+- **Diagnostic cards**: rustc/Claude-Code-style cards below the cell, with one-click **Apply fix**
+  for machine-applicable `Suggestion`s and jump links for secondary labels that point into another
+  cell (e.g. `DS1003`'s first definition; `DS1085` comes from runs and lands in M4-09).
+  **Apply fix** checks the revision the diagnostic was computed for and never applies stale UTF-16
+  `TextEdit`s to modified text; a stale fix is disabled until the next check result arrives.
+
+## Acceptance criteria
+- [ ] Vitest unit tests for mapping grouped diagnostics onto cells, for discarding stale check
+      responses, and for refusing a stale **Apply fix**.
+- [ ] Vitest unit test that highlighting tokenizes keywords (including hyphenated operator names),
+      strings, numbers, comments and operators as the TextMate grammar does.
+- [ ] Playwright test against a real `ds ui`: cross-cell live diagnostics (editing a `let` in cell 1
+      updates cell 3), an Apply fix, and a `DS1003` jump link.
+- [ ] Keyboard accessibility of diagnostic cards (Apply fix and jump links reachable and usable from
+      the keyboard).
+
+## Carried over
+- [ ] (from M4-22, via M4-15) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR (a diagnostics screen matching `#screen=diagnostics` in `docs/design/mock/index.html`).
+
+## Follow-ups

@@ -10,8 +10,8 @@ Ship the M4 v1 workspace shell on top of M4-21's `Runtime` and save queue and M4
 system: file tree, Scratchpad, a cell list with plain CodeMirror editors, and auto-save with the
 conflict banner ([WEB_UI.md §1–§4.2](../WEB_UI.md)). This task needs only the HTTP API (M4-01 and
 M4-20's files API), so it runs in parallel with M4-10 (WebSocket runs). Cell editing proper
-(DataScript mode, Markdown rendering, reordering, live checking) lands in M4-15; running cells and
-the grid in M4-09; export in M4-14; ECharts in M4-03; inspector & IDE completion in M4-04;
+lands in M4-15 (Markdown rendering, reordering) and M4-32 (DataScript mode, live checking); running
+cells and the grid in M4-09; export in M4-14; ECharts in M4-03; inspector & IDE completion in M4-04;
 keyboard power features in M4-05, file management in M4-16, tab pinning and Outline/Scope in
 M4-17. The multi-file tab bar is part of this task (D-069).
 
@@ -41,7 +41,7 @@ rather than styling one-off.
     `+` button opens a new Scratchpad, and there is no path breadcrumb. `.dsnb` cells load and
     save as structured `{ kind, text }` through `Runtime` (no TypeScript parser).
   - A cell list where DataScript and Markdown cells can be added and deleted, each a plain
-    CodeMirror editor (M4-15 adds the real editing).
+    CodeMirror editor (M4-15 and M4-32 add the real editing).
   - The Scratchpad: opened when no notebook is open, with the dismissible quick-preview strip of
     data files ([WEB_UI.md §2](../WEB_UI.md#plain-ds-scripts--scratchpads)). In this task,
     **Preview only inserts** `from '<relpath>' | take 100` into the cell; running it immediately
