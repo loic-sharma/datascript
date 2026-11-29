@@ -1,6 +1,196 @@
-//! Open documents and incremental text changes.
+//! Open documents, incremental text changes, and `.dsnb` notebook preparation.
 
-use tower_lsp_server::ls_types::{Position, TextDocumentContentChangeEvent};
+use std::ops::Range;
+
+use datascript_compiler::notebook::{self, Notebook};
+use datascript_compiler::{CellMode, StitchedProgram};
+use datascript_diagnostics::{Diagnostic, FileId, SourceFile, Span};
+use tower_lsp_server::ls_types::{self as lsp, Position, TextDocumentContentChangeEvent};
+
+use crate::convert;
+
+/// Every open document is represented as file 0: the server checks one document at a time.
+pub(crate) const FILE: FileId = FileId(0);
+
+/// A prepared `.ds` script or `.dsnb` notebook for checking, running, or IDE queries.
+///
+/// For `.ds` scripts, the program text is the document text itself. For `.dsnb` notebooks, the
+/// Markdown file is parsed (M4-13) and its DataScript cells are stitched (M4-08), while all spans,
+/// ranges, and diagnostics map back to exact positions in the original `.dsnb` buffer.
+#[derive(Debug, Clone)]
+pub(crate) struct PreparedNotebook {
+    notebook: Notebook,
+    stitched: StitchedProgram,
+    stitched_src: SourceFile,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PreparedDoc {
+    Script {
+        raw: SourceFile,
+    },
+    Notebook {
+        raw: SourceFile,
+        inner: Box<PreparedNotebook>,
+    },
+}
+
+impl PreparedDoc {
+    /// Prepares a whole `.ds` script or whole `.dsnb` notebook (for diagnostics, code actions,
+    /// navigation, rename, symbols, semantic tokens, CodeLens, and `datascript/run`).
+    pub(crate) fn whole(name: String, text: String, is_notebook: bool) -> Self {
+        let raw = SourceFile::new(name, text);
+        if !is_notebook {
+            return PreparedDoc::Script { raw };
+        }
+        let notebook = notebook::parse(raw.text());
+        let cells = notebook.to_cells();
+        let stitched = StitchedProgram::whole_notebook(&cells);
+        let stitched_src = stitched.source(raw.name());
+        PreparedDoc::Notebook {
+            raw,
+            inner: Box::new(PreparedNotebook {
+                notebook,
+                stitched,
+                stitched_src,
+            }),
+        }
+    }
+
+    /// Prepares a document for a cursor IDE request (`completion`, `hover`, `signature_help`) at
+    /// `position`, returning the prepared document and the byte offset inside its program text.
+    ///
+    /// For `.dsnb` notebooks, returns `None` when `position` lies outside a DataScript cell body
+    /// (Markdown prose, frontmatter, separators, or fence lines). Otherwise stitches all upstream
+    /// `let`s plus the cursor's cell via [`StitchedProgram::for_cell`] (`CellMode::Cell`).
+    pub(crate) fn for_cursor(
+        name: String,
+        text: String,
+        is_notebook: bool,
+        position: Position,
+    ) -> Option<(Self, usize)> {
+        let file_byte = offset_at(&text, position);
+        let raw = SourceFile::new(name, text);
+        if !is_notebook {
+            return Some((PreparedDoc::Script { raw }, file_byte));
+        }
+        let notebook = notebook::parse(raw.text());
+        let (cell_idx, local_byte) = notebook.datascript_cell_at_file_byte(file_byte)?;
+        let cells = notebook.to_cells();
+        let stitched = StitchedProgram::for_cell(&cells, cell_idx, CellMode::Cell).ok()?;
+        let local_u32 = u32::try_from(local_byte).ok()?;
+        let stitched_offset =
+            stitched.stitched_offset(StitchedProgram::cell_file_id(cell_idx), local_u32)? as usize;
+        let stitched_src = stitched.source(raw.name());
+        Some((
+            PreparedDoc::Notebook {
+                raw,
+                inner: Box::new(PreparedNotebook {
+                    notebook,
+                    stitched,
+                    stitched_src,
+                }),
+            },
+            stitched_offset,
+        ))
+    }
+
+    /// Maps an LSP `position` in the original document to a byte offset inside the prepared
+    /// program text, returning `None` if `position` is outside any DataScript cell body.
+    pub(crate) fn cursor_offset(&self, position: Position) -> Option<usize> {
+        let file_byte = offset_at(self.raw().text(), position);
+        match self {
+            PreparedDoc::Script { .. } => Some(file_byte),
+            PreparedDoc::Notebook { inner, .. } => {
+                let (cell_idx, local_byte) =
+                    inner.notebook.datascript_cell_at_file_byte(file_byte)?;
+                let local_u32 = u32::try_from(local_byte).ok()?;
+                inner
+                    .stitched
+                    .stitched_offset(StitchedProgram::cell_file_id(cell_idx), local_u32)
+                    .map(|o| o as usize)
+            }
+        }
+    }
+
+    /// The original document buffer (`.ds` or `.dsnb`), used for UTF-16 LSP positions and
+    /// diagnostic rendering.
+    pub(crate) fn raw(&self) -> &SourceFile {
+        match self {
+            PreparedDoc::Script { raw } | PreparedDoc::Notebook { raw, .. } => raw,
+        }
+    }
+
+    /// The [`SourceFile`] and [`FileId`] to pass to compiler and session entry points.
+    pub(crate) fn program_source(&self) -> (&SourceFile, FileId) {
+        match self {
+            PreparedDoc::Script { raw } => (raw, FILE),
+            PreparedDoc::Notebook { inner, .. } => (&inner.stitched_src, StitchedProgram::FILE_ID),
+        }
+    }
+
+    /// Maps a [`Span`] from the prepared program back to a [`Span`] in [`Self::raw`].
+    pub(crate) fn map_span(&self, span: Span) -> Span {
+        match self {
+            PreparedDoc::Script { .. } => span,
+            PreparedDoc::Notebook { inner, .. } => {
+                inner
+                    .notebook
+                    .map_stitched_span(&inner.stitched, span, FILE)
+            }
+        }
+    }
+
+    /// Maps a byte range `[start..end)` in the prepared program back to a byte range in
+    /// [`Self::raw`].
+    pub(crate) fn map_byte_range(&self, start: usize, end: usize) -> Option<Range<usize>> {
+        match self {
+            PreparedDoc::Script { .. } => Some(start..end),
+            PreparedDoc::Notebook { inner, .. } => inner
+                .notebook
+                .map_stitched_range(&inner.stitched, start..end),
+        }
+    }
+
+    /// Maps a byte range `[start..end)` in the prepared program to a UTF-16 LSP [`lsp::Range`] in
+    /// [`Self::raw`].
+    pub(crate) fn map_range_to_lsp(&self, start: usize, end: usize) -> lsp::Range {
+        let (_, file) = self.program_source();
+        let mapped = self.map_span(Span::new(file, start as u32, end as u32));
+        convert::range_of(self.raw(), mapped)
+    }
+
+    /// 1-based line number in [`Self::raw`] corresponding to byte `offset` in the prepared program.
+    pub(crate) fn line_of(&self, offset: usize) -> usize {
+        let (_, file) = self.program_source();
+        let mapped = self.map_span(Span::empty(file, offset as u32));
+        self.raw().line_col(mapped.start).line as usize
+    }
+
+    /// Maps one diagnostic from the prepared program back to [`Self::raw`].
+    pub(crate) fn map_diagnostic(&self, diagnostic: Diagnostic) -> Diagnostic {
+        match self {
+            PreparedDoc::Script { .. } => diagnostic,
+            PreparedDoc::Notebook { inner, .. } => {
+                inner
+                    .notebook
+                    .map_stitched_diagnostic(&inner.stitched, diagnostic, FILE)
+            }
+        }
+    }
+
+    /// Maps every diagnostic from the prepared program back to [`Self::raw`].
+    pub(crate) fn map_diagnostics(&self, diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+        match self {
+            PreparedDoc::Script { .. } => diagnostics,
+            PreparedDoc::Notebook { inner, .. } => {
+                inner
+                    .notebook
+                    .map_stitched_diagnostics(&inner.stitched, diagnostics, FILE)
+            }
+        }
+    }
+}
 
 /// The byte offset of an LSP position in `text`.
 ///

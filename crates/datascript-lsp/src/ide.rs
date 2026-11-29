@@ -9,7 +9,7 @@ use datascript_compiler::ide::{
     SemanticToken, SemanticTokenKind, SemanticTokenModifiers, SymbolKind,
 };
 use datascript_compiler::source::format_of_path;
-use datascript_diagnostics::{Applicability, Diagnostic, FileId, SourceFile, Span};
+use datascript_diagnostics::{Applicability, Diagnostic, SourceFile};
 use tower_lsp_server::ls_types::{
     self as lsp, CodeAction, CodeActionKind, CodeActionOrCommand, Command, CompletionItem,
     CompletionItemKind, CompletionTextEdit, Documentation, InsertTextFormat, MarkupContent,
@@ -19,6 +19,7 @@ use tower_lsp_server::ls_types::{
 };
 
 use crate::convert::{self, range_of};
+use crate::document::PreparedDoc;
 
 /// The most file names one completion lists.
 const MAX_FILES: usize = 500;
@@ -28,10 +29,6 @@ fn markdown(value: String) -> MarkupContent {
         kind: MarkupKind::Markdown,
         value,
     }
-}
-
-fn span(file: FileId, start: usize, end: usize) -> Span {
-    Span::new(file, start as u32, end as u32)
 }
 
 fn kind_of(kind: CompletionKind) -> CompletionItemKind {
@@ -49,13 +46,12 @@ fn kind_of(kind: CompletionKind) -> CompletionItemKind {
 /// The completion items: the compiler's, then the files in `base_dir` when it asks for them.
 /// `base_dir` is `None` when the server must not read the disk (syntax-only).
 pub(crate) fn completion_items(
-    src: &SourceFile,
-    file: FileId,
+    doc: &PreparedDoc,
     completions: Completions,
     snippets: bool,
     base_dir: Option<&Path>,
 ) -> Vec<CompletionItem> {
-    let range = range_of(src, span(file, completions.start, completions.end));
+    let range = doc.map_range_to_lsp(completions.start, completions.end);
     let mut items: Vec<CompletionItem> = completions
         .items
         .into_iter()
@@ -152,10 +148,10 @@ fn file_items(
 }
 
 /// The compiler's hover as an LSP hover.
-pub(crate) fn hover(src: &SourceFile, file: FileId, hover: ide::Hover) -> lsp::Hover {
+pub(crate) fn hover(doc: &PreparedDoc, hover: ide::Hover) -> lsp::Hover {
     lsp::Hover {
         contents: lsp::HoverContents::Markup(markdown(hover.markdown)),
-        range: Some(range_of(src, span(file, hover.start, hover.end))),
+        range: Some(doc.map_range_to_lsp(hover.start, hover.end)),
     }
 }
 
@@ -276,28 +272,23 @@ pub(crate) fn allows_quickfix(only: Option<&[CodeActionKind]>) -> bool {
 }
 
 /// Converts a compiler [`RenameTarget`] into an LSP prepare-rename response.
-pub(crate) fn prepare_rename(
-    src: &SourceFile,
-    file: FileId,
-    target: RenameTarget,
-) -> PrepareRenameResponse {
+pub(crate) fn prepare_rename(doc: &PreparedDoc, target: RenameTarget) -> PrepareRenameResponse {
     PrepareRenameResponse::RangeWithPlaceholder {
-        range: range_of(src, span(file, target.start, target.end)),
+        range: doc.map_range_to_lsp(target.start, target.end),
         placeholder: target.placeholder,
     }
 }
 
 /// Converts compiler [`RenameEdit`]s into an LSP [`WorkspaceEdit`] for `uri`.
 pub(crate) fn workspace_edit(
-    src: &SourceFile,
-    file: FileId,
+    doc: &PreparedDoc,
     uri: &Uri,
     edits: Vec<RenameEdit>,
 ) -> WorkspaceEdit {
     let lsp_edits: Vec<TextEdit> = edits
         .into_iter()
         .map(|e| TextEdit {
-            range: range_of(src, span(file, e.start, e.end)),
+            range: doc.map_range_to_lsp(e.start, e.end),
             new_text: e.replacement,
         })
         .collect();
@@ -311,8 +302,7 @@ pub(crate) fn workspace_edit(
 
 /// Converts compiler [`DocumentSymbol`]s into LSP [`lsp::DocumentSymbol`]s.
 pub(crate) fn document_symbols(
-    src: &SourceFile,
-    file: FileId,
+    doc: &PreparedDoc,
     symbols: Vec<DocumentSymbol>,
 ) -> Vec<lsp::DocumentSymbol> {
     symbols
@@ -323,6 +313,16 @@ pub(crate) fn document_symbols(
                 SymbolKind::Table => lsp::SymbolKind::STRUCT,
                 SymbolKind::Query => lsp::SymbolKind::OBJECT,
             };
+            let mut range = doc.map_range_to_lsp(s.start, s.end);
+            let selection_range = doc.map_range_to_lsp(s.selection_start, s.selection_end);
+            // If a broken statement's stitched span crossed a cell boundary and collapsed at
+            // `s.start`, widen `range` so the LSP invariant `selectionRange ⊆ range` still holds.
+            if range.start > selection_range.start {
+                range.start = selection_range.start;
+            }
+            if range.end < selection_range.end {
+                range.end = selection_range.end;
+            }
             #[allow(deprecated)] // `deprecated` field on `ls_types::DocumentSymbol`
             lsp::DocumentSymbol {
                 name: s.name,
@@ -330,8 +330,8 @@ pub(crate) fn document_symbols(
                 kind,
                 tags: None,
                 deprecated: None,
-                range: range_of(src, span(file, s.start, s.end)),
-                selection_range: range_of(src, span(file, s.selection_start, s.selection_end)),
+                range,
+                selection_range,
                 children: None,
             }
         })
@@ -399,16 +399,20 @@ fn modifier_bits(modifiers: SemanticTokenModifiers) -> u32 {
 
 /// Encodes compiler [`SemanticToken`]s into LSP delta-encoded [`SemanticTokens`], splitting any
 /// multi-line token (such as a block comment) into one token per line.
-pub(crate) fn semantic_tokens(src: &SourceFile, tokens: Vec<SemanticToken>) -> SemanticTokens {
+pub(crate) fn semantic_tokens(doc: &PreparedDoc, tokens: Vec<SemanticToken>) -> SemanticTokens {
+    let src = doc.raw();
     let text = src.text();
     let mut data = Vec::with_capacity(tokens.len());
     let mut prev_line = 0u32;
     let mut prev_start = 0u32;
 
     for token in tokens {
+        let Some(mapped) = doc.map_byte_range(token.start, token.end) else {
+            continue;
+        };
         let token_type = token_type_index(token.kind);
         let token_modifiers_bitset = modifier_bits(token.modifiers);
-        for (seg_start, seg_end) in split_lines(text, token.start, token.end) {
+        for (seg_start, seg_end) in split_lines(text, mapped.start, mapped.end) {
             let length = utf16_len(&text[seg_start..seg_end]);
             if length == 0 {
                 continue;
@@ -474,10 +478,11 @@ mod tests {
     #[test]
     fn clients_without_snippets_get_plain_names() {
         let text = "from t | where str";
-        let src = SourceFile::new("q.ds", text);
-        let analysis = check(&src, FileId(0), &NoSchemas, &Capabilities::full());
-        let completions = ide::complete(&src, &analysis, text.len());
-        let items = completion_items(&src, FileId(0), completions, false, None);
+        let doc = PreparedDoc::whole("q.ds".into(), text.into(), false);
+        let (src, file) = doc.program_source();
+        let analysis = check(src, file, &NoSchemas, &Capabilities::full());
+        let completions = ide::complete(src, &analysis, text.len());
+        let items = completion_items(&doc, completions, false, None);
         let strlen = items.iter().find(|i| i.label == "strlen").unwrap();
         assert_eq!(
             strlen.insert_text_format,
@@ -491,7 +496,7 @@ mod tests {
 
     #[test]
     fn code_actions_skip_placeholders_and_narrow_only_filter() {
-        use datascript_diagnostics::{Suggestion, codes};
+        use datascript_diagnostics::{FileId, Span, Suggestion, codes};
 
         let src = SourceFile::new("q.ds", "from t");
         let uri: Uri = "file:///w/q.ds".parse().unwrap();

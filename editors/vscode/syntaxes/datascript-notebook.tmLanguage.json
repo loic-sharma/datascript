@@ -1,0 +1,210 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "DataScript Notebook",
+  "scopeName": "text.html.markdown.datascript-notebook",
+  "patterns": [
+    {
+      "include": "#fenced_ds_backtick_5plus"
+    },
+    {
+      "include": "#fenced_ds_backtick_4"
+    },
+    {
+      "include": "#fenced_ds_backtick_3"
+    },
+    {
+      "include": "#fenced_ds_tilde_5plus"
+    },
+    {
+      "include": "#fenced_ds_tilde_4"
+    },
+    {
+      "include": "#fenced_ds_tilde_3"
+    },
+    {
+      "include": "text.html.markdown"
+    }
+  ],
+  "repository": {
+    "fenced_ds_backtick_3": {
+      "name": "markup.fenced_code.block.markdown",
+      "begin": "^( {0,3})(`{3})[ \\t]*(ds|datascript)(?=[ \\t]|$)[^`]*$",
+      "end": "^ {0,3}\\2`*[ \\t]*$",
+      "beginCaptures": {
+        "2": {
+          "name": "punctuation.definition.markdown"
+        },
+        "3": {
+          "name": "fenced_code.block.language.markdown"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.markdown"
+        }
+      },
+      "patterns": [
+        {
+          "begin": "^(?! {0,3}`{3,}[ \\t]*$)",
+          "while": "^(?! {0,3}`{3,}[ \\t]*$)",
+          "contentName": "meta.embedded.block.datascript",
+          "patterns": [
+            {
+              "include": "source.datascript"
+            }
+          ]
+        }
+      ]
+    },
+    "fenced_ds_backtick_4": {
+      "name": "markup.fenced_code.block.markdown",
+      "begin": "^( {0,3})(`{4})[ \\t]*(ds|datascript)(?=[ \\t]|$)[^`]*$",
+      "end": "^ {0,3}\\2`*[ \\t]*$",
+      "beginCaptures": {
+        "2": {
+          "name": "punctuation.definition.markdown"
+        },
+        "3": {
+          "name": "fenced_code.block.language.markdown"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.markdown"
+        }
+      },
+      "patterns": [
+        {
+          "begin": "^(?! {0,3}`{4,}[ \\t]*$)",
+          "while": "^(?! {0,3}`{4,}[ \\t]*$)",
+          "contentName": "meta.embedded.block.datascript",
+          "patterns": [
+            {
+              "include": "source.datascript"
+            }
+          ]
+        }
+      ]
+    },
+    "fenced_ds_backtick_5plus": {
+      "name": "markup.fenced_code.block.markdown",
+      "begin": "^( {0,3})(`{5,})[ \\t]*(ds|datascript)(?=[ \\t]|$)[^`]*$",
+      "end": "^ {0,3}\\2`*[ \\t]*$",
+      "beginCaptures": {
+        "2": {
+          "name": "punctuation.definition.markdown"
+        },
+        "3": {
+          "name": "fenced_code.block.language.markdown"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.markdown"
+        }
+      },
+      "patterns": [
+        {
+          "begin": "^(?! {0,3}`{5,}[ \\t]*$)",
+          "while": "^(?! {0,3}`{5,}[ \\t]*$)",
+          "contentName": "meta.embedded.block.datascript",
+          "patterns": [
+            {
+              "include": "source.datascript"
+            }
+          ]
+        }
+      ]
+    },
+    "fenced_ds_tilde_3": {
+      "name": "markup.fenced_code.block.markdown",
+      "begin": "^( {0,3})(~{3})[ \\t]*(ds|datascript)(?=[ \\t]|$).*$",
+      "end": "^ {0,3}\\2~*[ \\t]*$",
+      "beginCaptures": {
+        "2": {
+          "name": "punctuation.definition.markdown"
+        },
+        "3": {
+          "name": "fenced_code.block.language.markdown"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.markdown"
+        }
+      },
+      "patterns": [
+        {
+          "begin": "^(?! {0,3}~{3,}[ \\t]*$)",
+          "while": "^(?! {0,3}~{3,}[ \\t]*$)",
+          "contentName": "meta.embedded.block.datascript",
+          "patterns": [
+            {
+              "include": "source.datascript"
+            }
+          ]
+        }
+      ]
+    },
+    "fenced_ds_tilde_4": {
+      "name": "markup.fenced_code.block.markdown",
+      "begin": "^( {0,3})(~{4})[ \\t]*(ds|datascript)(?=[ \\t]|$).*$",
+      "end": "^ {0,3}\\2~*[ \\t]*$",
+      "beginCaptures": {
+        "2": {
+          "name": "punctuation.definition.markdown"
+        },
+        "3": {
+          "name": "fenced_code.block.language.markdown"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.markdown"
+        }
+      },
+      "patterns": [
+        {
+          "begin": "^(?! {0,3}~{4,}[ \\t]*$)",
+          "while": "^(?! {0,3}~{4,}[ \\t]*$)",
+          "contentName": "meta.embedded.block.datascript",
+          "patterns": [
+            {
+              "include": "source.datascript"
+            }
+          ]
+        }
+      ]
+    },
+    "fenced_ds_tilde_5plus": {
+      "name": "markup.fenced_code.block.markdown",
+      "begin": "^( {0,3})(~{5,})[ \\t]*(ds|datascript)(?=[ \\t]|$).*$",
+      "end": "^ {0,3}\\2~*[ \\t]*$",
+      "beginCaptures": {
+        "2": {
+          "name": "punctuation.definition.markdown"
+        },
+        "3": {
+          "name": "fenced_code.block.language.markdown"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.markdown"
+        }
+      },
+      "patterns": [
+        {
+          "begin": "^(?! {0,3}~{5,}[ \\t]*$)",
+          "while": "^(?! {0,3}~{5,}[ \\t]*$)",
+          "contentName": "meta.embedded.block.datascript",
+          "patterns": [
+            {
+              "include": "source.datascript"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

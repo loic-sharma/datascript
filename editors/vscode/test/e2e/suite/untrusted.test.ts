@@ -51,6 +51,31 @@ describe('in an untrusted workspace', () => {
     assert.deepEqual(codes(document.uri), ['DS0110']);
   });
 
+  it('opens `.dsnb` notebooks syntax-only without touching `.md` files', async () => {
+    const mdDoc = await vscode.workspace.openTextDocument(
+      write('notes.md', "# Notes\n\n```ds\nfrom 'orders.csv' | where amount = 1\n```\n"),
+    );
+    await vscode.window.showTextDocument(mdDoc);
+    assert.equal(mdDoc.languageId, 'markdown');
+    await sleep(600);
+    assert.deepEqual(
+      vscode.languages.getDiagnostics(mdDoc.uri).filter((d) => d.source === 'datascript'),
+      [],
+    );
+
+    const nbDoc = await vscode.workspace.openTextDocument(
+      write('untrusted.dsnb', "# Restricted\n\n```ds\nfrom 'orders.csv' | where amount = 1 | project amout\n```\n"),
+    );
+    await vscode.window.showTextDocument(nbDoc);
+    assert.equal(nbDoc.languageId, 'datascript-notebook');
+    const [diag] = await waitForCodes(nbDoc.uri, ['DS0110']);
+    assert.equal(diag.range.start.line, 3);
+    assert.deepEqual(await codeLenses(nbDoc.uri), []);
+    // No schema check follows later either.
+    await sleep(1_500);
+    assert.deepEqual(codes(nbDoc.uri), ['DS0110']);
+  });
+
   it('keeps checking syntax as the user types', async () => {
     const document = await open('typing.ds', "from 'orders.csv' | take 1\n");
     await waitForCodes(document.uri, []);

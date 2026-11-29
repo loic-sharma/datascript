@@ -28,10 +28,11 @@ mod serialize;
 
 use std::ops::Range;
 
-use datascript_diagnostics::{FileId, Span};
+use datascript_diagnostics::{Diagnostic, FileId, Span};
 use serde::{Deserialize, Serialize};
 
 use crate::notebook::parse::{CellLayoutMeta, CellPositionMap, NotebookLayoutMeta};
+use crate::stitch::StitchedProgram;
 
 /// The kind of a `.dsnb` notebook cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -226,6 +227,110 @@ impl Notebook {
             }
         }
         None
+    }
+
+    /// Finds the DataScript cell body containing `file_byte_offset`, returning
+    /// `(cell_index, cell_byte_offset)`.
+    ///
+    /// Returns `None` when `file_byte_offset` lies in Markdown prose, frontmatter, a separator,
+    /// on a fence line (including the closing fence of a zero-line `` ```ds\n``` `` cell), or at
+    /// the end of an unclosed opening fence with no trailing newline. An unclosed empty fence
+    /// followed by a newline (`` ```ds\n ``) matches at the new body line.
+    pub fn datascript_cell_at_file_byte(&self, file_byte_offset: usize) -> Option<(usize, usize)> {
+        for (idx, cell) in self.cells.iter().enumerate() {
+            if cell.kind != CellKind::DataScript {
+                continue;
+            }
+            if cell.positions.lines.is_empty()
+                && !(cell.has_unclosed_fence()
+                    && cell.positions.empty_pos.byte_offset > cell.layout.raw_range.end)
+            {
+                continue;
+            }
+            if let Some(local) = cell.cell_offset_from_file_byte(file_byte_offset) {
+                return Some((idx, local));
+            }
+        }
+        None
+    }
+
+    /// Maps a [`Span`] from `stitched` ([`StitchedProgram::FILE_ID`]) back to a [`Span`] in the
+    /// original `.dsnb` file (`file`), accounting for Markdown prose, fence lines, stripped
+    /// indentation, and CRLF line endings.
+    ///
+    /// Spans already pointing to another file are returned unchanged. If `stitched` has no
+    /// DataScript cells, spans in [`StitchedProgram::FILE_ID`] map to an empty span at byte 0 of
+    /// `file`.
+    pub fn map_stitched_span(&self, stitched: &StitchedProgram, span: Span, file: FileId) -> Span {
+        if span.file != StitchedProgram::FILE_ID {
+            return span;
+        }
+        let cell_span = stitched.map_span(span);
+        if cell_span.file == StitchedProgram::FILE_ID {
+            return Span::empty(file, 0);
+        }
+        let Some(cell) = self.cells.get(cell_span.file.0 as usize) else {
+            return Span::empty(file, 0);
+        };
+        cell.file_span(cell_span.start as usize..cell_span.end as usize, file)
+    }
+
+    /// Maps a byte range `range` in `stitched`'s combined text back to a byte range in the
+    /// original `.dsnb` file.
+    ///
+    /// Returns `None` if `range` does not map to a cell in this notebook.
+    pub fn map_stitched_range(
+        &self,
+        stitched: &StitchedProgram,
+        range: Range<usize>,
+    ) -> Option<Range<usize>> {
+        let (cell_file, local_start, local_end) = stitched.map_range(range.start, range.end)?;
+        if cell_file == StitchedProgram::FILE_ID {
+            return None;
+        }
+        let cell = self.cells.get(cell_file.0 as usize)?;
+        Some(cell.file_byte_range(local_start..local_end))
+    }
+
+    /// Rewrites every span in `diagnostic` (primary label, secondary labels, suggestion edits, and
+    /// location-less `file`) from `stitched` ([`StitchedProgram::FILE_ID`]) to exact byte spans in
+    /// the original `.dsnb` file (`file`).
+    pub fn map_stitched_diagnostic(
+        &self,
+        stitched: &StitchedProgram,
+        mut diagnostic: Diagnostic,
+        file: FileId,
+    ) -> Diagnostic {
+        for label in diagnostic
+            .primary
+            .iter_mut()
+            .chain(diagnostic.secondary.iter_mut())
+        {
+            label.span = self.map_stitched_span(stitched, label.span, file);
+        }
+        for help in &mut diagnostic.help {
+            for edit in help.suggestion.iter_mut().flat_map(|s| s.edits.iter_mut()) {
+                edit.span = self.map_stitched_span(stitched, edit.span, file);
+            }
+        }
+        if diagnostic.file == Some(StitchedProgram::FILE_ID) {
+            diagnostic.file = Some(file);
+        }
+        diagnostic
+    }
+
+    /// Maps every diagnostic from checking or running `stitched` back to exact byte spans in the
+    /// original `.dsnb` file (`file`).
+    pub fn map_stitched_diagnostics(
+        &self,
+        stitched: &StitchedProgram,
+        diagnostics: Vec<Diagnostic>,
+        file: FileId,
+    ) -> Vec<Diagnostic> {
+        diagnostics
+            .into_iter()
+            .map(|d| self.map_stitched_diagnostic(stitched, d, file))
+            .collect()
     }
 }
 

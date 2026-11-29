@@ -262,6 +262,14 @@ impl Client {
         .await;
     }
 
+    async fn open_notebook(&self, uri: &str, text: &str) {
+        self.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": { "uri": uri, "languageId": "datascript-notebook", "version": 1, "text": text } }),
+        )
+        .await;
+    }
+
     /// Replaces `[start, end)` (line, UTF-16 character) with `text`.
     async fn edit(&self, uri: &str, version: i32, start: (u32, u32), end: (u32, u32), text: &str) {
         self.notify(
@@ -3248,5 +3256,622 @@ async fn a_panic_during_run_becomes_ds9001_and_the_server_stays_up() {
         )
         .await;
     assert_eq!(lenses.as_array().map(Vec::len), Some(1), "{lenses}");
+    client.shutdown().await;
+}
+
+// ---- `.dsnb` notebooks (M4-06) ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notebook_live_diagnostics_cross_cell_ds1003_utf16_and_incremental_edits() {
+    let mut client = Client::start(
+        Arc::new(DataFusionEngine::default()),
+        one_publish(20),
+        false,
+    )
+    .await;
+    client.write("orders.csv", ORDERS);
+    let uri = client.uri("analysis.dsnb");
+    // Line 0: ---
+    // Line 1: title: Orders
+    // Line 2: ---
+    // Line 3:
+    // Line 4: # Exploration 🚀
+    // Line 5:
+    // Line 6:   ```ds
+    // Line 7:   let cutoff = 10;
+    // Line 8:   ```
+    // Line 9:
+    // Line 10: ```datascript
+    // Line 11: let cutoff = 20;
+    // Line 12: from 'orders.csv' | where customerId == "é😀" | project amout
+    // Line 13: ```
+    let notebook = concat!(
+        "---\n",
+        "title: Orders\n",
+        "---\n",
+        "\n",
+        "# Exploration 🚀\n",
+        "\n",
+        "  ```ds\n",
+        "  let cutoff = 10;\n",
+        "  ```\n",
+        "\n",
+        "```datascript\n",
+        "let cutoff = 20;\n",
+        "from 'orders.csv' | where customerId == \"é😀\" | project amout\n",
+        "```\n",
+    );
+    client.open_notebook(&uri, notebook).await;
+    let published = client.diagnostics(&uri).await;
+    assert_eq!(published.codes(), ["DS1003", "DS1001"]);
+
+    // DS1003 primary is at line 11 (`let cutoff = 20;`), secondary points back to line 7
+    // (indented by 2 spaces: `  let cutoff = 10;` -> column 6..12).
+    let ds1003 = &published.diagnostics[0];
+    assert_eq!(
+        ds1003["range"]["start"],
+        json!({ "line": 11, "character": 4 })
+    );
+    assert_eq!(
+        ds1003["range"]["end"],
+        json!({ "line": 11, "character": 10 })
+    );
+    let related = ds1003["relatedInformation"].as_array().unwrap();
+    let prev_def = related
+        .iter()
+        .find(|r| r["location"]["range"]["start"]["line"] == 7)
+        .expect("secondary label pointing to cell 1 definition on line 7");
+    assert_eq!(
+        prev_def["location"]["range"]["start"],
+        json!({ "line": 7, "character": 6 })
+    );
+    assert_eq!(
+        prev_def["location"]["range"]["end"],
+        json!({ "line": 7, "character": 12 })
+    );
+
+    // DS1001 on line 12 counts UTF-16 code units (`é` = 1, `😀` = 2): `amout` starts at col 57.
+    let ds1001 = &published.diagnostics[1];
+    let expected_start = "from 'orders.csv' | where customerId == \"é😀\" | project "
+        .encode_utf16()
+        .count() as u32;
+    assert_eq!(
+        ds1001["range"]["start"],
+        json!({ "line": 12, "character": expected_start })
+    );
+    assert_eq!(
+        ds1001["range"]["end"],
+        json!({ "line": 12, "character": expected_start + 5 })
+    );
+
+    // Fix both errors incrementally and verify diagnostics clear.
+    client.edit(&uri, 2, (11, 4), (11, 10), "cutoff2").await;
+    client
+        .edit(
+            &uri,
+            3,
+            (12, expected_start),
+            (12, expected_start + 5),
+            "amount",
+        )
+        .await;
+    let cleared = client.diagnostics(&uri).await;
+    assert_eq!(cleared.codes(), Vec::<&str>::new());
+
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notebook_completion_hover_and_signature_help_inside_and_outside_fences() {
+    let mut client = Client::start(
+        Arc::new(DataFusionEngine::default()),
+        one_publish(20),
+        false,
+    )
+    .await;
+    client.write("orders.csv", ORDERS);
+    let uri = client.uri("ide.dsnb");
+    client.open_notebook(&uri, "").await;
+    let _ = client.diagnostics(&uri).await;
+
+    // 1. Completion inside a second cell sees columns from an upstream tabular `let`, and its
+    //    TextEdit range maps to exact `.dsnb` UTF-16 coordinates (including stripped indent).
+    let marked_col = concat!(
+        "# Header\n",
+        "\n",
+        "```ds\n",
+        "let cutoff = 100;\n",
+        "let big = from 'orders.csv' | where amount > cutoff;\n",
+        "```\n",
+        "\n",
+        "  ```ds\n",
+        "  from big | where am‸\n",
+        "  ```\n",
+    );
+    let completion = client
+        .at_cursor("textDocument/completion", &uri, 2, marked_col)
+        .await;
+    let items = completion.as_array().expect("completion items");
+    let amount = items
+        .iter()
+        .find(|i| i["label"] == "amount")
+        .expect("column `amount` from upstream tabular `let`");
+    assert_eq!(
+        amount["textEdit"]["range"],
+        json!({
+            "start": { "line": 8, "character": 19 },
+            "end": { "line": 8, "character": 21 }
+        })
+    );
+    assert!(
+        items.iter().any(|i| i["label"] == "cutoff"),
+        "upstream scalar `let` offered in row expression: {items:?}"
+    );
+
+    // 2. File path completion resolves relative to the `.dsnb` file's directory.
+    let marked_file = concat!("# Files\n", "\n", "```ds\n", "from '‸'\n", "```\n",);
+    let files = client
+        .at_cursor("textDocument/completion", &uri, 3, marked_file)
+        .await;
+    assert!(
+        files
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["label"] == "orders.csv"),
+        "expected orders.csv in file completion: {files}"
+    );
+
+    // 3. Hover on an upstream `let` and on a column inside a `ds` fence returns markdown and
+    //    exact `.dsnb` ranges.
+    let marked_hover_let = concat!(
+        "# Hover\n",
+        "\n",
+        "```ds\n",
+        "let cutoff = 100;\n",
+        "```\n",
+        "\n",
+        "```ds\n",
+        "from 'orders.csv' | where amount > cut‸off\n",
+        "```\n",
+    );
+    let hover = client
+        .at_cursor("textDocument/hover", &uri, 4, marked_hover_let)
+        .await;
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .is_some_and(|s| s.contains("long")),
+        "expected `long` hover for upstream `let`: {hover}"
+    );
+    assert_eq!(
+        hover["range"],
+        json!({
+            "start": { "line": 7, "character": 35 },
+            "end": { "line": 7, "character": 41 }
+        })
+    );
+
+    // 4. Signature help inside a function call in a `ds` fence.
+    let marked_sig = concat!(
+        "# Sig\n",
+        "\n",
+        "```ds\n",
+        "from 'orders.csv' | extend s = substring(customerId, ‸)\n",
+        "```\n",
+    );
+    let sig = client
+        .at_cursor("textDocument/signatureHelp", &uri, 5, marked_sig)
+        .await;
+    assert_eq!(sig["activeParameter"], 1);
+    assert!(
+        sig["signatures"][0]["label"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("substring(")),
+        "{sig}"
+    );
+
+    // 5. Cursor outside `ds` fences (Markdown prose, fence line, empty ` ```ds\n``` ` closing
+    //    fence) returns null for completion, hover, and signature help.
+    let in_markdown = "# Pro‸se\n\n```ds\nfrom 'orders.csv'\n```\n";
+    assert_eq!(
+        client
+            .at_cursor("textDocument/completion", &uri, 6, in_markdown)
+            .await,
+        Value::Null
+    );
+    assert_eq!(
+        client
+            .at_cursor("textDocument/hover", &uri, 7, in_markdown)
+            .await,
+        Value::Null
+    );
+    assert_eq!(
+        client
+            .at_cursor("textDocument/signatureHelp", &uri, 8, in_markdown)
+            .await,
+        Value::Null
+    );
+
+    let on_empty_close_fence = "# Empty\n\n```ds\n‸```\n";
+    assert_eq!(
+        client
+            .at_cursor("textDocument/completion", &uri, 9, on_empty_close_fence)
+            .await,
+        Value::Null
+    );
+
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notebook_code_actions_navigation_rename_symbols_tokens_lenses_and_run() {
+    let mut client = Client::start(
+        Arc::new(DataFusionEngine::default()),
+        one_publish(20),
+        false,
+    )
+    .await;
+    client.write("orders.csv", ORDERS);
+    let uri = client.uri("full.dsnb");
+    // Line 0: # Full features
+    // Line 1:
+    // Line 2: ```ds
+    // Line 3: let min_amt = 15;
+    // Line 4: ```
+    // Line 5:
+    // Line 6: ```ds
+    // Line 7: from 'orders.csv' | where amount = min_amt | project orderId
+    // Line 8: ```
+    let text = concat!(
+        "# Full features\n",
+        "\n",
+        "```ds\n",
+        "let min_amt = 15;\n",
+        "```\n",
+        "\n",
+        "```ds\n",
+        "from 'orders.csv' | where amount = min_amt | project orderId\n",
+        "```\n",
+    );
+    client.open_notebook(&uri, text).await;
+    let diags = client.diagnostics(&uri).await;
+    assert_eq!(diags.codes(), ["DS0110"]);
+
+    // Quick fix for `=` -> `==` at line 7, col 33..34.
+    let actions = client
+        .request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": 7, "character": 33 },
+                    "end": { "line": 7, "character": 34 }
+                },
+                "context": { "diagnostics": [] }
+            }),
+        )
+        .await;
+    let fix = &actions.as_array().unwrap()[0];
+    assert_eq!(fix["isPreferred"], true);
+    let edit = &fix["edit"]["changes"][&uri][0];
+    assert_eq!(edit["newText"], "==");
+    assert_eq!(
+        edit["range"],
+        json!({
+            "start": { "line": 7, "character": 33 },
+            "end": { "line": 7, "character": 34 }
+        })
+    );
+
+    // Fix `=` -> `>` so the query runs cleanly.
+    client.edit(&uri, 2, (7, 33), (7, 34), ">").await;
+    assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
+
+    // Go-to-definition on `min_amt` at line 7 jumps to line 3.
+    let def = client
+        .request(
+            "textDocument/definition",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": 7, "character": 36 }
+            }),
+        )
+        .await;
+    assert_eq!(
+        def["range"],
+        json!({
+            "start": { "line": 3, "character": 4 },
+            "end": { "line": 3, "character": 11 }
+        })
+    );
+
+    // References on `min_amt` finds both cells (lines 3 and 7).
+    let refs = client
+        .request(
+            "textDocument/references",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": 7, "character": 36 },
+                "context": { "includeDeclaration": true }
+            }),
+        )
+        .await;
+    let refs = refs.as_array().unwrap();
+    assert_eq!(refs.len(), 2);
+    assert_eq!(refs[0]["range"]["start"]["line"], 3);
+    assert_eq!(refs[1]["range"]["start"]["line"], 7);
+
+    // prepareRename returns the `.dsnb` range and placeholder.
+    let prep = client
+        .request(
+            "textDocument/prepareRename",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": 7, "character": 36 }
+            }),
+        )
+        .await;
+    assert_eq!(prep["placeholder"], "min_amt");
+    assert_eq!(
+        prep["range"],
+        json!({
+            "start": { "line": 7, "character": 35 },
+            "end": { "line": 7, "character": 42 }
+        })
+    );
+
+    // Renaming `min_amt` to an in-scope column (`amount`) fails naming the exact `.dsnb` line (line 8).
+    let shadowed = client
+        .request_response(
+            "textDocument/rename",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": 7, "character": 36 },
+                "newName": "amount"
+            }),
+        )
+        .await;
+    let msg = shadowed["error"]["message"].as_str().unwrap();
+    assert!(
+        msg.contains("line 8"),
+        "expected `.dsnb` 1-based line 8 in rename error, got: {msg}"
+    );
+
+    // Navigation and rename on Markdown prose return null.
+    for method in [
+        "textDocument/definition",
+        "textDocument/references",
+        "textDocument/prepareRename",
+    ] {
+        let res = client
+            .request(
+                method,
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": { "line": 0, "character": 3 },
+                    "context": { "includeDeclaration": true }
+                }),
+            )
+            .await;
+        assert_eq!(res, Value::Null, "{method} on Markdown should return null");
+    }
+    assert_eq!(
+        client
+            .request(
+                "textDocument/rename",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": { "line": 0, "character": 3 },
+                    "newName": "x"
+                }),
+            )
+            .await,
+        Value::Null
+    );
+
+    // Rename `min_amt` -> `floor` edits both cells (lines 3 and 7).
+    let renamed = client
+        .request(
+            "textDocument/rename",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": 7, "character": 36 },
+                "newName": "floor"
+            }),
+        )
+        .await;
+    let edits = renamed["changes"][&uri].as_array().unwrap();
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[0]["range"]["start"]["line"], 3);
+    assert_eq!(edits[1]["range"]["start"]["line"], 7);
+
+    // Document symbols list `min_amt` (line 3) and `query 1` (line 7).
+    let symbols = client
+        .request(
+            "textDocument/documentSymbol",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+        .await;
+    let syms = symbols.as_array().unwrap();
+    assert_eq!(syms.len(), 2);
+    assert_eq!(syms[0]["name"], "min_amt");
+    assert_eq!(syms[0]["range"]["start"]["line"], 3);
+    assert_eq!(syms[1]["name"], "query 1");
+    assert_eq!(syms[1]["range"]["start"]["line"], 7);
+
+    // Semantic tokens emit tokens on lines 3 and 7 only (not Markdown line 0).
+    let tokens = client
+        .request(
+            "textDocument/semanticTokens/full",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+        .await;
+    let data = tokens["data"].as_array().unwrap();
+    assert!(!data.is_empty());
+    // First token delta_line is 3 (`let` on line 3).
+    assert_eq!(data[0], 3);
+
+    // CodeLens places "▶ Run" on line 7 (query 1).
+    let lenses = client
+        .request(
+            "textDocument/codeLens",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+        .await;
+    let lenses = lenses.as_array().unwrap();
+    assert_eq!(lenses.len(), 1);
+    assert_eq!(lenses[0]["range"]["start"]["line"], 7);
+    assert_eq!(lenses[0]["command"]["title"], "▶ Run");
+
+    // `datascript/run` executes the notebook (whole file and specific statement) and returns the table.
+    let output = client.run(&uri, None).await.unwrap();
+    assert_eq!(output, "orderId\nlong\n-------\n      2\n");
+    let stmt_out = client.run(&uri, Some(1)).await.unwrap();
+    assert_eq!(stmt_out, "orderId\nlong\n-------\n      2\n");
+
+    // Runtime error during `datascript/run` publishes a diagnostic at the exact `.dsnb` line.
+    client.write("div.csv", "x\n0\n");
+    let rt_uri = client.uri("runtime.dsnb");
+    client
+        .open_notebook(
+            &rt_uri,
+            "# Runtime\n\n```ds\nfrom 'div.csv' | extend y = 10 / x\n```\n",
+        )
+        .await;
+    assert_eq!(
+        client.diagnostics(&rt_uri).await.codes(),
+        Vec::<&str>::new()
+    );
+    let rt_out = client.run(&rt_uri, None).await.unwrap();
+    assert!(rt_out.contains("DS4003"), "{rt_out}");
+    let rt_diags = client.diagnostics(&rt_uri).await;
+    assert_eq!(rt_diags.codes(), ["DS4003"]);
+    assert_eq!(rt_diags.diagnostics[0]["range"]["start"]["line"], 3);
+
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notebook_document_symbols_preserve_selection_range_invariant_and_extension_fallback() {
+    let mut client = Client::start(
+        Arc::new(DataFusionEngine::default()),
+        one_publish(20),
+        false,
+    )
+    .await;
+    client.write("orders.csv", ORDERS);
+
+    // Unclosed block comment inside a `let` in cell 0 followed by cell 1: `selectionRange` must
+    // still be contained within `range`.
+    let uri = client.uri("broken-comment.dsnb");
+    // Open with `languageId: "datascript"` to also verify `.dsnb` URI extension fallback.
+    client
+        .open(
+            &uri,
+            concat!(
+                "# Broken\n",
+                "\n",
+                "```ds\n",
+                "let x = (1 /* unclosed\n",
+                "```\n",
+                "\n",
+                "```ds\n",
+                "from 'orders.csv'\n",
+                "```\n",
+            ),
+        )
+        .await;
+    let _ = client.diagnostics(&uri).await;
+
+    let symbols = client
+        .request(
+            "textDocument/documentSymbol",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+        .await;
+    for sym in symbols.as_array().unwrap() {
+        let start = (
+            sym["range"]["start"]["line"].as_u64().unwrap(),
+            sym["range"]["start"]["character"].as_u64().unwrap(),
+        );
+        let end = (
+            sym["range"]["end"]["line"].as_u64().unwrap(),
+            sym["range"]["end"]["character"].as_u64().unwrap(),
+        );
+        let sel_start = (
+            sym["selectionRange"]["start"]["line"].as_u64().unwrap(),
+            sym["selectionRange"]["start"]["character"]
+                .as_u64()
+                .unwrap(),
+        );
+        let sel_end = (
+            sym["selectionRange"]["end"]["line"].as_u64().unwrap(),
+            sym["selectionRange"]["end"]["character"].as_u64().unwrap(),
+        );
+        assert!(
+            start <= sel_start && sel_end <= end,
+            "selectionRange must lie inside range: {sym}"
+        );
+    }
+
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notebook_syntax_only_and_watched_files() {
+    // 1. In syntax-only mode, a `.dsnb` reports syntax errors at exact `.dsnb` lines and calls
+    //    `Engine::schema_of` zero times (`NoReads` panics on any schema read).
+    let mut restricted = Client::start_with(
+        Arc::new(NoReads(DataFusionEngine::default())),
+        one_publish(20),
+        false,
+        json!({ "syntaxOnly": true }),
+    )
+    .await;
+    let uri = restricted.uri("untrusted.dsnb");
+    let nb = "# Untrusted\n\n```ds\nfrom 'missing.csv' | where x = 1\n```\n";
+    restricted.open_notebook(&uri, nb).await;
+    let diags = restricted.diagnostics(&uri).await;
+    assert_eq!(diags.codes(), ["DS0110"]);
+    assert_eq!(diags.diagnostics[0]["range"]["start"]["line"], 3);
+    restricted.shutdown().await;
+
+    // 2. Saving a `.dsnb` file does not trigger schema invalidation, while changing a data file does.
+    let mut client =
+        Client::start(Arc::new(DataFusionEngine::default()), one_publish(20), true).await;
+    let uri = client.uri("watch.dsnb");
+    client
+        .open_notebook(
+            &uri,
+            "# Watch\n\n```ds\nfrom 'regions.csv' | project region\n```\n",
+        )
+        .await;
+    assert_eq!(client.diagnostics(&uri).await.codes(), ["DS3001"]);
+
+    // Watched change to `.dsnb` itself publishes nothing.
+    client
+        .notify(
+            "workspace/didChangeWatchedFiles",
+            json!({ "changes": [{ "uri": uri, "type": 2 }] }),
+        )
+        .await;
+    assert!(
+        client
+            .publishes_within(&uri, Duration::from_millis(120))
+            .await
+            .is_empty()
+    );
+
+    // Creating `regions.csv` and notifying clears DS3001.
+    let csv_uri = client.write("regions.csv", "id,region\n1,eu\n");
+    client
+        .notify(
+            "workspace/didChangeWatchedFiles",
+            json!({ "changes": [{ "uri": csv_uri, "type": 1 }] }),
+        )
+        .await;
+    assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
+
     client.shutdown().await;
 }

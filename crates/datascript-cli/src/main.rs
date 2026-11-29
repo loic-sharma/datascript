@@ -31,7 +31,7 @@ use crate::args::{
     CheckArgs, CheckFormat, Cli, ColorChoice, Command, ExplainArgs, RunArgs, TableArg, UiArgs,
 };
 use crate::output::{Destination, OutputError};
-use crate::script::{Reporter, Sources};
+use crate::script::{Prepared, Reporter, Sources};
 
 /// The program has errors.
 const EXIT_ERRORS: u8 = 1;
@@ -275,10 +275,10 @@ async fn check(args: CheckArgs, reporter: &Reporter) -> u8 {
             }
         };
         let ctx = session.exec_context(&script.base_dir);
-        let analysis = session
-            .check(sources.file(&script), script.file, &ctx)
-            .await;
-        all.extend(analysis.diagnostics);
+        let prepared = Prepared::new(sources.file(&script), &script);
+        let (check_src, check_file) = prepared.check_source();
+        let analysis = session.check(check_src, check_file, &ctx).await;
+        all.extend(prepared.map_diagnostics(analysis.diagnostics));
     }
     if let Err(code) = report_check(args.format, reporter, &sources, &all) {
         return code;
@@ -330,16 +330,16 @@ async fn explain(args: ExplainArgs, reporter: &Reporter) -> u8 {
         Err(d) => return reporter.fail_usage(&sources, &d),
     };
     let ctx = session.exec_context(&script.base_dir);
-    match session
-        .explain(sources.file(&script), script.file, &ctx)
-        .await
-    {
+    let prepared = Prepared::new(sources.file(&script), &script);
+    let (explain_src, explain_file) = prepared.check_source();
+    match session.explain(explain_src, explain_file, &ctx).await {
         Ok(text) => match output::write_stdout(text.as_bytes()) {
             Ok(()) => 0,
             Err(e) => e.exit_code(),
         },
         Err(diagnostics) => {
-            reporter.report(&sources, &diagnostics);
+            let mapped = prepared.map_diagnostics(diagnostics);
+            reporter.report(&sources, &mapped);
             EXIT_ERRORS
         }
     }
@@ -362,13 +362,15 @@ async fn run_script(args: RunArgs, reporter: &Reporter) -> u8 {
             "send it to a file with `--output result.arrow`, or pipe it to another program",
         );
     }
-    let src = sources.file(&script);
+    let prepared = Prepared::new(sources.file(&script), &script);
+    let (run_src, run_file) = prepared.check_source();
     let ctx = session.exec_context(&script.base_dir);
 
     // Checked once; then queries run one at a time, each streamed as it computes (M2-11).
-    let mut run = session.start(src, script.file, &ctx).await;
+    let mut run = session.start(run_src, run_file, &ctx).await;
     if run.has_errors() {
-        reporter.report(&sources, &run.diagnostics);
+        let mapped = prepared.map_diagnostics(run.diagnostics);
+        reporter.report(&sources, &mapped);
         return EXIT_ERRORS;
     }
     // Formats that hold one result, and `--statement`, need the number of queries first.
@@ -376,7 +378,7 @@ async fn run_script(args: RunArgs, reporter: &Reporter) -> u8 {
         let lines: Vec<u32> = run
             .queries()
             .iter()
-            .map(|q| src.line_col(q.span.start).line)
+            .map(|q| prepared.line_of(q.span))
             .collect();
         match args.statement {
             Some(n) if n.get() > lines.len() => args::usage_error(
@@ -404,6 +406,7 @@ async fn run_script(args: RunArgs, reporter: &Reporter) -> u8 {
 
     let mut diagnostics = std::mem::take(&mut run.diagnostics);
     diagnostics.extend(chart_not_drawn(charts_of(run.queries())));
+    let diagnostics = prepared.map_diagnostics(diagnostics);
     reporter.report(&sources, &diagnostics);
     let layout = output::Layout {
         format: args.format.into(),
@@ -411,7 +414,7 @@ async fn run_script(args: RunArgs, reporter: &Reporter) -> u8 {
         frontend: output::Frontend::Run,
     };
     let mut sink = output::Sink::new(destination);
-    let line_of = |span: Span| Some(src.line_col(span.start).line);
+    let line_of = |span: Span| Some(prepared.line_of(span));
     let streamed = output::stream_results(&mut sink, layout, &mut run, &line_of).await;
     // Stop the program before reporting: a write error leaves the current query running.
     drop(run);
@@ -421,6 +424,7 @@ async fn run_script(args: RunArgs, reporter: &Reporter) -> u8 {
     };
     match streamed.error {
         Some(error) => {
+            let error = prepared.map_diagnostic(error);
             reporter.report(&sources, &[error]);
             EXIT_ERRORS
         }

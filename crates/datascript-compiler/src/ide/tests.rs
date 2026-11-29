@@ -1146,6 +1146,7 @@ fn rename_rejects_name_shadowed_by_in_scope_column() {
         Err(RenameError::ShadowedByColumn {
             name: "amount".into(),
             line: 2,
+            offset: text.rfind("cutoff").unwrap(),
         })
     );
     // Non-colliding name still succeeds.
@@ -1162,6 +1163,7 @@ fn rename_rejects_name_shadowed_by_in_scope_column() {
         Err(RenameError::ShadowedByColumn {
             name: "total".into(),
             line: 2,
+            offset: ext_text.rfind("cutoff").unwrap(),
         })
     );
 

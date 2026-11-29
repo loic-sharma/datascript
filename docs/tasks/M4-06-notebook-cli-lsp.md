@@ -1,6 +1,6 @@
 # M4-06 — `.dsnb` notebooks in CLI (`ds run`/`ds check`) and LSP / VS Code
 
-**Status:** todo
+**Status:** done — added `.dsnb` stitched-span/diagnostic mapping helpers in `datascript-compiler`, `.dsnb` support in `ds check`/`ds run`/`ds explain`, full `.dsnb` notebook support in `datascript-lsp`, and `datascript-notebook` registration + embedded TextMate grammar in `editors/vscode`, with CLI, LSP, grammar, and VS Code E2E tests.
 **Depends on:** M4-08, M4-13, M3-01, M3-02
 **Crates:** `datascript-cli`, `datascript-lsp`, `editors/vscode`
 **Diagnostic codes:** none
@@ -24,13 +24,13 @@ independent of `datascript-server`.
     signature help inside ` ```ds ` fences with spans mapped back to `.dsnb` UTF-16 positions.
 
 ## Acceptance criteria
-- [ ] CLI integration tests (`crates/datascript-cli/tests/`, used rather than `.dstest` because
+- [x] CLI integration tests (`crates/datascript-cli/tests/`, used rather than `.dstest` because
       `.dstest` models single-snippet `---- query` programs while CLI file tests verify multi-file
       `.dsnb` fixtures end-to-end) covering `ds check`, `ds run`, and `ds explain` on `.dsnb` files
       (cross-cell `let`s, accurate `.dsnb` diagnostic line numbers, `DS1003` across cells, shared
       `now()`).
-- [ ] LSP integration tests (`crates/datascript-lsp/tests/`) verifying diagnostics, completion, and
+- [x] LSP integration tests (`crates/datascript-lsp/tests/`) verifying diagnostics, completion, and
       hover inside ` ```ds ` fences of an open `.dsnb` document.
-- [ ] VS Code extension activates on `.dsnb` files without interfering with regular `.md` files.
+- [x] VS Code extension activates on `.dsnb` files without interfering with regular `.md` files.
 
 ## Follow-ups

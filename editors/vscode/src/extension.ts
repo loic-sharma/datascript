@@ -109,6 +109,8 @@ async function start(): Promise<void> {
     documentSelector: [
       { language: 'datascript', scheme: 'file' },
       { language: 'datascript', scheme: 'untitled' },
+      { language: 'datascript-notebook', scheme: 'file' },
+      { language: 'datascript-notebook', scheme: 'untitled' },
     ],
     initializationOptions: startOptions,
     outputChannel: output,
