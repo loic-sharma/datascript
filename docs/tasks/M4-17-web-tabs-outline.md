@@ -1,4 +1,4 @@
-# M4-17 — Web UI: multi-file tabs, Outline & Scope
+# M4-17 — Web UI: tab pinning, Outline & Scope
 
 **Status:** todo
 **Depends on:** M4-09, M4-04
@@ -6,18 +6,18 @@
 **Diagnostic codes:** none
 
 ## Goal
-Multi-file tabs with pinning, plus the Outline and Scope inspector tabs
+Tab pinning, plus the Outline and Scope inspector tabs
 ([WEB_UI.md §4.2–§4.3](../WEB_UI.md#43-right-pane--contextual-inspector-collapsed-by-default)).
-Split out of M4-05.
+Split out of M4-05. The multi-file tab bar itself moved into M4 v1 (M4-02, D-069).
 
 ## Scope
-- **Multi-file tabs & pinning**: slim tab bar preserving open tabs' outputs, scroll position, and
-  undo history, with pinning and close/pin buttons (M4-05, which depends on this task, adds
-  the `Alt+W` chord and palette commands).
+- **Tab pinning**: pin and unpin tabs in M4-02's tab bar, with a pin button and pinned tabs kept
+  at the left (M4-05, which depends on this task, adds the palette commands; the `Alt+W` close
+  chord is also M4-05's).
 - **Outline & Scope inspector tabs** ([WEB_UI.md §4.3](../WEB_UI.md#43-right-pane--contextual-inspector-collapsed-by-default)).
 
 ## Acceptance criteria
-- [ ] Playwright tests for multi-tab workflows (outputs and undo history survive switching) and the
+- [ ] Playwright tests for pinning (pinned tabs stay at the left and survive closing others) and the
       Outline and Scope tabs (jumping to a heading, a cell, a `let`'s defining cell).
 
 ## Carried over

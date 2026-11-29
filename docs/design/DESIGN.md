@@ -274,9 +274,9 @@ gaps inside a control).
 
 | Fixed size | Value |
 |---|---|
-| Pane header (left, center breadcrumb, right) | 40px |
+| Pane header (left, center tab bar, right) | 40px |
 | Tree row | 24px; indent 12px per level; indent guides 1px `--border-subtle` |
-| Tab (M4-17) | 40px, the same as pane headers, so a tab bar can replace the breadcrumb row |
+| Tab | 40px, the same as pane headers: the tab bar is the center pane's header |
 | Cell header (Run, status, toolbar) | 32px |
 | Grid header / grid row | 32px / 28px; row-number gutter 48px |
 | Grid footer, pane footer | 32px |
@@ -347,8 +347,11 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
   jump link to the cell that has the error.
 - **Banners.** 1px tinted border, ~10% tinted fill, colored icon; text stays primary/secondary.
   Destructive action (Overwrite disk) is a secondary button with `--error` text.
-- **Save indicator.** In the breadcrumb, 12px: `✓ Saved` (tertiary) → `◌ Saving…` (tertiary, spinning)
-  → `⏸ Auto-save paused` (warning). Scratchpads show an `Unsaved` pill and a `Save… ⌘S` ghost button.
+- **Save state.** Shown as an icon in the open file's tab (see Center header): nothing extra when
+  saved, a spinner while saving, an amber warning while auto-save is paused because the file
+  changed on disk, and a dot for an unsaved Scratchpad. Hovering the tab says it in words
+  (`notebooks/sales.dsnb · Saved`, `Saving…`, `Auto-save paused: changed on disk`); the component
+  sheet shows those text forms. A Scratchpad also gets a `Save…` ghost button on the right.
 - **Insert divider.** Hairline with `+ DataScript` / `+ Markdown` small buttons; accent line on hover.
 - **Quick Open (`⌘P`, M4-05; mock screen g).** A 640px modal, 88px from the top, on `--scrim`, with
   `--surface-overlay`, `--r-lg` and `--shadow-overlay`. It has three parts:
@@ -364,22 +367,21 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 
   With an empty query it lists **Recent** files, and the open file is tagged `open`. With no
   matches it shows one plain sentence and notes that hidden files are not searched.
-- **Center header: breadcrumb or tabs.** M4 v1 shows a path breadcrumb (`acme-analytics / notebooks /
-  sales.dsnb`) with the save state after it. The **tabs variant** (proposal for M4-17; mock bar
-  "Header", key `B`, or `#…&header=tabs`; screenshots in
-  [mock/screenshots/tabs-variant/](mock/screenshots/tabs-variant/)) puts open-file tabs in the same
-  40px row instead:
-  - The row turns `--surface-sunken`. The active tab is `--surface-base` with a 2px accent top line,
+- **Center header: open-file tabs (M4 v1, D-069).** The center pane's 40px header is a tab bar;
+  there is no path breadcrumb.
+  - The row is `--surface-sunken`. The active tab is `--surface-base` with a 2px accent top line,
     so it joins the canvas below. Inactive tabs are `--text-tertiary` with hairline separators.
-  - The file-type icon plus name replace the breadcrumb. The full path is in the tab's tooltip.
+  - Each tab shows the file-type icon and name; its tooltip gives the full path and the save state.
     Same-name tabs get a dim folder hint (`sales.dsnb …/archive`), which drops before the name
     does when space runs out.
-  - Save state moves into the tab's 20px trailing slot. The close button shows on the active or
+  - Save state sits in the tab's 20px trailing slot. The close button shows on the active or
     hovered tab, a spinner while saving, a warning icon while changed on disk (the banner still
     explains it), and a dot when unsaved (Scratchpads).
   - Tabs shrink to 120px at most. The active tab never shrinks; beyond that the row clips and
-    scrolls. `+` opens a new Scratchpad (`Alt+N`). Run all, Save… and the inspector toggle stay on
-    the right.
+    scrolls. `+` opens a new Scratchpad (its `Alt+N` chord arrives with M4-05). Run all, Save…
+    and the inspector toggle stay on the right.
+  - Switching tabs keeps each file's editor state, scroll position and undo history, and, once
+    cells run (M4-09), its outputs. Pinning stays in M4-17.
 - **Profiler rows.** One 36px row per column, so a typical result fits the 320px pane without
   scrolling: type glyph, name, distinct count, null % (amber when above 0), and a 64px distribution:
   - **Number, date and timespan:** a histogram of up to 13 bins in neutral grey (`--text-tertiary`),
@@ -436,13 +438,11 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | 2026-11-28 | **Long file names are cut at the end**, with the full name on hover and the extension label always visible | Middle truncation with a fixed tail; middle truncation keeping whole last words | Matches VS Code and Obsidian, and is the simplest to build. Dated exports that differ only at the end look alike until hovered |
 | 2026-11-28 | **Light theme stays warm**: canvas `#fafaf8`, sidebars `#f3f2ef`, warm grey borders and text | Neutral greys with a white `#ffffff` canvas | Light and dark read as one product, since dark is warm charcoal too, and there are no large pure-white areas to glare. The difference is subtle either way |
 | 2026-11-28 | **Quick Open on a data file: `↵` shows its schema, `⇧↵` inserts `from '<rel>'`**, mirroring single and double click in the tree (WEB_UI.md §4.1) | `↵` creates and runs a `take 100` preview cell; leave data files out of Quick Open | `↵` stays a safe navigation action for every file type: it never edits the notebook or starts a query. The footer shows the exact relative path `⇧↵` inserts |
+| 2026-11-28 | **Open-file tabs replace the breadcrumb, in M4 v1** (D-069) | Breadcrumb in v1 with tabs in M4-17; breadcrumb and tabs as two rows | Every open file and its save state are visible at a glance, in the same 40px row. The folder path moves to the tab tooltip and Quick Open. The tab bar moves from M4-17 into M4-02; pinning stays in M4-17 |
 
-The side-by-side comparisons used for these decisions (accent, fonts, cell fill, Markdown hover, light-theme warmth) are kept in
+The side-by-side comparisons used for these decisions (accent, fonts, cell fill, Markdown hover, light-theme warmth, header) are kept in
 [mock/screenshots/decide/](mock/screenshots/decide/).
 
 ## 9. Open questions
 
-1. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
-   glance, but drop the folder path (it moves to a tooltip) and need overflow handling. Adopt tabs
-   when M4-17 lands, ship them in v1 instead of the breadcrumb, or keep the breadcrumb and add tabs
-   as a separate row?
+None open. Every question raised during review has a decision in §8. New questions go here.

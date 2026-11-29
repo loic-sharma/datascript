@@ -1235,6 +1235,19 @@ diagnostics** and **transport/API request errors**:
   WS) rather than inventing a spanless `Diagnostic`.
 *(M4-10, 2026-11-28.)*
 
+### D-069 — Multi-file tabs replace the breadcrumb, in M4 v1 (M4-22, M4-02, M4-17)
+**Accepted.** The center pane's header is a multi-file tab bar from M4 v1 instead of a path
+breadcrumb, and the tab bar moves from M4-17 into M4-02. Each open notebook, script or Scratchpad
+is a tab that keeps its editor state, scroll position and undo history (and its outputs once
+M4-09 runs cells). Save state (saving, changed on disk, unsaved) is shown in the tab, and the full
+path in the tab's tooltip. M4-17 keeps tab pinning and the Outline and Scope inspector tabs.
+
+Why: the design review (docs/design/DESIGN.md §8) compared three options: breadcrumb in v1 with
+tabs later, tabs in v1, and breadcrumb plus tabs as two rows. Tabs in v1 show every open file and
+its save state at a glance, avoid redesigning the header after v1, and cost no extra row. The cost
+is scope: M4-02 must keep several files' state alive instead of one.
+*(M4-22 design review, 2026-11-28.)*
+
 ## Proposed (open questions)
 
 ### Q-003 — `dynamic` representation

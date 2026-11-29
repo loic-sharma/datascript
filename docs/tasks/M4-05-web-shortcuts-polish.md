@@ -8,13 +8,13 @@
 ## Goal
 Keyboard power features on top of M4 v1: Cell Command Mode, Command Palette, Quick Open, and the
 full shortcut set ([WEB_UI.md §5](../WEB_UI.md#5-keyboard-shortcuts--command-mode)). File
-management is M4-16; tabs and Outline/Scope are M4-17.
+management is M4-16; tabs are M4-02 (D-069); tab pinning and Outline/Scope are M4-17.
 
 ## Scope
 - **`Alt+W`/`Alt+N` chords** (matched on `KeyboardEvent.code`, outside text inputs): `Alt+W`
-  closes M4-17's active tab, `Alt+N` opens a new Scratchpad.
+  closes the active tab (M4-02), `Alt+N` opens a new Scratchpad.
 - **Command Palette coverage**: every action is reachable from the palette (WEB_UI §5), including
-  M4-16's new folder, rename, and delete and M4-17's close and pin tab.
+  M4-16's new folder, rename, and delete, closing a tab (M4-02), and M4-17's pin tab.
 - **Cell Command Mode, Command Palette (`Cmd/Ctrl+K` primary) & Quick Open (`Cmd/Ctrl+P`)**: full
   bindings, shortcut cheat sheet (`?`), and subtle keycap hints per
   [WEB_UI.md §5](../WEB_UI.md#5-keyboard-shortcuts--command-mode) (verifying `Cmd/Ctrl+Shift+B`
