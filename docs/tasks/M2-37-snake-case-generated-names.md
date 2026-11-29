@@ -13,7 +13,7 @@ for generated names. This is a deliberate break from KQL, which uses PascalCase:
 
 | Today (KQL) | After | Made by |
 |---|---|---|
-| `Column1`, `Column2`, … | `column1`, `column2`, … | unnamed `project`/`extend` expressions, unnamed `summarize` items that are not a bare aggregate call (`sum(a) * 2`), unnamed `by` keys that read zero or several columns |
+| `Column1`, `Column2`, … | `column_1`, `column_2`, … | unnamed `project`/`extend` expressions, unnamed `summarize` items that are not a bare aggregate call (`sum(a) * 2`), unnamed `by` keys that read zero or several columns |
 | `Count` | `count` | the `count` operator |
 | `ColumnName`, `ColumnOrdinal`, `DataType` | `column_name`, `column_ordinal`, `data_type` | `getschema` |
 
@@ -37,13 +37,15 @@ fixture columns and the examples; M2-39 updates docs, editor and web content.
   `datascript-datafusion` lowering for any name it builds itself rather than reading from the
   plan (for example `getschema`'s Arrow schema) and change it too. Update `hir.rs`'s doc comment
   on `Op::Count`.
-- **Keep `column1`, not `column_1`** (the decision for this task, so collisions read alike:
-  generated `column1` like derived `sum_amount1`). Note for the reviewer: `read_csv(...,
+- **`column_1`, with an underscore** (decided in PR review, 2026-11-29). `read_csv(...,
   header = false)` already names its columns `column_1`, `column_2`, … (DataFusion's default,
-  `tests/cases/sources/reader_csv_options.dstest`), so DataScript would have both `column_1`
-  (reader) and `column1` (generated). If the PR review settles on `column_1` instead, change the
-  table above, the decision and the acceptance grep together. Either way, document the reader's
-  `column_1` names in LANGUAGE.md §3.1 or §3.3, since they are not written down today.
+  `tests/cases/sources/reader_csv_options.dstest`), so every column without a name is spelled
+  the same way, whether the reader or the binder named it. Generated names keep skipping names
+  already taken, so `extend a + 1` after a headerless three-column CSV gives `column_4`; add a
+  `.dstest` case for that. Derived names keep their collision suffix without an underscore
+  (`sum_amount1`, D-040); the decision says why the two differ (a suffix on a derived name versus
+  a position in a generated one). Document the reader's `column_1` names in LANGUAGE.md §3.1 or
+  §3.3, since they are not written down today.
 - **A column named `count` must stay usable.** `count` is a contextual keyword (LANGUAGE.md §1.1,
   D-013): an operator name only after `|`, and an aggregate only when called. A quick check on
   `main` (renaming `Count` to `count` by hand) showed `| where count > 5`, `| project count,
@@ -105,8 +107,9 @@ fixture columns and the examples; M2-39 updates docs, editor and web content.
 - [ ] `from 'orders.csv' | count` gives one `long` column named `count`, and the `count` cases
       in Scope pass as `.dstest` cases, including `| count | where count > 5`.
 - [ ] `getschema` returns `column_name: string, column_ordinal: long, data_type: string`.
-- [ ] `project a + 1` gives `column1`; a second unnamed expression gives `column2`; an input
-      column already named `column1` makes the generated one skip to the next free name.
+- [ ] `project a + 1` gives `column_1`; a second unnamed expression gives `column_2`; an input
+      column already named `column_1` makes the generated one skip to the next free name, and
+      `extend` over a headerless three-column CSV gives `column_4`.
 - [ ] The new decision is in DECISIONS.md, D-040 and D-062 point to it, and LANGUAGE.md §3.2 and
       §3.3 state the convention with ≠ KQL marks.
 - [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
