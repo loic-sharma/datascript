@@ -291,6 +291,13 @@ test.describe("dev-only /__gallery interactive & visual-regression baselines", (
     await expect(uncontrolled).toHaveAttribute("data-last-change", "");
     await expect(uncontrolled).toBeFocused();
 
+    // Live Radix Select opens, selects an option, and closes.
+    const selectTrigger = page.getByTestId("gallery-select-trigger");
+    await expect(selectTrigger).toContainText("Default");
+    await selectTrigger.click();
+    await page.getByRole("option", { name: "Null %" }).click();
+    await expect(selectTrigger).toContainText("Null %");
+
     // Live Radix Tooltip opens on pointer hover (after ~400ms delay).
     await page.getByTestId("gallery-tooltip-trigger").hover();
     await expect(page.getByRole("tooltip")).toContainText("Run cell");

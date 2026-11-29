@@ -1,0 +1,310 @@
+import { describe, expect, it } from "vitest";
+import {
+  basenamePosix,
+  buildScratchpadSaveWarning,
+  dirnamePosix,
+  disambiguateTabHints,
+  extractRelativeSourcePaths,
+  formatBytes,
+  formatDataFileSnippet,
+  isTablePosition,
+  normalizeNewWorkspaceFilePath,
+  normalizeWorkspaceDir,
+  quoteDataScriptString,
+  relativePosixPath,
+} from "../paths.ts";
+import {
+  getTabSaveStatus,
+  getTabSaveStatusLabel,
+  type OpenTab,
+} from "../types.ts";
+
+describe("notebook-relative path calculation", () => {
+  it("resolves paths for a root notebook or Scratchpad", () => {
+    expect(dirnamePosix(null)).toBe("");
+    expect(dirnamePosix("sales.dsnb")).toBe("");
+    expect(relativePosixPath("", "orders.csv")).toBe("orders.csv");
+    expect(relativePosixPath("", "data/orders.parquet")).toBe(
+      "data/orders.parquet",
+    );
+    expect(formatDataFileSnippet(null, "data/orders.parquet")).toBe(
+      "from 'data/orders.parquet'",
+    );
+    expect(formatDataFileSnippet("sales.dsnb", "data/orders.parquet")).toBe(
+      "from 'data/orders.parquet'",
+    );
+    expect(
+      formatDataFileSnippet(null, "data/orders.parquet", { preview: true }),
+    ).toBe("from 'data/orders.parquet' | take 100");
+  });
+
+  it("computes ../ segments for notebooks in single and nested subfolders", () => {
+    expect(dirnamePosix("notebooks/sales.dsnb")).toBe("notebooks");
+    expect(relativePosixPath("notebooks", "data/orders.parquet")).toBe(
+      "../data/orders.parquet",
+    );
+    expect(
+      formatDataFileSnippet("notebooks/sales.dsnb", "data/orders.parquet"),
+    ).toBe("from '../data/orders.parquet'");
+
+    expect(dirnamePosix("notebooks/2026/q3/sales.dsnb")).toBe(
+      "notebooks/2026/q3",
+    );
+    expect(
+      formatDataFileSnippet(
+        "notebooks/2026/q3/sales.dsnb",
+        "data/raw/events.ndjson",
+      ),
+    ).toBe("from '../../../data/raw/events.ndjson'");
+  });
+
+  it("simplifies sibling and descendant paths inside the same subfolder", () => {
+    expect(
+      relativePosixPath("notebooks", "notebooks/orders.csv"),
+    ).toBe("orders.csv");
+    expect(
+      relativePosixPath("notebooks", "notebooks/sub/orders.csv"),
+    ).toBe("sub/orders.csv");
+    expect(
+      relativePosixPath("notebooks/sub", "notebooks/orders.csv"),
+    ).toBe("../orders.csv");
+    expect(
+      relativePosixPath("notebooks/a", "notebooks/b/orders.csv"),
+    ).toBe("../b/orders.csv");
+  });
+
+  it("handles Unicode names and escapes single quotes and backslashes", () => {
+    expect(
+      formatDataFileSnippet(
+        "notebooks/sales.dsnb",
+        "data/régions_ventes_2026.csv",
+      ),
+    ).toBe("from '../data/régions_ventes_2026.csv'");
+    expect(
+      formatDataFileSnippet("notebooks/sales.dsnb", "data/it's_orders.csv"),
+    ).toBe("from '../data/it\\'s_orders.csv'");
+    expect(quoteDataScriptString("a\\b'c")).toBe("'a\\\\b\\'c'");
+  });
+
+  it("omits leading `from ` when inserting at a table position", () => {
+    expect(isTablePosition("from ", 5)).toBe(true);
+    expect(isTablePosition("let x = from ", 13)).toBe(true);
+    expect(isTablePosition("let x=from ", 11)).toBe(true);
+    expect(isTablePosition("from  | take 5", 5)).toBe(true);
+    expect(isTablePosition("from orders | lookup ", 21)).toBe(true);
+    expect(isTablePosition("from orders | join kind = left ", 31)).toBe(true);
+    expect(isTablePosition("from read_csv(", 14)).toBe(true);
+    expect(isTablePosition("from orders | where ", 20)).toBe(false);
+    expect(isTablePosition("", 0)).toBe(false);
+
+    expect(
+      formatDataFileSnippet("notebooks/sales.dsnb", "data/orders.parquet", {
+        tablePosition: true,
+      }),
+    ).toBe("'../data/orders.parquet'");
+  });
+});
+
+describe("Scratchpad save-location warning", () => {
+  const sampleCells = [
+    { kind: "markdown" as const, text: "# Analysis\n\nfrom 'not-a-query.csv'" },
+    {
+      kind: "datascript" as const,
+      text: [
+        "// from 'commented.csv'",
+        "let orders = from 'data/orders.parquet';",
+        "from orders | lookup 'customers.csv' on customerId",
+      ].join("\n"),
+    },
+  ];
+
+  it("returns null when saving to the workspace root", () => {
+    expect(buildScratchpadSaveWarning("", sampleCells)).toBeNull();
+    expect(buildScratchpadSaveWarning(".", sampleCells)).toBeNull();
+    expect(buildScratchpadSaveWarning("/", sampleCells)).toBeNull();
+  });
+
+  it("warns with concrete rewritten path examples when saving into a subfolder", () => {
+    const warning = buildScratchpadSaveWarning("notebooks", sampleCells);
+    expect(warning).not.toBeNull();
+    expect(warning!.targetDir).toBe("notebooks");
+    expect(warning!.examples).toEqual([
+      { original: "data/orders.parquet", updated: "../data/orders.parquet" },
+      { original: "customers.csv", updated: "../customers.csv" },
+    ]);
+    expect(warning!.message).toContain("'data/orders.parquet'");
+    expect(warning!.message).toContain("'../data/orders.parquet'");
+    expect(warning!.message).toContain("1 more path");
+  });
+
+  it("computes multi-level rewrites for deeply nested subfolders", () => {
+    const warning = buildScratchpadSaveWarning("notebooks/2026/q3", [
+      { kind: "datascript", text: "from 'orders.csv' | take 10" },
+    ]);
+    expect(warning).not.toBeNull();
+    expect(warning!.examples).toEqual([
+      { original: "orders.csv", updated: "../../../orders.csv" },
+    ]);
+    expect(warning!.message).toContain("'../../../orders.csv'");
+  });
+
+  it("still warns when saving a Scratchpad with no detected source paths into a subfolder", () => {
+    const warning = buildScratchpadSaveWarning("notebooks", [
+      { kind: "datascript", text: "" },
+    ]);
+    expect(warning).not.toBeNull();
+    expect(warning!.examples).toEqual([]);
+    expect(warning!.message).toContain("notebooks/");
+  });
+
+  it("ignores comments, Markdown cells, and absolute/URI paths, and supports verbatim strings", () => {
+    const paths = extractRelativeSourcePaths([
+      { kind: "markdown", text: "from 'md.csv'" },
+      {
+        kind: "datascript",
+        text: [
+          "/* from 'block_comment.csv' */",
+          "// from 'line_comment.csv'",
+          "from '/abs/file.csv';",
+          "from 'https://example.com/a.csv';",
+          "from @'data/verbatim.parquet';",
+          "from read_csv('data/real.csv', header = true)",
+        ].join("\n"),
+      },
+    ]);
+    expect(paths).toEqual(["data/verbatim.parquet", "data/real.csv"]);
+  });
+});
+
+describe("tab disambiguation & file path validation helpers", () => {
+  it("disambiguates same-name tabs with shortest unique folder hints", () => {
+    const hints = disambiguateTabHints([
+      { id: "t1", path: "notebooks/sales.dsnb", title: "sales.dsnb" },
+      { id: "t2", path: "notebooks/archive/sales.dsnb", title: "sales.dsnb" },
+      { id: "t3", path: "adhoc.ds", title: "adhoc.ds" },
+      { id: "t4", path: null, title: "Scratchpad" },
+    ]);
+    expect(hints).toEqual({
+      t1: "notebooks",
+      t2: "…/archive",
+      t3: null,
+      t4: null,
+    });
+
+    // Root vs subfolder and colliding leaf folder names
+    const nestedHints = disambiguateTabHints([
+      { id: "r1", path: "sales.dsnb", title: "sales.dsnb" },
+      { id: "r2", path: "a/archive/sales.dsnb", title: "sales.dsnb" },
+      { id: "r3", path: "b/archive/sales.dsnb", title: "sales.dsnb" },
+    ]);
+    expect(nestedHints).toEqual({
+      r1: "/",
+      r2: "a/archive",
+      r3: "b/archive",
+    });
+  });
+
+  it("validates and normalizes new workspace file paths", () => {
+    expect(normalizeNewWorkspaceFilePath(".", "q3-review")).toEqual({
+      ok: true,
+      path: "q3-review.dsnb",
+      fileName: "q3-review.dsnb",
+    });
+    expect(
+      normalizeNewWorkspaceFilePath("notebooks/", "q3-review.dsnb"),
+    ).toEqual({
+      ok: true,
+      path: "notebooks/q3-review.dsnb",
+      fileName: "q3-review.dsnb",
+    });
+    expect(normalizeNewWorkspaceFilePath(".", "a/b.dsnb").ok).toBe(false);
+    expect(normalizeNewWorkspaceFilePath(".", "bad.csv").ok).toBe(false);
+    expect(normalizeNewWorkspaceFilePath(".", "").ok).toBe(false);
+    expect(normalizeNewWorkspaceFilePath(".", ".dsnb").ok).toBe(false);
+    expect(
+      normalizeNewWorkspaceFilePath(".", "query.ds", { allowScript: true }),
+    ).toEqual({
+      ok: true,
+      path: "query.ds",
+      fileName: "query.ds",
+    });
+  });
+
+  it("normalizes directories, basenames, and byte sizes", () => {
+    expect(normalizeWorkspaceDir("./notebooks/")).toBe("notebooks");
+    expect(basenamePosix("notebooks/sales.dsnb")).toBe("sales.dsnb");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(48.6 * 1024 * 1024)).toBe("48.6 MB");
+  });
+
+  it("maps tab save queue states to visual status and tooltip labels", () => {
+    const baseTab: OpenTab = {
+      id: "t1",
+      kind: "notebook",
+      path: "sales.dsnb",
+      title: "sales.dsnb",
+      loading: false,
+      loadError: null,
+      cells: [],
+      scriptText: "",
+      scriptEditorId: "s1",
+      activeCellId: null,
+      quickPreviewDismissed: true,
+      saveState: null,
+    };
+
+    expect(getTabSaveStatus({ ...baseTab, path: null })).toBe("unsaved");
+    expect(getTabSaveStatus(baseTab)).toBe("saved");
+    expect(
+      getTabSaveStatus({
+        ...baseTab,
+        saveState: {
+          path: "sales.dsnb",
+          status: "saving",
+          version: "v1",
+          hasUnsavedChanges: true,
+          unsavedDoc: null,
+          error: null,
+          retryAttempt: 0,
+        },
+      }),
+    ).toBe("saving");
+    expect(
+      getTabSaveStatus({
+        ...baseTab,
+        saveState: {
+          path: "sales.dsnb",
+          status: "conflict",
+          version: "v1",
+          hasUnsavedChanges: true,
+          unsavedDoc: null,
+          error: null,
+          retryAttempt: 0,
+        },
+      }),
+    ).toBe("conflict");
+    expect(
+      getTabSaveStatus({
+        ...baseTab,
+        saveState: {
+          path: "sales.dsnb",
+          status: "error",
+          version: "v1",
+          hasUnsavedChanges: true,
+          unsavedDoc: null,
+          error: null,
+          retryAttempt: 3,
+        },
+      }),
+    ).toBe("error");
+
+    expect(getTabSaveStatusLabel("saved")).toBe("Saved");
+    expect(getTabSaveStatusLabel("saving")).toBe("Saving…");
+    expect(getTabSaveStatusLabel("conflict")).toBe(
+      "Auto-save paused: changed on disk",
+    );
+    expect(getTabSaveStatusLabel("error")).toBe("Save failed");
+    expect(getTabSaveStatusLabel("unsaved")).toBe("Unsaved");
+  });
+});

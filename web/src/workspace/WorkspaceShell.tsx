@@ -1,0 +1,1517 @@
+import type { EditorState } from "@codemirror/state";
+import { RefreshCw } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  Banner,
+  Button,
+  Icon,
+  Splitter,
+  Toast,
+  type ToastVariant,
+} from "../components/ui/index.ts";
+import {
+  FileSaveQueue,
+  isRuntimeError,
+  type CellKind,
+  type FileEntry,
+  type Runtime,
+  type WorkspaceInfo,
+} from "../runtime/index.ts";
+import { useTheme } from "../theme/index.ts";
+import type { CodeMirrorHandle } from "./CodeMirrorEditor.tsx";
+import { NewNotebookDialog, SaveScratchpadDialog } from "./Dialogs.tsx";
+import { FileTreePane } from "./FileTreePane.tsx";
+import { InspectorPane } from "./InspectorPane.tsx";
+import { NotebookCanvas } from "./NotebookCanvas.tsx";
+import { TabBar } from "./TabBar.tsx";
+import {
+  basenamePosix,
+  dirnamePosix,
+  formatDataFileSnippet,
+  isTablePosition,
+} from "./paths.ts";
+import type { EditableCell, OpenTab, SelectedSource } from "./types.ts";
+
+const DEFAULT_LEFT_WIDTH = 256;
+const MIN_LEFT_WIDTH = 180;
+const MAX_LEFT_WIDTH = 480;
+
+const DEFAULT_RIGHT_WIDTH = 320;
+const MIN_RIGHT_WIDTH = 240;
+const MAX_RIGHT_WIDTH = 520;
+
+const AUTO_SAVE_DEBOUNCE_MS = 500;
+const MAX_SCAN_DIRS = 40;
+const MAX_SCAN_DEPTH = 4;
+const MAX_PREVIEW_DATA_FILES = 20;
+
+let idCounter = 0;
+function nextClientId(prefix: string): string {
+  idCounter += 1;
+  return `${prefix}-${idCounter}`;
+}
+
+function createScratchpadTab(): OpenTab {
+  const firstCell: EditableCell = {
+    id: nextClientId("cell"),
+    kind: "datascript",
+    text: "",
+  };
+  return {
+    id: nextClientId("tab"),
+    kind: "scratchpad",
+    path: null,
+    title: "Scratchpad",
+    loading: false,
+    loadError: null,
+    cells: [firstCell],
+    scriptText: "",
+    scriptEditorId: nextClientId("script"),
+    activeCellId: firstCell.id,
+    quickPreviewDismissed: false,
+    saveState: null,
+  };
+}
+
+function isPristineScratchpad(tab: OpenTab): boolean {
+  return (
+    tab.kind === "scratchpad" &&
+    tab.path === null &&
+    tab.cells.length === 1 &&
+    tab.cells[0]!.kind === "datascript" &&
+    tab.cells[0]!.text.length === 0
+  );
+}
+
+interface ToastMessage {
+  readonly id: number;
+  readonly variant: ToastVariant;
+  readonly text: string;
+}
+
+type ConnectionState =
+  | { readonly status: "loading" }
+  | { readonly status: "ready"; readonly info: WorkspaceInfo }
+  | { readonly status: "error"; readonly message: string; readonly kind: string };
+
+export interface WorkspaceShellProps {
+  runtime: Runtime;
+}
+
+/**
+ * M4 v1 three-pane workspace shell:
+ * - Left pane: working-directory tree, live filter, hidden toggle, New Notebook, Attached Tables
+ * - Center pane: multi-file tab bar (D-069), cell list / script editor, Scratchpad quick-preview,
+ *   debounced auto-save via `FileSaveQueue`, and 409 conflict banner
+ * - Right pane: collapsible inspector shell (starts collapsed; populated in M4-04)
+ */
+export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
+  const { resolved: resolvedTheme, setTheme } = useTheme();
+
+  // Connection & workspace metadata
+  const [connection, setConnection] = useState<ConnectionState>({
+    status: "loading",
+  });
+  const connectionRef = useRef<ConnectionState>(connection);
+  connectionRef.current = connection;
+  const [connectAttempt, setConnectAttempt] = useState(0);
+
+  // Pane layout state (right pane starts collapsed per WEB_UI.md §4)
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(false);
+  const [leftWidth, setLeftWidth] = useState(DEFAULT_LEFT_WIDTH);
+  const [rightWidth, setRightWidth] = useState(DEFAULT_RIGHT_WIDTH);
+
+  // Workspace file tree state
+  const [showHidden, setShowHidden] = useState(false);
+  const showHiddenRef = useRef(showHidden);
+  showHiddenRef.current = showHidden;
+  const [entriesByDir, setEntriesByDir] = useState<
+    Record<string, readonly FileEntry[]>
+  >({});
+  const entriesByDirRef = useRef(entriesByDir);
+  entriesByDirRef.current = entriesByDir;
+  const [loadingDirs, setLoadingDirs] = useState<Set<string>>(() => new Set());
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const expandedDirsRef = useRef(expandedDirs);
+  expandedDirsRef.current = expandedDirs;
+  const treeScanGenRef = useRef(0);
+  const [treeError, setTreeError] = useState<string | null>(null);
+  const [selectedSource, setSelectedSource] = useState<SelectedSource | null>(
+    null,
+  );
+
+  // Open tabs state (starts with a Scratchpad per WEB_UI.md §2)
+  const initialScratchpad = useMemo(() => createScratchpadTab(), []);
+  const [tabs, setTabs] = useState<OpenTab[]>(() => [initialScratchpad]);
+  const [activeTabId, setActiveTabId] = useState<string>(initialScratchpad.id);
+  const tabsRef = useRef<OpenTab[]>(tabs);
+  tabsRef.current = tabs;
+  const activeTabIdRef = useRef<string>(activeTabId);
+  activeTabIdRef.current = activeTabId;
+
+  // Per-tab FileSaveQueue instances & unsub callbacks
+  const saveQueuesRef = useRef<
+    Map<string, { queue: FileSaveQueue; unsubscribe: () => void }>
+  >(new Map());
+  // In-flight flush promises for recently closed tabs so reopening waits for disk flush.
+  const drainingByPathRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  // Shared CodeMirror EditorState cache (preserves undo/redo history across tab switches)
+  const editorStateCacheRef = useRef<Map<string, EditorState>>(new Map());
+  // Shared scrollTop cache (preserves scroll position across tab switches)
+  const scrollTopCacheRef = useRef<Map<string, number>>(new Map());
+  // Ref to active scrollable canvas element
+  const canvasScrollRef = useRef<HTMLDivElement | null>(null);
+  // Live imperative handles for currently mounted editors
+  const editorHandlesRef = useRef<Map<string, CodeMirrorHandle>>(new Map());
+  // Editor ID waiting to receive focus once mounted
+  const pendingFocusEditorIdRef = useRef<string | null>(null);
+
+  // Dialogs, per-tab conflict action busy state, and toast feedback
+  const [newNotebookOpen, setNewNotebookOpen] = useState(false);
+  const newNotebookOpenRef = useRef(newNotebookOpen);
+  newNotebookOpenRef.current = newNotebookOpen;
+  const [saveScratchpadOpen, setSaveScratchpadOpen] = useState(false);
+  const saveScratchpadOpenRef = useRef(saveScratchpadOpen);
+  saveScratchpadOpenRef.current = saveScratchpadOpen;
+  const [resolvingConflictByTab, setResolvingConflictByTab] = useState<
+    Record<string, "reload" | "overwrite">
+  >({});
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+
+  // Cleanup queues and timers on unmount
+  useEffect(() => {
+    const queues = saveQueuesRef.current;
+    return () => {
+      for (const entry of queues.values()) {
+        entry.unsubscribe();
+        entry.queue.dispose();
+      }
+      queues.clear();
+      if (toastTimerRef.current !== undefined) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showToast = useCallback(
+    (text: string, variant: ToastVariant = "success") => {
+      if (toastTimerRef.current !== undefined) {
+        clearTimeout(toastTimerRef.current);
+      }
+      const id = Date.now();
+      setToast({ id, variant, text });
+      toastTimerRef.current = setTimeout(() => {
+        setToast((cur) => (cur?.id === id ? null : cur));
+      }, 4_000);
+    },
+    [],
+  );
+
+  const setTabConflictBusy = useCallback(
+    (tabId: string, action: "reload" | "overwrite" | null) => {
+      setResolvingConflictByTab((prev) => {
+        if (action === null) {
+          if (!(tabId in prev)) {
+            return prev;
+          }
+          const next = { ...prev };
+          delete next[tabId];
+          return next;
+        }
+        return { ...prev, [tabId]: action };
+      });
+    },
+    [],
+  );
+
+  // Synchronously updates `tabsRef.current` alongside React state so save queues always see
+  // the exact latest cell/script list even under rapid consecutive edits.
+  const updateTabs = useCallback((updater: (prev: OpenTab[]) => OpenTab[]) => {
+    const next = updater(tabsRef.current);
+    tabsRef.current = next;
+    setTabs(next);
+  }, []);
+
+  const disposeTabResources = useCallback(
+    (tab: OpenTab, options: { flushPending?: boolean } = {}) => {
+      const queueEntry = saveQueuesRef.current.get(tab.id);
+      if (queueEntry) {
+        queueEntry.unsubscribe();
+        saveQueuesRef.current.delete(tab.id);
+
+        const state = queueEntry.queue.getState();
+        if (
+          options.flushPending &&
+          tab.path !== null &&
+          state.hasUnsavedChanges &&
+          state.status !== "conflict"
+        ) {
+          const filePath = tab.path;
+          const drain = queueEntry.queue.flush().finally(() => {
+            queueEntry.queue.dispose();
+            if (drainingByPathRef.current.get(filePath) === drain) {
+              drainingByPathRef.current.delete(filePath);
+            }
+          });
+          drainingByPathRef.current.set(filePath, drain);
+        } else {
+          queueEntry.queue.dispose();
+        }
+      }
+      for (const cell of tab.cells) {
+        editorStateCacheRef.current.delete(cell.id);
+      }
+      editorStateCacheRef.current.delete(tab.scriptEditorId);
+      scrollTopCacheRef.current.delete(tab.id);
+      setTabConflictBusy(tab.id, null);
+    },
+    [setTabConflictBusy],
+  );
+
+  const attachSaveQueue = useCallback(
+    (tabId: string, filePath: string, initialVersion: string) => {
+      const existing = saveQueuesRef.current.get(tabId);
+      if (existing) {
+        existing.unsubscribe();
+        existing.queue.dispose();
+      }
+      const queue = new FileSaveQueue({
+        runtime,
+        path: filePath,
+        initialVersion,
+        debounceMs: AUTO_SAVE_DEBOUNCE_MS,
+      });
+      const unsubscribe = queue.subscribe((nextSaveState) => {
+        updateTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId ? { ...t, saveState: nextSaveState } : t,
+          ),
+        );
+      });
+      saveQueuesRef.current.set(tabId, { queue, unsubscribe });
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId ? { ...t, saveState: queue.getState() } : t,
+        ),
+      );
+      return queue;
+    },
+    [runtime, updateTabs],
+  );
+
+  // ---------------------------------------------------------------------------
+  // Workspace connection & directory listing
+  // ---------------------------------------------------------------------------
+
+  const scanWorkspaceTree = useCallback(
+    async (includeHidden: boolean) => {
+      const scanGen = ++treeScanGenRef.current;
+      setTreeError(null);
+      setLoadingDirs((prev) => {
+        const next = new Set(prev);
+        next.add("");
+        return next;
+      });
+
+      try {
+        const rootEntries = await runtime.listFiles("", { includeHidden });
+        if (scanGen !== treeScanGenRef.current) {
+          return;
+        }
+        const scannedMap: Record<string, readonly FileEntry[]> = {
+          "": rootEntries,
+        };
+        setEntriesByDir({ "": rootEntries });
+
+        // Background breadth-first scan (bounded) so Scratchpad quick-preview, folder dropdowns,
+        // and live filename filter see nested workspace entries immediately.
+        const queue: Array<{ dir: string; depth: number }> = [];
+        for (const entry of rootEntries) {
+          if (entry.kind === "directory") {
+            queue.push({ dir: entry.path, depth: 1 });
+          }
+        }
+
+        let scanned = 1;
+        while (queue.length > 0 && scanned < MAX_SCAN_DIRS) {
+          if (scanGen !== treeScanGenRef.current) {
+            return;
+          }
+          const current = queue.shift()!;
+          if (current.depth > MAX_SCAN_DEPTH) {
+            continue;
+          }
+          scanned += 1;
+          try {
+            const children = await runtime.listFiles(current.dir, {
+              includeHidden,
+            });
+            if (scanGen !== treeScanGenRef.current) {
+              return;
+            }
+            scannedMap[current.dir] = children;
+            for (const child of children) {
+              if (child.kind === "directory" && current.depth < MAX_SCAN_DEPTH) {
+                queue.push({ dir: child.path, depth: current.depth + 1 });
+              }
+            }
+          } catch {
+            // Skip unreadable subdirectories during background scan.
+          }
+        }
+
+        if (scanGen !== treeScanGenRef.current) {
+          return;
+        }
+        // Merge so any directory loaded concurrently by `loadDirectory` is preserved.
+        setEntriesByDir((prev) => ({ ...scannedMap, ...prev }));
+      } catch (err: unknown) {
+        if (scanGen !== treeScanGenRef.current) {
+          return;
+        }
+        setTreeError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (scanGen === treeScanGenRef.current) {
+          setLoadingDirs((prev) => {
+            const next = new Set(prev);
+            next.delete("");
+            return next;
+          });
+        }
+      }
+    },
+    [runtime],
+  );
+
+  const loadDirectory = useCallback(
+    async (dirPath: string, includeHidden: boolean) => {
+      const scanGen = treeScanGenRef.current;
+      setLoadingDirs((prev) => {
+        const next = new Set(prev);
+        next.add(dirPath);
+        return next;
+      });
+      try {
+        const entries = await runtime.listFiles(dirPath, { includeHidden });
+        if (scanGen !== treeScanGenRef.current) {
+          return;
+        }
+        setEntriesByDir((prev) => ({ ...prev, [dirPath]: entries }));
+      } catch (err: unknown) {
+        if (scanGen !== treeScanGenRef.current) {
+          return;
+        }
+        showToast(
+          `Could not list ${dirPath || "workspace"}: ${err instanceof Error ? err.message : String(err)}`,
+          "error",
+        );
+      } finally {
+        setLoadingDirs((prev) => {
+          const next = new Set(prev);
+          next.delete(dirPath);
+          return next;
+        });
+      }
+    },
+    [runtime, showToast],
+  );
+
+  useEffect(() => {
+    let active = true;
+    setConnection({ status: "loading" });
+
+    runtime
+      .getInfo()
+      .then((info) => {
+        if (!active) {
+          return;
+        }
+        setTheme(info.prefs.theme);
+        setConnection({ status: "ready", info });
+        if (info.capabilities.workspaceFiles) {
+          void scanWorkspaceTree(showHiddenRef.current);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!active) {
+          return;
+        }
+        if (isRuntimeError(err)) {
+          setConnection({
+            status: "error",
+            message: err.message,
+            kind: err.kind,
+          });
+        } else {
+          setConnection({
+            status: "error",
+            message: err instanceof Error ? err.message : String(err),
+            kind: "unknown",
+          });
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [runtime, setTheme, scanWorkspaceTree, connectAttempt]);
+
+  const handleToggleHidden = useCallback(() => {
+    const next = !showHiddenRef.current;
+    showHiddenRef.current = next;
+    setShowHidden(next);
+    void scanWorkspaceTree(next);
+  }, [scanWorkspaceTree]);
+
+  const handleToggleDir = useCallback(
+    (dirPath: string) => {
+      const next = new Set(expandedDirsRef.current);
+      let shouldLoad = false;
+      if (next.has(dirPath)) {
+        next.delete(dirPath);
+      } else {
+        next.add(dirPath);
+        shouldLoad = entriesByDirRef.current[dirPath] === undefined;
+      }
+      expandedDirsRef.current = next;
+      setExpandedDirs(next);
+      if (shouldLoad) {
+        void loadDirectory(dirPath, showHiddenRef.current);
+      }
+    },
+    [loadDirectory],
+  );
+
+  const handleCollapseAll = useCallback(() => {
+    const empty = new Set<string>();
+    expandedDirsRef.current = empty;
+    setExpandedDirs(empty);
+  }, []);
+
+  // Derive flat sorted lists of workspace folders & data files from scanned entries.
+  const { workspaceFolders, workspaceDataFiles } = useMemo(() => {
+    const folders: string[] = [];
+    const dataFiles: FileEntry[] = [];
+
+    const visit = (dir: string) => {
+      const entries = entriesByDir[dir];
+      if (!entries) return;
+      for (const entry of entries) {
+        if (entry.kind === "directory") {
+          folders.push(entry.path);
+          visit(entry.path);
+        } else if (entry.kind === "data") {
+          dataFiles.push(entry);
+        }
+      }
+    };
+    visit("");
+
+    return {
+      workspaceFolders: folders,
+      workspaceDataFiles: dataFiles.slice(0, MAX_PREVIEW_DATA_FILES),
+    };
+  }, [entriesByDir]);
+
+  // ---------------------------------------------------------------------------
+  // Tab lifecycle: open, switch, close, create Scratchpad
+  // ---------------------------------------------------------------------------
+
+  const fetchIntoTab = useCallback(
+    async (tabId: string, filePath: string) => {
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId ? { ...t, loading: true, loadError: null } : t,
+        ),
+      );
+
+      try {
+        // Wait for any in-flight auto-save flush from a recently closed tab for this path.
+        const draining = drainingByPathRef.current.get(filePath);
+        if (draining) {
+          await draining;
+        }
+
+        const doc = await runtime.readFile(filePath);
+        // Ignore if the tab was closed while loading.
+        if (!tabsRef.current.some((t) => t.id === tabId)) {
+          return;
+        }
+
+        if (doc.kind === "notebook") {
+          const cells: EditableCell[] = doc.cells.map((c) => ({
+            id: nextClientId("cell"),
+            kind: c.kind,
+            text: c.text,
+          }));
+          updateTabs((prev) =>
+            prev.map((t) =>
+              t.id === tabId
+                ? {
+                    ...t,
+                    kind: "notebook",
+                    loading: false,
+                    loadError: null,
+                    cells,
+                    activeCellId: cells[0]?.id ?? null,
+                  }
+                : t,
+            ),
+          );
+          attachSaveQueue(tabId, doc.path, doc.version);
+        } else {
+          const scriptEditorId = nextClientId("script");
+          updateTabs((prev) =>
+            prev.map((t) =>
+              t.id === tabId
+                ? {
+                    ...t,
+                    kind: "script",
+                    loading: false,
+                    loadError: null,
+                    scriptText: doc.text,
+                    scriptEditorId,
+                  }
+                : t,
+            ),
+          );
+          attachSaveQueue(tabId, doc.path, doc.version);
+        }
+      } catch (err: unknown) {
+        if (!tabsRef.current.some((t) => t.id === tabId)) {
+          return;
+        }
+        updateTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  loading: false,
+                  loadError:
+                    err instanceof Error ? err.message : String(err),
+                }
+              : t,
+          ),
+        );
+      }
+    },
+    [runtime, updateTabs, attachSaveQueue],
+  );
+
+  const handleOpenFile = useCallback(
+    (entry: FileEntry) => {
+      if (entry.kind !== "notebook" && entry.kind !== "script") {
+        return;
+      }
+      const existing = tabsRef.current.find((t) => t.path === entry.path);
+      if (existing) {
+        setActiveTabId(existing.id);
+        return;
+      }
+
+      const newTab: OpenTab = {
+        id: nextClientId("tab"),
+        kind: entry.kind,
+        path: entry.path,
+        title: entry.name,
+        loading: true,
+        loadError: null,
+        cells: [],
+        scriptText: "",
+        scriptEditorId: nextClientId("script"),
+        activeCellId: null,
+        quickPreviewDismissed: true,
+        saveState: null,
+      };
+
+      // Replace a single pristine untouched Scratchpad so the tab bar stays clean.
+      const onlyPristineScratchpad =
+        tabsRef.current.length === 1 &&
+        isPristineScratchpad(tabsRef.current[0]!);
+
+      if (onlyPristineScratchpad) {
+        disposeTabResources(tabsRef.current[0]!);
+        updateTabs(() => [newTab]);
+      } else {
+        updateTabs((prev) => [...prev, newTab]);
+      }
+      setActiveTabId(newTab.id);
+      void fetchIntoTab(newTab.id, entry.path);
+    },
+    [disposeTabResources, updateTabs, fetchIntoTab],
+  );
+
+  const handleNewScratchpad = useCallback(() => {
+    const scratch = createScratchpadTab();
+    updateTabs((prev) => [...prev, scratch]);
+    setActiveTabId(scratch.id);
+    if (scratch.activeCellId) {
+      pendingFocusEditorIdRef.current = scratch.activeCellId;
+    }
+  }, [updateTabs]);
+
+  const handleCloseTab = useCallback(
+    (tabId: string) => {
+      const current = tabsRef.current;
+      const idx = current.findIndex((t) => t.id === tabId);
+      if (idx === -1) {
+        return;
+      }
+      const closing = current[idx]!;
+      disposeTabResources(closing, { flushPending: true });
+
+      const remaining = current.filter((t) => t.id !== tabId);
+      if (remaining.length === 0) {
+        const scratch = createScratchpadTab();
+        updateTabs(() => [scratch]);
+        setActiveTabId(scratch.id);
+        return;
+      }
+
+      updateTabs(() => remaining);
+      if (activeTabIdRef.current === tabId) {
+        const nextActive = remaining[Math.min(idx, remaining.length - 1)]!;
+        setActiveTabId(nextActive.id);
+      }
+    },
+    [disposeTabResources, updateTabs],
+  );
+
+  // ---------------------------------------------------------------------------
+  // Document edits & auto-save queue wiring
+  // ---------------------------------------------------------------------------
+
+  const enqueueNotebookSave = useCallback(
+    (tabId: string, cells: readonly EditableCell[]) => {
+      const queueEntry = saveQueuesRef.current.get(tabId);
+      if (!queueEntry) {
+        return;
+      }
+      queueEntry.queue.enqueue({
+        cells: cells.map(({ kind, text }) => ({ kind, text })),
+      });
+    },
+    [],
+  );
+
+  const handleCellChange = useCallback(
+    (tabId: string, cellId: string, nextText: string) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) {
+        return;
+      }
+      const nextCells = tab.cells.map((c) =>
+        c.id === cellId ? { ...c, text: nextText } : c,
+      );
+      updateTabs((prev) =>
+        prev.map((t) => (t.id === tabId ? { ...t, cells: nextCells } : t)),
+      );
+      enqueueNotebookSave(tabId, nextCells);
+    },
+    [updateTabs, enqueueNotebookSave],
+  );
+
+  const handleScriptChange = useCallback(
+    (tabId: string, nextText: string) => {
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId ? { ...t, scriptText: nextText } : t,
+        ),
+      );
+      const queueEntry = saveQueuesRef.current.get(tabId);
+      if (queueEntry) {
+        queueEntry.queue.enqueue({ text: nextText });
+      }
+    },
+    [updateTabs],
+  );
+
+  const handleFocusCell = useCallback(
+    (tabId: string, cellId: string) => {
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId && t.activeCellId !== cellId
+            ? { ...t, activeCellId: cellId }
+            : t,
+        ),
+      );
+    },
+    [updateTabs],
+  );
+
+  const handleAddCell = useCallback(
+    (tabId: string, kind: CellKind, afterIndex?: number) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) {
+        return;
+      }
+      const newCell: EditableCell = {
+        id: nextClientId("cell"),
+        kind,
+        text: "",
+      };
+      const insertAt =
+        afterIndex !== undefined
+          ? Math.max(0, Math.min(afterIndex + 1, tab.cells.length))
+          : tab.cells.length;
+      const nextCells = [
+        ...tab.cells.slice(0, insertAt),
+        newCell,
+        ...tab.cells.slice(insertAt),
+      ];
+      pendingFocusEditorIdRef.current = newCell.id;
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId
+            ? { ...t, cells: nextCells, activeCellId: newCell.id }
+            : t,
+        ),
+      );
+      enqueueNotebookSave(tabId, nextCells);
+    },
+    [updateTabs, enqueueNotebookSave],
+  );
+
+  const handleDeleteCell = useCallback(
+    (tabId: string, cellId: string) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) {
+        return;
+      }
+      const idx = tab.cells.findIndex((c) => c.id === cellId);
+      if (idx === -1) {
+        return;
+      }
+      editorStateCacheRef.current.delete(cellId);
+      const nextCells = tab.cells.filter((c) => c.id !== cellId);
+      const nextActive =
+        tab.activeCellId === cellId
+          ? (nextCells[Math.min(idx, nextCells.length - 1)]?.id ?? null)
+          : tab.activeCellId;
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId
+            ? { ...t, cells: nextCells, activeCellId: nextActive }
+            : t,
+        ),
+      );
+      enqueueNotebookSave(tabId, nextCells);
+    },
+    [updateTabs, enqueueNotebookSave],
+  );
+
+  const handleDismissQuickPreview = useCallback(
+    (tabId: string) => {
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId ? { ...t, quickPreviewDismissed: true } : t,
+        ),
+      );
+    },
+    [updateTabs],
+  );
+
+  const handleRegisterEditorHandle = useCallback(
+    (editorId: string, handle: CodeMirrorHandle | null) => {
+      if (handle) {
+        editorHandlesRef.current.set(editorId, handle);
+        if (pendingFocusEditorIdRef.current === editorId) {
+          pendingFocusEditorIdRef.current = null;
+          handle.focus();
+        }
+      } else {
+        editorHandlesRef.current.delete(editorId);
+      }
+    },
+    [],
+  );
+
+  // ---------------------------------------------------------------------------
+  // Conflict resolution (409) & retry
+  // ---------------------------------------------------------------------------
+
+  const handleReloadFromDisk = useCallback(
+    async (tabId: string) => {
+      const initialTab = tabsRef.current.find((t) => t.id === tabId);
+      if (!initialTab || !initialTab.path) {
+        return;
+      }
+      const filePath = initialTab.path;
+      setTabConflictBusy(tabId, "reload");
+      try {
+        const freshDoc = await runtime.readFile(filePath);
+        const latestTab = tabsRef.current.find((t) => t.id === tabId);
+        if (!latestTab) {
+          return;
+        }
+
+        // Clear cached EditorStates using the latest tab cells so no entries leak.
+        for (const cell of latestTab.cells) {
+          editorStateCacheRef.current.delete(cell.id);
+        }
+        editorStateCacheRef.current.delete(latestTab.scriptEditorId);
+
+        if (freshDoc.kind === "notebook") {
+          const freshCells: EditableCell[] = freshDoc.cells.map((c) => ({
+            id: nextClientId("cell"),
+            kind: c.kind,
+            text: c.text,
+          }));
+          updateTabs((prev) =>
+            prev.map((t) =>
+              t.id === tabId
+                ? {
+                    ...t,
+                    cells: freshCells,
+                    activeCellId: freshCells[0]?.id ?? null,
+                  }
+                : t,
+            ),
+          );
+        } else {
+          const freshScriptEditorId = nextClientId("script");
+          updateTabs((prev) =>
+            prev.map((t) =>
+              t.id === tabId
+                ? {
+                    ...t,
+                    scriptText: freshDoc.text,
+                    scriptEditorId: freshScriptEditorId,
+                  }
+                : t,
+            ),
+          );
+        }
+
+        const queueEntry = saveQueuesRef.current.get(tabId);
+        if (queueEntry) {
+          queueEntry.queue.resetFromDisk(freshDoc.version);
+        } else {
+          attachSaveQueue(tabId, freshDoc.path, freshDoc.version);
+        }
+        showToast(`Reloaded ${latestTab.title} from disk.`);
+      } catch (err: unknown) {
+        const latestTab = tabsRef.current.find((t) => t.id === tabId);
+        if (latestTab) {
+          showToast(
+            `Could not reload ${latestTab.title}: ${err instanceof Error ? err.message : String(err)}`,
+            "error",
+          );
+        }
+      } finally {
+        setTabConflictBusy(tabId, null);
+      }
+    },
+    [runtime, updateTabs, attachSaveQueue, showToast, setTabConflictBusy],
+  );
+
+  const handleOverwriteDisk = useCallback(
+    async (tabId: string) => {
+      const initialTab = tabsRef.current.find((t) => t.id === tabId);
+      if (!initialTab || !initialTab.path || !saveQueuesRef.current.has(tabId)) {
+        return;
+      }
+      const filePath = initialTab.path;
+      setTabConflictBusy(tabId, "overwrite");
+      try {
+        // Fetch the current on-disk version without overwriting local editor state.
+        const freshDoc = await runtime.readFile(filePath);
+        const latestTab = tabsRef.current.find((t) => t.id === tabId);
+        const latestQueue = saveQueuesRef.current.get(tabId);
+        if (
+          !latestTab ||
+          !latestQueue ||
+          latestQueue.queue.getState().status !== "conflict"
+        ) {
+          return;
+        }
+        const result = await latestQueue.queue.resolveConflictWithVersion(
+          freshDoc.version,
+        );
+        if (!tabsRef.current.some((t) => t.id === tabId)) {
+          return;
+        }
+        if (result.ok) {
+          showToast(`Overwrote ${latestTab.title} on disk.`);
+        } else if (result.status === "conflict") {
+          showToast(
+            `${latestTab.title} changed on disk again. Review before overwriting.`,
+            "info",
+          );
+        } else {
+          showToast(
+            `Could not overwrite ${latestTab.title}: ${result.error.message}`,
+            "error",
+          );
+        }
+      } catch (err: unknown) {
+        const latestTab = tabsRef.current.find((t) => t.id === tabId);
+        if (latestTab) {
+          showToast(
+            `Could not overwrite ${latestTab.title}: ${err instanceof Error ? err.message : String(err)}`,
+            "error",
+          );
+        }
+      } finally {
+        setTabConflictBusy(tabId, null);
+      }
+    },
+    [runtime, showToast, setTabConflictBusy],
+  );
+
+  const handleRetrySave = useCallback((tabId: string) => {
+    const queueEntry = saveQueuesRef.current.get(tabId);
+    if (queueEntry) {
+      void queueEntry.queue.flush();
+    }
+  }, []);
+
+  const handleRetryLoad = useCallback(
+    (tabId: string) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (tab?.path) {
+        void fetchIntoTab(tab.id, tab.path);
+      }
+    },
+    [fetchIntoTab],
+  );
+
+  // ---------------------------------------------------------------------------
+  // Data-file & attached-table snippet insertion (notebook-relative paths)
+  // ---------------------------------------------------------------------------
+
+  const insertSnippetIntoActiveEditor = useCallback(
+    (
+      buildSnippet: (
+        activeDocPath: string | null,
+        docText: string,
+        cursorOffset: number,
+      ) => string,
+    ) => {
+      const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+      if (!tab || tab.loading || tab.loadError) {
+        return;
+      }
+
+      if (tab.kind === "script") {
+        const handle = editorHandlesRef.current.get(tab.scriptEditorId);
+        if (handle) {
+          handle.insertSnippet((docText, offset) =>
+            buildSnippet(tab.path, docText, offset),
+          );
+        }
+        return;
+      }
+
+      // Notebook or Scratchpad: prefer active cell if DataScript, else last DataScript cell.
+      const activeCell = tab.cells.find((c) => c.id === tab.activeCellId);
+      const targetCell =
+        activeCell?.kind === "datascript"
+          ? activeCell
+          : [...tab.cells].reverse().find((c) => c.kind === "datascript");
+
+      if (targetCell) {
+        const handle = editorHandlesRef.current.get(targetCell.id);
+        if (handle) {
+          handle.insertSnippet((docText, offset) =>
+            buildSnippet(tab.path, docText, offset),
+          );
+          updateTabs((prev) =>
+            prev.map((t) =>
+              t.id === tab.id ? { ...t, activeCellId: targetCell.id } : t,
+            ),
+          );
+          return;
+        }
+      }
+
+      // No DataScript cell exists yet: create one pre-populated with the snippet.
+      const snippet = buildSnippet(tab.path, "", 0);
+      const newCell: EditableCell = {
+        id: nextClientId("cell"),
+        kind: "datascript",
+        text: snippet,
+      };
+      const nextCells = [...tab.cells, newCell];
+      pendingFocusEditorIdRef.current = newCell.id;
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tab.id
+            ? { ...t, cells: nextCells, activeCellId: newCell.id }
+            : t,
+        ),
+      );
+      enqueueNotebookSave(tab.id, nextCells);
+    },
+    [updateTabs, enqueueNotebookSave],
+  );
+
+  const handleInsertDataFile = useCallback(
+    (entry: FileEntry) => {
+      insertSnippetIntoActiveEditor((docPath, docText, offset) =>
+        formatDataFileSnippet(docPath, entry.path, {
+          tablePosition: isTablePosition(docText, offset),
+        }),
+      );
+    },
+    [insertSnippetIntoActiveEditor],
+  );
+
+  const handleInsertHostTable = useCallback(
+    (tableName: string) => {
+      insertSnippetIntoActiveEditor((_docPath, docText, offset) =>
+        isTablePosition(docText, offset) ? tableName : `from ${tableName}`,
+      );
+    },
+    [insertSnippetIntoActiveEditor],
+  );
+
+  const handleInsertSelectedSource = useCallback(
+    (source: SelectedSource) => {
+      if (source.kind === "file") {
+        handleInsertDataFile(source.entry);
+      } else {
+        handleInsertHostTable(source.name);
+      }
+    },
+    [handleInsertDataFile, handleInsertHostTable],
+  );
+
+  const handlePreviewDataFile = useCallback(
+    (entry: FileEntry) => {
+      const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+      if (!tab || tab.kind !== "scratchpad") {
+        return;
+      }
+      const snippet = formatDataFileSnippet(tab.path, entry.path, {
+        preview: true,
+      });
+      const firstCell = tab.cells[0];
+      if (firstCell && firstCell.kind === "datascript") {
+        const handle = editorHandlesRef.current.get(firstCell.id);
+        if (handle) {
+          handle.replaceDoc(snippet);
+          return;
+        }
+        handleCellChange(tab.id, firstCell.id, snippet);
+      }
+    },
+    [handleCellChange],
+  );
+
+  // ---------------------------------------------------------------------------
+  // Creating a new notebook & saving a Scratchpad
+  // ---------------------------------------------------------------------------
+
+  const expandParentDirs = useCallback((filePath: string) => {
+    const parent = dirnamePosix(filePath);
+    if (!parent) {
+      return;
+    }
+    const parts = parent.split("/");
+    const next = new Set(expandedDirsRef.current);
+    let acc = "";
+    for (const part of parts) {
+      acc = acc ? `${acc}/${part}` : part;
+      next.add(acc);
+    }
+    expandedDirsRef.current = next;
+    setExpandedDirs(next);
+  }, []);
+
+  const handleCreateNotebook = useCallback(
+    async (fullPath: string) => {
+      const initialCells = [{ kind: "datascript" as const, text: "" }];
+      const created = await runtime.createFile(fullPath, {
+        cells: initialCells,
+      });
+
+      const parentDir = dirnamePosix(created.path);
+      expandParentDirs(created.path);
+      await loadDirectory(parentDir, showHiddenRef.current);
+
+      const firstCell: EditableCell = {
+        id: nextClientId("cell"),
+        kind: "datascript",
+        text: "",
+      };
+      const newTab: OpenTab = {
+        id: nextClientId("tab"),
+        kind: "notebook",
+        path: created.path,
+        title: created.name || basenamePosix(created.path),
+        loading: false,
+        loadError: null,
+        cells: [firstCell],
+        scriptText: "",
+        scriptEditorId: nextClientId("script"),
+        activeCellId: firstCell.id,
+        quickPreviewDismissed: true,
+        saveState: null,
+      };
+      pendingFocusEditorIdRef.current = firstCell.id;
+
+      const onlyPristineScratchpad =
+        tabsRef.current.length === 1 &&
+        isPristineScratchpad(tabsRef.current[0]!);
+      if (onlyPristineScratchpad) {
+        disposeTabResources(tabsRef.current[0]!);
+        updateTabs(() => [newTab]);
+      } else {
+        updateTabs((prev) => [...prev, newTab]);
+      }
+      setActiveTabId(newTab.id);
+
+      if (created.version) {
+        attachSaveQueue(newTab.id, created.path, created.version);
+      } else {
+        void fetchIntoTab(newTab.id, created.path);
+      }
+      showToast(`Created ${created.path}.`);
+    },
+    [
+      runtime,
+      expandParentDirs,
+      loadDirectory,
+      disposeTabResources,
+      updateTabs,
+      attachSaveQueue,
+      fetchIntoTab,
+      showToast,
+    ],
+  );
+
+  const handleSaveScratchpad = useCallback(
+    async (fullPath: string) => {
+      const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+      if (!tab || tab.path !== null) {
+        return;
+      }
+      const targetTabId = tab.id;
+
+      const created = await runtime.createFile(fullPath, {
+        cells: tab.cells.map(({ kind, text }) => ({ kind, text })),
+      });
+
+      const parentDir = dirnamePosix(created.path);
+      expandParentDirs(created.path);
+      await loadDirectory(parentDir, showHiddenRef.current);
+
+      // Guard in case the tab was somehow closed before completion.
+      if (!tabsRef.current.some((t) => t.id === targetTabId)) {
+        return;
+      }
+
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === targetTabId
+            ? {
+                ...t,
+                kind: "notebook",
+                path: created.path,
+                title: created.name || basenamePosix(created.path),
+                quickPreviewDismissed: true,
+              }
+            : t,
+        ),
+      );
+
+      if (created.version) {
+        attachSaveQueue(targetTabId, created.path, created.version);
+      } else {
+        const fresh = await runtime.readFile(created.path);
+        if (!tabsRef.current.some((t) => t.id === targetTabId)) {
+          return;
+        }
+        attachSaveQueue(targetTabId, created.path, fresh.version);
+      }
+
+      const savedDir = dirnamePosix(created.path);
+      showToast(
+        savedDir
+          ? `Saved to ${created.path}. Relative paths now resolve from ${savedDir}/.`
+          : `Saved to ${created.path}.`,
+      );
+    },
+    [
+      runtime,
+      expandParentDirs,
+      loadDirectory,
+      updateTabs,
+      attachSaveQueue,
+      showToast,
+    ],
+  );
+
+  // ---------------------------------------------------------------------------
+  // Theme toggle (persists via `runtime.updatePrefs`)
+  // ---------------------------------------------------------------------------
+
+  const handleToggleTheme = useCallback(() => {
+    const next = resolvedTheme === "dark" ? "light" : "dark";
+    setTheme(next);
+    void runtime.updatePrefs({ theme: next }).catch((err: unknown) => {
+      showToast(
+        `Could not save theme preference: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+    });
+  }, [resolvedTheme, setTheme, runtime, showToast]);
+
+  // ---------------------------------------------------------------------------
+  // Global keyboard shortcuts (Cmd/Ctrl+B, Cmd/Ctrl+Shift+B, Cmd/Ctrl+S)
+  // ---------------------------------------------------------------------------
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (connectionRef.current.status !== "ready") {
+        return;
+      }
+      const mod = event.metaKey || event.ctrlKey;
+      if (!mod || event.altKey) {
+        return;
+      }
+
+      if (event.code === "KeyB" && !event.shiftKey) {
+        event.preventDefault();
+        setLeftOpen((v) => !v);
+        return;
+      }
+
+      if (event.code === "KeyB" && event.shiftKey) {
+        event.preventDefault();
+        setRightOpen((v) => !v);
+        return;
+      }
+
+      if (event.code === "KeyS" && !event.shiftKey) {
+        event.preventDefault();
+        if (newNotebookOpenRef.current || saveScratchpadOpenRef.current) {
+          return;
+        }
+        const tab = tabsRef.current.find(
+          (t) => t.id === activeTabIdRef.current,
+        );
+        if (!tab) {
+          return;
+        }
+        if (tab.path === null) {
+          setSaveScratchpadOpen(true);
+          return;
+        }
+        const queueEntry = saveQueuesRef.current.get(tab.id);
+        if (!queueEntry) {
+          return;
+        }
+        if (queueEntry.queue.getState().status === "conflict") {
+          scrollTopCacheRef.current.set(tab.id, 0);
+          if (canvasScrollRef.current) {
+            canvasScrollRef.current.scrollTop = 0;
+          }
+          return;
+        }
+        void queueEntry.queue.flush();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, []);
+
+  // ---------------------------------------------------------------------------
+  // Render
+  // ---------------------------------------------------------------------------
+
+  if (connection.status === "loading") {
+    return (
+      <main className="h-screen w-screen bg-surface-base text-text-primary flex items-center justify-center p-6">
+        <p
+          data-testid="session-status"
+          data-status="loading"
+          className="m-0 text-[13px] text-text-secondary"
+        >
+          Connecting to workspace…
+        </p>
+      </main>
+    );
+  }
+
+  if (connection.status === "error") {
+    return (
+      <main className="h-screen w-screen bg-surface-base text-text-primary flex items-center justify-center p-6">
+        <div
+          data-testid="session-status"
+          data-status="error"
+          data-error-kind={connection.kind}
+          className="w-full max-w-xl"
+        >
+          <Banner
+            severity="error"
+            title="Failed to connect to ds ui."
+            description={connection.message}
+            actions={
+              <Button
+                variant="secondary"
+                size="sm"
+                leadingIcon={<Icon icon={RefreshCw} size={12} />}
+                onClick={() => setConnectAttempt((n) => n + 1)}
+              >
+                Retry
+              </Button>
+            }
+          />
+        </div>
+      </main>
+    );
+  }
+
+  const { info } = connection;
+  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]!;
+
+  return (
+    <div
+      data-testid="workspace-shell"
+      className="h-screen w-screen overflow-hidden flex bg-surface-base text-text-primary"
+    >
+      {/* Left pane + splitter */}
+      {leftOpen && (
+        <>
+          <FileTreePane
+            rootName={info.rootName}
+            width={leftWidth}
+            entriesByDir={entriesByDir}
+            loadingDirs={loadingDirs}
+            expandedDirs={expandedDirs}
+            showHidden={showHidden}
+            treeError={treeError}
+            activeFilePath={activeTab.path}
+            selectedSource={selectedSource}
+            hostTables={info.hostTables}
+            onToggleDir={handleToggleDir}
+            onCollapseAll={handleCollapseAll}
+            onToggleHidden={handleToggleHidden}
+            onNewNotebook={() => setNewNotebookOpen(true)}
+            onRetryLoad={() => void scanWorkspaceTree(showHiddenRef.current)}
+            onOpenFile={handleOpenFile}
+            onSelectSource={setSelectedSource}
+            onInsertDataFile={handleInsertDataFile}
+            onInsertHostTable={handleInsertHostTable}
+          />
+          <Splitter
+            aria-label="Resize files sidebar"
+            value={leftWidth}
+            min={MIN_LEFT_WIDTH}
+            max={MAX_LEFT_WIDTH}
+            onResize={setLeftWidth}
+            onReset={() => setLeftWidth(DEFAULT_LEFT_WIDTH)}
+          />
+        </>
+      )}
+
+      {/* Center pane */}
+      <main className="flex-1 min-w-0 min-h-0 flex flex-col bg-surface-base">
+        <TabBar
+          tabs={tabs}
+          activeTabId={activeTab.id}
+          leftOpen={leftOpen}
+          rightOpen={rightOpen}
+          resolvedTheme={resolvedTheme}
+          onSelectTab={setActiveTabId}
+          onCloseTab={handleCloseTab}
+          onNewScratchpad={handleNewScratchpad}
+          onSaveScratchpad={() => setSaveScratchpadOpen(true)}
+          onToggleLeft={() => setLeftOpen((v) => !v)}
+          onToggleRight={() => setRightOpen((v) => !v)}
+          onToggleTheme={handleToggleTheme}
+        />
+
+        <NotebookCanvas
+          tab={activeTab}
+          rootName={info.rootName}
+          workspaceDataFiles={workspaceDataFiles}
+          editorStateCache={editorStateCacheRef.current}
+          scrollTopCache={scrollTopCacheRef.current}
+          scrollContainerRef={canvasScrollRef}
+          resolvingConflict={resolvingConflictByTab[activeTab.id] ?? null}
+          onRegisterEditorHandle={handleRegisterEditorHandle}
+          onCellChange={handleCellChange}
+          onScriptChange={handleScriptChange}
+          onFocusCell={handleFocusCell}
+          onAddCell={handleAddCell}
+          onDeleteCell={handleDeleteCell}
+          onPreviewDataFile={handlePreviewDataFile}
+          onDismissQuickPreview={handleDismissQuickPreview}
+          onReloadFromDisk={(id) => void handleReloadFromDisk(id)}
+          onOverwriteDisk={(id) => void handleOverwriteDisk(id)}
+          onRetrySave={handleRetrySave}
+          onRetryLoad={handleRetryLoad}
+        />
+      </main>
+
+      {/* Right pane + splitter (collapsed by default) */}
+      {rightOpen && (
+        <>
+          <Splitter
+            aria-label="Resize inspector sidebar"
+            inverted
+            value={rightWidth}
+            min={MIN_RIGHT_WIDTH}
+            max={MAX_RIGHT_WIDTH}
+            onResize={setRightWidth}
+            onReset={() => setRightWidth(DEFAULT_RIGHT_WIDTH)}
+          />
+          <InspectorPane
+            width={rightWidth}
+            selectedSource={selectedSource}
+            activeFilePath={activeTab.path}
+            onClose={() => setRightOpen(false)}
+            onInsertSelectedSource={handleInsertSelectedSource}
+          />
+        </>
+      )}
+
+      {/* Dialogs */}
+      <NewNotebookDialog
+        open={newNotebookOpen}
+        onOpenChange={setNewNotebookOpen}
+        folders={workspaceFolders}
+        onCreate={handleCreateNotebook}
+      />
+
+      <SaveScratchpadDialog
+        open={saveScratchpadOpen}
+        onOpenChange={setSaveScratchpadOpen}
+        folders={workspaceFolders}
+        cells={activeTab.cells}
+        onSave={handleSaveScratchpad}
+      />
+
+      {/* Floating toast notification */}
+      {toast && (
+        <div className="fixed right-4 bottom-4 z-50">
+          <Toast
+            key={toast.id}
+            variant={toast.variant}
+            onDismiss={() => setToast(null)}
+          >
+            {toast.text}
+          </Toast>
+        </div>
+      )}
+    </div>
+  );
+}
