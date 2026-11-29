@@ -76,5 +76,8 @@ rather than styling one-off.
 - [x] (from M4-21) Isolate `ui-prefs.json` in `web/e2e/harness.ts` (e.g. via a config-dir flag or
       env var on `ds ui`) when adding theme-persistence E2E tests so tests do not touch the
       developer's real config directory. *(Done in M4-22 via `DATASCRIPT_CONFIG_DIR`.)*
+- [ ] (from M4-22) Add a `Select` component (Radix Primitives, matching the mock's Folder / Sort
+      dropdown) to `web/src/components/ui/` and `/__gallery` for the Save Scratchpad folder picker
+      (also reused by M4-04's profiler sort).
 
 ## Follow-ups

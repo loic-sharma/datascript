@@ -1,15 +1,16 @@
 import {
   AlertTriangle,
-  BarChart3,
+  ChartLine,
   Check,
+  ChevronDown,
   Copy,
   Download,
+  FastForward,
   Loader2,
   Moon,
   MoreHorizontal,
   Pause,
   Play,
-  PlayCircle,
   Plus,
   RefreshCw,
   Save,
@@ -208,6 +209,47 @@ function Card({
   );
 }
 
+interface Rgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
+function parseRgbColor(raw: string): Rgb | null {
+  const hexMatch = /^#([0-9a-f]{6})$/i.exec(raw.trim());
+  if (hexMatch) {
+    const hex = hexMatch[1]!;
+    return {
+      r: parseInt(hex.slice(0, 2), 16),
+      g: parseInt(hex.slice(2, 4), 16),
+      b: parseInt(hex.slice(4, 6), 16),
+    };
+  }
+  const rgbMatch = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(raw.trim());
+  if (rgbMatch) {
+    return {
+      r: Number(rgbMatch[1]!),
+      g: Number(rgbMatch[2]!),
+      b: Number(rgbMatch[3]!),
+    };
+  }
+  return null;
+}
+
+function relativeLuminance({ r, g, b }: Rgb): number {
+  const lin = (channel: number) => {
+    const s = channel / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastRatio(fg: Rgb, bg: Rgb): number {
+  const l1 = relativeLuminance(fg);
+  const l2 = relativeLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
 function formatTokenDisplay(raw: string): string {
   const rgbaMatch =
     /^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([\d.]+)\s*\)$/.exec(raw);
@@ -224,16 +266,31 @@ function formatTokenDisplay(raw: string): string {
 }
 
 function ColorTokenSwatches({ theme }: { theme: "dark" | "light" }) {
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [values, setValues] = useState<
+    Record<string, { display: string; ratio?: string }>
+  >({});
 
   useEffect(() => {
     const computed = getComputedStyle(document.documentElement);
-    const next: Record<string, string> = {};
+    const baseRgb = parseRgbColor(
+      computed.getPropertyValue("--surface-base").trim(),
+    );
+    const accentStrongRgb = parseRgbColor(
+      computed.getPropertyValue("--accent-strong").trim(),
+    );
+    const next: Record<string, { display: string; ratio?: string }> = {};
     for (const { tokens } of TOKEN_GROUPS) {
       for (const name of tokens) {
-        next[name] = formatTokenDisplay(
-          computed.getPropertyValue(`--${name}`).trim(),
-        );
+        const raw = computed.getPropertyValue(`--${name}`).trim();
+        let ratio: string | undefined;
+        if (TEXT_TOKEN_RE.test(name)) {
+          const fg = parseRgbColor(raw);
+          const ref = name === "text-on-accent" ? accentStrongRgb : baseRgb;
+          if (fg && ref) {
+            ratio = contrastRatio(fg, ref).toFixed(1);
+          }
+        }
+        next[name] = { display: formatTokenDisplay(raw), ratio };
       }
     }
     setValues(next);
@@ -255,19 +312,24 @@ function ColorTokenSwatches({ theme }: { theme: "dark" | "light" }) {
                   : isText
                     ? "var(--surface-base)"
                     : `var(--${name})`;
+              const entry = values[name];
               return (
                 <div
                   key={name}
                   className="rounded-md border border-border-subtle bg-surface-base overflow-hidden"
                 >
                   <div
-                    className="h-10 border-b border-border-subtle grid place-items-center font-semibold text-[13px]"
+                    className="h-10 border-b border-border-subtle grid place-items-center font-semibold text-[13px] tabular-nums"
                     style={{
                       background: chipBg,
                       color: isText ? `var(--${name})` : undefined,
                     }}
                   >
-                    {isText ? "Aa" : null}
+                    {isText
+                      ? entry?.ratio
+                        ? `Aa ${entry.ratio}`
+                        : "Aa"
+                      : null}
                   </div>
                   <div className="px-2 py-1.5 font-mono text-[11px] leading-4">
                     <div className="text-text-primary truncate">--{name}</div>
@@ -275,7 +337,7 @@ function ColorTokenSwatches({ theme }: { theme: "dark" | "light" }) {
                       data-testid={`swatch-value-${name}`}
                       className="text-text-tertiary truncate tabular-nums"
                     >
-                      {values[name] || "—"}
+                      {entry?.display || "—"}
                     </div>
                   </div>
                 </div>
@@ -416,34 +478,37 @@ export function GalleryPage() {
             <span className="text-[11px] leading-4 text-text-tertiary">
               Ghost
             </span>
-            <Button variant="ghost" leadingIcon={<Icon icon={PlayCircle} size={12} />}>
+            <Button
+              variant="ghost"
+              leadingIcon={<Icon icon={FastForward} size={12} />}
+            >
               Run all
             </Button>
             <Button
               variant="ghost"
               previewState="hover"
-              leadingIcon={<Icon icon={PlayCircle} size={12} />}
+              leadingIcon={<Icon icon={FastForward} size={12} />}
             >
               Run all
             </Button>
             <Button
               variant="ghost"
               previewState="focus"
-              leadingIcon={<Icon icon={PlayCircle} size={12} />}
+              leadingIcon={<Icon icon={FastForward} size={12} />}
             >
               Run all
             </Button>
             <Button
               variant="ghost"
               previewState="active"
-              leadingIcon={<Icon icon={PlayCircle} size={12} />}
+              leadingIcon={<Icon icon={FastForward} size={12} />}
             >
               Run all
             </Button>
             <Button
               variant="ghost"
               disabled
-              leadingIcon={<Icon icon={PlayCircle} size={12} />}
+              leadingIcon={<Icon icon={FastForward} size={12} />}
             >
               Run all
             </Button>
@@ -588,7 +653,7 @@ export function GalleryPage() {
             </span>
             <span className="inline-flex items-center gap-1.5 text-[12px] text-text-tertiary">
               <IconButton size="sm" pressed aria-label="Pressed toggle">
-                <Icon icon={BarChart3} size={16} />
+                <Icon icon={ChartLine} size={16} />
               </IconButton>
               Pressed
             </span>
@@ -1071,7 +1136,7 @@ export function GalleryPage() {
           )}
           <Banner
             severity="neutral"
-            icon={BarChart3}
+            icon={ChartLine}
             title="Too many series to chart (812)."
             description="Charts draw at most 500 series. Summarize further, or view the table."
             actions={
@@ -1089,22 +1154,81 @@ export function GalleryPage() {
         {/* 7. Tooltip, Toast & EmptyState */}
         <SectionTitle
           title="Tooltip, Toast & EmptyState"
-          note="Radix Tooltip (400ms hover or focus) · floating surface-overlay toasts · quiet empty states"
+          note="Radix Tooltip (400ms hover or focus) · cell tooltips open above · header tooltips open below"
         />
         <div className="grid grid-cols-2 gap-4">
           <Card label="Tooltip & Interactive Triggers">
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-4">
+              {/* Pinned above cell run button (matches mock) */}
+              <div className="flex items-center gap-4 pt-8">
+                <span className="relative inline-flex">
+                  <IconButton
+                    variant="run"
+                    accented
+                    previewState="hover"
+                    aria-label="Run cell tooltip preview"
+                  >
+                    <Icon icon={Play} size={12} />
+                  </IconButton>
+                  <TooltipSurface
+                    shortcut="⌘↵"
+                    className="absolute -left-1 bottom-[calc(100%+6px)]"
+                  >
+                    Run cell
+                  </TooltipSurface>
+                </span>
+                <span className="text-[12px] leading-4 text-text-tertiary">
+                  Cell run button: tooltip opens above (only place the run
+                  shortcut appears in a cell)
+                </span>
+              </div>
+
+              {/* Pinned below header buttons (matches mock) */}
+              <div className="flex items-center gap-4 pb-9">
+                <span className="relative inline-flex">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    previewState="hover"
+                    leadingIcon={<Icon icon={FastForward} size={12} />}
+                  >
+                    Run all
+                  </Button>
+                  <TooltipSurface
+                    shortcut={["⌘", "⇧", "↵"]}
+                    className="absolute left-0 top-[calc(100%+6px)]"
+                  >
+                    Run all
+                  </TooltipSurface>
+                </span>
+                <span className="relative inline-flex ml-16">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    previewState="hover"
+                    leadingIcon={<Icon icon={Save} size={12} />}
+                  >
+                    Save…
+                  </Button>
+                  <TooltipSurface
+                    shortcut={["⌘", "S"]}
+                    className="absolute left-0 top-[calc(100%+6px)]"
+                  >
+                    Save
+                  </TooltipSurface>
+                </span>
+                <span className="text-[12px] leading-4 text-text-tertiary ml-12">
+                  Header buttons: opens below
+                </span>
+              </div>
+
               <div className="flex flex-wrap items-center gap-2">
-                <TooltipSurface shortcut="⌘↵">Run cell</TooltipSurface>
-                <TooltipSurface shortcut={["⌘", "⇧", "↵"]}>
-                  Run all
-                </TooltipSurface>
-                <TooltipSurface shortcut={["⌘", "S"]}>Save</TooltipSurface>
                 <TooltipSurface shortcut={["⇧", "⌘", "B"]}>
                   Toggle inspector
                 </TooltipSurface>
                 <TooltipSurface>Copy schema</TooltipSurface>
               </div>
+
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border-subtle">
                 <span className="text-[12px] text-text-tertiary">
                   Live Radix tooltips (hover or focus):
@@ -1127,7 +1251,7 @@ export function GalleryPage() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    leadingIcon={<Icon icon={PlayCircle} size={12} />}
+                    leadingIcon={<Icon icon={FastForward} size={12} />}
                   >
                     Run all
                   </Button>
@@ -1201,7 +1325,7 @@ export function GalleryPage() {
                 Run cell
               </MenuSurfaceItem>
               <MenuSurfaceItem
-                icon={<Icon icon={PlayCircle} size={16} />}
+                icon={<Icon icon={FastForward} size={16} />}
                 shortcut="⇧↵"
                 highlighted
               >
@@ -1315,6 +1439,21 @@ export function GalleryPage() {
                     previewState="focus"
                   />
                 </div>
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[12px] font-medium leading-4 text-text-secondary">
+                    Folder
+                  </span>
+                  <div className="h-7 px-2 flex items-center justify-between rounded-sm border border-border-default bg-surface-base text-text-primary">
+                    <span className="font-mono text-[12px] leading-4">
+                      notebooks/
+                    </span>
+                    <Icon
+                      icon={ChevronDown}
+                      size={12}
+                      className="text-text-tertiary"
+                    />
+                  </div>
+                </div>
                 <div className="flex items-start gap-2 text-[12px] leading-[18px] text-text-secondary">
                   <Icon
                     icon={AlertTriangle}
@@ -1322,8 +1461,16 @@ export function GalleryPage() {
                     className="text-warning mt-0.5"
                   />
                   <span>
-                    Paths in this Scratchpad are relative to the workspace root.
-                    Save to the root to keep them working.
+                    Paths in this Scratchpad are relative to the workspace root,
+                    so{" "}
+                    <code className="font-mono text-[12px] text-text-primary">
+                      &apos;orders_2026-09.parquet&apos;
+                    </code>{" "}
+                    would need to become{" "}
+                    <code className="font-mono text-[12px] text-text-primary">
+                      &apos;../orders_2026-09.parquet&apos;
+                    </code>
+                    . Save to the root to keep them working.
                   </span>
                 </div>
               </DialogSurface>
@@ -1602,10 +1749,87 @@ export function GalleryPage() {
           </div>
         </Card>
 
-        {/* 10. Color tokens */}
+        {/* 10. Syntax */}
+        <SectionTitle
+          title="Syntax"
+          note="low saturation · keywords use soft blue, never the indigo accent hue"
+        />
+        <Card className="py-3 px-0 font-mono text-[13px] leading-5 overflow-x-auto">
+          <div className="flex whitespace-pre">
+            <span className="w-10 shrink-0 pr-4 text-right text-text-disabled tabular-nums select-none">
+              1
+            </span>
+            <span className="text-syn-comment italic">
+              {"// top customers by month"}
+            </span>
+          </div>
+          <div className="flex whitespace-pre">
+            <span className="w-10 shrink-0 pr-4 text-right text-text-disabled tabular-nums select-none">
+              2
+            </span>
+            <span>
+              <span className="text-syn-keyword">let</span> threshold{" "}
+              <span className="text-syn-operator">=</span>{" "}
+              <span className="text-syn-number">100</span>;
+            </span>
+          </div>
+          <div className="flex whitespace-pre">
+            <span className="w-10 shrink-0 pr-4 text-right text-text-disabled tabular-nums select-none">
+              3
+            </span>
+            <span>
+              <span className="text-syn-keyword">from</span>{" "}
+              <span className="text-syn-string">
+                &apos;data/orders.parquet&apos;
+              </span>{" "}
+              <span className="text-syn-operator">|</span>{" "}
+              <span className="text-syn-keyword">where</span> amount{" "}
+              <span className="text-syn-operator">&gt;</span> threshold{" "}
+              <span className="text-syn-keyword">and</span>{" "}
+              <span className="text-syn-function">isnotnull</span>(region)
+            </span>
+          </div>
+          <div className="flex whitespace-pre">
+            <span className="w-10 shrink-0 pr-4 text-right text-text-disabled tabular-nums select-none">
+              4
+            </span>
+            <span>
+              <span className="text-syn-operator">|</span>{" "}
+              <span className="text-syn-keyword">extend</span> total{" "}
+              <span className="text-syn-operator">=</span>{" "}
+              <span className="text-syn-function">toreal</span>(price){" "}
+              <span className="text-syn-operator">*</span>{" "}
+              <span className="text-syn-number">1.2</span>, d{" "}
+              <span className="text-syn-operator">=</span>{" "}
+              <span className="text-syn-function">totimespan</span>(
+              <span className="text-syn-string">&apos;1.02:00:00&apos;</span>){" "}
+              <span className="text-syn-comment italic">
+                {"// :"}
+                <span className="text-syn-type">timespan</span>
+              </span>
+            </span>
+          </div>
+          <div className="flex whitespace-pre">
+            <span className="w-10 shrink-0 pr-4 text-right text-text-disabled tabular-nums select-none">
+              5
+            </span>
+            <span>
+              <span className="text-syn-operator">|</span>{" "}
+              <span className="text-syn-keyword">summarize</span> revenue{" "}
+              <span className="text-syn-operator">=</span>{" "}
+              <span className="text-syn-function">sum</span>(amount){" "}
+              <span className="text-syn-keyword">by</span> region{" "}
+              <span className="text-syn-operator">|</span>{" "}
+              <span className="text-syn-keyword">take</span>{" "}
+              <span className="text-syn-number">10</span>
+            </span>
+          </div>
+        </Card>
+
+        {/* 11. Color tokens */}
         <SectionTitle
           title="Color Tokens"
-          note="live CSS custom property values for the active theme"
+          note="live CSS custom property values · text swatches show live WCAG contrast against --surface-base"
         />
         <ColorTokenSwatches theme={resolved} />
       </div>

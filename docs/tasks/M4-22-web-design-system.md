@@ -62,8 +62,8 @@ meet this checklist; their task files point here.
 - Every interactive element has hover, focus-visible, active and disabled states, and keyboard
   focus is always visible.
 - Empty, loading and error states are designed, not left blank.
-- Long names truncate with an ellipsis (in the middle for file paths) and show the full name in a
-  tooltip.
+- Long names truncate at the end with an ellipsis (keeping file extension labels visible, D-070)
+  and show the full name in a tooltip.
 - Nothing shifts layout when sidebars open or close, or when content loads.
 - Quiet chrome: cell action bars, drag handles and insert dividers appear on hover or focus only
   (WEB_UI.md §1).
@@ -90,3 +90,7 @@ meet this checklist; their task files point here.
 ## Follow-ups
 - (verified) `DATASCRIPT_CONFIG_DIR` isolation in `web/e2e/harness.ts` landed here to support
   zero-flash theme-persistence E2E tests (resolving M4-02's carried-over item from M4-21).
+- Carried over to `M4-02`: `Select` component (first consumer: Save Scratchpad folder picker; also
+  reused by M4-04's profiler sort).
+- Carried over to `M4-03`: `SegmentedControl` component (first consumer: joined Chart | Table
+  toggle).
