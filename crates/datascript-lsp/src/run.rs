@@ -8,7 +8,7 @@
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-use datascript_diagnostics::{Diagnostic, FileId, Renderer, SourceFile, SourceMap, Span};
+use datascript_diagnostics::{Diagnostic, Renderer, SourceMap, Span};
 use datascript_engine::printer::{self, Format, Frontend, Layout, Sink};
 use datascript_engine::{ExecContext, Session};
 use datascript_syntax::ast::{AstNode, Stmt};
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use tower_lsp_server::ls_types::{CodeLens, Command, TextDocumentIdentifier, Uri};
 
 use crate::convert;
+use crate::document::{FILE, PreparedDoc};
 
 /// The method name of the run request.
 pub const RUN_METHOD: &str = "datascript/run";
@@ -86,23 +87,25 @@ impl RunRefused {
     }
 }
 
-/// Runs `file` (file id `id`) as `ds run --format table` would and returns what it prints.
+/// Runs `doc` as `ds run --format table` would and returns what it prints.
 pub(crate) async fn run(
     session: &Session,
-    file: &SourceFile,
-    id: FileId,
+    doc: &PreparedDoc,
     ctx: &ExecContext,
     params: &RunParams,
 ) -> Result<Ran, RunRefused> {
+    let raw = doc.raw();
     let mut sources = SourceMap::new();
-    let mapped = sources.add(file.name(), file.text());
-    debug_assert_eq!(mapped, id, "the document is the only file of its run");
+    let mapped = sources.add(raw.name(), raw.text());
+    debug_assert_eq!(mapped, FILE, "the document is the only file of its run");
     let renderer = Renderer::terminal(params.color);
     let mut ran = Ran::default();
 
-    let mut run = session.start(file, id, ctx).await;
+    let (program_src, program_file) = doc.program_source();
+    let mut run = session.start(program_src, program_file, ctx).await;
     if run.has_errors() {
-        ran.result.output = renderer.render_all(&run.diagnostics, &sources);
+        let mapped = doc.map_diagnostics(run.diagnostics);
+        ran.result.output = renderer.render_all(&mapped, &sources);
         ran.result.failed = true;
         return Ok(ran);
     }
@@ -116,6 +119,7 @@ pub(crate) async fn run(
 
     let mut diagnostics = std::mem::take(&mut run.diagnostics);
     diagnostics.extend(printer::chart_not_drawn(printer::charts_of(run.queries())));
+    let diagnostics = doc.map_diagnostics(diagnostics);
     let mut output = renderer.render_all(&diagnostics, &sources);
 
     let buffer = SharedBuffer::default();
@@ -125,7 +129,7 @@ pub(crate) async fn run(
         max_rows: params.max_rows.unwrap_or(DEFAULT_MAX_ROWS),
         frontend: Frontend::Run,
     };
-    let line_of = |span: Span| Some(file.line_col(span.start).line);
+    let line_of = |span: Span| Some(raw.line_col(doc.map_span(span).start).line);
     // Writing to memory cannot fail.
     let streamed = printer::stream_results(&mut sink, layout, &mut run, &line_of)
         .await
@@ -133,6 +137,7 @@ pub(crate) async fn run(
     drop(run);
     output.push_str(&String::from_utf8_lossy(&buffer.take()));
     if let Some(error) = streamed.error {
+        let error = doc.map_diagnostic(error);
         output.push_str(&renderer.render(&error, &sources));
         ran.result.failed = true;
         ran.runtime_error = Some(error);
@@ -165,23 +170,24 @@ impl Write for SharedBuffer {
     }
 }
 
-/// The Run CodeLenses of `file`: "▶ Run" over each query statement, and "▶ Run file" after it over
+/// The Run CodeLenses of `doc`: "▶ Run" over each query statement, and "▶ Run file" after it over
 /// the first one when there are several. `let` statements get none. Each lens's range covers its
 /// whole statement, so a client can find the statement at the cursor.
-pub(crate) fn code_lenses(file: &SourceFile, id: FileId, uri: &Uri) -> Vec<CodeLens> {
-    let parse = datascript_syntax::parse(file.text(), id);
+pub(crate) fn code_lenses(doc: &PreparedDoc, uri: &Uri) -> Vec<CodeLens> {
+    let (program_src, program_file) = doc.program_source();
+    let parse = datascript_syntax::parse(program_src.text(), program_file);
     let queries: Vec<Span> = parse
         .program()
         .statements()
         .filter_map(|stmt| match stmt {
-            Stmt::Query(query) => Some(query.span(id)),
+            Stmt::Query(query) => Some(doc.map_span(query.span(program_file))),
             Stmt::Let(_) => None,
         })
         .collect();
     let uri_arg = serde_json::Value::String(uri.as_str().to_owned());
     let mut lenses = Vec::with_capacity(queries.len() + 1);
     for (index, &span) in queries.iter().enumerate() {
-        let range = convert::range_of(file, span);
+        let range = convert::range_of(doc.raw(), span);
         lenses.push(CodeLens {
             range,
             command: Some(Command {

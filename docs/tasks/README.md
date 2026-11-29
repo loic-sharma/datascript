@@ -151,7 +151,7 @@ Two shared files are touched by many tasks:
 | [M4-05](M4-05-web-shortcuts-polish.md) | Web UI: Command Mode, Command Palette & Quick Open | M4-09, M4-03, M4-04, M4-16, M4-17 | todo |
 | [M4-16](M4-16-web-file-management.md) | Web UI: safe file & folder management | M4-02, M4-10, M4-20 | todo |
 | [M4-17](M4-17-web-tabs-outline.md) | Web UI: tab pinning, Outline & Scope | M4-09, M4-04 | todo |
-| [M4-06](M4-06-notebook-cli-lsp.md) | `.dsnb` notebooks in CLI (`ds run`/`ds check`) and LSP / VS Code | M4-08, M4-13, M3-01, M3-02 | todo |
+| [M4-06](M4-06-notebook-cli-lsp.md) | `.dsnb` notebooks in CLI (`ds run`/`ds check`) and LSP / VS Code | M4-08, M4-13, M3-01, M3-02 | done |
 | [M4-07](M4-07-web-output-cache.md) | Web UI: local output cache across reloads *(optional for M4 "done")* | M4-09, M4-03 | todo |
 | [M4-11](M4-11-precise-upstream-blocking.md) | Notebooks: block a cell run only on the upstream `let`s it uses | M4-08, M4-10 | todo |
 | [M4-18](M4-18-notebook-commonmark-blocks.md) | `.dsnb` scanner: lazy list continuation and multi-line HTML blocks | M4-13 | todo |

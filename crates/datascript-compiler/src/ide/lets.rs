@@ -58,6 +58,8 @@ pub enum RenameError {
         name: String,
         /// 1-based line number of the reference where the column would hide the `let`.
         line: usize,
+        /// Byte offset of the reference in `src` (for mapping back into `.dsnb` notebooks).
+        offset: usize,
     },
     /// At least one row-expression site using this name has an unknown input schema, so we cannot
     /// tell whether it refers to a column or to this `let` (D-038, D-053).
@@ -75,7 +77,7 @@ impl std::fmt::Display for RenameError {
             RenameError::AlreadyDefined(name) => {
                 write!(f, "`{name}` is already defined by another `let`")
             }
-            RenameError::ShadowedByColumn { name, line } => write!(
+            RenameError::ShadowedByColumn { name, line, .. } => write!(
                 f,
                 "`{name}` is a column at line {line}, so the renamed `let` would be hidden there"
             ),
@@ -539,12 +541,12 @@ pub fn rename(
                     .columns_at(op, r.range.start)
                     .is_some_and(|cols| cols.iter().any(|c| c.name == raw))
             {
-                let line = text[..r.range.start]
-                    .bytes()
-                    .filter(|&b| b == b'\n')
-                    .count()
-                    + 1;
-                return Err(RenameError::ShadowedByColumn { name: raw, line });
+                let line = src.line_col(r.range.start as u32).line as usize;
+                return Err(RenameError::ShadowedByColumn {
+                    name: raw,
+                    line,
+                    offset: r.range.start,
+                });
             }
         }
     }

@@ -20,6 +20,7 @@ Exit codes: 0 success, 1 the program has errors, 2 usage or internal error, 130 
 const CHECK_EXAMPLES: &str = "\
 Examples:
   ds check report.ds
+  ds check analysis.dsnb
   ds check queries/*.ds --deny-warnings
   ds check report.ds --format json
   ds check report.ds --table orders=data/orders.parquet
@@ -29,6 +30,7 @@ Exit codes: 0 no errors, 1 errors (or warnings with --deny-warnings), 2 a script
 const RUN_EXAMPLES: &str = "\
 Examples:
   ds run report.ds
+  ds run analysis.dsnb
   ds run -e \"from 'orders.csv' | summarize n = count() by region\"
   cat report.ds | ds run -
   ds run report.ds --format csv --output result.csv
@@ -42,6 +44,7 @@ directory for -e and stdin. Paths given to --table resolve against the current d
 const EXPLAIN_EXAMPLES: &str = "\
 Examples:
   ds explain report.ds
+  ds explain analysis.dsnb
   ds explain -e \"from 'orders.csv' | where amount > 100 | take 5\"";
 
 const UI_EXAMPLES: &str = "\
@@ -83,13 +86,13 @@ pub struct ReplArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Check scripts and print their diagnostics, without running them.
+    /// Check scripts or `.dsnb` notebooks and print their diagnostics, without running them.
     #[command(after_help = CHECK_EXAMPLES)]
     Check(CheckArgs),
-    /// Run a script and print the result of each query.
+    /// Run a script or `.dsnb` notebook and print the result of each query.
     #[command(after_help = RUN_EXAMPLES)]
     Run(RunArgs),
-    /// Print the logical plan of each query in a script.
+    /// Print the logical plan of each query in a script or `.dsnb` notebook.
     #[command(after_help = EXPLAIN_EXAMPLES)]
     Explain(ExplainArgs),
     /// Start the language server, speaking the LSP on standard input and output.
@@ -136,7 +139,7 @@ pub enum ColorChoice {
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
-    /// The scripts to check. `-` reads one from standard input.
+    /// The scripts or `.dsnb` notebooks to check. `-` reads a script from standard input.
     #[arg(required = true, value_name = "FILE")]
     pub files: Vec<PathBuf>,
 
@@ -230,7 +233,7 @@ pub struct ExplainArgs {
 #[derive(Debug, Args)]
 #[command(group(ArgGroup::new("program").required(true).args(["file", "expr"])))]
 pub struct ScriptArgs {
-    /// The script to read. `-` reads it from standard input.
+    /// The script or `.dsnb` notebook to read. `-` reads a script from standard input.
     #[arg(value_name = "FILE")]
     pub file: Option<PathBuf>,
 

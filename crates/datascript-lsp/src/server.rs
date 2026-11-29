@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use datascript_diagnostics::{Diagnostic, DiagnosticSink, Diagnostics, FileId, SourceFile};
+use datascript_diagnostics::{Diagnostic, DiagnosticSink, Diagnostics, SourceFile};
 use datascript_engine::{Session, catch_panic};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
@@ -28,18 +28,21 @@ use tower_lsp_server::ls_types::{
 use tower_lsp_server::{Client, ClientSocket, LanguageServer, LspService, Server};
 
 use crate::convert;
-use crate::document::{apply_changes, offset_at};
+use crate::document::{FILE, PreparedDoc, apply_changes};
 use crate::ide;
 use crate::run::{self, RUN_METHOD, RunParams, RunResult};
 
 /// The JSON-RPC error code for a request the server refuses (LSP `RequestFailed`).
 const REQUEST_FAILED: i64 = -32803;
 
-/// Every document is checked as file 0: the server checks one document at a time.
-const FILE: FileId = FileId(0);
-
 /// The extension of DataScript scripts. Changes to other files may change a source's schema.
 const SCRIPT_EXTENSION: &str = "ds";
+
+/// The extension of DataScript notebooks.
+const NOTEBOOK_EXTENSION: &str = "dsnb";
+
+/// The LSP language id registered for `.dsnb` notebooks in VS Code.
+const NOTEBOOK_LANGUAGE_ID: &str = "datascript-notebook";
 
 /// Timing of the server's checks.
 #[derive(Debug, Clone)]
@@ -92,6 +95,7 @@ struct State {
 struct Doc {
     text: String,
     version: i32,
+    is_notebook: bool,
     /// Changes whenever a check is scheduled; a check publishes only if it is still current.
     generation: u64,
     /// What the latest check published, so a run's error can be published next to it.
@@ -102,10 +106,11 @@ struct Doc {
 }
 
 impl Doc {
-    fn new(text: String, version: i32) -> Self {
+    fn new(text: String, version: i32, is_notebook: bool) -> Self {
         Doc {
             text,
             version,
+            is_notebook,
             generation: 0,
             checked: Vec::new(),
             runtime: Vec::new(),
@@ -312,11 +317,11 @@ impl LanguageServer for Backend {
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         let doc = params.text_document;
-        self.state
-            .docs
-            .lock()
-            .await
-            .insert(doc.uri.clone(), Doc::new(doc.text, doc.version));
+        let is_notebook = is_notebook_doc(&doc.uri, &doc.language_id);
+        self.state.docs.lock().await.insert(
+            doc.uri.clone(),
+            Doc::new(doc.text, doc.version, is_notebook),
+        );
         // Opening is not typing: check at once.
         self.schedule(doc.uri, Duration::ZERO).await;
     }
@@ -350,8 +355,10 @@ impl LanguageServer for Backend {
         }
         let data_changed = params.changes.iter().any(|change| {
             file_path(&change.uri).is_none_or(|path| {
-                path.extension()
-                    .is_none_or(|ext| !ext.eq_ignore_ascii_case(SCRIPT_EXTENSION))
+                path.extension().is_none_or(|ext| {
+                    !ext.eq_ignore_ascii_case(SCRIPT_EXTENSION)
+                        && !ext.eq_ignore_ascii_case(NOTEBOOK_EXTENSION)
+                })
             })
         });
         if !data_changed {
@@ -372,11 +379,20 @@ impl LanguageServer for Backend {
             return Ok(None);
         }
         let uri = params.text_document.uri;
-        let Some(text) = self.state.text_of(&uri).await else {
+        let Some((text, is_notebook)) = self.state.doc_snapshot(&uri).await else {
             return Ok(None);
         };
-        let file = SourceFile::new(self.state.display_name(&uri), text);
-        Ok(Some(run::code_lenses(&file, FILE, &uri)))
+        let name = self.state.display_name(&uri);
+        match catch_panic(Some(FILE), "computing code lenses", || {
+            let doc = PreparedDoc::whole(name, text, is_notebook);
+            run::code_lenses(&doc, &uri)
+        }) {
+            Ok(lenses) => Ok(Some(lenses)),
+            Err(crash) => {
+                self.log_crash(&crash).await;
+                Ok(None)
+            }
+        }
     }
 
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
@@ -384,8 +400,9 @@ impl LanguageServer for Backend {
         let Some(cursor) = self.state.analyze(&at.text_document.uri, at.position).await else {
             return Ok(None);
         };
+        let (program_src, _) = cursor.doc.program_source();
         let completions = match catch_panic(Some(FILE), "completing", || {
-            datascript_compiler::ide::complete(&cursor.file, &cursor.analysis, cursor.offset)
+            datascript_compiler::ide::complete(program_src, &cursor.analysis, cursor.offset)
         }) {
             Ok(completions) => completions,
             Err(crash) => {
@@ -397,8 +414,7 @@ impl LanguageServer for Backend {
         let base_dir =
             (!self.state.syntax_only.load(Ordering::Relaxed)).then_some(&cursor.base_dir);
         let items = ide::completion_items(
-            &cursor.file,
-            FILE,
+            &cursor.doc,
             completions,
             self.state.snippets.load(Ordering::Relaxed),
             base_dir.map(PathBuf::as_path),
@@ -411,10 +427,11 @@ impl LanguageServer for Backend {
         let Some(cursor) = self.state.analyze(&at.text_document.uri, at.position).await else {
             return Ok(None);
         };
+        let (program_src, _) = cursor.doc.program_source();
         match catch_panic(Some(FILE), "finding what to show on hover", || {
-            datascript_compiler::ide::hover(&cursor.file, &cursor.analysis, cursor.offset)
+            datascript_compiler::ide::hover(program_src, &cursor.analysis, cursor.offset)
         }) {
-            Ok(found) => Ok(found.map(|h| ide::hover(&cursor.file, FILE, h))),
+            Ok(found) => Ok(found.map(|h| ide::hover(&cursor.doc, h))),
             Err(crash) => {
                 self.log_crash(&crash).await;
                 Ok(None)
@@ -430,8 +447,9 @@ impl LanguageServer for Backend {
         let Some(cursor) = self.state.analyze(&at.text_document.uri, at.position).await else {
             return Ok(None);
         };
+        let (program_src, _) = cursor.doc.program_source();
         match catch_panic(Some(FILE), "finding the signature", || {
-            datascript_compiler::ide::signature_help(&cursor.file, &cursor.analysis, cursor.offset)
+            datascript_compiler::ide::signature_help(program_src, &cursor.analysis, cursor.offset)
         }) {
             Ok(found) => Ok(found.map(ide::signature_help)),
             Err(crash) => {
@@ -446,17 +464,17 @@ impl LanguageServer for Backend {
             return Ok(Some(Vec::new()));
         }
         let uri = params.text_document.uri;
-        let Some((file, analysis)) = self.state.analyze_optional(&uri).await else {
+        let Some((doc, analysis)) = self.state.analyze_optional(&uri).await else {
             return Ok(None);
         };
         let range = params.range;
         match catch_panic(Some(FILE), "computing code actions", || {
             let diagnostics = match analysis {
-                Some(analysis) => analysis.diagnostics,
+                Some(analysis) => doc.map_diagnostics(analysis.diagnostics),
                 // In syntax-only mode, quick fixes come only from lexical and syntax diagnostics.
-                None => syntax_diagnostics(&file),
+                None => syntax_diagnostics(&doc),
             };
-            ide::code_actions(&file, &uri, &diagnostics, range)
+            ide::code_actions(doc.raw(), &uri, &diagnostics, range)
         }) {
             Ok(actions) => Ok(Some(actions)),
             Err(crash) => {
@@ -472,18 +490,16 @@ impl LanguageServer for Backend {
     ) -> Result<Option<GotoDefinitionResponse>> {
         let at = params.text_document_position_params;
         let uri = at.text_document.uri;
-        let Some((file, analysis)) = self.state.analyze_optional(&uri).await else {
+        let Some((doc, offset, analysis)) = self.state.analyze_optional_at(&uri, at.position).await
+        else {
             return Ok(None);
         };
-        let offset = offset_at(file.text(), at.position);
+        let (program_src, _) = doc.program_source();
         match catch_panic(Some(FILE), "finding the definition", || {
-            datascript_compiler::ide::goto_definition(&file, analysis.as_ref(), offset)
+            datascript_compiler::ide::goto_definition(program_src, analysis.as_ref(), offset)
         }) {
             Ok(Some(r)) => {
-                let range = convert::range_of(
-                    &file,
-                    datascript_diagnostics::Span::new(FILE, r.start as u32, r.end as u32),
-                );
+                let range = doc.map_range_to_lsp(r.start, r.end);
                 Ok(Some(GotoDefinitionResponse::Scalar(Location::new(
                     uri, range,
                 ))))
@@ -499,24 +515,24 @@ impl LanguageServer for Backend {
     async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
         let at = params.text_document_position;
         let uri = at.text_document.uri;
-        let Some((file, analysis)) = self.state.analyze_optional(&uri).await else {
+        let Some((doc, offset, analysis)) = self.state.analyze_optional_at(&uri, at.position).await
+        else {
             return Ok(None);
         };
-        let offset = offset_at(file.text(), at.position);
+        let (program_src, _) = doc.program_source();
         let include_decl = params.context.include_declaration;
         match catch_panic(Some(FILE), "finding references", || {
-            datascript_compiler::ide::references(&file, analysis.as_ref(), offset, include_decl)
+            datascript_compiler::ide::references(
+                program_src,
+                analysis.as_ref(),
+                offset,
+                include_decl,
+            )
         }) {
             Ok(ranges) => {
                 let locs: Vec<Location> = ranges
                     .into_iter()
-                    .map(|r| {
-                        let range = convert::range_of(
-                            &file,
-                            datascript_diagnostics::Span::new(FILE, r.start as u32, r.end as u32),
-                        );
-                        Location::new(uri.clone(), range)
-                    })
+                    .map(|r| Location::new(uri.clone(), doc.map_range_to_lsp(r.start, r.end)))
                     .collect();
                 Ok(Some(locs))
             }
@@ -532,15 +548,19 @@ impl LanguageServer for Backend {
         params: TextDocumentPositionParams,
     ) -> Result<Option<PrepareRenameResponse>> {
         let uri = params.text_document.uri;
-        let Some((file, analysis)) = self.state.analyze_optional(&uri).await else {
+        let Some((doc, offset, analysis)) =
+            self.state.analyze_optional_at(&uri, params.position).await
+        else {
             return Ok(None);
         };
-        let offset = offset_at(file.text(), params.position);
+        let (program_src, _) = doc.program_source();
         match catch_panic(Some(FILE), "preparing rename", || {
-            datascript_compiler::ide::prepare_rename(&file, analysis.as_ref(), offset)
+            datascript_compiler::ide::prepare_rename(program_src, analysis.as_ref(), offset)
         }) {
-            Ok(Ok(found)) => Ok(found.map(|target| ide::prepare_rename(&file, FILE, target))),
-            Ok(Err(err)) => Err(jsonrpc::Error::invalid_params(err.to_string())),
+            Ok(Ok(found)) => Ok(found.map(|target| ide::prepare_rename(&doc, target))),
+            Ok(Err(err)) => Err(jsonrpc::Error::invalid_params(format_rename_error(
+                &doc, &err,
+            ))),
             Err(crash) => {
                 self.log_crash(&crash).await;
                 Ok(None)
@@ -551,17 +571,20 @@ impl LanguageServer for Backend {
     async fn rename(&self, params: RenameParams) -> Result<Option<WorkspaceEdit>> {
         let at = params.text_document_position;
         let uri = at.text_document.uri;
-        let Some((file, analysis)) = self.state.analyze_optional(&uri).await else {
+        let Some((doc, offset, analysis)) = self.state.analyze_optional_at(&uri, at.position).await
+        else {
             return Ok(None);
         };
-        let offset = offset_at(file.text(), at.position);
+        let (program_src, _) = doc.program_source();
         let new_name = params.new_name;
         match catch_panic(Some(FILE), "renaming", || {
-            datascript_compiler::ide::rename(&file, analysis.as_ref(), offset, &new_name)
+            datascript_compiler::ide::rename(program_src, analysis.as_ref(), offset, &new_name)
         }) {
-            Ok(Ok(edits)) => Ok(Some(ide::workspace_edit(&file, FILE, &uri, edits))),
+            Ok(Ok(edits)) => Ok(Some(ide::workspace_edit(&doc, &uri, edits))),
             Ok(Err(datascript_compiler::ide::RenameError::NotRenamable)) => Ok(None),
-            Ok(Err(err)) => Err(jsonrpc::Error::invalid_params(err.to_string())),
+            Ok(Err(err)) => Err(jsonrpc::Error::invalid_params(format_rename_error(
+                &doc, &err,
+            ))),
             Err(crash) => {
                 self.log_crash(&crash).await;
                 Ok(None)
@@ -574,14 +597,15 @@ impl LanguageServer for Backend {
         params: DocumentSymbolParams,
     ) -> Result<Option<DocumentSymbolResponse>> {
         let uri = params.text_document.uri;
-        let Some((file, analysis)) = self.state.analyze_optional(&uri).await else {
+        let Some((doc, analysis)) = self.state.analyze_optional(&uri).await else {
             return Ok(None);
         };
+        let (program_src, _) = doc.program_source();
         match catch_panic(Some(FILE), "finding document symbols", || {
-            datascript_compiler::ide::document_symbols(&file, analysis.as_ref())
+            datascript_compiler::ide::document_symbols(program_src, analysis.as_ref())
         }) {
             Ok(symbols) => Ok(Some(DocumentSymbolResponse::Nested(ide::document_symbols(
-                &file, FILE, symbols,
+                &doc, symbols,
             )))),
             Err(crash) => {
                 self.log_crash(&crash).await;
@@ -595,14 +619,15 @@ impl LanguageServer for Backend {
         params: SemanticTokensParams,
     ) -> Result<Option<SemanticTokensResult>> {
         let uri = params.text_document.uri;
-        let Some((file, analysis)) = self.state.analyze_optional(&uri).await else {
+        let Some((doc, analysis)) = self.state.analyze_optional(&uri).await else {
             return Ok(None);
         };
+        let (program_src, _) = doc.program_source();
         match catch_panic(Some(FILE), "computing semantic tokens", || {
-            datascript_compiler::ide::semantic_tokens(&file, analysis.as_ref())
+            datascript_compiler::ide::semantic_tokens(program_src, analysis.as_ref())
         }) {
             Ok(tokens) => Ok(Some(SemanticTokensResult::Tokens(ide::semantic_tokens(
-                &file, tokens,
+                &doc, tokens,
             )))),
             Err(crash) => {
                 self.log_crash(&crash).await;
@@ -614,9 +639,9 @@ impl LanguageServer for Backend {
 
 /// A document checked for a request at a position.
 struct AtCursor {
-    file: SourceFile,
+    doc: PreparedDoc,
     analysis: datascript_compiler::Analysis,
-    /// The byte offset of the position.
+    /// The byte offset of the position inside `doc.program_source()`.
     offset: usize,
     base_dir: PathBuf,
 }
@@ -642,10 +667,10 @@ impl Backend {
             ));
         }
         let uri = params.text_document.uri.clone();
-        let (text, version) = {
+        let (text, version, is_notebook) = {
             let docs = self.state.docs.lock().await;
             match docs.get(&uri) {
-                Some(doc) => (doc.text.clone(), doc.version),
+                Some(doc) => (doc.text.clone(), doc.version, doc.is_notebook),
                 None => {
                     return Err(jsonrpc::Error::invalid_params(format!(
                         "`{}` is not open; open it in the editor before running it",
@@ -654,7 +679,7 @@ impl Backend {
                 }
             }
         };
-        let file = SourceFile::new(self.state.display_name(&uri), text);
+        let doc = PreparedDoc::whole(self.state.display_name(&uri), text, is_notebook);
         let path = file_path(&uri);
         let ctx = self
             .state
@@ -665,9 +690,9 @@ impl Backend {
         // computes. Cancelling drops this future, and the guard aborts the task, which drops the
         // running query at its next yield.
         let session = Arc::clone(&self.state.session);
-        let task_file = file.clone();
+        let task_doc = doc.clone();
         let mut task = AbortOnDrop(tokio::spawn(async move {
-            run::run(&session, &task_file, FILE, &ctx, &params).await
+            run::run(&session, &task_doc, &ctx, &params).await
         }));
         let ran = match (&mut task.0).await {
             Ok(ran) => ran.map_err(|refusal| refused(refusal.message()))?,
@@ -683,7 +708,7 @@ impl Backend {
         let runtime: Vec<lsp::Diagnostic> = ran
             .runtime_error
             .iter()
-            .map(|d| convert::to_lsp(d, &file, &uri))
+            .map(|d| convert::to_lsp(d, doc.raw(), &uri))
             .collect();
         let mut docs = self.state.docs.lock().await;
         // Publish only about the text that ran; an edit since then makes the error stale.
@@ -720,45 +745,75 @@ impl Backend {
 }
 
 impl State {
-    /// Returns the document's text and, unless the server is in syntax-only mode (D-053), its
+    /// Returns the prepared document and, unless the server is in syntax-only mode (D-053), its
     /// fresh [`Analysis`]. A syntax-only server returns `None` for the analysis and reads no
     /// files.
     async fn analyze_optional(
         &self,
         uri: &Uri,
-    ) -> Option<(SourceFile, Option<datascript_compiler::Analysis>)> {
-        let text = self.text_of(uri).await?;
-        let file = SourceFile::new(self.display_name(uri), text);
+    ) -> Option<(PreparedDoc, Option<datascript_compiler::Analysis>)> {
+        let (text, is_notebook) = self.doc_snapshot(uri).await?;
+        let doc = PreparedDoc::whole(self.display_name(uri), text, is_notebook);
+        self.check_optional(uri, doc).await
+    }
+
+    /// Like [`analyze_optional`](Self::analyze_optional), but resolves `position` into the
+    /// prepared program first so cursors outside `.dsnb` DataScript fences return `None` without
+    /// running `Session::check`.
+    async fn analyze_optional_at(
+        &self,
+        uri: &Uri,
+        position: lsp::Position,
+    ) -> Option<(PreparedDoc, usize, Option<datascript_compiler::Analysis>)> {
+        let (text, is_notebook) = self.doc_snapshot(uri).await?;
+        let doc = PreparedDoc::whole(self.display_name(uri), text, is_notebook);
+        let offset = doc.cursor_offset(position)?;
+        let (doc, analysis) = self.check_optional(uri, doc).await?;
+        Some((doc, offset, analysis))
+    }
+
+    async fn check_optional(
+        &self,
+        uri: &Uri,
+        doc: PreparedDoc,
+    ) -> Option<(PreparedDoc, Option<datascript_compiler::Analysis>)> {
         if self.syntax_only.load(Ordering::Relaxed) {
-            return Some((file, None));
+            return Some((doc, None));
         }
         let path = file_path(uri);
         let base_dir = self.base_dir(path.as_deref());
         let ctx = self.session.exec_context(&base_dir);
-        let analysis = self.session.check(&file, FILE, &ctx).await;
-        Some((file, Some(analysis)))
+        let (program_src, program_file) = doc.program_source();
+        let analysis = self.session.check(program_src, program_file, &ctx).await;
+        Some((doc, Some(analysis)))
     }
 
     /// Checks the server's text of `uri` for a request at `position`. A syntax-only server
     /// checks without schemas, so it reads no files and knows no columns (D-053).
     async fn analyze(&self, uri: &Uri, position: lsp::Position) -> Option<AtCursor> {
-        let text = self.text_of(uri).await?;
-        let offset = offset_at(&text, position);
-        let file = SourceFile::new(self.display_name(uri), text);
+        let (text, is_notebook) = self.doc_snapshot(uri).await?;
+        let (doc, offset) =
+            PreparedDoc::for_cursor(self.display_name(uri), text, is_notebook, position)?;
         let path = file_path(uri);
         let base_dir = self.base_dir(path.as_deref());
+        let (program_src, program_file) = doc.program_source();
         let analysis = if self.syntax_only.load(Ordering::Relaxed) {
             let caps = self.session.engine().capabilities();
-            catch_panic(Some(FILE), "checking the program", || {
-                datascript_compiler::check(&file, FILE, &datascript_compiler::NoSchemas, caps)
+            catch_panic(Some(program_file), "checking the program", || {
+                datascript_compiler::check(
+                    program_src,
+                    program_file,
+                    &datascript_compiler::NoSchemas,
+                    caps,
+                )
             })
             .ok()?
         } else {
             let ctx = self.session.exec_context(&base_dir);
-            self.session.check(&file, FILE, &ctx).await
+            self.session.check(program_src, program_file, &ctx).await
         };
         Some(AtCursor {
-            file,
+            doc,
             analysis,
             offset,
             base_dir,
@@ -768,10 +823,12 @@ impl State {
     /// Checks the document if `generation` is still its latest, publishing syntax diagnostics
     /// first when the full check is slow.
     async fn check(&self, client: &Client, uri: Uri, generation: u64) {
-        let (text, version) = {
+        let (text, version, is_notebook) = {
             let docs = self.docs.lock().await;
             match docs.get(&uri) {
-                Some(doc) if doc.generation == generation => (doc.text.clone(), doc.version),
+                Some(doc) if doc.generation == generation => {
+                    (doc.text.clone(), doc.version, doc.is_notebook)
+                }
                 _ => return,
             }
         };
@@ -780,34 +837,29 @@ impl State {
             || uri.as_str().to_owned(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let file = SourceFile::new(name, text);
+        let doc = PreparedDoc::whole(name, text, is_notebook);
         if self.syntax_only.load(Ordering::Relaxed) {
-            let syntax = syntax_diagnostics(&file);
-            self.publish(client, &uri, generation, version, &file, &syntax)
+            let syntax = syntax_diagnostics(&doc);
+            self.publish(client, &uri, generation, version, doc.raw(), &syntax)
                 .await;
             return;
         }
         let ctx = self.session.exec_context(&self.base_dir(path.as_deref()));
-        let check = self.session.check(&file, FILE, &ctx);
+        let (program_src, program_file) = doc.program_source();
+        let check = self.session.check(program_src, program_file, &ctx);
         tokio::pin!(check);
         let analysis = match tokio::time::timeout(self.config.syntax_grace, &mut check).await {
             Ok(analysis) => analysis,
             Err(_) => {
-                let syntax = syntax_diagnostics(&file);
-                self.publish(client, &uri, generation, version, &file, &syntax)
+                let syntax = syntax_diagnostics(&doc);
+                self.publish(client, &uri, generation, version, doc.raw(), &syntax)
                     .await;
                 check.await
             }
         };
-        self.publish(
-            client,
-            &uri,
-            generation,
-            version,
-            &file,
-            &analysis.diagnostics,
-        )
-        .await;
+        let diagnostics = doc.map_diagnostics(analysis.diagnostics);
+        self.publish(client, &uri, generation, version, doc.raw(), &diagnostics)
+            .await;
     }
 
     /// Publishes `diagnostics` if `generation` is still the document's latest.
@@ -830,9 +882,13 @@ impl State {
             .await;
     }
 
-    /// The server's text of an open document.
-    async fn text_of(&self, uri: &Uri) -> Option<String> {
-        self.docs.lock().await.get(uri).map(|doc| doc.text.clone())
+    /// The server's text and notebook flag of an open document.
+    async fn doc_snapshot(&self, uri: &Uri) -> Option<(String, bool)> {
+        self.docs
+            .lock()
+            .await
+            .get(uri)
+            .map(|doc| (doc.text.clone(), doc.is_notebook))
     }
 
     /// The name a document's diagnostics show (`--> name:line:col`): its path relative to the
@@ -889,15 +945,39 @@ fn file_path(uri: &Uri) -> Option<PathBuf> {
     uri.to_file_path().map(|path| path.into_owned())
 }
 
-/// The lexical and syntax diagnostics of `file`, sorted and capped like a full check's.
-fn syntax_diagnostics(file: &SourceFile) -> Vec<Diagnostic> {
-    let errors = catch_panic(Some(FILE), "parsing the program", || {
-        datascript_syntax::parse(file.text(), FILE).errors
+/// Formats a [`RenameError`] with line numbers mapped back to `doc`'s raw buffer (for `.dsnb`).
+fn format_rename_error(doc: &PreparedDoc, err: &datascript_compiler::ide::RenameError) -> String {
+    match err {
+        datascript_compiler::ide::RenameError::ShadowedByColumn { name, offset, .. } => {
+            let line = doc.line_of(*offset);
+            format!(
+                "`{name}` is a column at line {line}, so the renamed `let` would be hidden there"
+            )
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Whether an open LSP document should be parsed as a `.dsnb` notebook.
+fn is_notebook_doc(uri: &Uri, language_id: &str) -> bool {
+    language_id == NOTEBOOK_LANGUAGE_ID
+        || file_path(uri).is_some_and(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(NOTEBOOK_EXTENSION))
+        })
+}
+
+/// The lexical and syntax diagnostics of `doc`, mapped to its raw buffer, sorted and capped like a
+/// full check's.
+fn syntax_diagnostics(doc: &PreparedDoc) -> Vec<Diagnostic> {
+    let (program_src, program_file) = doc.program_source();
+    let errors = catch_panic(Some(program_file), "parsing the program", || {
+        datascript_syntax::parse(program_src.text(), program_file).errors
     })
     .unwrap_or_else(|crash| vec![crash]);
     let mut diagnostics = Diagnostics::new();
     for d in errors {
         diagnostics.emit(d);
     }
-    diagnostics.finish()
+    doc.map_diagnostics(diagnostics.finish())
 }

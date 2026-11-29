@@ -33,6 +33,103 @@ describe('in a trusted workspace', () => {
     assert.equal(document.languageId, 'datascript');
   });
 
+  it('opens `.dsnb` notebooks with diagnostics, completion, hover and Run without interfering with `.md` files', async () => {
+    // A regular `.md` file stays Markdown and gets no DataScript diagnostics even with a `ds` block.
+    const mdUri = write('readme.md', "# Notes\n\n```ds\nfrom 'orders.csv' | project amout\n```\n");
+    const mdDoc = await vscode.workspace.openTextDocument(mdUri);
+    await vscode.window.showTextDocument(mdDoc);
+    assert.equal(mdDoc.languageId, 'markdown');
+    await sleep(600);
+    assert.deepEqual(
+      vscode.languages.getDiagnostics(mdDoc.uri).filter((d) => d.source === 'datascript'),
+      [],
+    );
+
+    // A `.dsnb` file opens as `datascript-notebook`, gets live diagnostics at exact `.dsnb` lines,
+    // completion, hover, highlighting across cells, and Run CodeLenses inside `ds` fences.
+    const nbUri = write(
+      'analysis.dsnb',
+      [
+        '# Analysis',
+        '',
+        '```ds',
+        "let big = from 'orders.csv' | where amount > 15",
+        '```',
+        '',
+        '# Results',
+        '',
+        '```ds',
+        'from big | project amout',
+        '```',
+        '',
+      ].join('\n'),
+    );
+    const nbDoc = await vscode.workspace.openTextDocument(nbUri);
+    const editor = await vscode.window.showTextDocument(nbDoc);
+    assert.equal(nbDoc.languageId, 'datascript-notebook');
+
+    const [diag] = await waitForCodes(nbDoc.uri, ['DS1001']);
+    assert.equal(diag.range.start.line, 9);
+    assert.equal(diag.range.start.character, 19);
+
+    // Syntax tokens in real VS Code: embedded DataScript inside the first `|` fence AND Markdown
+    // heading after the closing fence (no `#pipe` leak).
+    const tokens = await vscode.commands.executeCommand<Array<{ c: string; t: string }>>(
+      '_workbench.captureSyntaxTokens',
+      nbDoc.uri,
+    );
+    assert.ok(tokens && tokens.length > 0, 'TextMate tokens captured for `.dsnb`');
+    const resultsHeading = tokens.find((token) => token.c.includes('Results'))?.t ?? '';
+    assert.match(resultsHeading, /\bmarkup\.heading\b/, `got scope: ${resultsHeading}`);
+    assert.doesNotMatch(
+      resultsHeading,
+      /\bmeta\.embedded\.block\.datascript\b/,
+      `leaked scope: ${resultsHeading}`,
+    );
+
+    // Completion inside the second `ds` fence offers columns from cell 1's `big` table.
+    const completions = await vscode.commands.executeCommand<vscode.CompletionList>(
+      'vscode.executeCompletionItemProvider',
+      nbDoc.uri,
+      new vscode.Position(9, 24),
+    );
+    assert.ok(
+      completions?.items.some((item) => item.label === 'amount'),
+      `expected \`amount\` in notebook completions`,
+    );
+
+    // Hover on `big` on line 9 shows the tabular `let` from cell 1 with exact `.dsnb` range.
+    const hovers = await vscode.commands.executeCommand<vscode.Hover[]>(
+      'vscode.executeHoverProvider',
+      nbDoc.uri,
+      new vscode.Position(9, 6),
+    );
+    assert.ok(hovers && hovers.length > 0, 'hover returned inside ds fence');
+    const hoverText = hovers[0].contents
+      .map((c) => (typeof c === 'string' ? c : c.value))
+      .join('\n');
+    assert.match(hoverText, /\bbig\b/);
+    assert.match(hoverText, /\bamount\b/);
+    assert.deepEqual(
+      [
+        hovers[0].range?.start.line,
+        hovers[0].range?.start.character,
+        hovers[0].range?.end.character,
+      ],
+      [9, 5, 8],
+    );
+
+    // Fix `amout` -> `amount` and verify diagnostics clear and Run executes the notebook.
+    await editor.edit((edit) => edit.replace(new vscode.Range(9, 19, 9, 24), 'amount'));
+    await waitForCodes(nbDoc.uri, []);
+    const lenses = await codeLenses(nbDoc.uri);
+    assert.equal(lenses.length, 1);
+    assert.equal(lenses[0].range.start.line, 9);
+    const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+    assert.equal(record.outcome, 'ok');
+    assert.match(record.output, /amount\nreal\n------\n  20/);
+  });
+
   it('shows diagnostics from the server, schema errors included', async () => {
     const document = await open('query.ds', "from 'orders.csv'\n| summarize total = sum(amout)\n");
     const [diagnostic] = await waitForCodes(document.uri, ['DS1001']);

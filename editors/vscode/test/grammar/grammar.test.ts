@@ -15,6 +15,7 @@ import * as textmate from 'vscode-textmate';
 const root = path.resolve(__dirname, '../../..');
 const fixtures = path.join(root, 'test/grammar');
 const grammarPath = path.join(root, 'syntaxes/datascript.tmLanguage.json');
+const notebookGrammarPath = path.join(root, 'syntaxes/datascript-notebook.tmLanguage.json');
 
 /** Scopes a character may have, by lexer token kind: one of these must prefix one of its scopes. */
 const EXPECTED: Record<string, string[]> = {
@@ -84,6 +85,7 @@ const EXPECTED: Record<string, string[]> = {
 type Segment = [line: number, start: number, end: number, kind: string];
 
 let grammar: textmate.IGrammar;
+let notebookGrammar: textmate.IGrammar;
 
 before(async () => {
   const wasm = fs.readFileSync(require.resolve('vscode-oniguruma/release/onig.wasm'));
@@ -93,14 +95,25 @@ before(async () => {
       createOnigScanner: (patterns: string[]) => new oniguruma.OnigScanner(patterns),
       createOnigString: (text: string) => new oniguruma.OnigString(text),
     }),
-    loadGrammar: async (scopeName: string) =>
-      scopeName === 'source.datascript'
-        ? textmate.parseRawGrammar(fs.readFileSync(grammarPath, 'utf8'), grammarPath)
-        : null,
+    loadGrammar: async (scopeName: string) => {
+      if (scopeName === 'source.datascript') {
+        return textmate.parseRawGrammar(fs.readFileSync(grammarPath, 'utf8'), grammarPath);
+      }
+      if (scopeName === 'text.html.markdown.datascript-notebook') {
+        return textmate.parseRawGrammar(
+          fs.readFileSync(notebookGrammarPath, 'utf8'),
+          notebookGrammarPath,
+        );
+      }
+      return null;
+    },
   });
   const loaded = await registry.loadGrammar('source.datascript');
   assert.ok(loaded, 'the grammar loads');
   grammar = loaded;
+  const loadedNotebook = await registry.loadGrammar('text.html.markdown.datascript-notebook');
+  assert.ok(loadedNotebook, 'the notebook grammar loads');
+  notebookGrammar = loadedNotebook;
 });
 
 /** The scopes of every UTF-16 unit of every line of `text`, without the root scope. */
@@ -350,5 +363,111 @@ describe('contextual words', () => {
       VAR,
       VAR,
     ]);
+  });
+});
+
+describe('notebook grammar (`.dsnb`)', () => {
+  function notebookScopes(text: string): string[][][] {
+    let stack = textmate.INITIAL;
+    return text.split(/\r\n|\r|\n/).map((line) => {
+      const result = notebookGrammar.tokenizeLine(line, stack);
+      stack = result.ruleStack;
+      const perChar: string[][] = [];
+      for (const token of result.tokens) {
+        for (let i = token.startIndex; i < Math.min(token.endIndex, line.length); i++) {
+          perChar[i] = token.scopes.slice(1);
+        }
+      }
+      return perChar;
+    });
+  }
+
+  function innermostScope(text: string, line: number, word: string): string {
+    const source = text.split('\n')[line];
+    const at = source.indexOf(word);
+    assert.ok(at >= 0, `\`${word}\` is on line ${line + 1}`);
+    const all = notebookScopes(text)[line][at] ?? [];
+    return all[all.length - 1] ?? '';
+  }
+
+  it('embeds DataScript inside `ds` and `datascript` backtick and tilde fences and closes cleanly after `|`', () => {
+    const nb = [
+      '# Markdown heading',
+      '',
+      '  ```ds',
+      "  from 'orders.csv' | where amount > 10",
+      '  ```',
+      '',
+      '# After pipeline',
+      '',
+      '~~~datascript',
+      'let x = 42;',
+      '~~~',
+      '',
+      '# After tilde',
+    ].join('\n');
+    // Markdown heading is not highlighted as DataScript (`#` would be invalid.illegal).
+    assert.equal(innermostScope(nb, 0, '#'), '');
+    // Embedded DataScript inside indented backtick `ds` fence.
+    assert.equal(innermostScope(nb, 3, 'from'), 'keyword.other.from.datascript');
+    assert.equal(innermostScope(nb, 3, 'where'), 'keyword.control.operator.datascript');
+    assert.equal(innermostScope(nb, 3, '10'), 'constant.numeric.integer.datascript');
+    // Closing fence closes `#pipe` cleanly and gets Markdown punctuation scope, not DataScript error.
+    assert.equal(innermostScope(nb, 4, '```'), 'punctuation.definition.markdown');
+    // Markdown heading after a `|` query without `;` is NOT leaked into DataScript.
+    assert.equal(innermostScope(nb, 6, '#'), '');
+    assert.equal(innermostScope(nb, 6, 'After'), '');
+    // Embedded DataScript inside tilde `datascript` fence and clean close.
+    assert.equal(innermostScope(nb, 8, 'datascript'), 'fenced_code.block.language.markdown');
+    assert.equal(innermostScope(nb, 9, 'let'), 'storage.type.let.datascript');
+    assert.equal(innermostScope(nb, 9, '42'), 'constant.numeric.integer.datascript');
+    assert.equal(innermostScope(nb, 10, '~~~'), 'punctuation.definition.markdown');
+    assert.equal(innermostScope(nb, 12, '#'), '');
+  });
+
+  it('closes fences cleanly after unclosed block comments and handles 4-backtick fences and extra info tokens', () => {
+    const nb = [
+      '```ds title="demo"',
+      '/* unclosed block comment',
+      '```',
+      '# Outside comment',
+      '',
+      '````ds',
+      'let s = "```";',
+      '```',
+      'from t | take 1',
+      '````',
+      '# Outside 4-backtick',
+    ].join('\n');
+    assert.equal(innermostScope(nb, 1, 'unclosed'), 'comment.block.datascript');
+    assert.equal(innermostScope(nb, 2, '```'), 'punctuation.definition.markdown');
+    assert.equal(innermostScope(nb, 3, '#'), '');
+    assert.equal(innermostScope(nb, 6, 'let'), 'storage.type.let.datascript');
+    // Line 7 has only 3 backticks inside a 4-backtick fence, so line 8 is still DataScript.
+    assert.equal(innermostScope(nb, 8, 'from'), 'keyword.other.from.datascript');
+    assert.equal(innermostScope(nb, 8, 'take'), 'keyword.control.operator.datascript');
+    assert.equal(innermostScope(nb, 9, '````'), 'punctuation.definition.markdown');
+    assert.equal(innermostScope(nb, 10, '#'), '');
+  });
+
+  it('does not embed DataScript for `:literal` escaped fences, backtick info strings, blockquotes, or other languages', () => {
+    const nb = [
+      '```ds:literal',
+      'from t | where x > 1',
+      '```',
+      '```ds`bad',
+      'from t | take 1',
+      '```',
+      '> ```ds',
+      '> from t | count',
+      '> ```',
+      '```sql',
+      'SELECT 1',
+      '```',
+    ].join('\n');
+    assert.equal(innermostScope(nb, 1, 'from'), '');
+    assert.equal(innermostScope(nb, 4, 'from'), '');
+    assert.equal(innermostScope(nb, 7, 'from'), '');
+    assert.equal(innermostScope(nb, 10, 'SELECT'), '');
   });
 });

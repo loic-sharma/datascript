@@ -129,7 +129,7 @@ export class Runner implements vscode.Disposable {
       return this.run(client, vscode.Uri.parse(uri), statement);
     }
     const editor = vscode.window.activeTextEditor;
-    if (!editor || editor.document.languageId !== 'datascript') {
+    if (!editor || !isDataScriptLanguage(editor.document.languageId)) {
       void vscode.window.showInformationMessage('Open a DataScript file to run a statement.');
       return undefined;
     }
@@ -153,7 +153,7 @@ export class Runner implements vscode.Disposable {
       return this.run(client, vscode.Uri.parse(uri));
     }
     const editor = vscode.window.activeTextEditor;
-    if (!editor || editor.document.languageId !== 'datascript') {
+    if (!editor || !isDataScriptLanguage(editor.document.languageId)) {
       void vscode.window.showInformationMessage('Open a DataScript file to run it.');
       return undefined;
     }
@@ -300,6 +300,10 @@ export class Runner implements vscode.Disposable {
     }
     return this.terminal;
   }
+}
+
+function isDataScriptLanguage(languageId: string): boolean {
+  return languageId === 'datascript' || languageId === 'datascript-notebook';
 }
 
 function isCancelled(error: unknown): boolean {

@@ -1276,3 +1276,143 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn datascript_cell_at_file_byte_distinguishes_body_lines_from_fences_and_prose() {
+    let src = concat!(
+        "---\n",
+        "title: Demo\n",
+        "---\n",
+        "\n",
+        "# Heading\n",
+        "\n",
+        "  ```ds\n",
+        "  let x = 1;\n",
+        "  ```\n",
+        "\n",
+        "```ds\n",
+        "```\n",
+        "\n",
+        "```ds\n",
+        "\n",
+        "```\n",
+    );
+    let nb = parse(src);
+
+    // Frontmatter, Markdown prose, and fence lines return None.
+    assert_eq!(nb.datascript_cell_at_file_byte(0), None);
+    assert_eq!(
+        nb.datascript_cell_at_file_byte(src.find("# Heading").unwrap()),
+        None
+    );
+    assert_eq!(
+        nb.datascript_cell_at_file_byte(src.find("  ```ds").unwrap()),
+        None
+    );
+    assert_eq!(
+        nb.datascript_cell_at_file_byte(src.find("  ```\n").unwrap()),
+        None
+    );
+
+    // Inside indented DataScript cell body: both stripped indent and code map into cell 1.
+    let indented_line = src.find("  let x = 1;").unwrap();
+    assert_eq!(nb.datascript_cell_at_file_byte(indented_line), Some((1, 0)));
+    assert_eq!(
+        nb.datascript_cell_at_file_byte(indented_line + 2),
+        Some((1, 0))
+    );
+    assert_eq!(
+        nb.datascript_cell_at_file_byte(indented_line + 6),
+        Some((1, 4))
+    );
+
+    // Zero-line closed fence ` ```ds\n``` `: closing fence start returns None.
+    let zero_line_close = src.find("```ds\n```").unwrap() + "```ds\n".len();
+    assert_eq!(nb.datascript_cell_at_file_byte(zero_line_close), None);
+
+    // One empty body line ` ```ds\n\n``` `: the blank body line maps to (cell, 0).
+    let blank_body_line = src.find("```ds\n\n```").unwrap() + "```ds\n".len();
+    assert_eq!(
+        nb.datascript_cell_at_file_byte(blank_body_line),
+        Some((3, 0))
+    );
+
+    // Unclosed fence without trailing newline returns None; with trailing newline returns Some.
+    let unclosed_no_eol = "```ds";
+    assert_eq!(parse(unclosed_no_eol).datascript_cell_at_file_byte(5), None);
+    let unclosed_with_eol = "```ds\n";
+    assert_eq!(
+        parse(unclosed_with_eol).datascript_cell_at_file_byte(6),
+        Some((0, 0))
+    );
+}
+
+#[test]
+fn map_stitched_diagnostic_maps_cross_cell_ds1003_and_suggestions_to_dsnb_spans() {
+    use datascript_compiler::{Capabilities, NoSchemas, StitchedProgram, check};
+    use datascript_diagnostics::codes::{DS0004, DS1003};
+    use datascript_diagnostics::{Diagnostic, FileId, SourceFile};
+
+    let src = concat!(
+        "# Notebook\r\n",
+        "\r\n",
+        "  ```ds\r\n",
+        "  let threshold = 10;\r\n",
+        "  ```\r\n",
+        "\r\n",
+        "Some prose with emoji 🚀.\r\n",
+        "\r\n",
+        "~~~datascript\r\n",
+        "let threshold = 20;\r\n",
+        "~~~\r\n",
+    );
+    let nb = parse(src);
+    let cells = nb.to_cells();
+    let stitched = StitchedProgram::whole_notebook(&cells);
+    let stitched_src = stitched.source("demo.dsnb");
+    let analysis = check(
+        &stitched_src,
+        StitchedProgram::FILE_ID,
+        &NoSchemas,
+        &Capabilities::full(),
+    );
+
+    let file = FileId(7);
+    let mapped = nb.map_stitched_diagnostics(&stitched, analysis.diagnostics, file);
+    let ds1003 = mapped
+        .iter()
+        .find(|d| d.code == DS1003)
+        .expect("cross-cell DS1003");
+    let raw_file = SourceFile::new("demo.dsnb", src);
+
+    let primary = ds1003.primary.as_ref().expect("primary label");
+    assert_eq!(primary.span.file, file);
+    assert_eq!(&src[primary.span.range()], "threshold");
+    assert_eq!(raw_file.line_col(primary.span.start).line, 10);
+    assert_eq!(raw_file.line_col(primary.span.start).column, 5);
+
+    let secondary = ds1003.secondary.first().expect("secondary label");
+    assert_eq!(secondary.span.file, file);
+    assert_eq!(&src[secondary.span.range()], "threshold");
+    assert_eq!(raw_file.line_col(secondary.span.start).line, 4);
+    assert_eq!(raw_file.line_col(secondary.span.start).column, 7);
+
+    // Location-less DS0004 on a Markdown-only notebook maps to `file`.
+    let md_only = parse("# Just prose\n");
+    let md_cells = md_only.to_cells();
+    let md_stitched = StitchedProgram::whole_notebook(&md_cells);
+    let ds0004 = Diagnostic::warning(DS0004, "this program has no query to run")
+        .in_file(StitchedProgram::FILE_ID);
+    let mapped_ds0004 = md_only.map_stitched_diagnostic(&md_stitched, ds0004, file);
+    assert_eq!(mapped_ds0004.file, Some(file));
+}
+
+#[test]
+fn append_closing_fence_after_lone_cr_preserves_trailing_empty_line() {
+    let base = "\n1. ordered\n~~~ds\n```json\n```json\n\n```json\n\r\r\n";
+    let mut cells = parse(base).to_cells();
+    cells.push(Cell::datascript(""));
+    let saved = serialize_with_base(base, &cells);
+    let reparsed = parse(&saved).to_cells();
+    assert_eq!(reparsed, normalize_cells(&cells));
+}

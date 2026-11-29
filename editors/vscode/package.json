@@ -54,6 +54,17 @@
           ".ds"
         ],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "datascript-notebook",
+        "aliases": [
+          "DataScript Notebook",
+          "datascript-notebook"
+        ],
+        "extensions": [
+          ".dsnb"
+        ],
+        "configuration": "./notebook-language-configuration.json"
       }
     ],
     "grammars": [
@@ -61,11 +72,63 @@
         "language": "datascript",
         "scopeName": "source.datascript",
         "path": "./syntaxes/datascript.tmLanguage.json"
+      },
+      {
+        "language": "datascript-notebook",
+        "scopeName": "text.html.markdown.datascript-notebook",
+        "path": "./syntaxes/datascript-notebook.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.datascript": "datascript"
+        }
       }
     ],
     "semanticTokenScopes": [
       {
         "language": "datascript",
+        "scopes": {
+          "comment": [
+            "comment.datascript"
+          ],
+          "keyword": [
+            "keyword.other.datascript"
+          ],
+          "keyword.defaultLibrary": [
+            "keyword.control.operator.datascript"
+          ],
+          "keyword.declaration": [
+            "storage.type.let.datascript"
+          ],
+          "operator": [
+            "keyword.operator.datascript"
+          ],
+          "enumMember": [
+            "constant.language.datascript"
+          ],
+          "function": [
+            "entity.name.function.datascript"
+          ],
+          "type": [
+            "support.type.datascript"
+          ],
+          "variable": [
+            "variable.other.datascript"
+          ],
+          "variable.defaultLibrary": [
+            "variable.language.datascript"
+          ],
+          "property": [
+            "variable.other.datascript"
+          ],
+          "number": [
+            "constant.numeric.datascript"
+          ],
+          "string": [
+            "string.quoted.datascript"
+          ]
+        }
+      },
+      {
+        "language": "datascript-notebook",
         "scopes": {
           "comment": [
             "comment.datascript"
@@ -174,11 +237,11 @@
       "commandPalette": [
         {
           "command": "datascript.runStatement",
-          "when": "editorLangId == datascript"
+          "when": "editorLangId == datascript || editorLangId == datascript-notebook"
         },
         {
           "command": "datascript.runFile",
-          "when": "editorLangId == datascript"
+          "when": "editorLangId == datascript || editorLangId == datascript-notebook"
         }
       ]
     }
