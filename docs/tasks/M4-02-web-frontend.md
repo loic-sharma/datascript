@@ -69,7 +69,7 @@ rather than styling one-off.
       themes at 1280px and 1440px, are attached to the PR description, and Playwright
       visual-regression baselines cover the same views.
 - [ ] Design review: someone other than the agent that built it (the user, or a fresh agent
-      session) checks the screenshots against `docs/DESIGN.md` and the checklist, and every
+      session) checks the screenshots against `docs/design/DESIGN.md` and the checklist, and every
       finding is fixed or written under "Follow-ups".
 
 ## Follow-ups
