@@ -1297,9 +1297,12 @@ through `/api/file` so the web UI can edit them in tabs (M4-26, M4-27):
     the per-listing probe cap).
   - Entries are sorted deterministically before probing, and at most `1,000` unclassified regular
     files are probed per listing (`MAX_TEXT_PROBES_PER_LISTING`); directories, `.dsnb`/`.ds`, and
-    data files do not consume this budget, and any unclassified files past the cap are classified as
-    `other` without opening them. When a directory has more than `32` unclassified candidates to
-    probe, probes fan out across at most `8` concurrent blocking tasks.
+    data files do not consume this budget. Visible unclassified files are probed before hidden
+    files so toggling `includeHidden=true` can never change the classification of a visible file
+    (even though dotfiles sort first). Any unclassified files past the cap are classified as
+    `other` without opening them (opening unprobed dataless or past-cap files from the File
+    Explorer is handed off to M4-26/M4-27). When a directory has more than `32` unclassified
+    candidates to probe, probes fan out across at most `8` concurrent blocking tasks.
   `GET /api/file` and `PUT /api/file` read and check the entire file (up to
   `MAX_EDITABLE_FILE_BYTES`, keeping `413` above it) and reject invalid UTF-8 or NUL bytes with
   `422` (`ApiError`, D-068), so a file listed as text that has binary bytes past 8 KiB fails
@@ -1313,13 +1316,17 @@ through `/api/file` so the web UI can edit them in tabs (M4-26, M4-27):
   saving changes preserves both the file's dominant line ending and any leading UTF-8 BOM. The
   workspace file watcher suppresses server-initiated text and Markdown saves through the same
   per-path lock and `last_written` version check as `.dsnb`/`.ds`. To avoid stalls during bulk
-  writes such as `pip install` (M4-31), the watcher filters Python virtualenv directories
-  (`.venv`/`venv` containing `pyvenv.cfg`), evaluates each coalesced batch with bounded concurrency
-  (`8` concurrent path checks, preserving sorted event order), and skips opening/hashing files that
-  cannot be saved by `PUT /api/file` (hidden/clutter or Unix-executable non-DataScript files when
-  `last_written` has no entry), oversized files (`> MAX_EDITABLE_FILE_BYTES`), and macOS
-  `SF_DATALESS` files, emitting `version: None` for them while still broadcasting their change and
-  invalidating cached schemas.
+  writes or removals such as `pip install` / `rm -rf .venv` (M4-31), the watcher unconditionally
+  filters hidden `.venv` directories (at any depth, covering creation before `pyvenv.cfg` exists
+  and removal after it is unlinked), remembers plain `venv` directories confirmed by `pyvenv.cfg`
+  across removal bursts (seeded at startup for top-level `venv/`, retained for a 2 s removal grace
+  period), evaluates each coalesced batch with bounded concurrency (`4` concurrent path checks,
+  preserving sorted event order and capping worst-case transient full-file read buffers at
+  `4 × MAX_EDITABLE_FILE_BYTES` = 64 MiB), and skips opening/hashing files that cannot be saved by
+  `PUT /api/file` (hidden/clutter or Unix-executable non-DataScript files when `last_written` has
+  no entry), oversized files (`> MAX_EDITABLE_FILE_BYTES`), and macOS `SF_DATALESS` files,
+  emitting `version: None` for them while still broadcasting their change and invalidating cached
+  schemas.
 - **Read-only write refusal (`readOnly`) vs. workspace-wide read boundary.** `PUT /api/file`
   refuses saves (`403`) to text and Markdown files when any path segment is hidden or workspace
   clutter (`is_hidden_or_clutter`: dotfiles such as `.git/hooks/pre-commit`, `.git/config`, `.env`,

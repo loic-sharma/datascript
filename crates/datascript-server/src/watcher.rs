@@ -15,11 +15,11 @@
 //!    `last_written` entry), oversized files, and macOS `SF_DATALESS` files skip full-file hashing
 //!    and emit `version: None`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::stream::{self, StreamExt};
 use notify::event::{ModifyKind, RenameMode};
@@ -46,8 +46,14 @@ const MAX_COALESCE_WAIT: Duration = Duration::from_millis(200);
 const MAX_BATCH_PATHS: usize = 256;
 
 /// Maximum number of paths evaluated concurrently during one watcher batch flush, bounding disk
-/// I/O and SHA-256 hashing concurrency while avoiding sequential stalls on text-file bursts.
-const MAX_CONCURRENT_WATCH_EVALS: usize = 8;
+/// I/O, SHA-256 hashing concurrency, and transient memory (at most `4 × MAX_EDITABLE_FILE_BYTES` =
+/// 64 MiB even if every concurrent file is a maximum-size writable text file).
+const MAX_CONCURRENT_WATCH_EVALS: usize = 4;
+
+/// How long a previously observed plain `venv/` directory (identified by `venv/pyvenv.cfg`) stays
+/// in the watcher's filter set after the directory disappears from disk, so trailing OS removal
+/// events from `rm -rf venv` are still suppressed after `pyvenv.cfg` is deleted.
+const VENV_REMOVAL_GRACE: Duration = Duration::from_secs(2);
 
 /// Broadcast channel capacity for [`WorkspaceChangedEvent`]s delivered to WebSocket clients.
 pub(crate) const WORKSPACE_EVENTS_CAPACITY: usize = 64;
@@ -248,12 +254,66 @@ fn classify_notify_event(event: Event) -> Option<RawEvent> {
     Some(RawEvent::Entries { entries, rescan })
 }
 
+/// Tracks plain `venv/` directories confirmed to be Python virtualenvs via `pyvenv.cfg`, so
+/// removal bursts (`rm -rf venv`) keep being filtered even after `pyvenv.cfg` is unlinked before
+/// child `site-packages` events are processed.
+#[derive(Debug, Default)]
+struct KnownVenvs(HashMap<PathBuf, Option<Instant>>);
+
+impl KnownVenvs {
+    fn seed(root: &Path) -> Self {
+        let mut map = HashMap::new();
+        let top_venv = root.join("venv");
+        if top_venv.join("pyvenv.cfg").is_file() {
+            map.insert(top_venv, None);
+        }
+        Self(map)
+    }
+
+    fn is_or_record(&mut self, venv_dir: &Path) -> bool {
+        if self.0.contains_key(venv_dir) {
+            return true;
+        }
+        if venv_dir.join("pyvenv.cfg").is_file() {
+            self.0.insert(venv_dir.to_path_buf(), None);
+            return true;
+        }
+        false
+    }
+
+    fn prune_expired(&mut self, now: Instant) {
+        self.0.retain(|_, missing_since| {
+            missing_since
+                .is_none_or(|since| now.saturating_duration_since(since) < VENV_REMOVAL_GRACE)
+        });
+    }
+
+    fn refresh_after_flush(&mut self, now: Instant) {
+        for (dir, missing_since) in &mut self.0 {
+            if dir.exists() {
+                *missing_since = None;
+            } else if missing_since.is_none() {
+                *missing_since = Some(now);
+            }
+        }
+        self.prune_expired(now);
+    }
+}
+
 async fn run_processor(state: Arc<AppState>, mut raw_rx: mpsc::UnboundedReceiver<RawEvent>) {
     let mut pending: BTreeMap<String, PendingHint> = BTreeMap::new();
     let mut rescan = false;
+    let mut known_venvs = KnownVenvs::seed(&state.root);
 
     while let Some(first) = raw_rx.recv().await {
-        absorb_raw(&state.root, first, &mut pending, &mut rescan);
+        known_venvs.prune_expired(Instant::now());
+        absorb_raw(
+            &state.root,
+            first,
+            &mut pending,
+            &mut rescan,
+            &mut known_venvs,
+        );
 
         let burst_start = tokio::time::Instant::now();
         let max_deadline = burst_start + MAX_COALESCE_WAIT;
@@ -262,7 +322,13 @@ async fn run_processor(state: Arc<AppState>, mut raw_rx: mpsc::UnboundedReceiver
             let deadline = debounce_deadline.min(max_deadline);
             match tokio::time::timeout_at(deadline, raw_rx.recv()).await {
                 Ok(Some(next)) => {
-                    absorb_raw(&state.root, next, &mut pending, &mut rescan);
+                    absorb_raw(
+                        &state.root,
+                        next,
+                        &mut pending,
+                        &mut rescan,
+                        &mut known_venvs,
+                    );
                     if tokio::time::Instant::now() >= max_deadline {
                         break;
                     }
@@ -277,6 +343,7 @@ async fn run_processor(state: Arc<AppState>, mut raw_rx: mpsc::UnboundedReceiver
         }
 
         flush_batch(&state, &mut pending, &mut rescan).await;
+        known_venvs.refresh_after_flush(Instant::now());
     }
 }
 
@@ -285,6 +352,7 @@ fn absorb_raw(
     raw: RawEvent,
     pending: &mut BTreeMap<String, PendingHint>,
     rescan: &mut bool,
+    known_venvs: &mut KnownVenvs,
 ) {
     match raw {
         RawEvent::Rescan => {
@@ -304,7 +372,7 @@ fn absorb_raw(
                 return;
             }
             for (path, hint) in entries {
-                if let Some(rel_posix) = normalize_watched_path(root, &path) {
+                if let Some(rel_posix) = normalize_watched_path(root, &path, known_venvs) {
                     if !pending.contains_key(&rel_posix) && pending.len() >= MAX_BATCH_PATHS {
                         *rescan = true;
                         pending.clear();
@@ -322,10 +390,16 @@ fn absorb_raw(
 
 /// Converts an OS path reported by `notify` to a normalized workspace-relative POSIX path,
 /// returning `None` for the root directory itself, paths outside `root`, atomic-save temp files
-/// (`.ds-tmp-*`), top-level `.git`, Rust `target` directories adjacent to a `Cargo.toml`, JS
-/// `node_modules` directories adjacent to a `package.json`, and Python virtualenv `.venv`/`venv`
-/// directories containing a `pyvenv.cfg`.
-fn normalize_watched_path(root: &Path, raw_path: &Path) -> Option<String> {
+/// (`.ds-tmp-*`), top-level `.git`, hidden Python virtualenv `.venv` directories (unconditionally,
+/// covering creation before `pyvenv.cfg` is written and `rm -rf .venv` after it is unlinked),
+/// Rust `target` directories adjacent to a `Cargo.toml`, JS `node_modules` directories adjacent to
+/// a `package.json`, and plain `venv` directories containing a `pyvenv.cfg` (remembered in
+/// `known_venvs` across `rm -rf venv` removal bursts).
+fn normalize_watched_path(
+    root: &Path,
+    raw_path: &Path,
+    known_venvs: &mut KnownVenvs,
+) -> Option<String> {
     let stripped_path = crate::strip_verbatim(raw_path);
     let rel = stripped_path.strip_prefix(root).ok()?;
     let mut segments = Vec::new();
@@ -338,6 +412,9 @@ fn normalize_watched_path(root: &Path, raw_path: &Path) -> Option<String> {
         if idx == 0 && s == ".git" {
             return None;
         }
+        if s == ".venv" {
+            return None;
+        }
         if s == "target" && parent_dir.join("Cargo.toml").is_file() {
             return None;
         }
@@ -345,7 +422,7 @@ fn normalize_watched_path(root: &Path, raw_path: &Path) -> Option<String> {
             return None;
         }
         parent_dir.push(part);
-        if (s == ".venv" || s == "venv") && parent_dir.join("pyvenv.cfg").is_file() {
+        if s == "venv" && known_venvs.is_or_record(&parent_dir) {
             return None;
         }
         segments.push(s);
@@ -701,42 +778,54 @@ mod tests {
     fn normalize_watched_path_filters_tmp_clutter_and_keeps_user_target_dirs() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        let mut known_venvs = KnownVenvs::default();
 
         assert_eq!(
-            normalize_watched_path(root, &root.join("notebooks/sales.dsnb")),
+            normalize_watched_path(root, &root.join("notebooks/sales.dsnb"), &mut known_venvs),
             Some("notebooks/sales.dsnb".into())
         );
         assert_eq!(
-            normalize_watched_path(root, &root.join("data/orders.csv")),
+            normalize_watched_path(root, &root.join("data/orders.csv"), &mut known_venvs),
             Some("data/orders.csv".into())
         );
         // User data folders named `target` or `node_modules` without Cargo.toml/package.json are kept!
         assert_eq!(
-            normalize_watched_path(root, &root.join("data/target/sales.csv")),
+            normalize_watched_path(root, &root.join("data/target/sales.csv"), &mut known_venvs),
             Some("data/target/sales.csv".into())
         );
         assert_eq!(
-            normalize_watched_path(root, &root.join("target/q1.csv")),
+            normalize_watched_path(root, &root.join("target/q1.csv"), &mut known_venvs),
             Some("target/q1.csv".into())
         );
         assert_eq!(
-            normalize_watched_path(root, &root.join("data/node_modules/x.csv")),
+            normalize_watched_path(
+                root,
+                &root.join("data/node_modules/x.csv"),
+                &mut known_venvs
+            ),
             Some("data/node_modules/x.csv".into())
         );
         // Root directory itself is ignored.
-        assert_eq!(normalize_watched_path(root, root), None);
+        assert_eq!(normalize_watched_path(root, root, &mut known_venvs), None);
         // Paths outside root are ignored.
         assert_eq!(
-            normalize_watched_path(root, Path::new("/tmp/other/a.dsnb")),
+            normalize_watched_path(root, Path::new("/tmp/other/a.dsnb"), &mut known_venvs),
             None
         );
         // Server atomic-save temp files are ignored.
         assert_eq!(
-            normalize_watched_path(root, &root.join("notebooks/.ds-tmp-abc123")),
+            normalize_watched_path(
+                root,
+                &root.join("notebooks/.ds-tmp-abc123"),
+                &mut known_venvs
+            ),
             None
         );
         // Top-level `.git` is ignored.
-        assert_eq!(normalize_watched_path(root, &root.join(".git/index")), None);
+        assert_eq!(
+            normalize_watched_path(root, &root.join(".git/index"), &mut known_venvs),
+            None
+        );
 
         // Once Cargo.toml / package.json exist beside `target` / `node_modules`, those build/dep
         // trees are ignored while unrelated `data/target/sales.csv` stays watched.
@@ -744,15 +833,19 @@ mod tests {
         std::fs::create_dir_all(root.join("web")).unwrap();
         std::fs::write(root.join("web/package.json"), "{}\n").unwrap();
         assert_eq!(
-            normalize_watched_path(root, &root.join("target/debug/ds")),
+            normalize_watched_path(root, &root.join("target/debug/ds"), &mut known_venvs),
             None
         );
         assert_eq!(
-            normalize_watched_path(root, &root.join("web/node_modules/pkg/a.js")),
+            normalize_watched_path(
+                root,
+                &root.join("web/node_modules/pkg/a.js"),
+                &mut known_venvs
+            ),
             None
         );
         assert_eq!(
-            normalize_watched_path(root, &root.join("data/target/sales.csv")),
+            normalize_watched_path(root, &root.join("data/target/sales.csv"), &mut known_venvs),
             Some("data/target/sales.csv".into())
         );
     }
@@ -786,6 +879,7 @@ mod tests {
         let root = Path::new("/tmp/workspace");
         let mut pending = BTreeMap::new();
         let mut rescan = false;
+        let mut known_venvs = KnownVenvs::default();
         let entries: Vec<(PathBuf, PendingHint)> = (0..=MAX_BATCH_PATHS)
             .map(|i| (root.join(format!("file_{i}.csv")), PendingHint::Created))
             .collect();
@@ -797,6 +891,7 @@ mod tests {
             },
             &mut pending,
             &mut rescan,
+            &mut known_venvs,
         );
         assert!(rescan);
         assert!(pending.is_empty());
@@ -838,52 +933,83 @@ mod tests {
     }
 
     #[test]
-    fn normalize_watched_path_filters_python_venv_with_pyvenv_cfg() {
+    fn normalize_watched_path_filters_python_venv_including_creation_and_removal() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        let mut known_venvs = KnownVenvs::default();
 
-        // Without `pyvenv.cfg`, `.venv` and `venv` folders are still watched (e.g. user data).
+        // Hidden `.venv` directories are always filtered (both root and nested), even before
+        // `pyvenv.cfg` is written or after `rm -rf .venv` deletes `pyvenv.cfg`.
         assert_eq!(
-            normalize_watched_path(root, &root.join(".venv/lib/pkg.py")),
-            Some(".venv/lib/pkg.py".into())
+            normalize_watched_path(root, &root.join(".venv/lib/pkg.py"), &mut known_venvs),
+            None
         );
         assert_eq!(
-            normalize_watched_path(root, &root.join("venv/lib/pkg.py")),
+            normalize_watched_path(
+                root,
+                &root.join("sub/.venv/lib/site-packages/b.py"),
+                &mut known_venvs
+            ),
+            None
+        );
+
+        // Plain `venv` folders without `pyvenv.cfg` stay watched (e.g. user data folders).
+        assert_eq!(
+            normalize_watched_path(root, &root.join("venv/lib/pkg.py"), &mut known_venvs),
             Some("venv/lib/pkg.py".into())
         );
         assert_eq!(
-            normalize_watched_path(root, &root.join("data/venv/sales.csv")),
+            normalize_watched_path(root, &root.join("data/venv/sales.csv"), &mut known_venvs),
             Some("data/venv/sales.csv".into())
         );
 
-        // Once `pyvenv.cfg` exists inside `.venv`, `venv`, or a nested `sub/.venv`, those
-        // virtualenvs are filtered out while unrelated `data/venv/sales.csv` stays watched.
-        std::fs::create_dir_all(root.join(".venv")).unwrap();
-        std::fs::write(root.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        // Once `venv/pyvenv.cfg` exists, `venv` is filtered and recorded in `known_venvs`, while
+        // unrelated `data/venv/sales.csv` stays watched.
         std::fs::create_dir_all(root.join("venv")).unwrap();
         std::fs::write(root.join("venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
-        std::fs::create_dir_all(root.join("sub/.venv")).unwrap();
-        std::fs::write(root.join("sub/.venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
-
         assert_eq!(
-            normalize_watched_path(root, &root.join(".venv/lib/python3.12/site-packages/a.py")),
+            normalize_watched_path(root, &root.join("venv/bin/pip"), &mut known_venvs),
             None
         );
         assert_eq!(
-            normalize_watched_path(root, &root.join(".venv/pyvenv.cfg")),
-            None
-        );
-        assert_eq!(
-            normalize_watched_path(root, &root.join("venv/bin/pip")),
-            None
-        );
-        assert_eq!(
-            normalize_watched_path(root, &root.join("sub/.venv/lib/site-packages/b.py")),
-            None
-        );
-        assert_eq!(
-            normalize_watched_path(root, &root.join("data/venv/sales.csv")),
+            normalize_watched_path(root, &root.join("data/venv/sales.csv"), &mut known_venvs),
             Some("data/venv/sales.csv".into())
+        );
+
+        // Startup seeding recognizes an existing top-level `venv/pyvenv.cfg` immediately, so even
+        // `rm -rf venv` deleting `pyvenv.cfg` before any event arrives stays filtered.
+        let mut seeded = KnownVenvs::seed(root);
+        std::fs::remove_file(root.join("venv/pyvenv.cfg")).unwrap();
+        assert_eq!(
+            normalize_watched_path(root, &root.join("venv/lib/site-packages/a.py"), &mut seeded),
+            None
+        );
+        assert_eq!(
+            normalize_watched_path(
+                root,
+                &root.join("venv/lib/site-packages/a.py"),
+                &mut known_venvs
+            ),
+            None
+        );
+
+        // After `venv/` itself is removed, trailing events within `VENV_REMOVAL_GRACE` remain
+        // filtered; once the grace period expires, a brand-new non-venv `venv/` is watched again.
+        std::fs::remove_dir_all(root.join("venv")).unwrap();
+        let t0 = Instant::now();
+        seeded.refresh_after_flush(t0);
+        assert_eq!(
+            normalize_watched_path(
+                root,
+                &root.join("venv/lib/site-packages/trailing.py"),
+                &mut seeded
+            ),
+            None
+        );
+        seeded.prune_expired(t0 + VENV_REMOVAL_GRACE);
+        assert_eq!(
+            normalize_watched_path(root, &root.join("venv/sales.csv"), &mut seeded),
+            Some("venv/sales.csv".into())
         );
     }
 

@@ -1632,10 +1632,27 @@ async fn file_watcher_invalidates_schema_cache_and_suppresses_server_own_saves()
 async fn workspace_watcher_filters_venv_and_skips_hashing_readonly_text_files() {
     let (tmp, root) = setup_workspace();
 
-    // Set up a Python virtualenv (`.venv` with `pyvenv.cfg`), a hidden folder, an executable
-    // script (on Unix), and a writable Markdown file before starting the watcher.
+    // Set up populated Python virtualenvs (`.venv` and `venv` with `pyvenv.cfg`, > MAX_BATCH_PATHS
+    // files each so an unfiltered `rm -rf` would trip `rescan: true`), a nested control folder
+    // `.venv2/` without `pyvenv.cfg` at the same depth, a hidden folder, an executable script (on
+    // Unix), and a writable Markdown file before starting the watcher.
     std::fs::create_dir_all(root.join(".venv/lib/site-packages")).unwrap();
     std::fs::write(root.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    std::fs::create_dir_all(root.join("venv/lib/site-packages")).unwrap();
+    std::fs::write(root.join("venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    for i in 0..300 {
+        std::fs::write(
+            root.join(format!(".venv/lib/site-packages/mod_{i:03}.py")),
+            "x = 1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(format!("venv/lib/site-packages/mod_{i:03}.py")),
+            "x = 1\n",
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(root.join(".venv2/lib/site-packages")).unwrap();
     std::fs::create_dir_all(root.join(".hidden")).unwrap();
     std::fs::write(root.join(".hidden/notes.txt"), "initial hidden\n").unwrap();
     std::fs::write(root.join("README.md"), "# Initial\n").unwrap();
@@ -1662,26 +1679,78 @@ async fn workspace_watcher_filters_venv_and_skips_hashing_readonly_text_files() 
     // Give the OS watcher a brief moment to settle after initial workspace setup.
     tokio::time::sleep(Duration::from_millis(200)).await;
 
-    // 1. Writing into `.venv/` (with `pyvenv.cfg`) must be filtered out and never broadcast.
+    // 1. Writing into `.venv/` and `venv/` (with `pyvenv.cfg`) must be filtered out while a
+    //    control write at the same nesting depth (`.venv2/lib/site-packages/pkg.py`) IS broadcast.
     std::fs::write(
         root.join(".venv/lib/site-packages/pkg.py"),
         "print('installed')\n",
     )
     .unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    std::fs::write(root.join("venv_flush.txt"), "flush\n").unwrap();
-    let flush_events = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
-        ev.changes.iter().any(|c| c.path == "venv_flush.txt")
+    std::fs::write(
+        root.join("venv/lib/site-packages/pkg.py"),
+        "print('installed')\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".venv2/lib/site-packages/pkg.py"),
+        "print('control')\n",
+    )
+    .unwrap();
+    let control_events = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes
+            .iter()
+            .any(|c| c.path == ".venv2/lib/site-packages/pkg.py")
     })
     .await;
-    let leaked_venv: Vec<_> = flush_events
+    assert!(
+        !control_events.iter().any(|e| e.rescan),
+        "control write must not trigger rescan, saw: {control_events:?}"
+    );
+    let leaked_venv: Vec<_> = control_events
         .iter()
         .flat_map(|e| &e.changes)
-        .filter(|c| c.path.starts_with(".venv"))
+        .filter(|c| {
+            c.path == ".venv"
+                || c.path.starts_with(".venv/")
+                || c.path == "venv"
+                || c.path.starts_with("venv/")
+        })
         .collect();
     assert!(
         leaked_venv.is_empty(),
-        "changes inside `.venv` with `pyvenv.cfg` must be ignored, saw: {leaked_venv:?}"
+        "changes inside `.venv` or `venv` must be ignored, saw: {leaked_venv:?}"
+    );
+
+    // 1b. Removing populated `.venv/` and `venv/` (deleting `pyvenv.cfg` first, as `rm -rf` often
+    //     does before child removals are handled) must NOT leak `.venv/...`/`venv/...` changes or
+    //     trip `MAX_BATCH_PATHS` into `rescan: true`.
+    std::fs::remove_file(root.join(".venv/pyvenv.cfg")).unwrap();
+    std::fs::remove_dir_all(root.join(".venv")).unwrap();
+    std::fs::remove_file(root.join("venv/pyvenv.cfg")).unwrap();
+    std::fs::remove_dir_all(root.join("venv")).unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    std::fs::write(root.join("after_venv_rm.txt"), "sentinel\n").unwrap();
+    let rm_events = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes.iter().any(|c| c.path == "after_venv_rm.txt")
+    })
+    .await;
+    assert!(
+        !rm_events.iter().any(|e| e.rescan),
+        "removing `.venv`/`venv` must not trigger rescan, saw: {rm_events:?}"
+    );
+    let leaked_rm: Vec<_> = rm_events
+        .iter()
+        .flat_map(|e| &e.changes)
+        .filter(|c| {
+            c.path == ".venv"
+                || c.path.starts_with(".venv/")
+                || c.path == "venv"
+                || c.path.starts_with("venv/")
+        })
+        .collect();
+    assert!(
+        leaked_rm.is_empty(),
+        "removing `.venv`/`venv` must not leak events after `pyvenv.cfg` is unlinked, saw: {leaked_rm:?}"
     );
 
     // 2. External edits to a hidden text file emit `workspaceChanged` with `version: None`

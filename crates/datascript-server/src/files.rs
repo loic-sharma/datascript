@@ -49,9 +49,10 @@ const UTF8_BOM: &str = "\u{FEFF}";
 
 /// Maximum number of unclassified regular files probed (8 KiB prefix read) per `GET /api/files`
 /// request (D-071). Directories, `.dsnb`/`.ds` files, supported data files, and macOS dataless
-/// placeholders do not consume this budget. Entries are sorted deterministically before probing;
-/// any unclassified regular file past this cap is classified as [`FileEntryKind::Other`] without
-/// opening it.
+/// placeholders do not consume this budget. Entries are sorted deterministically before probing,
+/// with visible files probed before hidden files so toggling `includeHidden=true` never changes
+/// visible file classifications; any unclassified regular file past this cap is classified as
+/// [`FileEntryKind::Other`] without opening it.
 pub(crate) const MAX_TEXT_PROBES_PER_LISTING: usize = 1_000;
 
 /// Unclassified file count above which `GET /api/files` fans 8 KiB prefix probes out across
@@ -472,15 +473,26 @@ async fn list_directory_impl(
                 .then_with(|| a.entry.name.cmp(&b.entry.name))
         });
 
+        // Probe visible entries before hidden entries so toggling `includeHidden=true` can never
+        // steal probe budget from visible files (dotfiles sort before visible names).
         let mut entries = Vec::with_capacity(pending.len());
         let mut to_probe = Vec::new();
+        let mut hidden_probes = Vec::new();
         for (idx, item) in pending.into_iter().enumerate() {
-            if let Some(path) = item.probe_path
-                && to_probe.len() < max_probes
-            {
-                to_probe.push((idx, item.entry.name.clone(), path));
+            if let Some(path) = item.probe_path {
+                if !item.entry.is_hidden {
+                    if to_probe.len() < max_probes {
+                        to_probe.push((idx, item.entry.name.clone(), path));
+                    }
+                } else if hidden_probes.len() < max_probes {
+                    hidden_probes.push((idx, item.entry.name.clone(), path));
+                }
             }
             entries.push(item.entry);
+        }
+        let remaining = max_probes.saturating_sub(to_probe.len());
+        if remaining > 0 {
+            to_probe.extend(hidden_probes.into_iter().take(remaining));
         }
 
         if to_probe.len() <= INLINE_LISTING_PROBE_THRESHOLD {
@@ -1337,19 +1349,7 @@ mod tests {
         std::fs::write(root.join("e_third.txt"), "third\n").unwrap();
 
         fn simulated_dataless(meta: &Metadata) -> bool {
-            #[cfg(target_os = "macos")]
-            {
-                let flags = if meta.len() == EVICTED_BODY.len() as u64 {
-                    path_guard::SF_DATALESS
-                } else {
-                    0
-                };
-                path_guard::is_dataless_st_flags(flags)
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                meta.len() == EVICTED_BODY.len() as u64
-            }
+            meta.len() == EVICTED_BODY.len() as u64
         }
 
         fn panic_on_skipped_probe(name: &str, path: &Path) -> Option<FileEntryKind> {
@@ -1456,5 +1456,73 @@ mod tests {
                 .then_with(|| a.cmp(b))
         });
         assert_eq!(file_names, sorted);
+    }
+
+    #[tokio::test]
+    async fn list_directory_probes_visible_files_before_hidden_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
+
+        // Dotfiles sort alphabetically before visible names, but visible files must get probe
+        // budget first so `includeHidden=true` never flips visible files from text/md to `Other`.
+        std::fs::write(root.join(".a_env"), "KEY=1\n").unwrap();
+        std::fs::write(root.join(".b_secret.md"), "# Secret\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "visible text\n").unwrap();
+        std::fs::write(root.join("README.md"), "# Visible\n").unwrap();
+
+        // With `max_probes = 2`, both visible files get probed and neither hidden file steals
+        // their budget.
+        let resolved = parse_workspace_path(&root, "", true).unwrap();
+        let res_two = list_directory_impl(
+            root.clone(),
+            resolved.clone(),
+            true,
+            2,
+            is_dataless_file,
+            probe_unclassified_file,
+        )
+        .await
+        .unwrap();
+        let kinds_two: Vec<(&str, FileEntryKind)> = res_two
+            .entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.kind))
+            .collect();
+        assert_eq!(
+            kinds_two,
+            vec![
+                (".a_env", FileEntryKind::Other),
+                (".b_secret.md", FileEntryKind::Other),
+                ("notes.txt", FileEntryKind::Text),
+                ("README.md", FileEntryKind::Markdown),
+            ]
+        );
+
+        // With `max_probes = 3`, the remaining 1 probe goes to the first hidden file in sorted
+        // order (`.a_env`), while `.b_secret.md` stays `Other`.
+        let res_three = list_directory_impl(
+            root,
+            resolved,
+            true,
+            3,
+            is_dataless_file,
+            probe_unclassified_file,
+        )
+        .await
+        .unwrap();
+        let kinds_three: Vec<(&str, FileEntryKind)> = res_three
+            .entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.kind))
+            .collect();
+        assert_eq!(
+            kinds_three,
+            vec![
+                (".a_env", FileEntryKind::Text),
+                (".b_secret.md", FileEntryKind::Other),
+                ("notes.txt", FileEntryKind::Text),
+                ("README.md", FileEntryKind::Markdown),
+            ]
+        );
     }
 }

@@ -1,6 +1,6 @@
 # M4-31 — Local server: text file watcher & listing performance follow-ups
 
-**Status:** done — Added `.venv`/`venv` (`pyvenv.cfg`) watcher filtering, skipped full-file hashing for read-only hidden/clutter, Unix executable, oversized, and macOS `SF_DATALESS` files, bounded concurrent watcher batch evaluation (`8`), added macOS `SF_DATALESS` detection and deterministic per-listing probe cap (`1,000`, `8`-way concurrent fan-out above `32`) in `GET /api/files`, unit/integration tests, and updated D-071/`WEB_UI_WIRE.md`.
+**Status:** done — Added unconditional `.venv` and `pyvenv.cfg`-seeded `venv` watcher filtering (surviving `rm -rf` bursts), skipped full-file hashing for read-only hidden/clutter, Unix executable, oversized, and macOS `SF_DATALESS` files, bounded concurrent watcher batch evaluation (`4`, capping worst-case read buffers at 64 MiB), added macOS `SF_DATALESS` detection and visible-first deterministic per-listing probe cap (`1,000`, `8`-way concurrent fan-out above `32`) in `GET /api/files`, unit/integration tests, and updated D-071/`WEB_UI_WIRE.md`.
 **Depends on:** M4-25
 **Crates:** `datascript-server`
 **Diagnostic codes:** none
@@ -43,3 +43,4 @@ so large directories, iCloud-evicted folders on macOS, and bulk package installs
 - [x] (from M4-25 PR #53 review) Address `GET /api/files` opening every unclassified file (macOS iCloud `SF_DATALESS` files and large-directory overhead).
 
 ## Follow-ups
+- macOS `SF_DATALESS` placeholders and unclassified files beyond `MAX_TEXT_PROBES_PER_LISTING` (1,000) are classified as `other` by `GET /api/files` without a `probed: false` marker, so they cannot be distinguished from binary files in the explorer yet; handed off to [M4-26](M4-26-web-text-file-tabs.md) and [M4-27](M4-27-web-markdown-file-tabs.md) ("Carried over").
