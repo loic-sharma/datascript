@@ -16,7 +16,7 @@ A terminal-quality code tool, not a SaaS dashboard. The mock follows four rules:
    decorative text uses `--text-disabled`.
 3. **Accent is a signal.** The indigo accent appears only on focus rings, the focused cell's left bar
    and Run button, the active file's tree marker, the sorted column header, the selected profiler
-   column, and the primary button. No main screen has a solid accent area larger than a 24px button.
+   column, and the primary button (dialogs only). No main screen has a solid accent area.
 4. **Mono for machine text, sans for human text.** Code, grid cells, types, timings, paths in
    tables and diagnostics use mono. Prose, labels, buttons and headings use sans.
 
@@ -373,6 +373,13 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
   - Tabs shrink to 120px at most. The active tab never shrinks; beyond that the row clips and
     scrolls. `+` opens a new Scratchpad (`Alt+N`). Run all, Save… and the inspector toggle stay on
     the right.
+- **Dialogs and the primary button.** Dialogs (Save Scratchpad, confirm delete in M4-16, and
+  later Export) are 460px on `--surface-overlay` over `--scrim`, with a 15/600 title, a 13px body,
+  and a footer of right-aligned buttons under a hairline. The **primary button appears only in
+  dialogs**: at most one per dialog, on the action `↵` triggers, showing a `↵` keycap. Never use it
+  on the workspace (panes, cells, banners, the header), and never on a destructive confirm. A
+  delete dialog defaults to Cancel, and its delete action is a secondary button with `--error`
+  text, so a reflexive `↵` can't delete anything. The component sheet shows both cases.
 - **Tree.** Selected = `--fill-selected`; active (open) file adds a 2px accent marker at the pane edge;
   focused = inset accent ring; hover = `--fill-hover`. Other files and their icons are dimmed. Long
   names are truncated **in the middle**: a flex row with an ellipsizing head and a fixed tail (the
@@ -391,6 +398,7 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | Show a shortcut in the tooltip of the control it triggers (`Run cell ⌘↵` on the Run button), or as a keycap hint where there is no control (empty Scratchpad cell, menus) | Repeat a shortcut as loose text in a toolbar next to unrelated icons | Subtle inline keyboard hints |
 | Show diagnostics twice: squiggle + tooltip inline, rustc card below the cell | Show a bare error string, or a toast for a compile error | Diagnostics as a first-class surface |
 | Reserve red/amber/green for error/warning/success and destructive items | Use status colors for decoration or categories | Restrained accent colors |
+| Use a primary button only for a dialog's `↵` action, one per dialog | Put a solid primary button on the workspace, or on a destructive confirm | Restrained accent colors |
 | Step dim text up to secondary on selected fills | Let tertiary text sit on a selected fill below 4.5:1 | Paired high-contrast light theme |
 
 ## 8. Decisions
@@ -401,30 +409,29 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | 2026-11-28 | **Fonts: Inter + JetBrains Mono** | Geist + Geist Mono, IBM Plex Sans + Plex Mono | Best legibility at 12–13px; the tall mono lowercase suits dense grids. All three monos have the same character width, so this choice doesn't change grid layout |
 | 2026-11-28 | **Ship every script subset of both fonts** (Latin Ext, Cyrillic, Greek, Vietnamese), each behind `unicode-range` | Latin only; mono subsets only | +216 KB in the binary, nothing extra downloaded for Latin-only pages. File names, column names and grid values in European and Vietnamese text render in the product fonts. CJK still falls back |
 | 2026-11-28 | **Grid header gets its own token**, `--surface-grid-header` (`#2b2b2a` dark / `#f3f2ef` light) | Per-theme override in component CSS; no band, border only | Same look as before, with no theme check in component code. Must stay opaque because rows scroll under it |
+| 2026-11-28 | **Primary button only in dialogs**, one per dialog, on the `↵` action, never destructive | Drop it; use it on the workspace too | Dialogs get an obvious default. The accent stays off workspace surfaces. Delete confirms default to Cancel |
 
 The side-by-side comparison used for these decisions is kept in
 [mock/screenshots/decide/](mock/screenshots/decide/).
 
 ## 9. Open questions
 
-1. **Primary button.** No main v1 screen needs one (Run is the per-cell button; banners use
-   secondary). Keep `btn-primary` only for dialogs (Save As, confirm), or drop it entirely?
-2. **Cell fill.** DataScript cells sit on `--surface-raised` (one step lighter than the canvas).
+1. **Cell fill.** DataScript cells sit on `--surface-raised` (one step lighter than the canvas).
    Alternative: same as canvas, outline only (calmer, closer to VS Code). Preference?
-3. **Markdown cell outline on hover.** The mock shows a faint outline plus the floating toolbar.
+2. **Markdown cell outline on hover.** The mock shows a faint outline plus the floating toolbar.
    Toolbar only (no outline) would be even quieter.
-4. **Profiler distributions.** Neutral grey sparkbars, accent only for the selected column. Should
+3. **Profiler distributions.** Neutral grey sparkbars, accent only for the selected column. Should
    string columns show a stacked top-values bar (as mocked) or a ranked bar list everywhere?
-5. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
+4. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
    keycap hint (`⇧⌘↵`, not yet in WEB_UI.md §5)?
-6. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
+5. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
    Should it instead keep a date/number suffix whole when one is detected (for example `…_2026-09-30`)?
-7. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
+6. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
    (`#ffffff` canvas) would be crisper but colder than the dark theme. Keep warm?
-8. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
+7. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
    Alternatives: `↵` inserts a preview cell (`from '<rel>' | take 100`), or data files are left out
    of Quick Open so it only opens notebooks and scripts. Which should it be?
-9. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
+8. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
    glance, but drop the folder path (it moves to a tooltip) and need overflow handling. Adopt tabs
    when M4-17 lands, ship them in v1 instead of the breadcrumb, or keep the breadcrumb and add tabs
    as a separate row?

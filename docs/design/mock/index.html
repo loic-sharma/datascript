@@ -547,6 +547,17 @@ body.hdr-tabs-on .pane-center > .pane-head { background: var(--surface-sunken); 
 .hdr-tabs .tab { flex: 0 1 auto; min-width: 120px; max-width: 260px; }
 .hdr-tabs .tab.is-active { margin-bottom: 0; flex-shrink: 0; }
 .hdr-tabs .tab-new { align-self: center; margin-left: var(--sp-1); flex: none; }
+.dialog { width: 460px; max-width: 100%; }
+.dialog-head { padding: var(--sp-4) var(--sp-4) var(--sp-1); font: 600 15px/20px var(--font-sans); }
+.dialog-body { padding: var(--sp-1) var(--sp-4) var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3); color: var(--text-secondary); font-size: 13px; }
+.dialog-body .field { display: flex; flex-direction: column; gap: 6px; }
+.dialog-body .field label { font: 500 12px/16px var(--font-sans); color: var(--text-secondary); }
+.dialog-body .input .val { font-family: var(--font-mono); font-size: 12px; }
+.dialog-note { display: flex; gap: var(--sp-2); align-items: flex-start; font-size: 12px; line-height: 18px; color: var(--text-secondary); }
+.dialog-note .i { color: var(--warning); margin-top: 1px; }
+.dialog-list { margin: 0; padding: var(--sp-2) var(--sp-3); list-style: none; background: var(--surface-sunken); border: var(--bw) solid var(--border-subtle); border-radius: var(--r-sm); font: 12px/20px var(--font-mono); color: var(--text-primary); }
+.dialog-foot { display: flex; justify-content: flex-end; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border-top: var(--bw) solid var(--border-subtle); }
+.dialog-foot .sp { flex: 1; }
 .empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-2); padding: var(--sp-8) var(--sp-4); }
 .empty .ico { width: 40px; height: 40px; display: grid; place-items: center; border: var(--bw) solid var(--border-default); border-radius: var(--r-lg); color: var(--text-tertiary); margin-bottom: var(--sp-1); }
 .empty h3 { margin: 0; font-size: 14px; font-weight: 600; }
@@ -1082,7 +1093,7 @@ body.clean .mockbar { display: none; }
   <div class="card">
     <div class="state-grid">
       <span></span><span class="hdr">Default</span><span class="hdr">Hover</span><span class="hdr">Focus</span><span class="hdr">Active</span><span class="hdr">Disabled</span>
-      <span class="hdr">Primary</span>
+      <span class="hdr">Primary<br>dialogs only</span>
       <button class="btn btn-primary"><svg class="i i-12"><use href="#i-play"/></svg>Run</button>
       <button class="btn btn-primary is-hover"><svg class="i i-12"><use href="#i-play"/></svg>Run</button>
       <button class="btn btn-primary is-focus"><svg class="i i-12"><use href="#i-play"/></svg>Run</button>
@@ -1221,6 +1232,28 @@ body.clean .mockbar { display: none; }
     <div class="banner banner-info"><svg class="i"><use href="#i-info"/></svg><div class="b-txt"><strong>Showing the first 10,000 of 2,410,337 rows.</strong> <span>Sorting and the profiler use these rows. Export writes all rows.</span></div><button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-download"/></svg>Export all</button></div>
     <div class="banner banner-success"><svg class="i"><use href="#i-ok"/></svg><div class="b-txt"><strong>Saved to notebooks/q3-review.dsnb.</strong> <span>Relative paths now resolve from <span class="mono">notebooks/</span>.</span></div><button class="ibtn"><svg class="i"><use href="#i-x"/></svg></button></div>
     <div class="banner"><svg class="i dim"><use href="#i-chart"/></svg><div class="b-txt"><strong>Too many series to chart (812).</strong> <span>Charts draw at most 500 series. Summarize further, or view the table.</span></div><button class="btn btn-secondary btn-sm"><svg class="i i-12"><use href="#i-table"/></svg>Show table</button></div>
+  </div>
+
+  <!-- Dialogs -->
+  <div class="sec-title"><h2>Dialogs</h2><span class="dim">the only place a primary button appears · one per dialog, on the action ↵ triggers · never on a destructive confirm</span><span class="proposal">delete: later · M4-16</span></div>
+  <div class="specimen cols-2" style="align-items:start">
+    <div class="dialog overlay" role="dialog" aria-label="Save Scratchpad">
+      <div class="dialog-head">Save Scratchpad</div>
+      <div class="dialog-body">
+        <div class="field"><label>File name</label><div class="input is-focus"><span class="val">q3-review<span class="caret"></span>.dsnb</span></div></div>
+        <div class="field"><label>Folder</label><div class="select" style="justify-content:space-between;font-size:13px;color:var(--text-primary)"><span class="mono" style="font-size:12px">notebooks/</span><svg class="i i-12"><use href="#i-chev-d"/></svg></div></div>
+        <div class="dialog-note"><svg class="i i-12"><use href="#i-warn"/></svg><span>Paths in this Scratchpad are relative to the workspace root, so <span class="mono">'orders_2026-09.parquet'</span> would need to become <span class="mono">'../orders_2026-09.parquet'</span>. Save to the root to keep them working.</span></div>
+      </div>
+      <div class="dialog-foot"><button class="btn btn-ghost btn-sm">Save to root instead</button><span class="sp"></span><button class="btn btn-secondary btn-sm">Cancel</button><button class="btn btn-primary btn-sm">Save <span class="kbd">↵</span></button></div>
+    </div>
+    <div class="dialog overlay" role="alertdialog" aria-label="Delete folder">
+      <div class="dialog-head">Delete folder notebooks/archive?</div>
+      <div class="dialog-body">
+        <span>These 3 files will be deleted from disk. This can't be undone from DataScript.</span>
+        <ul class="dialog-list"><li>notebooks/archive/sales.dsnb</li><li>notebooks/archive/records-audit.dsnb</li><li>notebooks/archive/q2_checks.ds</li></ul>
+      </div>
+      <div class="dialog-foot"><button class="btn btn-secondary btn-sm is-focus">Cancel <span class="kbd">↵</span></button><button class="btn btn-secondary btn-sm btn-danger-text"><svg class="i i-12"><use href="#i-trash"/></svg>Delete folder</button></div>
+    </div>
   </div>
 
   <!-- Overlays (later) -->
