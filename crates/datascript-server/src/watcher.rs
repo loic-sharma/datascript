@@ -8,9 +8,9 @@
 //! 1. Temporary `.ds-tmp-*` files created during atomic saves are ignored.
 //! 2. Directory `Modify` events that are not renames (e.g. parent-directory mtime bumps caused by
 //!    temp-file renames) are ignored.
-//! 3. For editable `.dsnb`/`.ds` files, the watcher acquires `WorkspaceFiles::lock_for(path)`
-//!    before reading the file and computing its version, and drops any event whose resulting
-//!    version matches `WorkspaceFiles::is_last_written`.
+//! 3. For editable files (`.dsnb`, `.ds`, and UTF-8 text/Markdown files), the watcher acquires
+//!    `WorkspaceFiles::lock_for(path)` before reading the file and computing its version, and
+//!    drops any event whose resulting version matches `WorkspaceFiles::is_last_written`.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read};
@@ -26,8 +26,9 @@ use tokio::sync::{broadcast, mpsc};
 use crate::AppState;
 use crate::files::{MAX_EDITABLE_FILE_BYTES, compute_file_version};
 use crate::path_guard::{
-    PathError, editable_file_kind, is_symlink_or_reparse, open_existing_file_nofollow,
-    parse_workspace_path, verify_parent_dirs_exist,
+    PathError, TEXT_CHECK_PREFIX_BYTES, editable_file_kind, is_data_file_path,
+    is_symlink_or_reparse, is_text_bytes, open_existing_file_nofollow, parse_workspace_path,
+    verify_parent_dirs_exist,
 };
 
 /// Coalescing debounce window for bursts of OS file-watch events.
@@ -63,8 +64,9 @@ pub struct WorkspaceFileChange {
     pub path: String,
     /// What happened on disk.
     pub kind: FileChangeKind,
-    /// Current on-disk file version token for existing editable `.dsnb`/`.ds` files, matching
-    /// `GET /api/file` so clients can detect external edits without an extra round-trip.
+    /// Current on-disk file version token for existing editable files (`.dsnb`, `.ds`, and UTF-8
+    /// text/Markdown files), matching `GET /api/file` so clients can detect external edits without
+    /// an extra round-trip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
 }
@@ -395,9 +397,11 @@ async fn evaluate_path_change(
     rel_posix: &str,
     hint: PendingHint,
 ) -> EvaluatedChange {
-    let is_editable = editable_file_kind(Path::new(rel_posix)).is_some();
+    let path = Path::new(rel_posix);
+    let is_datascript = editable_file_kind(path).is_some();
+    let is_data = !is_datascript && is_data_file_path(path);
 
-    if is_editable {
+    if !is_data {
         // Hold the per-path lock so we never race with an in-flight `PUT` or `POST` (files.rs).
         let lock = state.files.lock_for(rel_posix);
         let guard = lock.lock_owned().await;
@@ -438,11 +442,21 @@ async fn evaluate_path_change(
                         invalidate_schemas: true,
                     };
                 }
-                Err(_) => return EvaluatedChange::Suppress,
+                Err(_) => {
+                    return if is_datascript {
+                        EvaluatedChange::Suppress
+                    } else {
+                        EvaluatedChange::InvalidateOnly
+                    };
+                }
             };
 
             if is_symlink_or_reparse(&meta) {
-                return EvaluatedChange::Suppress;
+                return if is_datascript {
+                    EvaluatedChange::Suppress
+                } else {
+                    EvaluatedChange::InvalidateOnly
+                };
             }
             if meta.is_dir() {
                 return match hint {
@@ -461,7 +475,7 @@ async fn evaluate_path_change(
                 return EvaluatedChange::Suppress;
             }
 
-            let version = read_editable_version(&state_clone.root, &resolved);
+            let version = read_editable_version(&state_clone.root, &resolved, !is_datascript);
             if let Some(ref v) = version
                 && state_clone.files.is_last_written(&rel, v)
             {
@@ -491,8 +505,8 @@ async fn evaluate_path_change(
         .unwrap_or(EvaluatedChange::Suppress);
     }
 
-    // Non-editable files (data files, other files, directories): never hash large data files;
-    // verify parents against symlinks and inspect leaf via `symlink_metadata` only.
+    // Data files: never hash large data files; verify parents against symlinks and inspect leaf
+    // via `symlink_metadata` only.
     let root = state.root.clone();
     let rel = rel_posix.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -574,10 +588,31 @@ async fn evaluate_path_change(
 fn read_editable_version(
     root: &Path,
     resolved: &crate::path_guard::ResolvedPath,
+    require_text_check: bool,
 ) -> Option<String> {
     let (file, meta, _) = open_existing_file_nofollow(root, resolved).ok()?;
     if meta.len() > MAX_EDITABLE_FILE_BYTES {
         return None;
+    }
+    if require_text_check {
+        let mut bytes = Vec::with_capacity((meta.len() as usize).min(TEXT_CHECK_PREFIX_BYTES + 1));
+        (&file)
+            .take((TEXT_CHECK_PREFIX_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        let truncated = bytes.len() > TEXT_CHECK_PREFIX_BYTES;
+        let prefix = &bytes[..bytes.len().min(TEXT_CHECK_PREFIX_BYTES)];
+        if !is_text_bytes(prefix, truncated) {
+            return None;
+        }
+        if truncated {
+            let remaining = MAX_EDITABLE_FILE_BYTES - bytes.len() as u64;
+            file.take(remaining + 1).read_to_end(&mut bytes).ok()?;
+            if bytes.len() as u64 > MAX_EDITABLE_FILE_BYTES || !is_text_bytes(&bytes, false) {
+                return None;
+            }
+        }
+        return Some(compute_file_version(&meta, &bytes));
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_EDITABLE_FILE_BYTES + 1)
@@ -702,5 +737,38 @@ mod tests {
         );
         assert!(rescan);
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn read_editable_version_handles_large_text_boundary_utf8_binary_and_late_nul() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
+
+        // 1. >8 KiB valid text file with a 4-byte UTF-8 character straddling byte 8192:
+        //    must compute the exact same version as `compute_file_version` over all bytes.
+        let mut boundary = vec![b'a'; TEXT_CHECK_PREFIX_BYTES - 2];
+        boundary.extend_from_slice("🦀 trailing text past 8 KiB\n".as_bytes());
+        std::fs::write(root.join("boundary.txt"), &boundary).unwrap();
+        let resolved = parse_workspace_path(&root, "boundary.txt", false).unwrap();
+        let expected =
+            compute_file_version(&std::fs::metadata(&resolved.full_path).unwrap(), &boundary);
+        assert_eq!(
+            read_editable_version(&root, &resolved, true),
+            Some(expected)
+        );
+
+        // 2. >8 KiB binary file (NUL in prefix) short-circuits to `None`.
+        let mut bin_prefix = vec![0u8; TEXT_CHECK_PREFIX_BYTES + 128];
+        bin_prefix[0] = b'x';
+        std::fs::write(root.join("bin_prefix.bin"), &bin_prefix).unwrap();
+        let resolved = parse_workspace_path(&root, "bin_prefix.bin", false).unwrap();
+        assert_eq!(read_editable_version(&root, &resolved, true), None);
+
+        // 3. >8 KiB file with valid UTF-8 prefix and a NUL byte past 8 KiB returns `None`.
+        let mut late_nul = vec![b'x'; TEXT_CHECK_PREFIX_BYTES + 32];
+        late_nul.push(0);
+        std::fs::write(root.join("late_nul.txt"), &late_nul).unwrap();
+        let resolved = parse_workspace_path(&root, "late_nul.txt", false).unwrap();
+        assert_eq!(read_editable_version(&root, &resolved, true), None);
     }
 }

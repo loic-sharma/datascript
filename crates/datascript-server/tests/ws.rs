@@ -1560,6 +1560,71 @@ async fn file_watcher_invalidates_schema_cache_and_suppresses_server_own_saves()
             .any(|f| matches!(f, Frame::Json(WsServerMessage::Done { ok: true, .. })))
     );
 
+    // 7. Server's own `PUT /api/file` on a plain text file (`sentinel.txt`) is also suppressed,
+    //    and a subsequent external edit broadcasts `Modified` with the matching version (M4-25).
+    let txt_doc: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "sentinel.txt")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let txt_put = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "sentinel.txt",
+            "expectedVersion": txt_doc.version,
+            "text": "updated via api\n",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(txt_put.status(), StatusCode::OK);
+
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    std::fs::write(root.join("sentinel2.txt"), "flush\n").unwrap();
+    let seen_txt = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes.iter().any(|c| c.path == "sentinel2.txt")
+    })
+    .await;
+    let leaked_txt_events: Vec<_> = seen_txt
+        .iter()
+        .flat_map(|e| &e.changes)
+        .filter(|c| c.path == "sentinel.txt" || c.path.contains(".ds-tmp-"))
+        .collect();
+    assert!(
+        leaked_txt_events.is_empty(),
+        "server's own text PUT must not broadcast workspaceChanged, saw: {leaked_txt_events:?}"
+    );
+
+    std::fs::write(root.join("sentinel.txt"), "external text edit\n").unwrap();
+    let ext_txt_events = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes.iter().any(|c| c.path == "sentinel.txt")
+    })
+    .await;
+    let ext_txt_change = ext_txt_events
+        .iter()
+        .flat_map(|e| &e.changes)
+        .find(|c| c.path == "sentinel.txt")
+        .unwrap();
+    assert_eq!(ext_txt_change.kind, FileChangeKind::Modified);
+    let reloaded_txt: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "sentinel.txt")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        ext_txt_change.version.as_deref(),
+        Some(reloaded_txt.version.as_str())
+    );
+
     server.stop().await;
 }
 

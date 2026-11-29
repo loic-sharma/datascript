@@ -16,9 +16,16 @@ export interface Cell {
   text: string;
 }
 
-export type WorkspaceFileKind = "notebook" | "script";
+export type WorkspaceFileKind = "notebook" | "script" | "text" | "markdown";
 
-export type FileEntryKind = "directory" | "notebook" | "script" | "data" | "other";
+export type FileEntryKind =
+  | "directory"
+  | "notebook"
+  | "script"
+  | "data"
+  | "text"
+  | "markdown"
+  | "other";
 
 export interface FileEntry {
   name: string;
@@ -54,7 +61,29 @@ export interface ScriptFileDocument {
   text: string;
 }
 
-export type FileDocument = NotebookFileDocument | ScriptFileDocument;
+export interface TextFileDocument {
+  path: string;
+  kind: "text";
+  version: string;
+  text: string;
+  /** `true` when `PUT /api/file` refuses saves (e.g. under a hidden path such as `.env`). */
+  readOnly?: boolean;
+}
+
+export interface MarkdownFileDocument {
+  path: string;
+  kind: "markdown";
+  version: string;
+  text: string;
+  /** `true` when `PUT /api/file` refuses saves (e.g. under a hidden path such as `.hidden/README.md`). */
+  readOnly?: boolean;
+}
+
+export type FileDocument =
+  | NotebookFileDocument
+  | ScriptFileDocument
+  | TextFileDocument
+  | MarkdownFileDocument;
 
 export type FileDocumentInput =
   | { cells: Cell[]; text?: never }
