@@ -20,9 +20,11 @@ rendered view, and debounced auto-save. Planned from the File Explorer click fee
   shortcuts (`Shift+Enter` advancing to the next cell, the cell kind switch) don't apply.
 - **Saving**: the check only switches the view; it is not a save button. Edits auto-save with the
   debounce through the same save path as M4-26, and closing the tab writes a pending save right
-  away.
-- **Opening**: single click or `Enter` opens the tab; an open tab for the same path is focused
-  instead of opening a second one.
+  away. A Markdown file M4-25 marks read-only (hidden path) has no pencil and shows M4-26's
+  read-only note.
+- **Opening**: single click, `Enter` or `Space` opens the tab (extending M4-26's handlers in
+  `FileTreePane.tsx` and `handleOpenFile`); an open tab for the same path is focused instead of
+  opening a second one.
 - ` ```ds ` fences in a `.md` file render as plain code blocks. They are not cells and never run.
 - Update WEB_UI.md §4.2 for Markdown file tabs.
 
@@ -31,12 +33,16 @@ rendered view, and debounced auto-save. Planned from the File Explorer click fee
   - [ ] Clicking a `.md` file shows rendered Markdown.
   - [ ] Pencil → edit → check returns to the rendered view showing the edits, and the edits are
         saved to disk.
+  - [ ] In edit mode, `Esc` and `Cmd/Ctrl+Enter` each return to the rendered view.
   - [ ] Editing and closing the tab before the debounce fires still saves the edit.
+  - [ ] A ` ```ds ` fence renders as a code block with no Run control.
   - [ ] Clicking a `.md` file that already has an open tab focuses that tab.
 - [ ] A Vitest or Playwright check that a Markdown file tab and a notebook Markdown cell render the
       same source the same way.
+- [ ] WEB_UI.md §4.2 is updated.
 
 ## Carried over
 - [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+- [ ] (from M4-05 planning, 2026-11-29) If M4-05 has landed, Quick Open opens Markdown files the same way a click in the File Explorer does (focusing an already open tab), with a Playwright test. (If M4-05 lands after this task, M4-05 does it.)
 
 ## Follow-ups

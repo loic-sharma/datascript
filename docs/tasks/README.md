@@ -234,9 +234,10 @@ can still run in parallel with all three.
 
 M4-25…M4-29 change what clicking a file in the File Explorer does (planned 2026-11-29). M4-25
 touches only `datascript-server` (plus wire types in `web/src/runtime/types.ts`), so it can run in
-parallel with M4-15. M4-26 and M4-27 edit `WorkspaceShell.tsx` like M4-15, M4-09 and M4-24, so run
-them one at a time with those. M4-28 also edits `FileTreePane.tsx`; run it after M4-09 and not in
-parallel with M4-26 or M4-27.
+parallel with M4-15. M4-26, M4-27 and M4-28 all edit both `WorkspaceShell.tsx` and
+`FileTreePane.tsx`, as do M4-15, M4-09, M4-16 and M4-24, so run them one at a time with each other
+and with those. M4-25 and M4-28 both record a decision; whichever lands second takes the next free
+D-number.
 
 M2-29, M2-31, M2-32 and M3-10 can run in parallel: they touch `datascript-datafusion`/
 `datascript-engine` tests; `datascript-cli`; `datascript-compiler`/`datascript-diagnostics` (and
