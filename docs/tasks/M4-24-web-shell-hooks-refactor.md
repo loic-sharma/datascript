@@ -9,7 +9,7 @@
 ## Goal
 `web/src/workspace/WorkspaceShell.tsx` grew to ~1,900 lines during M4-02 because it coordinates
 directory tree scanning, open tab lifecycle, `FileSaveQueue` wiring, conflict resolution, snippet
-insertion, and global shortcuts in a single component. Upcoming tasks (M4-15, M4-09, M4-16, M4-05)
+insertion, and global shortcuts in a single component. Upcoming tasks (M4-15, M4-32, M4-09, M4-16, M4-05)
 will add further state and actions. Split `WorkspaceShell.tsx` into cohesive, unit-testable custom
 hooks while keeping existing behaviour and visual baselines unchanged.
 

@@ -143,8 +143,9 @@ Two shared files are touched by many tasks:
 | [M4-21](M4-21-web-scaffold-runtime.md) | Web UI: scaffold, `Runtime` & save queue (v1) | M4-01, M4-20, M2-13 | done |
 | [M4-22](M4-22-web-design-system.md) | Web UI: design direction & design system (v1) | M4-21 | done |
 | [M4-02](M4-02-web-frontend.md) | Web UI: workspace shell & auto-save (v1) | M4-21, M4-22 | done |
-| [M4-15](M4-15-web-cell-editing.md) | Web UI: cell editing & live checking (v1) | M4-02 | todo |
-| [M4-09](M4-09-web-results-grid.md) | Web UI: cell execution, virtualized Arrow grid & multi-result tabs | M4-15, M4-10 | todo |
+| [M4-15](M4-15-web-cell-editing.md) | Web UI: Markdown cells, cell reordering & cell-kind switching (v1) | M4-02, M4-24 | todo |
+| [M4-32](M4-32-web-live-checking.md) | Web UI: DataScript syntax highlighting & live notebook checking (v1) | M4-15 | todo |
+| [M4-09](M4-09-web-results-grid.md) | Web UI: cell execution, virtualized Arrow grid & multi-result tabs | M4-32, M4-10 | todo |
 | [M4-14](M4-14-export-full-result.md) | Export full result (server & UI) | M4-09 | todo |
 | [M4-03](M4-03-web-charts.md) | Charts from `RenderSpec` (Apache ECharts) | M4-09, M1-10 | todo |
 | [M4-04](M4-04-web-schema-completion.md) | Result profiler, source schema inspector & IDE completion | M4-09, M3-02, M2-13 | todo |
@@ -237,9 +238,16 @@ can still run in parallel with all three.
 M4-25…M4-29 change what clicking a file in the File Explorer does (planned 2026-11-29). M4-25
 touches only `datascript-server` (plus wire types in `web/src/runtime/types.ts`), so it can run in
 parallel with M4-15. M4-26, M4-27 and M4-28 all edit `useOpenTabs.ts` (plus `WorkspaceShell.tsx`
-for wiring) and `FileTreePane.tsx`, as do M4-15, M4-09 and M4-16 (which also edits
+for wiring) and `FileTreePane.tsx`, as do M4-15, M4-32, M4-09 and M4-16 (which also edits
 `useWorkspaceTree.ts`), so run them one at a time with each other and with those. M4-25 and M4-28
 both record a decision; whichever lands second takes the next free D-number.
+
+M4-15 was split (2026-11-29) into M4-15 (the reusable Markdown viewer/editor, drag-and-drop
+reordering, cell-kind switching, keyboard-accessible cells and dividers, and the `useOpenTabs.ts`
+hook split carried over from M4-24) and M4-32 (DataScript highlighting and whole-notebook live
+checking with diagnostic cards and **Apply fix**, widened to `.ds` files and Scratchpads with
+stale-revision guards). They run in order M4-15 → M4-32 → M4-09. M4-27
+needs only M4-15 (and M4-26), not M4-32.
 
 M2-29, M2-31, M2-32 and M3-10 can run in parallel: they touch `datascript-datafusion`/
 `datascript-engine` tests; `datascript-cli`; `datascript-compiler`/`datascript-diagnostics` (and

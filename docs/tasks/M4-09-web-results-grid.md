@@ -1,7 +1,7 @@
 # M4-09 — Web UI: cell execution, virtualized Arrow results grid & multi-result tabs
 
 **Status:** todo
-**Depends on:** M4-15, M4-10
+**Depends on:** M4-32, M4-10
 **Crates:** `web/`
 **Diagnostic codes:** none
 
