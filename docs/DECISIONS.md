@@ -1273,7 +1273,7 @@ Why: these were compared side by side during the review. The comparisons are kep
 `docs/design/mock/screenshots/decide/`.
 *(M4-22 design review, 2026-11-28.)*
 
-### D-071 — Writable workspace text & Markdown files: byte-based detection, BOM/EOL preservation, and read-only safety guards (M4-25)
+### D-071 — Writable workspace text & Markdown files: byte-based detection, BOM/EOL preservation, and read-only safety guards (M4-25, M4-31)
 **Accepted.** `datascript-server` classifies non-DataScript, non-data workspace files as `text` or
 `markdown` by inspecting their bytes and allows reading and saving existing text and Markdown files
 through `/api/file` so the web UI can edit them in tabs (M4-26, M4-27):
@@ -1289,22 +1289,37 @@ through `/api/file` so the web UI can edit them in tabs (M4-26, M4-27):
   is valid UTF-8 and contains no NUL (`0x00`) byte; empty files are text and UTF-16 files (with or
   without BOM) are binary. `GET /api/files` opens candidate files without following symlinks and
   inspects only the first 8 KiB so directory listing never reads whole files; a valid multi-byte
-  UTF-8 character cut off at the 8 KiB boundary still counts as text. *(Trade-off: probing every
-  unclassified file opens each entry once per listing, which can trigger downloads for macOS iCloud
-  `SF_DATALESS` files or add latency in directories with thousands of unclassified files; handling
-  dataless files and large-directory overhead is tracked in M4-31.)* `GET /api/file` and
-  `PUT /api/file` read and check the entire file (up to `MAX_EDITABLE_FILE_BYTES`, keeping `413`
-  above it) and reject invalid UTF-8 or NUL bytes with `422` (`ApiError`, D-068), so a file listed
-  as text that has binary bytes past 8 KiB fails cleanly on open. `PUT /api/file` refuses request
-  bodies containing a NUL byte (`400`) so a save can never turn a text file into one the explorer
-  grays out.
-- **Byte preservation on round-trip.** `GET /api/file` computes `version` over the raw on-disk
-  bytes and strips any leading UTF-8 BOM (`EF BB BF`) from `text`/`markdown` responses (matching
-  `.dsnb` cell normalization so editors and Markdown renderers never see a stray U+FEFF character).
-  `PUT /api/file` compares LF-normalized text (ignoring a single leading BOM when disk has one) so
-  unchanged saves are true no-ops, and when saving changes preserves both the file's dominant line
-  ending and any leading UTF-8 BOM. The workspace file watcher suppresses server-initiated text and
-  Markdown saves through the same per-path lock and `last_written` version check as `.dsnb`/`.ds`.
+  UTF-8 character cut off at the 8 KiB boundary still counts as text. To avoid cloud downloads and
+  keep huge directories responsive (M4-31):
+  - On macOS, `GET /api/files` inspects `MetadataExt::st_flags()` for `SF_DATALESS` (`0x4000_0000`)
+    before opening an unclassified file and classifies evicted cloud placeholders (such as iCloud
+    "Optimize Storage" files) as `other` without opening them (and without counting them against
+    the per-listing probe cap).
+  - Entries are sorted deterministically before probing, and at most `1,000` unclassified regular
+    files are probed per listing (`MAX_TEXT_PROBES_PER_LISTING`); directories, `.dsnb`/`.ds`, and
+    data files do not consume this budget, and any unclassified files past the cap are classified as
+    `other` without opening them. When a directory has more than `32` unclassified candidates to
+    probe, probes fan out across at most `8` concurrent blocking tasks.
+  `GET /api/file` and `PUT /api/file` read and check the entire file (up to
+  `MAX_EDITABLE_FILE_BYTES`, keeping `413` above it) and reject invalid UTF-8 or NUL bytes with
+  `422` (`ApiError`, D-068), so a file listed as text that has binary bytes past 8 KiB fails
+  cleanly on open. `PUT /api/file` refuses request bodies containing a NUL byte (`400`) so a save
+  can never turn a text file into one the explorer grays out.
+- **Byte preservation on round-trip and bounded watcher hashing.** `GET /api/file` computes
+  `version` over the raw on-disk bytes and strips any leading UTF-8 BOM (`EF BB BF`) from
+  `text`/`markdown` responses (matching `.dsnb` cell normalization so editors and Markdown
+  renderers never see a stray U+FEFF character). `PUT /api/file` compares LF-normalized text
+  (ignoring a single leading BOM when disk has one) so unchanged saves are true no-ops, and when
+  saving changes preserves both the file's dominant line ending and any leading UTF-8 BOM. The
+  workspace file watcher suppresses server-initiated text and Markdown saves through the same
+  per-path lock and `last_written` version check as `.dsnb`/`.ds`. To avoid stalls during bulk
+  writes such as `pip install` (M4-31), the watcher filters Python virtualenv directories
+  (`.venv`/`venv` containing `pyvenv.cfg`), evaluates each coalesced batch with bounded concurrency
+  (`8` concurrent path checks, preserving sorted event order), and skips opening/hashing files that
+  cannot be saved by `PUT /api/file` (hidden/clutter or Unix-executable non-DataScript files when
+  `last_written` has no entry), oversized files (`> MAX_EDITABLE_FILE_BYTES`), and macOS
+  `SF_DATALESS` files, emitting `version: None` for them while still broadcasting their change and
+  invalidating cached schemas.
 - **Read-only write refusal (`readOnly`) vs. workspace-wide read boundary.** `PUT /api/file`
   refuses saves (`403`) to text and Markdown files when any path segment is hidden or workspace
   clutter (`is_hidden_or_clutter`: dotfiles such as `.git/hooks/pre-commit`, `.git/config`, `.env`,
@@ -1322,7 +1337,7 @@ through `/api/file` so the web UI can edit them in tabs (M4-26, M4-27):
 - **Create, rename, and delete stay `.dsnb`/`.ds` only.** `POST /api/file` (and M4-16's `PATCH`,
   `DELETE`, and folder delete) continue allowing only `.dsnb` and `.ds` files; M4-25 edits existing
   text and Markdown files only.
-*(M4-25, 2026-11-29.)*
+*(M4-25, M4-31, 2026-11-29.)*
 
 ## Proposed (open questions)
 

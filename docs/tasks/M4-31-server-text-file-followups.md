@@ -1,6 +1,6 @@
 # M4-31 — Local server: text file watcher & listing performance follow-ups
 
-**Status:** todo
+**Status:** done — Added `.venv`/`venv` (`pyvenv.cfg`) watcher filtering, skipped full-file hashing for read-only hidden/clutter, Unix executable, oversized, and macOS `SF_DATALESS` files, bounded concurrent watcher batch evaluation (`8`), added macOS `SF_DATALESS` detection and deterministic per-listing probe cap (`1,000`, `8`-way concurrent fan-out above `32`) in `GET /api/files`, unit/integration tests, and updated D-071/`WEB_UI_WIRE.md`.
 **Depends on:** M4-25
 **Crates:** `datascript-server`
 **Diagnostic codes:** none
@@ -30,16 +30,16 @@ so large directories, iCloud-evicted folders on macOS, and bulk package installs
     concurrency or a cap on per-listing probes, and document any new rule in D-071.
 
 ## Acceptance criteria
-- [ ] Unit/integration tests in `crates/datascript-server`:
-  - [ ] Watcher skips hashing read-only hidden/clutter text files (and filters `.venv` with
+- [x] Unit/integration tests in `crates/datascript-server`:
+  - [x] Watcher skips hashing read-only hidden/clutter text files (and filters `.venv` with
         `pyvenv.cfg`) while still suppressing server-initiated `PUT /api/file` saves on writable
         text/Markdown files and emitting `version` on external edits to them.
-  - [ ] On macOS, `SF_DATALESS` detection is unit-tested and skips opening dataless files during
+  - [x] On macOS, `SF_DATALESS` detection is unit-tested and skips opening dataless files during
         `GET /api/files` (classifying them as `Other`).
-- [ ] `docs/DECISIONS.md` (D-071) updated if listing or watcher behavior changes.
+- [x] `docs/DECISIONS.md` (D-071) updated if listing or watcher behavior changes.
 
 ## Carried over
-- [ ] (from M4-25 PR #53 review) Address watcher sequential hashing of changed text files (e.g. `.venv/` / `pip install`).
-- [ ] (from M4-25 PR #53 review) Address `GET /api/files` opening every unclassified file (macOS iCloud `SF_DATALESS` files and large-directory overhead).
+- [x] (from M4-25 PR #53 review) Address watcher sequential hashing of changed text files (e.g. `.venv/` / `pip install`).
+- [x] (from M4-25 PR #53 review) Address `GET /api/files` opening every unclassified file (macOS iCloud `SF_DATALESS` files and large-directory overhead).
 
 ## Follow-ups

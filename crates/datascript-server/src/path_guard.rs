@@ -347,6 +347,36 @@ pub(crate) fn is_hidden_or_clutter_path(rel_path: &Path) -> bool {
     })
 }
 
+/// macOS `<sys/stat.h>` `SF_DATALESS` file flag: marks an evicted cloud-backed (e.g. iCloud
+/// "Optimize Storage" / FileProvider) placeholder whose bytes are not materialized locally.
+/// Opening such a file forces macOS to download it.
+#[cfg(target_os = "macos")]
+pub(crate) const SF_DATALESS: u32 = 0x4000_0000;
+
+/// Returns whether macOS `st_flags` indicates a dataless cloud-backed file (`SF_DATALESS`).
+#[cfg(target_os = "macos")]
+pub(crate) fn is_dataless_st_flags(st_flags: u32) -> bool {
+    st_flags & SF_DATALESS != 0
+}
+
+/// Returns whether `meta` represents a dataless cloud-backed file whose bytes are not materialized
+/// locally (macOS `SF_DATALESS`, e.g. iCloud "Optimize Storage").
+///
+/// Opening a dataless file forces macOS to download its contents, so directory listing and the
+/// file watcher inspect metadata via `lstat` before opening unclassified files.
+pub(crate) fn is_dataless_file(meta: &Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        is_dataless_st_flags(meta.st_flags())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
 /// Returns whether `meta` has any Unix executable permission bit set (`mode & 0o111 != 0`).
 pub(crate) fn is_executable_file(meta: &Metadata) -> bool {
     #[cfg(unix)]
@@ -1274,5 +1304,22 @@ mod tests {
         for visible in ["data", "notebooks", "sales.dsnb", "orders.csv"] {
             assert!(!is_hidden_or_clutter(visible), "{visible}");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_dataless_flag_detection() {
+        assert!(!is_dataless_st_flags(0));
+        assert!(is_dataless_st_flags(SF_DATALESS));
+        // Combined with another flag (e.g. UF_HIDDEN = 0x8000).
+        assert!(is_dataless_st_flags(SF_DATALESS | 0x8000));
+        assert!(!is_dataless_st_flags(0x8000));
+
+        // A freshly created local file is materialized (not dataless).
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local.txt");
+        std::fs::write(&path, "hello\n").unwrap();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(!is_dataless_file(&meta));
     }
 }

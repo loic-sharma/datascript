@@ -37,7 +37,7 @@ use crate::AppState;
 use crate::api::ApiError;
 use crate::path_guard::{
     self, DataScriptFileKind, FileEntryKind, PathError, ReadOnlyReason, WorkspaceFileKind,
-    classify_entry_kind, classify_entry_kind_by_name, create_new_file_nofollow,
+    classify_entry_kind, classify_entry_kind_by_name, create_new_file_nofollow, is_dataless_file,
     is_hidden_or_clutter, is_symlink_open_error, is_symlink_or_reparse, open_entry_file_nofollow,
     open_existing_file_nofollow, parse_accessible_file_path, parse_creatable_file_path,
     parse_workspace_path, read_only_file_reason, read_only_path_reason, read_text_check_prefix,
@@ -46,6 +46,21 @@ use crate::path_guard::{
 };
 
 const UTF8_BOM: &str = "\u{FEFF}";
+
+/// Maximum number of unclassified regular files probed (8 KiB prefix read) per `GET /api/files`
+/// request (D-071). Directories, `.dsnb`/`.ds` files, supported data files, and macOS dataless
+/// placeholders do not consume this budget. Entries are sorted deterministically before probing;
+/// any unclassified regular file past this cap is classified as [`FileEntryKind::Other`] without
+/// opening it.
+pub(crate) const MAX_TEXT_PROBES_PER_LISTING: usize = 1_000;
+
+/// Unclassified file count above which `GET /api/files` fans 8 KiB prefix probes out across
+/// [`MAX_CONCURRENT_LISTING_PROBES`] blocking tasks instead of probing inline on one thread.
+const INLINE_LISTING_PROBE_THRESHOLD: usize = 32;
+
+/// Maximum number of concurrent blocking tasks used to probe unclassified files in one
+/// `GET /api/files` request.
+const MAX_CONCURRENT_LISTING_PROBES: usize = 8;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -272,6 +287,12 @@ impl WorkspaceFiles {
         self.restore_written(rel_posix, None);
     }
 
+    /// Returns whether the server has recorded a last-written version for `rel_posix`.
+    pub(crate) fn has_last_written(&self, rel_posix: &str) -> bool {
+        let guard = self.last_written.lock().unwrap_or_else(|e| e.into_inner());
+        guard.contains_key(&Self::key_for(rel_posix))
+    }
+
     /// Returns whether `version` matches the last version written by the server for `rel_posix`
     /// (used by the file watcher to drop events caused by the server's own saves).
     pub(crate) fn is_last_written(&self, rel_posix: &str, version: &str) -> bool {
@@ -324,14 +345,52 @@ pub(crate) async fn get_files(
     })?;
     let resolved =
         parse_workspace_path(&state.root, &query.dir, true).map_err(PathError::into_response)?;
-    let root = state.root.clone();
-    let include_hidden = query.include_hidden;
+    let result = list_directory_impl(
+        state.root.clone(),
+        resolved,
+        query.include_hidden,
+        MAX_TEXT_PROBES_PER_LISTING,
+        is_dataless_file,
+        probe_unclassified_file,
+    )
+    .await?;
 
-    let result = tokio::task::spawn_blocking(move || -> Result<FileListResponse, PathError> {
+    Ok(Json(result))
+}
+
+struct PendingListingEntry {
+    entry: FileEntry,
+    /// Present when `entry.kind` still needs an 8 KiB prefix probe on this path.
+    probe_path: Option<PathBuf>,
+}
+
+enum ListingScanResult {
+    Complete(FileListResponse),
+    NeedsProbes {
+        dir: String,
+        entries: Vec<FileEntry>,
+        to_probe: Vec<(usize, String, PathBuf)>,
+    },
+}
+
+/// Lists one workspace directory, classifying `.dsnb`, `.ds`, directories, and data files by name,
+/// skipping macOS dataless files without opening them, sorting entries deterministically, and
+/// probing up to `max_probes` unclassified regular files over their leading 8 KiB (inline for
+/// small directories, or across at most [`MAX_CONCURRENT_LISTING_PROBES`] blocking tasks for large
+/// directories).
+async fn list_directory_impl(
+    root: PathBuf,
+    resolved: path_guard::ResolvedPath,
+    include_hidden: bool,
+    max_probes: usize,
+    dataless_check: fn(&Metadata) -> bool,
+    probe_fn: fn(&str, &Path) -> Option<FileEntryKind>,
+) -> Result<FileListResponse, Response> {
+    let scan = tokio::task::spawn_blocking(move || -> Result<ListingScanResult, PathError> {
         verify_existing_dir(&root, &resolved)?;
 
         let read_dir = std::fs::read_dir(&resolved.full_path).map_err(PathError::Io)?;
-        let mut entries = Vec::new();
+        let mut pending = Vec::new();
         for item in read_dir {
             let entry = item.map_err(PathError::Io)?;
             let name = match entry.file_name().into_string() {
@@ -367,67 +426,166 @@ pub(crate) async fn get_files(
             if !is_dir && !meta.is_file() {
                 continue;
             }
-            let kind = if let Some(kind) = classify_entry_kind_by_name(&name, is_dir) {
-                kind
+            let (kind, probe_path) = if let Some(kind) = classify_entry_kind_by_name(&name, is_dir)
+            {
+                (kind, None)
+            } else if dataless_check(&meta) {
+                // D-071: never open macOS iCloud/FileProvider dataless placeholders during
+                // listing, because opening them forces macOS to download their bytes.
+                (FileEntryKind::Other, None)
             } else {
-                match open_entry_file_nofollow(&entry.path()) {
-                    Ok((file, file_meta)) => {
-                        if is_symlink_or_reparse(&file_meta) || !file_meta.is_file() {
-                            continue;
-                        }
-                        match read_text_check_prefix(&file) {
-                            Ok(probe) => classify_entry_kind(
-                                &name,
-                                false,
-                                Some((probe.prefix(), probe.truncated)),
-                            ),
-                            Err(_) => FileEntryKind::Other,
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::NotFound || is_symlink_open_error(&e) => {
-                        continue;
-                    }
-                    Err(_) => FileEntryKind::Other,
-                }
+                (FileEntryKind::Other, Some(entry.path()))
             };
             let rel_path = if resolved.rel_posix.is_empty() {
                 name.clone()
             } else {
                 format!("{}/{name}", resolved.rel_posix)
             };
-            entries.push(FileEntry {
-                name,
-                path: rel_path,
-                kind,
-                size_bytes: if is_dir { None } else { Some(meta.len()) },
-                is_hidden,
-                version: None,
+            pending.push(PendingListingEntry {
+                entry: FileEntry {
+                    name,
+                    path: rel_path,
+                    kind,
+                    size_bytes: if is_dir { None } else { Some(meta.len()) },
+                    is_hidden,
+                    version: None,
+                },
+                probe_path,
             });
         }
 
-        entries.sort_by(|a, b| {
-            let a_dir = a.kind != FileEntryKind::Directory;
-            let b_dir = b.kind != FileEntryKind::Directory;
+        // Sort deterministically before selecting which unclassified entries to probe so the
+        // `max_probes` cap produces identical results regardless of filesystem `read_dir` order.
+        // Probing can only refine `Other` into `Text`/`Markdown`/`Other` (never `Directory`), so
+        // this order matches the final response order.
+        pending.sort_by(|a, b| {
+            let a_dir = a.entry.kind != FileEntryKind::Directory;
+            let b_dir = b.entry.kind != FileEntryKind::Directory;
             a_dir
                 .cmp(&b_dir)
                 .then_with(|| {
-                    a.name
+                    a.entry
+                        .name
                         .to_ascii_lowercase()
-                        .cmp(&b.name.to_ascii_lowercase())
+                        .cmp(&b.entry.name.to_ascii_lowercase())
                 })
-                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.entry.name.cmp(&b.entry.name))
         });
 
-        Ok(FileListResponse {
+        let mut entries = Vec::with_capacity(pending.len());
+        let mut to_probe = Vec::new();
+        for (idx, item) in pending.into_iter().enumerate() {
+            if let Some(path) = item.probe_path
+                && to_probe.len() < max_probes
+            {
+                to_probe.push((idx, item.entry.name.clone(), path));
+            }
+            entries.push(item.entry);
+        }
+
+        if to_probe.len() <= INLINE_LISTING_PROBE_THRESHOLD {
+            let outcomes: Vec<(usize, Option<FileEntryKind>)> = to_probe
+                .into_iter()
+                .map(|(idx, name, path)| (idx, probe_fn(&name, &path)))
+                .collect();
+            let entries = apply_probe_outcomes(entries, outcomes);
+            return Ok(ListingScanResult::Complete(FileListResponse {
+                dir: resolved.rel_posix,
+                entries,
+            }));
+        }
+
+        Ok(ListingScanResult::NeedsProbes {
             dir: resolved.rel_posix,
             entries,
+            to_probe,
         })
     })
     .await
     .map_err(join_error_response)?
     .map_err(PathError::into_response)?;
 
-    Ok(Json(result))
+    match scan {
+        ListingScanResult::Complete(response) => Ok(response),
+        ListingScanResult::NeedsProbes {
+            dir,
+            entries,
+            to_probe,
+        } => {
+            let chunk_size = to_probe.len().div_ceil(MAX_CONCURRENT_LISTING_PROBES);
+            let mut tasks = Vec::with_capacity(MAX_CONCURRENT_LISTING_PROBES);
+            let mut iter = to_probe.into_iter();
+            loop {
+                let chunk: Vec<(usize, String, PathBuf)> = iter.by_ref().take(chunk_size).collect();
+                if chunk.is_empty() {
+                    break;
+                }
+                tasks.push(tokio::task::spawn_blocking(move || {
+                    chunk
+                        .into_iter()
+                        .map(|(idx, name, path)| (idx, probe_fn(&name, &path)))
+                        .collect::<Vec<_>>()
+                }));
+            }
+
+            let chunks = futures::future::try_join_all(tasks)
+                .await
+                .map_err(join_error_response)?;
+            let outcomes = chunks.into_iter().flatten();
+            let entries = apply_probe_outcomes(entries, outcomes);
+            Ok(FileListResponse { dir, entries })
+        }
+    }
+}
+
+fn apply_probe_outcomes(
+    mut entries: Vec<FileEntry>,
+    outcomes: impl IntoIterator<Item = (usize, Option<FileEntryKind>)>,
+) -> Vec<FileEntry> {
+    let mut keep = vec![true; entries.len()];
+    let mut dropped = false;
+    for (idx, outcome) in outcomes {
+        match outcome {
+            Some(kind) => entries[idx].kind = kind,
+            None => {
+                keep[idx] = false;
+                dropped = true;
+            }
+        }
+    }
+    if !dropped {
+        return entries;
+    }
+    entries
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(entry, keep)| keep.then_some(entry))
+        .collect()
+}
+
+/// Probes one unclassified regular file (already verified non-dataless) by opening it without
+/// following symlinks and inspecting its leading 8 KiB for valid UTF-8 without NUL bytes.
+///
+/// Returns `None` if the entry vanished or became a symlink/non-regular file (so the caller omits
+/// it from the listing), or `Some(kind)` for the classified [`FileEntryKind`].
+fn probe_unclassified_file(name: &str, path: &Path) -> Option<FileEntryKind> {
+    match open_entry_file_nofollow(path) {
+        Ok((file, file_meta)) => {
+            if is_symlink_or_reparse(&file_meta) || !file_meta.is_file() {
+                return None;
+            }
+            match read_text_check_prefix(&file) {
+                Ok(probe) => Some(classify_entry_kind(
+                    name,
+                    false,
+                    Some((probe.prefix(), probe.truncated)),
+                )),
+                Err(_) => Some(FileEntryKind::Other),
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound || is_symlink_open_error(&e) => None,
+        Err(_) => Some(FileEntryKind::Other),
+    }
 }
 
 /// `GET /api/file?path=`
@@ -1085,19 +1243,24 @@ mod tests {
     #[test]
     fn workspace_files_tracks_last_written_version_per_path() {
         let tracker = WorkspaceFiles::new();
+        assert!(!tracker.has_last_written("a.dsnb"));
         assert!(!tracker.is_last_written("a.dsnb", "v1:1:abc"));
         assert_eq!(tracker.last_written_version("a.dsnb"), None);
 
         tracker.record_written("a.dsnb", "v1:1:abc".into());
+        assert!(tracker.has_last_written("a.dsnb"));
         assert!(tracker.is_last_written("a.dsnb", "v1:1:abc"));
         assert!(!tracker.is_last_written("a.dsnb", "v1:2:def"));
+        assert!(!tracker.has_last_written("b.dsnb"));
         assert!(!tracker.is_last_written("b.dsnb", "v1:1:abc"));
 
         tracker.record_written("a.dsnb", "v1:2:def".into());
+        assert!(tracker.has_last_written("a.dsnb"));
         assert!(!tracker.is_last_written("a.dsnb", "v1:1:abc"));
         assert!(tracker.is_last_written("a.dsnb", "v1:2:def"));
 
         tracker.remove_written("a.dsnb");
+        assert!(!tracker.has_last_written("a.dsnb"));
         assert!(!tracker.is_last_written("a.dsnb", "v1:2:def"));
         assert_eq!(tracker.last_written_version("a.dsnb"), None);
     }
@@ -1112,5 +1275,186 @@ mod tests {
         let v2 = compute_file_version(&meta, b"let x = 2;");
         assert_ne!(v1, v2);
         assert_eq!(v1, compute_file_version(&meta, b"let x = 1;"));
+    }
+
+    #[test]
+    fn apply_probe_outcomes_drops_vanished_entries_and_preserves_order() {
+        let make = |name: &str, kind: FileEntryKind| FileEntry {
+            name: name.to_owned(),
+            path: name.to_owned(),
+            kind,
+            size_bytes: if kind == FileEntryKind::Directory {
+                None
+            } else {
+                Some(10)
+            },
+            is_hidden: false,
+            version: None,
+        };
+        let entries = vec![
+            make("dir", FileEntryKind::Directory),
+            make("a.txt", FileEntryKind::Other),
+            make("vanished.txt", FileEntryKind::Other),
+            make("b.md", FileEntryKind::Other),
+            make("symlinked.txt", FileEntryKind::Other),
+        ];
+        let out = apply_probe_outcomes(
+            entries,
+            vec![
+                (1, Some(FileEntryKind::Text)),
+                (2, None),
+                (3, Some(FileEntryKind::Markdown)),
+                (4, None),
+            ],
+        );
+        let summary: Vec<(&str, FileEntryKind)> =
+            out.iter().map(|e| (e.name.as_str(), e.kind)).collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("dir", FileEntryKind::Directory),
+                ("a.txt", FileEntryKind::Text),
+                ("b.md", FileEntryKind::Markdown),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn list_directory_skips_dataless_and_enforces_deterministic_probe_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
+
+        std::fs::create_dir(root.join("alpha_dir")).unwrap();
+        std::fs::write(root.join("01_nb.dsnb"), "```ds\nlet x = 1;\n```\n").unwrap();
+        std::fs::write(root.join("02_data.csv"), "a,b\n1,2\n").unwrap();
+        // 25-byte files simulate macOS `SF_DATALESS` placeholders via the metadata predicate.
+        const EVICTED_BODY: &str = "evicted_cloud_placeholder";
+        std::fs::write(root.join("a_cloud.txt"), EVICTED_BODY).unwrap();
+        std::fs::write(root.join("b_cloud.md"), EVICTED_BODY).unwrap();
+        // Local unclassified files (sorted order: c_first.md, d_second.txt, e_third.txt).
+        std::fs::write(root.join("c_first.md"), "# First\n").unwrap();
+        std::fs::write(root.join("d_second.txt"), "second\n").unwrap();
+        std::fs::write(root.join("e_third.txt"), "third\n").unwrap();
+
+        fn simulated_dataless(meta: &Metadata) -> bool {
+            #[cfg(target_os = "macos")]
+            {
+                let flags = if meta.len() == EVICTED_BODY.len() as u64 {
+                    path_guard::SF_DATALESS
+                } else {
+                    0
+                };
+                path_guard::is_dataless_st_flags(flags)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                meta.len() == EVICTED_BODY.len() as u64
+            }
+        }
+
+        fn panic_on_skipped_probe(name: &str, path: &Path) -> Option<FileEntryKind> {
+            assert!(
+                !matches!(name, "a_cloud.txt" | "b_cloud.md" | "e_third.txt"),
+                "must not open dataless or past-cap file `{name}` during listing"
+            );
+            probe_unclassified_file(name, path)
+        }
+
+        let resolved = parse_workspace_path(&root, "", true).unwrap();
+        let res = list_directory_impl(
+            root.clone(),
+            resolved,
+            false,
+            2,
+            simulated_dataless,
+            panic_on_skipped_probe,
+        )
+        .await
+        .unwrap();
+
+        let kinds: Vec<(&str, FileEntryKind)> = res
+            .entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("alpha_dir", FileEntryKind::Directory),
+                ("01_nb.dsnb", FileEntryKind::Notebook),
+                ("02_data.csv", FileEntryKind::Data),
+                // Dataless files are classified as `Other` without opening or consuming budget.
+                ("a_cloud.txt", FileEntryKind::Other),
+                ("b_cloud.md", FileEntryKind::Other),
+                // First 2 non-dataless unclassified files in sorted order are probed.
+                ("c_first.md", FileEntryKind::Markdown),
+                ("d_second.txt", FileEntryKind::Text),
+                // Beyond `max_probes = 2`: left as `Other` without opening.
+                ("e_third.txt", FileEntryKind::Other),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn list_directory_concurrent_probe_fanout_preserves_order_and_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
+
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("orders.csv"), "a\n1\n").unwrap();
+        std::fs::write(root.join("nb.dsnb"), "```ds\nlet x = 1;\n```\n").unwrap();
+
+        // Create > INLINE_LISTING_PROBE_THRESHOLD unclassified files so the concurrent fan-out
+        // branch executes.
+        let count = INLINE_LISTING_PROBE_THRESHOLD + 20;
+        for i in 0..count {
+            match i % 3 {
+                0 => std::fs::write(root.join(format!("item_{i:03}.txt")), "hello\n").unwrap(),
+                1 => std::fs::write(root.join(format!("item_{i:03}.md")), "# Heading\n").unwrap(),
+                _ => {
+                    std::fs::write(root.join(format!("item_{i:03}.bin")), b"\x00\x01\x02").unwrap()
+                }
+            }
+        }
+
+        let resolved = parse_workspace_path(&root, "", true).unwrap();
+        let res = list_directory_impl(
+            root.clone(),
+            resolved,
+            false,
+            MAX_TEXT_PROBES_PER_LISTING,
+            is_dataless_file,
+            probe_unclassified_file,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.entries.len(), count + 3);
+        assert_eq!(res.entries[0].name, "sub");
+        assert_eq!(res.entries[0].kind, FileEntryKind::Directory);
+
+        // Verify sorted order and exact classification for every generated file.
+        for i in 0..count {
+            let (name, expected_kind) = match i % 3 {
+                0 => (format!("item_{i:03}.txt"), FileEntryKind::Text),
+                1 => (format!("item_{i:03}.md"), FileEntryKind::Markdown),
+                _ => (format!("item_{i:03}.bin"), FileEntryKind::Other),
+            };
+            let entry = res.entries.iter().find(|e| e.name == name).unwrap();
+            assert_eq!(entry.kind, expected_kind, "{name}");
+        }
+        let file_names: Vec<&str> = res
+            .entries
+            .iter()
+            .skip(1)
+            .map(|e| e.name.as_str())
+            .collect();
+        let mut sorted = file_names.clone();
+        sorted.sort_by(|a, b| {
+            a.to_ascii_lowercase()
+                .cmp(&b.to_ascii_lowercase())
+                .then_with(|| a.cmp(b))
+        });
+        assert_eq!(file_names, sorted);
     }
 }
