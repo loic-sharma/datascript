@@ -30,7 +30,7 @@ import {
   findSnippetTargetCell,
   isPristineScratchpad,
   nextClientId,
-  selectNextActiveTabOnClose,
+  removeTabOnClose,
   type PendingDiscardTab,
   type ShowToast,
 } from "./tabHelpers.ts";
@@ -239,7 +239,6 @@ export interface UseOpenTabsOptions {
   readonly runtime: Runtime;
   readonly showToast: ShowToast;
   readonly expandAndRefreshParentChain: (filePath: string) => Promise<void>;
-  readonly onTabDisposed?: (tabId: string) => void;
 }
 
 export interface SaveActiveTabOptions {
@@ -302,7 +301,6 @@ export function useOpenTabs({
   runtime,
   showToast,
   expandAndRefreshParentChain,
-  onTabDisposed,
 }: UseOpenTabsOptions): OpenTabsState {
   // Open tabs state (starts with a Scratchpad per WEB_UI.md §2)
   const initialScratchpad = useMemo(() => createScratchpadTab(), []);
@@ -397,9 +395,8 @@ export function useOpenTabs({
       }
       editorStateCacheRef.current.delete(tab.scriptEditorId);
       scrollTopCacheRef.current.delete(tab.id);
-      onTabDisposed?.(tab.id);
     },
-    [saveQueues, onTabDisposed],
+    [saveQueues],
   );
 
   // ---------------------------------------------------------------------------
@@ -546,30 +543,26 @@ export function useOpenTabs({
 
   const closeTabImmediately = useCallback(
     (tabId: string) => {
-      const current = tabsRef.current;
-      const idx = current.findIndex((t) => t.id === tabId);
-      if (idx === -1) {
-        return;
-      }
-      const closing = current[idx]!;
-      disposeTabResources(closing);
-
-      const remaining = current.filter((t) => t.id !== tabId);
-      const nextActiveId = selectNextActiveTabOnClose(
-        current,
-        idx,
+      const closed = removeTabOnClose(
+        tabsRef.current,
+        tabId,
         activeTabIdRef.current,
       );
-      if (remaining.length === 0 || nextActiveId === null) {
+      if (!closed) {
+        return;
+      }
+      disposeTabResources(closed.closing);
+
+      if (closed.nextActiveId === null) {
         const scratch = createScratchpadTab();
         updateTabs(() => [scratch]);
         activateTab(scratch.id);
         return;
       }
 
-      updateTabs(() => remaining);
+      updateTabs(() => closed.remaining);
       if (activeTabIdRef.current === tabId) {
-        activateTab(nextActiveId);
+        activateTab(closed.nextActiveId);
       }
     },
     [disposeTabResources, updateTabs, activateTab],

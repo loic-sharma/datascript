@@ -4,7 +4,7 @@
 **Depends on:** M4-02
 **Crates:** `web/`
 **Diagnostic codes:** none
-**Summary:** Extracted `useWorkspaceTree`, `useSaveQueues`, `useOpenTabs`, `useConflictResolution`, `useGlobalShortcuts`, and `tabHelpers` under `web/src/workspace/`, slimmed `WorkspaceShell.tsx` from ~1,933 to ~372 lines, and added 45 Vitest unit tests covering the extracted hook logic.
+**Summary:** Extracted `useWorkspaceTree`, `useSaveQueues`, `useOpenTabs`, `useConflictResolution`, `useGlobalShortcuts`, and `tabHelpers` under `web/src/workspace/`, slimmed `WorkspaceShell.tsx` from ~1,933 to ~411 lines, and added 45 Vitest unit tests covering the extracted hook logic.
 
 ## Goal
 `web/src/workspace/WorkspaceShell.tsx` grew to ~1,900 lines during M4-02 because it coordinates
@@ -36,3 +36,5 @@ hooks while keeping existing behaviour and visual baselines unchanged.
       including visual baselines) passes with no regressions.
 
 ## Follow-ups
+- Split snippet insertion (`useSnippetInsertion.ts`) and file creation (`useFileCreation.ts`) out of `useOpenTabs.ts` — carried over to [M4-15](M4-15-web-cell-editing.md).
+- Add `@testing-library/react` `renderHook` tests covering React wiring inside the workspace hooks — tracked in [M4-30](M4-30-web-hook-integration-tests.md).

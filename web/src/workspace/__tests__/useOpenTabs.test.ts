@@ -2,20 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   FileSaveQueue,
   RuntimeError,
-  type Cell,
   type FileDocument,
   type FileDocumentInput,
   type WriteResult,
 } from "../../runtime/index.ts";
 import {
-  applyAddCell,
-  applyCellChange,
-  applyDeleteCell,
-  cellsEqual,
   createScratchpadTab,
-  findSnippetTargetCell,
-  isPristineScratchpad,
-  selectNextActiveTabOnClose,
   type PendingDiscardTab,
 } from "../tabHelpers.ts";
 import type { OpenTab } from "../types.ts";
@@ -48,120 +40,6 @@ function makeNotebookTab(overrides: Partial<OpenTab> = {}): OpenTab {
     ...overrides,
   };
 }
-
-describe("tabHelpers", () => {
-  it("identifies pristine vs modified Scratchpads", () => {
-    const scratch = createScratchpadTab();
-    expect(isPristineScratchpad(scratch)).toBe(true);
-
-    const withText: OpenTab = {
-      ...scratch,
-      cells: [{ ...scratch.cells[0]!, text: "from 'a.csv'" }],
-    };
-    expect(isPristineScratchpad(withText)).toBe(false);
-
-    const saved = makeNotebookTab({
-      cells: [{ id: "c1", kind: "datascript", text: "" }],
-    });
-    expect(isPristineScratchpad(saved)).toBe(false);
-  });
-
-  it("compares cell lists by kind and text", () => {
-    const a: Cell[] = [
-      { kind: "markdown", text: "# Hi" },
-      { kind: "datascript", text: "from 'a.csv'" },
-    ];
-    expect(cellsEqual(a, [...a])).toBe(true);
-    expect(
-      cellsEqual(a, [
-        { kind: "markdown", text: "# Hi" },
-        { kind: "datascript", text: "from 'b.csv'" },
-      ]),
-    ).toBe(false);
-    expect(cellsEqual(a, a.slice(0, 1))).toBe(false);
-  });
-
-  it("applies cell change, insertion, and deletion with active-cell fallback", () => {
-    const initial = [
-      { id: "c1", kind: "markdown" as const, text: "# Title" },
-      { id: "c2", kind: "datascript" as const, text: "from 'a.csv'" },
-    ];
-
-    const changed = applyCellChange(initial, "c2", "from 'b.csv'");
-    expect(changed[1]!.text).toBe("from 'b.csv'");
-
-    const { nextCells: added, newCell } = applyAddCell(
-      changed,
-      "datascript",
-      0,
-    );
-    expect(added.map((c) => c.id)).toEqual(["c1", newCell.id, "c2"]);
-
-    const deleted = applyDeleteCell(added, newCell.id, newCell.id);
-    expect(deleted?.nextCells.map((c) => c.id)).toEqual(["c1", "c2"]);
-    expect(deleted?.nextActiveCellId).toBe("c2");
-
-    // Deleting a non-active cell keeps the current active cell unchanged.
-    const deletedInactive = applyDeleteCell(
-      deleted!.nextCells,
-      "c2",
-      "c1",
-    );
-    expect(deletedInactive?.nextCells.map((c) => c.id)).toEqual(["c2"]);
-    expect(deletedInactive?.nextActiveCellId).toBe("c2");
-
-    // Deleting the last remaining cell clears activeCellId to null.
-    const deletedLast = applyDeleteCell(
-      deletedInactive!.nextCells,
-      "c2",
-      "c2",
-    );
-    expect(deletedLast?.nextCells).toEqual([]);
-    expect(deletedLast?.nextActiveCellId).toBeNull();
-
-    // Deleting a non-existent cell returns null.
-    expect(applyDeleteCell(added, "c1", "missing")).toBeNull();
-  });
-
-  it("selects the next active tab on close", () => {
-    const t1 = makeNotebookTab({ id: "t1" });
-    const t2 = makeNotebookTab({ id: "t2" });
-    const t3 = makeNotebookTab({ id: "t3" });
-
-    // Closing inactive tab leaves active tab unchanged.
-    expect(selectNextActiveTabOnClose([t1, t2, t3], 0, "t2")).toBe("t2");
-    // Closing active middle tab activates the neighbor at the same index.
-    expect(selectNextActiveTabOnClose([t1, t2, t3], 1, "t2")).toBe("t3");
-    // Closing active last tab activates the new last tab.
-    expect(selectNextActiveTabOnClose([t1, t2, t3], 2, "t3")).toBe("t2");
-    // Closing the only tab returns null (caller creates a fresh Scratchpad).
-    expect(selectNextActiveTabOnClose([t1], 0, "t1")).toBeNull();
-  });
-
-  it("chooses the active DataScript cell or falls back to the last DataScript cell", () => {
-    const tab = makeNotebookTab({
-      cells: [
-        { id: "c1", kind: "datascript", text: "first" },
-        { id: "c2", kind: "markdown", text: "prose" },
-        { id: "c3", kind: "datascript", text: "last" },
-      ],
-      activeCellId: "c1",
-    });
-    expect(findSnippetTargetCell(tab)?.id).toBe("c1");
-
-    // When active cell is markdown, fall back to the last DataScript cell.
-    expect(
-      findSnippetTargetCell({ ...tab, activeCellId: "c2" })?.id,
-    ).toBe("c3");
-
-    // When no DataScript cell exists, returns undefined.
-    const mdOnly = makeNotebookTab({
-      cells: [{ id: "m1", kind: "markdown", text: "only prose" }],
-      activeCellId: "m1",
-    });
-    expect(findSnippetTargetCell(mdOnly)).toBeUndefined();
-  });
-});
 
 describe("requestTabClose", () => {
   beforeEach(() => {

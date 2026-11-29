@@ -110,16 +110,10 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   // Domain hooks: workspace tree, open tabs & save queues, 409 conflict resolution
   const tree = useWorkspaceTree({ runtime, showToast });
 
-  const onTabDisposedRef = useRef<(tabId: string) => void>(() => {});
-  const handleTabDisposed = useCallback((tabId: string) => {
-    onTabDisposedRef.current(tabId);
-  }, []);
-
   const tabsState = useOpenTabs({
     runtime,
     showToast,
     expandAndRefreshParentChain: tree.expandAndRefreshParentChain,
-    onTabDisposed: handleTabDisposed,
   });
 
   const conflict = useConflictResolution({
@@ -130,7 +124,6 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     editorStateCacheRef: tabsState.editorStateCacheRef,
     showToast,
   });
-  onTabDisposedRef.current = conflict.clearTabConflictBusy;
 
   // Initial workspace connection
   const { scanWorkspaceTree, scanFoldersForPicker, treeScanTruncated } = tree;

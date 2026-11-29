@@ -230,7 +230,6 @@ export interface ConflictResolutionState {
   readonly resolvingConflictByTab: Readonly<
     Record<string, ConflictResolutionAction>
   >;
-  readonly clearTabConflictBusy: (tabId: string) => void;
   readonly handleReloadFromDisk: (tabId: string) => Promise<void>;
   readonly handleOverwriteDisk: (tabId: string) => Promise<void>;
   readonly handleRetrySave: (tabId: string) => Promise<void>;
@@ -267,13 +266,6 @@ export function useConflictResolution({
       });
     },
     [],
-  );
-
-  const clearTabConflictBusy = useCallback(
-    (tabId: string) => {
-      setTabConflictBusy(tabId, null);
-    },
-    [setTabConflictBusy],
   );
 
   const handleReloadFromDisk = useCallback(
@@ -326,7 +318,6 @@ export function useConflictResolution({
 
   return {
     resolvingConflictByTab,
-    clearTabConflictBusy,
     handleReloadFromDisk,
     handleOverwriteDisk,
     handleRetrySave,

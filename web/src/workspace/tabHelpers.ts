@@ -113,26 +113,33 @@ export function applyDeleteCell(
 }
 
 /**
- * Picks the next active tab ID when closing the tab at `closingIndex` in `tabs`.
- * Returns `null` when closing the last remaining tab (caller creates a fresh Scratchpad).
+ * Removes `tabId` from `tabs` and picks the next active tab ID.
+ * Returns `null` if `tabId` is not found; returns `nextActiveId: null` when closing the last
+ * remaining tab (caller creates a fresh Scratchpad).
  */
-export function selectNextActiveTabOnClose(
+export function removeTabOnClose(
   tabs: readonly OpenTab[],
-  closingIndex: number,
+  tabId: string,
   activeTabId: string,
-): string | null {
-  const closing = tabs[closingIndex];
-  if (!closing) {
-    return activeTabId;
-  }
-  const remaining = tabs.filter((t) => t.id !== closing.id);
-  if (remaining.length === 0) {
+): {
+  readonly closing: OpenTab;
+  readonly remaining: OpenTab[];
+  readonly nextActiveId: string | null;
+} | null {
+  const idx = tabs.findIndex((t) => t.id === tabId);
+  if (idx === -1) {
     return null;
   }
-  if (activeTabId !== closing.id) {
-    return activeTabId;
+  const closing = tabs[idx]!;
+  const remaining = tabs.filter((t) => t.id !== tabId);
+  if (remaining.length === 0) {
+    return { closing, remaining, nextActiveId: null };
   }
-  return remaining[Math.min(closingIndex, remaining.length - 1)]!.id;
+  const nextActiveId =
+    activeTabId === tabId
+      ? remaining[Math.min(idx, remaining.length - 1)]!.id
+      : activeTabId;
+  return { closing, remaining, nextActiveId };
 }
 
 /**

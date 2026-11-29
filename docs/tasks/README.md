@@ -163,6 +163,7 @@ Two shared files are touched by many tasks:
 | [M4-27](M4-27-web-markdown-file-tabs.md) | Web UI: Markdown file tabs | M4-26, M4-15 | todo |
 | [M4-28](M4-28-web-data-file-tabs.md) | Web UI: data file tabs (temporary, run on open) | M4-09 | todo |
 | [M4-29](M4-29-web-large-file-guard.md) | Web UI: size cap or warning for large text, Markdown and data files | M4-26, M4-27, M4-28 | todo |
+| [M4-30](M4-30-web-hook-integration-tests.md) | Web UI: `renderHook` unit tests for workspace hooks | M4-24 | todo |
 
 ## M5 — In-browser runtime (WASM)
 
@@ -234,10 +235,10 @@ can still run in parallel with all three.
 
 M4-25…M4-29 change what clicking a file in the File Explorer does (planned 2026-11-29). M4-25
 touches only `datascript-server` (plus wire types in `web/src/runtime/types.ts`), so it can run in
-parallel with M4-15. M4-26, M4-27 and M4-28 all edit both `WorkspaceShell.tsx` and
-`FileTreePane.tsx`, as do M4-15, M4-09, M4-16 and M4-24, so run them one at a time with each other
-and with those. M4-25 and M4-28 both record a decision; whichever lands second takes the next free
-D-number.
+parallel with M4-15. M4-26, M4-27 and M4-28 all edit `useOpenTabs.ts` (plus `WorkspaceShell.tsx`
+for wiring) and `FileTreePane.tsx`, as do M4-15, M4-09 and M4-16 (which also edits
+`useWorkspaceTree.ts`), so run them one at a time with each other and with those. M4-25 and M4-28
+both record a decision; whichever lands second takes the next free D-number.
 
 M2-29, M2-31, M2-32 and M3-10 can run in parallel: they touch `datascript-datafusion`/
 `datascript-engine` tests; `datascript-cli`; `datascript-compiler`/`datascript-diagnostics` (and
