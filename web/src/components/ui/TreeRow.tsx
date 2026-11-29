@@ -73,6 +73,7 @@ export const TreeRow = forwardRef<HTMLDivElement, TreeRowProps>(
     const paddingLeft = 8 + depth * 12;
     const tooltipContent = tooltip === false ? undefined : (tooltip ?? name);
     const isSelected = !disabled && selected;
+    const isActive = !disabled && active;
 
     const rowNode = (
       <div
@@ -85,7 +86,7 @@ export const TreeRow = forwardRef<HTMLDivElement, TreeRowProps>(
         aria-disabled={disabled || undefined}
         aria-busy={loading || undefined}
         data-selected={isSelected ? "true" : undefined}
-        data-active={active && !disabled ? "true" : undefined}
+        data-active={isActive ? "true" : undefined}
         data-preview={previewState}
         onClick={disabled ? undefined : onClick}
         onDoubleClick={disabled ? undefined : onDoubleClick}
@@ -111,7 +112,7 @@ export const TreeRow = forwardRef<HTMLDivElement, TreeRowProps>(
         {...rest}
       >
         {/* 2px accent marker for the open/active document */}
-        {active && (
+        {isActive && (
           <span
             aria-hidden="true"
             className="absolute -left-1 top-1 bottom-1 w-[2px] rounded-[1px] bg-accent"
@@ -150,7 +151,7 @@ export const TreeRow = forwardRef<HTMLDivElement, TreeRowProps>(
         <span
           className={cn(
             "flex-1 min-w-0 truncate",
-            active && "font-medium",
+            isActive && "font-medium",
           )}
         >
           {stem}
