@@ -1,0 +1,1 @@
+Rewrite the feedback from this conversation as one markdown block I can paste to the agent that implemented this change. It knows the codebase and its own work, so skip background on how the code works. For each issue give the file and line, what goes wrong and how to trigger it, and the fix. Group the issues into must-fix and minor, and end with how to verify the fixes.
