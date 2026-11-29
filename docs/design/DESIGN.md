@@ -410,28 +410,27 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | 2026-11-28 | **Ship every script subset of both fonts** (Latin Ext, Cyrillic, Greek, Vietnamese), each behind `unicode-range` | Latin only; mono subsets only | +216 KB in the binary, nothing extra downloaded for Latin-only pages. File names, column names and grid values in European and Vietnamese text render in the product fonts. CJK still falls back |
 | 2026-11-28 | **Grid header gets its own token**, `--surface-grid-header` (`#2b2b2a` dark / `#f3f2ef` light) | Per-theme override in component CSS; no band, border only | Same look as before, with no theme check in component code. Must stay opaque because rows scroll under it |
 | 2026-11-28 | **Primary button only in dialogs**, one per dialog, on the `↵` action, never destructive | Drop it; use it on the workspace too | Dialogs get an obvious default. The accent stays off workspace surfaces. Delete confirms default to Cancel |
+| 2026-11-28 | **DataScript cells keep a fill**: `--surface-raised` with a faint `--border-subtle` outline, stronger on hover and focus | Outline only on the canvas color (always `--border-default`) | Cells read as distinct blocks with hairline outlines. The difference shows mostly in dark; in light, white cells on `#fafaf8` look almost the same either way. Markdown cells stay unfilled |
 
-The side-by-side comparison used for these decisions is kept in
+The side-by-side comparisons used for these decisions (accent, fonts, cell fill) are kept in
 [mock/screenshots/decide/](mock/screenshots/decide/).
 
 ## 9. Open questions
 
-1. **Cell fill.** DataScript cells sit on `--surface-raised` (one step lighter than the canvas).
-   Alternative: same as canvas, outline only (calmer, closer to VS Code). Preference?
-2. **Markdown cell outline on hover.** The mock shows a faint outline plus the floating toolbar.
+1. **Markdown cell outline on hover.** The mock shows a faint outline plus the floating toolbar.
    Toolbar only (no outline) would be even quieter.
-3. **Profiler distributions.** Neutral grey sparkbars, accent only for the selected column. Should
+2. **Profiler distributions.** Neutral grey sparkbars, accent only for the selected column. Should
    string columns show a stacked top-values bar (as mocked) or a ranked bar list everywhere?
-4. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
+3. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
    keycap hint (`⇧⌘↵`, not yet in WEB_UI.md §5)?
-5. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
+4. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
    Should it instead keep a date/number suffix whole when one is detected (for example `…_2026-09-30`)?
-6. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
+5. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
    (`#ffffff` canvas) would be crisper but colder than the dark theme. Keep warm?
-7. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
+6. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
    Alternatives: `↵` inserts a preview cell (`from '<rel>' | take 100`), or data files are left out
    of Quick Open so it only opens notebooks and scripts. Which should it be?
-8. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
+7. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
    glance, but drop the folder path (it moves to a tooltip) and need overflow handling. Adopt tabs
    when M4-17 lands, ship them in v1 instead of the breadcrumb, or keep the breadcrumb and add tabs
    as a separate row?
