@@ -209,7 +209,7 @@ pub const DS4002: Code = Code::new(4002);
 pub const DS4003: Code = Code::new(4003);
 /// invalid argument value: a regular expression that does not compile, an unknown datetime part or format, a percentile outside 0–100 (reported by `check` when the argument is a constant, D-049)
 pub const DS4004: Code = Code::new(4004);
-/// query result truncated at the UI row limit (planned, M4-10, D-066)
+/// query result truncated at the UI row limit (D-066)
 pub const DS4060: Code = Code::new(4060);
 /// chart not drawn in this runtime (once per program run, not for `render table`)
 pub const DS5001: Code = Code::new(5001);
@@ -733,8 +733,8 @@ pub const REGISTRY: &[CodeInfo] = &[
     CodeInfo {
         code: DS4060,
         severity: Some(Severity::Info),
-        summary: "query result truncated at the UI row limit *(planned, M4-10, D-066)*",
-        status: CodeStatus::Planned,
+        summary: "query result truncated at the UI row limit (D-066)",
+        status: CodeStatus::Active,
     },
     CodeInfo {
         code: DS5001,

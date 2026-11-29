@@ -274,7 +274,8 @@ pub(crate) fn unauthenticated_page() -> Response {
 
 /// Axum middleware applied to all `/api/*` routes (reused by M4-20, M4-10, M4-14, M4-04, M4-16):
 /// - requires a valid `ds_session_<port>` cookie on every request;
-/// - requires a matching `Origin` header on mutating methods (`POST`, `PUT`, `PATCH`, `DELETE`).
+/// - requires a matching `Origin` header on mutating methods (`POST`, `PUT`, `PATCH`, `DELETE`),
+///   WebSocket upgrades (`Upgrade` header), and `/api/ws`.
 pub(crate) async fn require_api_auth(
     State(state): State<Arc<AppState>>,
     request: Request,
@@ -291,8 +292,9 @@ pub(crate) async fn require_api_auth(
             .into_response();
     }
 
-    let needs_origin =
-        is_mutating_method(request.method()) || request.headers().contains_key(UPGRADE);
+    let needs_origin = is_mutating_method(request.method())
+        || request.headers().contains_key(UPGRADE)
+        || request.uri().path() == "/ws";
     if needs_origin && !state.auth.verify_origin(request.headers()) {
         return (
             StatusCode::FORBIDDEN,

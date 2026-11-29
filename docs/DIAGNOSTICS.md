@@ -260,7 +260,7 @@ design decision and implemented by the task named in the allocation table.
 | DS4002 | error | engine runtime error |
 | DS4003 | error | arithmetic error: integer division by zero, overflow, or out-of-range value (D-014) |
 | DS4004 | error | invalid argument value: a regular expression that does not compile, an unknown datetime part or format, a percentile outside 0–100 (reported by `check` when the argument is a constant, D-049) |
-| DS4060 | info | query result truncated at the UI row limit *(planned, M4-10, D-066)* |
+| DS4060 | info | query result truncated at the UI row limit (D-066) |
 | DS5001 | info | chart not drawn in this runtime (once per program run, not for `render table`) |
 | DS5002 | error | chart role cannot be filled: no column of the type the kind needs, or an explicit column of the wrong type (names the role and lists the result's columns) |
 | DS5003 | error | unknown render kind (did-you-mean; a KQL kind DataScript does not support yet says so instead) |

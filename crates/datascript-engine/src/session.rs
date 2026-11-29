@@ -98,6 +98,7 @@ impl RunStream {
                 render: query.render.clone(),
                 render_span: query.render_span,
                 statement: query.span,
+                source_count: query.source_count(),
             })),
             Err(diagnostic) => {
                 self.failed = true;

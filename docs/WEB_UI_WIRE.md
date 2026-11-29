@@ -1,0 +1,493 @@
+# DataScript Web UI JSON & WebSocket Wire Contract
+
+This document defines the exact JSON and WebSocket wire protocol spoken by `datascript-server`
+(`ds ui`) and shared with the `web/` `Runtime` abstraction and `@datascript/wasm` (M5).
+
+Related documents: [WEB_UI.md](WEB_UI.md), [ARCHITECTURE.md](ARCHITECTURE.md),
+[DIAGNOSTICS.md](DIAGNOSTICS.md), and [DECISIONS.md](DECISIONS.md) (D-015, D-016, D-025, D-047,
+D-055, D-064–D-067).
+
+---
+
+## 1. Conventions & Shared Types
+
+- All JSON keys use **camelCase**. Optional fields that are unset are omitted (never `null`, except
+  where explicitly noted such as `CellHelp.suggestion` and `CellDiagnostic.primary` / `cellIndex`).
+- **UTF-16 positions (D-025):** every span offset (`start`, `end`) and 1-based `line` / `column` in
+  diagnostics is counted in UTF-16 code units, matching JavaScript strings and CodeMirror 6.
+- **Cell indexes:** `cellIndex` and `targetCellIndex` are 0-based across **all** cells in document
+  order, Markdown cells included (`WEB_UI.md §2`).
+- **Statement indexes:** `statementIndex` is 0-based across **only the target cell's own query
+  statements**, ignoring `let` statements and upstream cells (`WEB_UI.md §3`).
+- **Timestamps:** `nowMicros` is an integer count of microseconds since the Unix epoch (`1970-01-01T00:00:00Z`),
+  which fits safely in IEEE-754 JavaScript `number` (`Number.MAX_SAFE_INTEGER ≈ 9.007e15`) until
+  year 2255.
+
+### `Cell`
+
+```json
+{ "kind": "datascript", "text": "from 'data/orders.csv' | take 10" }
+{ "kind": "markdown",   "text": "# Revenue overview" }
+```
+
+- `kind`: `"datascript" | "markdown"`
+- `text`: UTF-8 string with LF line endings.
+
+### `SchemaColumn`
+
+```json
+{ "name": "amount", "type": "real" }
+{ "name": "meta",   "type": "Utf8", "arrowType": "Utf8" }
+```
+
+- `name`: column name.
+- `type`: DataScript type name (`"bool"`, `"int"`, `"long"`, `"real"`, `"string"`, `"datetime"`,
+  `"timespan"`), or the Arrow type string for a projection-only column (`DS2008`).
+- `arrowType` *(optional)*: present only for projection-only columns (`DS2008`).
+
+### `CellDiagnostic`
+
+Produced by `StitchedProgram::map_diagnostics_utf16` and `StitchedProgram::map_cell_diagnostics_utf16`
+(`crates/datascript-compiler/src/stitch.rs`):
+
+```json
+{
+  "code": "DS1001",
+  "severity": "error",
+  "message": "unknown column `amout`",
+  "cellIndex": 2,
+  "primary": {
+    "span": {
+      "cellIndex": 2,
+      "start": 39,
+      "end": 44,
+      "line": 1,
+      "column": 40,
+      "endLine": 1,
+      "endColumn": 45
+    },
+    "message": "no column named `amout` here"
+  },
+  "secondary": [],
+  "help": [
+    {
+      "message": "a column with a similar name exists: `amount`",
+      "suggestion": {
+        "applicability": "machine_applicable",
+        "edits": [
+          {
+            "span": {
+              "cellIndex": 2,
+              "start": 39,
+              "end": 44,
+              "line": 1,
+              "column": 40,
+              "endLine": 1,
+              "endColumn": 45
+            },
+            "replacement": "amount"
+          }
+        ]
+      }
+    }
+  ],
+  "notes": [
+    "columns available at this point: orderId, customerId, amount"
+  ]
+}
+```
+
+- `severity`: `"error" | "warning" | "info"`
+- `cellIndex`: `number | null` (`primary`'s cell index, else location-less diagnostic's cell)
+- `secondary`: labels may point into other cells (e.g. `DS1003` first definition, `DS1085` broken
+  upstream `let`) so the UI can render cross-cell jump links.
+- `applicability`: `"machine_applicable" | "maybe_incorrect" | "has_placeholders"`
+
+### `RenderSpec`
+
+Serialized using the existing camelCase JSON contract in
+[ARCHITECTURE.md § Render layer](ARCHITECTURE.md#render-layer) (D-047).
+
+### `ApiError`
+
+Plain error envelope for HTTP-level errors (`400`, `401`, `403`, `404`, `409`, `413`, `422`, `428`,
+`500`) that carry no DataScript program span:
+
+```json
+{ "error": "human-readable one-line explanation" }
+```
+
+---
+
+## 2. Authentication & HTTP Endpoints (M4-01, M4-20)
+
+- **Sign-in:** `GET /?token=<launch_token>` validates the per-launch token, mints a separate random
+  session id, sets `Set-Cookie: ds_session_<port>=<session_id>; HttpOnly; SameSite=Strict; Path=/`,
+  and returns `302 Found` to `/`.
+- **Every `/api/*` route** requires a valid `ds_session_<port>` cookie (`401 Unauthorized` without
+  one).
+- **Every mutating HTTP route** (`POST`, `PUT`, `PATCH`, `DELETE`) and **`WS /api/ws`** also require
+  exactly one `Origin` header matching `http://127.0.0.1:<port>` (`403 Forbidden` otherwise).
+
+| Endpoint | Request | Response (`200` / `201`) |
+|---|---|---|
+| `GET /api/info` | — | `{ rootName, capabilities: { workspaceFiles, streamingExport, exportFormats, hostTables }, prefs: { rowLimit, theme }, hostTables }` |
+| `PATCH /api/prefs` | `{ rowLimit?, theme? }` (`rowLimit >= 1`; `theme`: `"dark" \| "light" \| "system"`) | `{ rowLimit, theme }` |
+| `POST /api/check` | `{ path?, cells? \| text? }` (provide `cells` or `text`, not both) | `{ version: 1, cells: [{ cellIndex, diagnostics: CellDiagnostic[], inScopeLets: LetSummary[] }], unattachedDiagnostics?: CellDiagnostic[] }` |
+| `GET /api/schema?source=` | query param `source` | `{ source, kind: "file" \| "table", format?, sizeBytes?, columns: SchemaColumn[] }` (errors return `JsonReport` with status `403` for `DS3007`, `404` for `DS3001`/`DS3004`/`DS1002`, `400` otherwise) |
+| `GET /api/files?dir=&includeHidden=` | optional `dir`, `includeHidden` | `{ dir, entries: [{ name, path, kind, sizeBytes?, isHidden }] }` |
+| `GET /api/file?path=` | query param `path` (`.dsnb` or `.ds`) | `{ path, kind: "notebook" \| "script", version, cells?, frontmatter?, text? }` |
+| `POST /api/file` | `{ path, cells? \| text? }` | `201 Created` with `FileEntry` including initial `version` |
+| `PUT /api/file` | `{ path, expectedVersion, cells? \| text? }` (`428` without `expectedVersion`, `409` on external edit, idempotent `200` if disk matches) | `{ version }` |
+
+---
+
+## 3. WebSocket Stream (`WS /api/ws`)
+
+A single WebSocket connection per browser tab multiplexes:
+
+1. **Streaming query execution** (`run` / `cancel` → `started`, `resultStarted`, binary `batch`,
+   `resultDone`, `done` / `cancelled`). Up to `8` concurrent runs with distinct `runId`s may be
+   active on one connection (`MAX_CONCURRENT_RUNS`); additional `run` requests past the cap are
+   rejected with `error`.
+2. **Live workspace file-change notifications** (`workspaceChanged`), broadcast to every connected
+   client whenever workspace files change externally.
+
+### Handshake
+
+- URL: `ws://127.0.0.1:<port>/api/ws`
+- Required headers:
+  - `Cookie: ds_session_<port>=<session_id>` (missing/invalid → `401 Unauthorized`)
+  - `Origin: http://127.0.0.1:<port>` (missing/mismatched/duplicate → `403 Forbidden`)
+
+### Framing: Text vs. Binary
+
+- **Text frames** carry UTF-8 JSON objects tagged with `"type"`.
+- **Binary frames** carry streaming Arrow IPC batches (`type: "batch"`) with a self-describing
+  header so every frame is independently decodable and multiplexing-safe without base64 overhead:
+
+```text
++------------------------------+-----------------------------------+------------------------------+
+| header_len: u32 (big-endian) | header: UTF-8 JSON (header_len B) | payload: Arrow IPC Stream    |
++------------------------------+-----------------------------------+------------------------------+
+```
+
+Where `header` is:
+
+```json
+{
+  "type": "batch",
+  "runId": "r-1",
+  "statementIndex": 0,
+  "batchIndex": 0,
+  "rows": 250
+}
+```
+
+- `payload` is a complete **Arrow IPC Stream** (Schema message + single `RecordBatch` message +
+  end-of-stream marker), using DataScript's canonical Arrow types and field extension metadata
+  (`datascript.type`, `arrow.json`).
+- Batches with `rows == 0` are never sent.
+- **TypeScript decoding (`web/`):**
+
+```ts
+import { tableFromIPC } from "apache-arrow";
+
+function decodeBatchFrame(buf: ArrayBuffer) {
+  const view = new DataView(buf);
+  const headerLen = view.getUint32(0, false);
+  const header = JSON.parse(
+    new TextDecoder().decode(new Uint8Array(buf, 4, headerLen)),
+  ) as WsBatchHeader;
+  const table = tableFromIPC(new Uint8Array(buf, 4 + headerLen));
+  return { header, table };
+}
+```
+
+---
+
+### 3.1 Client → Server Messages
+
+#### `run`
+
+Starts executing a notebook cell, a single query statement in a cell, or bindings validation.
+
+```json
+{
+  "type": "run",
+  "runId": "r-1",
+  "path": "notebooks/sales.dsnb",
+  "cells": [
+    { "kind": "markdown", "text": "# Revenue" },
+    { "kind": "datascript", "text": "let orders = from '../data/orders.csv';" },
+    { "kind": "datascript", "text": "from orders | take 50" }
+  ],
+  "targetCellIndex": 2,
+  "mode": "cell",
+  "statementIndex": 0,
+  "nowMicros": 1706659200000000,
+  "rowLimit": 10000
+}
+```
+
+| Field | Type | Required | Semantics |
+|---|---|---|---|
+| `type` | `"run"` | yes | Message discriminator |
+| `runId` | `string` | yes | Non-empty client-chosen run identifier; must not collide with an active run on the same socket |
+| `path` | `string \| null` | no | Workspace-relative POSIX path of the `.dsnb` or `.ds` file; relative source paths resolve against its parent directory (or workspace root for unsaved Scratchpads). Validated against workspace symlink/escape rules |
+| `cells` | `Cell[]` | yes | Full cell snapshot in document order (Markdown cells included). For plain `.ds` scripts, send `[{ kind: "datascript", text }]` with `targetCellIndex: 0` |
+| `targetCellIndex` | `number` | yes | 0-based index of the target DataScript cell in `cells` (Markdown included) |
+| `mode` | `"cell" \| "statement" \| "bindings"` | yes | `"cell"`: run every statement in the target cell (`let`-only cells validate with `DS0004` suppressed). `"statement"`: stitch preceding `let`s + only the target query `statementIndex` (omitting other queries and trailing `let`s in the target cell, D-067). `"bindings"`: stitch upstream + target cell's `let`s only (`DS0004` suppressed; queries in the target cell are ignored) |
+| `statementIndex` | `number` | iff `mode == "statement"` | 0-based index among the target cell's own query statements (ignoring `let` statements). Rejected if omitted for `"statement"` or provided for `"cell"`/`"bindings"` |
+| `nowMicros` | `number` | no | Optional fixed `now()` clock in microseconds since Unix epoch UTC (D-015, shared across "Run all" / "Run cell & below"). When omitted, the server reads its clock once for this run |
+| `rowLimit` | `number` | no | Optional per-run row cap (`>= 1`, D-066). When omitted, uses the workspace's persisted `prefs.rowLimit` (default `10_000`) |
+
+#### `cancel`
+
+Cancels an active run immediately by aborting its task and dropping its `RunStream` (D-055).
+
+```json
+{
+  "type": "cancel",
+  "runId": "r-1"
+}
+```
+
+- If `runId` is active, the server aborts its task, waits for the `RunStream` to drop, and sends
+  `cancelled`. No further frames for `runId` are sent after `cancelled`.
+- If `runId` already finished or is unknown, `cancel` is a silent no-op.
+- Closing the WebSocket connection immediately aborts all active runs on that connection.
+
+---
+
+### 3.2 Server → Client Messages
+
+#### `started`
+
+Sent once after request validation and path checking succeed, before check/execution finishes.
+
+```json
+{
+  "type": "started",
+  "runId": "r-1",
+  "nowMicros": 1706659200000000,
+  "rowLimit": 10000
+}
+```
+
+- `nowMicros`: effective clock used by `now()` / `ago()` for this run (capture this in the UI's
+  export snapshot so `POST /api/export` reuses the exact same clock, D-015).
+- `rowLimit`: effective per-result row cap enforced on this run (used by the UI's truncation notice,
+  client-side sort label, and profiler label, D-066).
+
+#### `resultStarted`
+
+Sent once per query statement that starts executing.
+
+```json
+{
+  "type": "resultStarted",
+  "runId": "r-1",
+  "statementIndex": 0,
+  "sourceCount": 2,
+  "columns": [
+    { "name": "customerId", "type": "string" },
+    { "name": "revenue", "type": "real" }
+  ],
+  "render": {
+    "kind": "barchart",
+    "x": "customerId",
+    "y": ["revenue"],
+    "legend": "visible",
+    "stacking": "default"
+  }
+}
+```
+
+- `statementIndex`: 0-based index among the target cell's own query statements (in `mode: "statement"`
+  with `statementIndex: 1`, this is `1`, not `0`).
+- `sourceCount`: distinct `SourceRef`s found by walking `PlanNode::Scan` nodes in this query's
+  `QueryPlan::root` (per result, not a union across the cell; `'data/*.parquet'` counts as `1`,
+  a self-join on one file counts as `1`, `getschema` counts as `0`).
+- `columns`: output columns in schema order (allows the grid to display headers immediately and for
+  0-row results).
+- `render` *(optional)*: resolved `RenderSpec`, omitted when the query has no `| render`.
+
+#### `batch` (Binary frame)
+
+Zero or more binary frames per result (see [Framing: Text vs. Binary](#framing-text-vs-binary)).
+Batches are streamed as the engine produces them, already capped/sliced to `rowLimit` by
+`datascript_engine::LimitedQueryStream`.
+
+#### `resultDone`
+
+Sent once when a started query statement finishes streaming (normally, truncated, or failed
+mid-stream).
+
+```json
+{
+  "type": "resultDone",
+  "runId": "r-1",
+  "statementIndex": 0,
+  "rows": 10000,
+  "truncated": true,
+  "durationMs": 42,
+  "diagnostics": [
+    {
+      "code": "DS4060",
+      "severity": "info",
+      "message": "result truncated to the first 10,000 rows",
+      "cellIndex": 2,
+      "primary": {
+        "span": {
+          "cellIndex": 2,
+          "start": 0,
+          "end": 11,
+          "line": 1,
+          "column": 1,
+          "endLine": 1,
+          "endColumn": 12
+        },
+        "message": "more rows were available"
+      },
+      "secondary": [],
+      "help": [
+        {
+          "message": "export the full result, or add `| take` or `| summarize` to the query",
+          "suggestion": null
+        }
+      ],
+      "notes": []
+    }
+  ]
+}
+```
+
+- `rows`: total rows streamed for this statement (`<= rowLimit`).
+- `truncated`: `true` iff at least one more row existed past `rowLimit` (the underlying engine stream
+  was dropped immediately on that row to cancel execution, D-066).
+- `durationMs`: wall-clock execution duration for this statement in milliseconds.
+- `diagnostics`: per-result `CellDiagnostic`s (`DS4060` when `truncated` is `true`, or a mid-stream
+  runtime error such as `DS4003` / `DS3008` / `DS4002` / `DS9001`).
+
+#### `done`
+
+Sent once at the end of every non-cancelled run.
+
+```json
+{
+  "type": "done",
+  "runId": "r-1",
+  "ok": true,
+  "durationMs": 105,
+  "resultCount": 1,
+  "bindingsCount": 0,
+  "version": 1,
+  "diagnostics": []
+}
+```
+
+- `ok`: `true` iff neither checking nor execution produced an error-severity diagnostic.
+- `durationMs`: total wall-clock run duration in milliseconds (used by `let`-only / `bindings`
+  confirmation lines such as `2 bindings defined · validated in 3ms`).
+- `resultCount`: number of `resultStarted`/`resultDone` pairs emitted (`0` on compile/`DS1085`
+  failure or `bindings`/`let`-only runs).
+- `bindingsCount`: number of `let` statements parsed in the target cell.
+- `version`: diagnostics JSON format version (`1`, D-025).
+- `diagnostics`: check-phase `CellDiagnostic`s mapped through `StitchedProgram::map_cell_diagnostics_utf16`
+  (plus any query-start runtime error before `resultStarted`). Mid-stream runtime errors and
+  per-result `DS4060` diagnostics appear only in `resultDone.diagnostics` (never duplicated here).
+  - **Upstream error blocking (`DS1085`, D-064, D-067):** if any upstream `let` has an error, or an
+    upstream cell cannot be split into statements (`CellRunPlan::CheckOnly`, where `Session::check`
+    runs instead of `Session::start`), `done` emits one `DS1085` error naming the earliest broken
+    upstream statement, `ok` is `false`, `resultCount` is `0`, and no query executes. Upstream
+    warnings and upstream query errors never block and are never included.
+  - **`DS0004` suppression (D-065):** `DS0004` ("program has no query to run") is suppressed for
+    `mode: "bindings"` and for `mode: "cell"` when the target cell defines at least one `let` and
+    no query statements.
+
+#### `cancelled`
+
+Sent in response to `cancel` once the run task has unwound and dropped its `RunStream`.
+
+```json
+{
+  "type": "cancelled",
+  "runId": "r-1"
+}
+```
+
+#### `workspaceChanged`
+
+Broadcast to all connected clients when files or directories under the workspace root change
+externally. The server automatically invalidates `Session`'s schema cache before broadcasting.
+
+```json
+{
+  "type": "workspaceChanged",
+  "changes": [
+    { "path": "notebooks/sales.dsnb", "kind": "modified", "version": "v1:1706659200.000000000:..." },
+    { "path": "data/new.csv",         "kind": "created" },
+    { "path": "old.ds",               "kind": "removed" }
+  ]
+}
+```
+
+- `changes`: coalesced list of path changes, sorted by `path`:
+  - `path`: normalized workspace-relative POSIX path.
+  - `kind`: `"created" | "modified" | "removed"`.
+  - `version` *(optional)*: present for existing editable `.dsnb`/`.ds` files (same opaque version
+    token as `GET /api/file`), allowing the UI to detect whether an open file actually changed on
+    disk.
+- `rescan` *(optional boolean, omitted when `false`)*: `true` when the OS watcher overflowed or a
+  slow WebSocket client lagged past the broadcast buffer; clients should refresh their file tree
+  and re-check open files.
+- **Server-save suppression:** events caused by `PUT /api/file` or `POST /api/file` (temporary
+  `.ds-tmp-*` files, parent directory metadata updates, and the saved file whose on-disk `version`
+  matches the server's last written version under the per-path lock) are dropped and never
+  broadcast.
+
+#### `error`
+
+Sent for protocol-level or request-validation errors (malformed JSON, unexpected binary client
+frame, empty/duplicate `runId`, exceeding the `8` concurrent-run limit, `rowLimit: 0`,
+missing/extra `statementIndex`, out-of-bounds `targetCellIndex` or `statementIndex`,
+non-DataScript target cell, or sandbox-violating notebook `path`). Program and query-source errors
+(such as `from '../outside.csv'` → `DS3007`) are reported as `CellDiagnostic`s inside `done` /
+`resultDone` instead (D-068).
+
+```json
+{
+  "type": "error",
+  "runId": "r-1",
+  "error": "statement index 2 is out of bounds for cell 1 (1 query statements)"
+}
+```
+
+- `runId` *(optional)*: omitted when the error is not associated with a specific run, including
+  when rejecting a duplicate `runId` (which names the colliding id in `error` so clients routing by
+  `runId` never terminate the healthy active run).
+- An `error` carrying a `runId` is always strictly terminal for that run (no `resultDone` or `done`
+  follows), including in the rare case of a fatal mid-stream IPC encoding failure.
+
+### 3.3 Reserved Future Server Events
+
+- **`exportFailed`** *(M4-14)*: will be added to this section when streaming export (`POST /api/export`
+  → `GET /api/export/<ticket>`) lands, carrying the `Diagnostic` for a mid-stream export failure
+  after `200` headers were sent.
+
+---
+
+## 4. Alignment with `@datascript/wasm` (M5)
+
+`WasmRuntime` (M5-02 / M5-03) runs in a browser Web Worker without a WebSocket transport, but maps
+directly onto the same payload contracts so `web/` components and `Runtime.run` consumers see one
+uniform event model:
+
+- `RunRequest` carries the same `{ cells, targetCellIndex, mode, statementIndex?, nowMicros?, rowLimit? }`
+  fields, stitched with `datascript_compiler::StitchedProgram::for_cell` and `into_run_plan` (D-067).
+- `RunEvent` carries the same `started`, `resultStarted`, `batch` (Arrow IPC Stream `Uint8Array`),
+  `resultDone` (`DS4060` via `datascript_engine::LimitedQueryStream`), `done`, `cancelled`, and
+  `error` shapes.
+- `CellDiagnostic`, `RenderSpec`, and `SchemaColumn` are identical JSON structures produced by the
+  same compiled-to-WASM `datascript-compiler` and `datascript-diagnostics` crates.

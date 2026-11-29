@@ -22,6 +22,10 @@ const ALLOWLIST: &[(Code, &str)] = &[
         "fallback for untraceable DataFusion runtime errors; covered by unit tests",
     ),
     (
+        codes::DS4060,
+        "UI row-limit truncation info diagnostic (D-066); covered by datascript-engine and datascript-server tests",
+    ),
+    (
         codes::DS5001,
         "omitted from golden output because the `render:` line already shows the chart (TESTING.md)",
     ),

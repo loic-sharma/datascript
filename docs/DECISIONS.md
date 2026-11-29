@@ -1220,6 +1220,21 @@ operator, and the menu lists only what the server can write.
   upstream statement in document order.
 *(M4-08, 2026-11-28.)*
 
+### D-068 — Plain error envelopes for `datascript-server` HTTP/WS request errors (M4-01, M4-20, M4-10)
+**Accepted.** Consistent with D-046 (CLI usage errors), D-048 (REPL meta-command mistakes), and
+D-060 (LSP `ResponseError` refusals), `datascript-server` draws a sharp line between **program
+diagnostics** and **transport/API request errors**:
+- Anything arising from DataScript source text or query sources (syntax, binding, types, `DS1085`,
+  `DS4060`, runtime failures, and query-level sandbox escapes such as `from '../outside.csv'` →
+  `DS3007`) is returned as a structured `Diagnostic` / `CellDiagnostic` / `JsonReport`.
+- HTTP and WebSocket request-envelope failures that have no DataScript program span (auth/origin
+  refusals, malformed JSON, out-of-bounds `targetCellIndex`/`statementIndex`, `rowLimit: 0`,
+  duplicate `runId`, concurrency cap, and invalid workspace/notebook `path` arguments supplied by
+  the frontend client in `POST /api/check`, `/api/file`, or `WS /api/ws`) return a plain one-line
+  error envelope (`ApiError { error }` over HTTP, `WsServerMessage::Error { runId?, error }` over
+  WS) rather than inventing a spanless `Diagnostic`.
+*(M4-10, 2026-11-28.)*
+
 ## Proposed (open questions)
 
 ### Q-003 — `dynamic` representation

@@ -16,6 +16,7 @@
 //!   language server's Run (D-054).
 
 mod boundary;
+mod limit;
 pub mod printer;
 mod session;
 pub mod table;
@@ -33,6 +34,7 @@ use datascript_diagnostics::{Diagnostic, FileId, Span};
 use futures::{Stream, StreamExt};
 
 pub use boundary::{catch_panic, catch_panic_async};
+pub use limit::{LimitedBatchStream, LimitedQueryStream, truncation_diagnostic};
 pub use session::{RunOutput, RunStream, Session};
 
 /// `Send + Sync` on native targets, nothing on wasm32 (D-011).
@@ -98,38 +100,32 @@ impl fmt::Debug for ResultStream {
 }
 
 impl ResultStream {
+    /// Wraps this stream's batches in a [`LimitedBatchStream`] that enforces `row_limit` as
+    /// batches arrive without buffering (D-066).
+    pub fn limit(self, row_limit: Option<usize>) -> LimitedBatchStream {
+        LimitedBatchStream::new(self.batches, row_limit)
+    }
+
     /// Reads every batch, or the first `row_limit` rows. Once the limit is reached and another
     /// row arrives, the stream is dropped, which cancels the rest of the query, and the result
     /// is marked [`truncated`](QueryResult::truncated).
     ///
     /// The result has no `render` spec or spans; [`Session::run`] adds the plan's.
-    pub async fn collect(mut self, row_limit: Option<usize>) -> Result<QueryResult, Diagnostic> {
+    pub async fn collect(self, row_limit: Option<usize>) -> Result<QueryResult, Diagnostic> {
+        let schema = self.schema;
+        let mut limited = LimitedBatchStream::new(self.batches, row_limit);
         let mut batches = Vec::new();
-        let mut rows = 0;
-        let mut truncated = false;
-        while let Some(batch) = self.batches.next().await {
-            let batch = batch?;
-            if let Some(limit) = row_limit {
-                let room = limit - rows;
-                if batch.num_rows() > room {
-                    if room > 0 {
-                        batches.push(batch.slice(0, room));
-                    }
-                    truncated = true;
-                    break;
-                }
-            }
-            rows += batch.num_rows();
-            batches.push(batch);
+        while let Some(batch) = limited.next().await {
+            batches.push(batch?);
         }
         Ok(QueryResult {
-            schema: self.schema,
+            schema,
             batches,
             render: None,
             render_span: None,
             statement: None,
             diagnostics: Vec::new(),
-            truncated,
+            truncated: limited.is_truncated(),
         })
     }
 }
@@ -150,6 +146,8 @@ pub struct QueryStream {
     pub render_span: Option<Span>,
     /// The query statement this is the result of.
     pub statement: Span,
+    /// Number of distinct [`SourceRef`]s scanned by this query's logical plan (WEB_UI.md §3).
+    pub source_count: usize,
 }
 
 impl fmt::Debug for QueryStream {
@@ -157,23 +155,22 @@ impl fmt::Debug for QueryStream {
         f.debug_struct("QueryStream")
             .field("schema", &self.schema)
             .field("statement", &self.statement)
+            .field("source_count", &self.source_count)
             .finish_non_exhaustive()
     }
 }
 
 impl QueryStream {
+    /// Wraps this query stream in a [`LimitedQueryStream`] that enforces `row_limit` while
+    /// streaming and drops the inner stream immediately when exceeded (D-066).
+    pub fn limit(self, row_limit: Option<usize>) -> LimitedQueryStream {
+        LimitedQueryStream::new(self, row_limit)
+    }
+
     /// Reads every batch, or the first `row_limit` rows, as [`ResultStream::collect`] does, and
     /// keeps the query's `render` spec and spans.
     pub async fn collect(self, row_limit: Option<usize>) -> Result<QueryResult, Diagnostic> {
-        let stream = ResultStream {
-            schema: self.schema,
-            batches: self.batches,
-        };
-        let mut result = stream.collect(row_limit).await?;
-        result.render = self.render;
-        result.render_span = self.render_span;
-        result.statement = Some(self.statement);
-        Ok(result)
+        self.limit(row_limit).collect().await
     }
 }
 

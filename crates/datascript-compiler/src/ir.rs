@@ -483,6 +483,29 @@ fn write_operand_to(out: &mut String, e: &Expr) -> fmt::Result {
     }
 }
 
+impl QueryPlan {
+    /// Returns the number of distinct [`SourceRef`]s scanned by this query plan, found by walking
+    /// every [`PlanNode::Scan`] under [`QueryPlan::root`] (WEB_UI.md §3).
+    ///
+    /// A glob such as `'data/*.parquet'` is one [`SourceRef`] and counts as 1 source; scanning
+    /// the same file twice (for example in a self-join) counts as 1 source; a metadata-only query
+    /// lowered to [`PlanNode::Values`] (such as `getschema`) counts as 0.
+    pub fn source_count(&self) -> usize {
+        let mut sources = std::collections::BTreeSet::new();
+        collect_plan_sources(&self.root, &mut sources);
+        sources.len()
+    }
+}
+
+fn collect_plan_sources<'a>(plan: &'a Plan, out: &mut std::collections::BTreeSet<&'a SourceRef>) {
+    if let PlanNode::Scan { source } = &plan.node {
+        out.insert(source);
+    }
+    for input in plan.inputs() {
+        collect_plan_sources(input, out);
+    }
+}
+
 impl Plan {
     /// The node's inputs, in order: the left input of a join first.
     pub fn inputs(&self) -> Vec<&Plan> {
@@ -532,5 +555,67 @@ mod tests {
         assert_eq!(format_timespan(5_400_000_000), "90m");
         assert_eq!(format_timespan(-250_000), "-250ms");
         assert_eq!(format_timespan(7), "7us");
+    }
+
+    #[test]
+    fn source_count_counts_distinct_scan_sources_per_query() {
+        use arrow_schema::Schema;
+        use datascript_diagnostics::FileId;
+        use std::sync::Arc;
+
+        let empty_schema = Arc::new(Schema::empty());
+        let span = Span::empty(FileId(0), 0);
+        let mk_plan = |node| Plan {
+            node,
+            schema: empty_schema.clone(),
+            span,
+        };
+        let mk_query = |root| QueryPlan {
+            root,
+            output_schema: empty_schema.clone(),
+            render: None,
+            render_span: None,
+            span,
+        };
+
+        // Values only (e.g. getschema) -> 0 sources.
+        let values_only = mk_query(mk_plan(PlanNode::Values { rows: Vec::new() }));
+        assert_eq!(values_only.source_count(), 0);
+
+        // Single scan -> 1 source.
+        let orders = mk_plan(PlanNode::Scan {
+            source: SourceRef::Path("orders.csv".into()),
+        });
+        assert_eq!(mk_query(orders.clone()).source_count(), 1);
+
+        // Self-join of the same source -> still 1 distinct source.
+        let self_join = mk_query(mk_plan(PlanNode::Join {
+            left: Box::new(orders.clone()),
+            right: Box::new(orders.clone()),
+            kind: JoinKind::Inner,
+            on: Vec::new(),
+        }));
+        assert_eq!(self_join.source_count(), 1);
+
+        // Join of two distinct sources -> 2 sources.
+        let customers = mk_plan(PlanNode::Scan {
+            source: SourceRef::Path("customers.csv".into()),
+        });
+        let two_sources = mk_query(mk_plan(PlanNode::Join {
+            left: Box::new(orders.clone()),
+            right: Box::new(customers.clone()),
+            kind: JoinKind::Inner,
+            on: Vec::new(),
+        }));
+        assert_eq!(two_sources.source_count(), 2);
+
+        // Union including a glob counts the glob as 1 distinct source.
+        let glob = mk_plan(PlanNode::Scan {
+            source: SourceRef::Glob("events/*.ndjson".into()),
+        });
+        let three_sources = mk_query(mk_plan(PlanNode::Union {
+            inputs: vec![orders, customers, glob],
+        }));
+        assert_eq!(three_sources.source_count(), 3);
     }
 }

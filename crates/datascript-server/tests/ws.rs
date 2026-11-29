@@ -1,0 +1,2100 @@
+//! Integration tests for `WS /api/ws` streaming execution and workspace file watching
+//! (M4-10 acceptance criteria).
+
+use std::io::Cursor;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use arrow_array::{Float64Array, Int64Array, RecordBatch, StringArray};
+use arrow_ipc::reader::StreamReader;
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use datascript_compiler::ir::{ChartKind, QueryPlan};
+use datascript_compiler::{Capabilities, Cell, SourceError, SourceRef};
+use datascript_datafusion::DataFusionEngine;
+use datascript_diagnostics::{Diagnostic, Severity};
+use datascript_engine::{Engine, ExecContext, ResultStream, Session, SystemClock};
+use datascript_server::{
+    BoundServer, DEFAULT_ROW_LIMIT, FileChangeKind, FileDocument, MAX_CONCURRENT_RUNS, RunMode,
+    ServerConfig, WorkspaceChangedEvent, WriteResult, WsBatchHeader, WsClientMessage, WsRunRequest,
+    WsServerMessage, decode_batch_frame,
+};
+use futures::{SinkExt, StreamExt};
+use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
+use reqwest::redirect::Policy;
+use reqwest::{Client, StatusCode};
+use serde_json::json;
+use tokio::net::TcpStream;
+use tokio::sync::{Notify, oneshot};
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMsg};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+type WsConn = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct TestServer {
+    port: u16,
+    launch_token: String,
+    launch_url: String,
+    cookie_name: String,
+    shutdown: Option<oneshot::Sender<()>>,
+    task: Option<JoinHandle<std::io::Result<()>>>,
+}
+
+impl TestServer {
+    async fn start_with_engine(engine: Arc<dyn Engine>, config: ServerConfig) -> Self {
+        let session = Arc::new(Session::new(engine, Arc::new(SystemClock)));
+        let bound = BoundServer::bind(session, config)
+            .await
+            .expect("bind test server");
+        let port = bound.port();
+        let launch_token = bound.launch_token().to_string();
+        let launch_url = bound.launch_url();
+        let cookie_name = bound.cookie_name().to_string();
+        let (tx, rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            bound
+                .serve_with_shutdown(async move {
+                    let _ = rx.await;
+                })
+                .await
+        });
+        TestServer {
+            port,
+            launch_token,
+            launch_url,
+            cookie_name,
+            shutdown: Some(tx),
+            task: Some(task),
+        }
+    }
+
+    async fn start(root: &PathBuf, config_dir: PathBuf) -> Self {
+        let mut cfg = ServerConfig::new(root);
+        cfg.config_dir = Some(config_dir);
+        Self::start_with_engine(Arc::new(DataFusionEngine::default()), cfg).await
+    }
+
+    fn origin(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    fn ws_url(&self) -> String {
+        format!("ws://127.0.0.1:{}/api/ws", self.port)
+    }
+
+    /// Signs in via `GET /?token=...` and returns `(cookie_header, cookie_jar_client)`.
+    async fn sign_in(&self) -> (String, Client) {
+        let no_redir = Client::builder().redirect(Policy::none()).build().unwrap();
+        let resp = no_redir.get(&self.launch_url).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FOUND);
+        let raw = resp
+            .headers()
+            .get(SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let cookie_pair = raw.split(';').next().unwrap().to_string();
+
+        let jar_client = Client::builder().cookie_store(true).build().unwrap();
+        let ok = jar_client.get(&self.launch_url).send().await.unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        (cookie_pair, jar_client)
+    }
+
+    async fn connect_ws(
+        &self,
+        cookie: Option<&str>,
+        origin: Option<&str>,
+    ) -> Result<WsConn, WsError> {
+        let mut req = self.ws_url().into_client_request().unwrap();
+        if let Some(c) = cookie {
+            req.headers_mut()
+                .insert("cookie", HeaderValue::from_str(c).unwrap());
+        }
+        if let Some(o) = origin {
+            req.headers_mut()
+                .insert("origin", HeaderValue::from_str(o).unwrap());
+        }
+        let (ws, _) = connect_async(req).await?;
+        Ok(ws)
+    }
+
+    async fn stop(mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+fn setup_workspace() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("workspace");
+    std::fs::create_dir_all(root.join("data")).unwrap();
+    std::fs::create_dir_all(root.join("notebooks")).unwrap();
+    std::fs::write(
+        root.join("data/orders.csv"),
+        "orderId,customerId,amount\n\
+         o-1,c-1,120.5\n\
+         o-2,c-2,45.0\n\
+         o-3,c-1,80.0\n\
+         o-4,c-3,15.0\n\
+         o-5,c-2,200.0\n\
+         o-6,c-1,10.0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("data/customers.csv"),
+        "customerId,name\nc-1,Ada\nc-2,Grace\nc-3,Linus\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("outside.csv"), "secret\n1\n").unwrap();
+    (dir, root)
+}
+
+#[derive(Debug)]
+enum Frame {
+    Json(WsServerMessage),
+    Batch {
+        header: WsBatchHeader,
+        batches: Vec<RecordBatch>,
+    },
+}
+
+async fn send_client(ws: &mut WsConn, msg: &WsClientMessage) {
+    let text = serde_json::to_string(msg).unwrap();
+    ws.send(WsMsg::Text(text.into())).await.unwrap();
+}
+
+async fn recv_frame(ws: &mut WsConn, wait: Duration) -> Frame {
+    let msg = tokio::time::timeout(wait, ws.next())
+        .await
+        .expect("timed out waiting for WS frame")
+        .expect("WS closed unexpectedly")
+        .expect("WS receive error");
+    match msg {
+        WsMsg::Text(text) => {
+            let parsed: WsServerMessage = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("invalid server JSON `{text}`: {e}"));
+            Frame::Json(parsed)
+        }
+        WsMsg::Binary(bytes) => {
+            let (header, ipc) = decode_batch_frame(&bytes).expect("valid binary batch frame");
+            let reader = StreamReader::try_new(Cursor::new(ipc), None).expect("valid Arrow IPC");
+            let batches: Vec<RecordBatch> = reader.map(|r| r.unwrap()).collect();
+            Frame::Batch { header, batches }
+        }
+        other => panic!("unexpected WS frame: {other:?}"),
+    }
+}
+
+/// Collects every frame for `run_id` until `Done`, `Cancelled`, or `Error`, ignoring unrelated
+/// `WorkspaceChanged` frames.
+async fn collect_run(ws: &mut WsConn, run_id: &str) -> Vec<Frame> {
+    let mut frames = Vec::new();
+    loop {
+        let frame = recv_frame(ws, Duration::from_secs(10)).await;
+        match &frame {
+            Frame::Json(WsServerMessage::WorkspaceChanged(_)) => continue,
+            Frame::Json(
+                WsServerMessage::Done { run_id: id, .. }
+                | WsServerMessage::Cancelled { run_id: id }
+                | WsServerMessage::Error {
+                    run_id: Some(id), ..
+                },
+            ) if id == run_id => {
+                frames.push(frame);
+                return frames;
+            }
+            Frame::Json(WsServerMessage::Error { run_id: None, .. }) => {
+                frames.push(frame);
+                return frames;
+            }
+            _ => frames.push(frame),
+        }
+    }
+}
+
+#[tokio::test]
+async fn ws_requires_valid_session_cookie_and_matching_origin() {
+    let (tmp, root) = setup_workspace();
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, _) = server.sign_in().await;
+
+    // 1. No cookie -> 401 Unauthorized.
+    let err = server
+        .connect_ws(None, Some(&server.origin()))
+        .await
+        .unwrap_err();
+    let WsError::Http(resp) = err else {
+        panic!("expected HTTP rejection, got {err:?}");
+    };
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Launch token presented as cookie -> 401 Unauthorized.
+    let bad_cookie = format!("{}={}", server.cookie_name, server.launch_token);
+    let err = server
+        .connect_ws(Some(&bad_cookie), Some(&server.origin()))
+        .await
+        .unwrap_err();
+    let WsError::Http(resp) = err else {
+        panic!("expected HTTP rejection, got {err:?}");
+    };
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 3. Valid cookie, missing Origin -> 403 Forbidden.
+    let err = server.connect_ws(Some(&cookie), None).await.unwrap_err();
+    let WsError::Http(resp) = err else {
+        panic!("expected HTTP rejection, got {err:?}");
+    };
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // 4. Valid cookie, evil Origin -> 403 Forbidden.
+    let err = server
+        .connect_ws(Some(&cookie), Some("http://evil.example"))
+        .await
+        .unwrap_err();
+    let WsError::Http(resp) = err else {
+        panic!("expected HTTP rejection, got {err:?}");
+    };
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // 5. Valid cookie, wrong port Origin -> 403 Forbidden.
+    let wrong_port = format!("http://127.0.0.1:{}", server.port ^ 1);
+    let err = server
+        .connect_ws(Some(&cookie), Some(&wrong_port))
+        .await
+        .unwrap_err();
+    let WsError::Http(resp) = err else {
+        panic!("expected HTTP rejection, got {err:?}");
+    };
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // 6. Valid cookie, duplicate Origin headers -> 403 Forbidden.
+    let mut dup_req = server.ws_url().into_client_request().unwrap();
+    dup_req
+        .headers_mut()
+        .insert("cookie", HeaderValue::from_str(&cookie).unwrap());
+    dup_req
+        .headers_mut()
+        .append("origin", HeaderValue::from_str(&server.origin()).unwrap());
+    dup_req
+        .headers_mut()
+        .append("origin", HeaderValue::from_str(&server.origin()).unwrap());
+    let WsError::Http(resp) = connect_async(dup_req).await.unwrap_err() else {
+        panic!("expected HTTP rejection for duplicate Origin");
+    };
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // 7. Plain HTTP GET to /api/ws with valid cookie but no Upgrade and no Origin -> 403.
+    let raw = Client::new();
+    let plain = raw
+        .get(server.url("/api/ws"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain.status(), StatusCode::FORBIDDEN);
+
+    // 8. Valid cookie + matching Origin -> WebSocket upgrade succeeds.
+    let mut ws = server
+        .connect_ws(Some(&cookie), Some(&server.origin()))
+        .await
+        .expect("WS upgrade with valid cookie and Origin");
+    let _ = ws.close(None).await;
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn streaming_batches_render_spec_shared_now_micros_and_per_result_source_count() {
+    let (tmp, root) = setup_workspace();
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, _) = server.sign_in().await;
+    let mut ws = server
+        .connect_ws(Some(&cookie), Some(&server.origin()))
+        .await
+        .unwrap();
+
+    // Multi-statement cell in `notebooks/sales.dsnb` with Markdown at cell 0 and `let` at cell 1:
+    // - statement 0: 1 source (`orders`), with `render barchart` and `now()` checking shared clock
+    // - statement 1: 2 distinct sources (`orders` joined with `customers`)
+    // - statement 2: 0 sources (`getschema`, lowered to `PlanNode::Values`)
+    let fixed_now: i64 = 1_706_659_200_000_000; // 2024-01-31T00:00:00Z
+    let cells = vec![
+        Cell::markdown("# Revenue"),
+        Cell::datascript("let orders = from '../data/orders.csv';"),
+        Cell::datascript(
+            "from orders | summarize total = sum(amount) by customerId | sort by customerId asc | extend ranAt = now() | render barchart with (title = \"By Customer\", xcolumn = customerId, ycolumns = total);\n\
+             from orders | join kind=inner '../data/customers.csv' on customerId | project orderId, name, amount | sort by orderId asc | take 2;\n\
+             from orders | getschema",
+        ),
+    ];
+
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-multi".into(),
+            path: Some("notebooks/sales.dsnb".into()),
+            cells,
+            target_cell_index: 2,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: Some(fixed_now),
+            row_limit: None,
+        }),
+    )
+    .await;
+
+    let frames = collect_run(&mut ws, "r-multi").await;
+
+    // First frame: `started` with shared `nowMicros` and default `rowLimit`.
+    match &frames[0] {
+        Frame::Json(WsServerMessage::Started {
+            run_id,
+            now_micros,
+            row_limit,
+        }) => {
+            assert_eq!(run_id, "r-multi");
+            assert_eq!(*now_micros, fixed_now);
+            assert_eq!(*row_limit, DEFAULT_ROW_LIMIT);
+        }
+        other => panic!("expected Started, got {other:?}"),
+    }
+
+    // Collect `resultStarted`, batches, `resultDone`, and `done`.
+    let mut started_results = Vec::new();
+    let mut batch_rows_by_stmt: std::collections::BTreeMap<usize, Vec<RecordBatch>> =
+        Default::default();
+    let mut done_results = Vec::new();
+    let mut final_done = None;
+
+    for frame in frames.into_iter().skip(1) {
+        match frame {
+            Frame::Json(WsServerMessage::ResultStarted {
+                statement_index,
+                source_count,
+                columns,
+                render,
+                ..
+            }) => {
+                started_results.push((statement_index, source_count, columns, render));
+            }
+            Frame::Batch { header, batches } => {
+                assert_eq!(header.msg_type, "batch");
+                assert_eq!(header.run_id, "r-multi");
+                let total: usize = batches.iter().map(RecordBatch::num_rows).sum();
+                assert_eq!(total, header.rows);
+                batch_rows_by_stmt
+                    .entry(header.statement_index)
+                    .or_default()
+                    .extend(batches);
+            }
+            Frame::Json(WsServerMessage::ResultDone {
+                statement_index,
+                rows,
+                truncated,
+                diagnostics,
+                ..
+            }) => {
+                done_results.push((statement_index, rows, truncated, diagnostics));
+            }
+            Frame::Json(WsServerMessage::Done {
+                ok,
+                result_count,
+                bindings_count,
+                version,
+                diagnostics,
+                ..
+            }) => {
+                final_done = Some((ok, result_count, bindings_count, version, diagnostics));
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    }
+
+    // Per-result `statementIndex` and `sourceCount` (1, 2, 0 — not a union across the cell).
+    assert_eq!(started_results.len(), 3);
+    assert_eq!(started_results[0].0, 0);
+    assert_eq!(started_results[0].1, 1);
+    assert_eq!(
+        started_results[0].3.as_ref().map(|r| r.kind),
+        Some(ChartKind::Barchart)
+    );
+    assert_eq!(
+        started_results[0]
+            .3
+            .as_ref()
+            .and_then(|r| r.title.as_deref()),
+        Some("By Customer")
+    );
+
+    assert_eq!(started_results[1].0, 1);
+    assert_eq!(started_results[1].1, 2);
+    assert!(started_results[1].3.is_none());
+
+    assert_eq!(started_results[2].0, 2);
+    assert_eq!(started_results[2].1, 0);
+
+    // Check decoded Arrow IPC data for statement 0 (3 customers, shared `now()` clock).
+    let stmt0_batches = &batch_rows_by_stmt[&0];
+    let stmt0_rows: usize = stmt0_batches.iter().map(RecordBatch::num_rows).sum();
+    assert_eq!(stmt0_rows, 3);
+    let ts_col = stmt0_batches[0]
+        .column_by_name("ranAt")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<arrow_array::TimestampMicrosecondArray>()
+        .unwrap();
+    assert_eq!(ts_col.value(0), fixed_now);
+
+    // Statement 1: 2 rows joined with customer names.
+    let stmt1_batches = &batch_rows_by_stmt[&1];
+    let names = stmt1_batches[0]
+        .column_by_name("name")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(names.value(0), "Ada");
+    assert_eq!(names.value(1), "Grace");
+
+    assert_eq!(done_results.len(), 3);
+    assert_eq!(
+        (done_results[0].0, done_results[0].1, done_results[0].2),
+        (0, 3, false)
+    );
+    assert_eq!(
+        (done_results[1].0, done_results[1].1, done_results[1].2),
+        (1, 2, false)
+    );
+    assert_eq!(
+        (done_results[2].0, done_results[2].1, done_results[2].2),
+        (2, 3, false)
+    );
+    assert!(done_results.iter().all(|r| r.3.is_empty()));
+
+    let (ok, result_count, bindings_count, version, diagnostics) = final_done.unwrap();
+    assert!(ok);
+    assert_eq!(result_count, 3);
+    assert_eq!(bindings_count, 0);
+    assert_eq!(version, 1);
+    assert!(diagnostics.is_empty());
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn ds4060_truncation_with_default_and_custom_row_limits() {
+    let (tmp, root) = setup_workspace();
+    // Write a 10,050-row CSV to exercise the default 10,000-row cap end-to-end on DataFusion.
+    let mut big_csv = String::with_capacity(10_050 * 8);
+    big_csv.push_str("id\n");
+    for i in 1..=10_050 {
+        big_csv.push_str(&format!("{i}\n"));
+    }
+    std::fs::write(root.join("data/big.csv"), big_csv).unwrap();
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, jar_client) = server.sign_in().await;
+    let mut ws = server
+        .connect_ws(Some(&cookie), Some(&server.origin()))
+        .await
+        .unwrap();
+
+    // 1. Default row_limit (10,000) -> truncated with DS4060 ("first 10,000 rows").
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-default-cap".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/big.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-default-cap").await;
+    assert!(matches!(
+        &frames[0],
+        Frame::Json(WsServerMessage::Started {
+            row_limit: DEFAULT_ROW_LIMIT,
+            ..
+        })
+    ));
+    let mut streamed_rows = 0usize;
+    let mut got_result_done = false;
+    for frame in &frames {
+        match frame {
+            Frame::Batch { header, .. } => streamed_rows += header.rows,
+            Frame::Json(WsServerMessage::ResultDone {
+                rows,
+                truncated,
+                diagnostics,
+                ..
+            }) => {
+                got_result_done = true;
+                assert_eq!(*rows, DEFAULT_ROW_LIMIT);
+                assert!(*truncated);
+                assert_eq!(diagnostics.len(), 1);
+                let d = &diagnostics[0];
+                assert_eq!(d.code, "DS4060");
+                assert_eq!(d.severity, Severity::Info);
+                assert_eq!(d.message, "result truncated to the first 10,000 rows");
+                assert_eq!(d.cell_index, Some(0));
+                assert!(d.primary.is_some());
+                assert_eq!(
+                    d.help[0].message,
+                    "export the full result, or add `| take` or `| summarize` to the query"
+                );
+            }
+            Frame::Json(WsServerMessage::Done { ok, .. }) => assert!(*ok),
+            _ => {}
+        }
+    }
+    assert!(got_result_done);
+    assert_eq!(streamed_rows, DEFAULT_ROW_LIMIT);
+
+    // 2. Custom workspace row_limit via PATCH /api/prefs (`rowLimit: 4`) on 6-row `orders.csv`.
+    let patch_resp = jar_client
+        .patch(server.url("/api/prefs"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({ "rowLimit": 4 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch_resp.status(), StatusCode::OK);
+
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-pref-cap".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-pref-cap").await;
+    assert!(matches!(
+        &frames[0],
+        Frame::Json(WsServerMessage::Started { row_limit: 4, .. })
+    ));
+    let rd = frames
+        .iter()
+        .find_map(|f| match f {
+            Frame::Json(WsServerMessage::ResultDone {
+                rows,
+                truncated,
+                diagnostics,
+                ..
+            }) => Some((*rows, *truncated, diagnostics)),
+            _ => None,
+        })
+        .expect("ResultDone");
+    assert_eq!(rd.0, 4);
+    assert!(rd.1);
+    assert_eq!(rd.2.len(), 1);
+    assert_eq!(rd.2[0].code, "DS4060");
+    assert_eq!(rd.2[0].message, "result truncated to the first 4 rows");
+
+    // 3. Per-run rowLimit override (`rowLimit: 6` = exact row count of `orders.csv`) -> NOT truncated.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-exact-cap".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: Some(6),
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-exact-cap").await;
+    let rd = frames
+        .iter()
+        .find_map(|f| match f {
+            Frame::Json(WsServerMessage::ResultDone {
+                rows,
+                truncated,
+                diagnostics,
+                ..
+            }) => Some((*rows, *truncated, diagnostics)),
+            _ => None,
+        })
+        .expect("ResultDone");
+    assert_eq!(rd.0, 6);
+    assert!(!rd.1);
+    assert!(rd.2.is_empty());
+
+    // 4. Invalid per-run `rowLimit: 0` -> WS `error`.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-zero-cap".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: Some(0),
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-zero-cap").await;
+    assert!(matches!(
+        &frames[0],
+        Frame::Json(WsServerMessage::Error {
+            run_id: Some(id),
+            ..
+        }) if id == "r-zero-cap"
+    ));
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn ds1085_propagation_statement_vs_cell_mode_bindings_and_ds0004_suppression() {
+    let (tmp, root) = setup_workspace();
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, _) = server.sign_in().await;
+    let mut ws = server
+        .connect_ws(Some(&cookie), Some(&server.origin()))
+        .await
+        .unwrap();
+
+    // 1. Broken upstream `let` emits ONE `DS1085` even when the target cell does not reference it,
+    //    and omits upstream errors themselves.
+    let cells_broken_let = vec![
+        Cell::markdown("# Setup"),
+        Cell::datascript("let bad = 1 + 'oops';\nlet also_bad = 2 + 'nope';"),
+        Cell::datascript("from 'data/orders.csv' | extend x = bad | take 1"),
+        Cell::datascript("from 'data/orders.csv' | take 1"),
+    ];
+    for (run_id, target) in [("r-uses-bad", 2usize), ("r-ignores-bad", 3usize)] {
+        send_client(
+            &mut ws,
+            &WsClientMessage::Run(WsRunRequest {
+                run_id: run_id.into(),
+                path: None,
+                cells: cells_broken_let.clone(),
+                target_cell_index: target,
+                mode: RunMode::Cell,
+                statement_index: None,
+                now_micros: None,
+                row_limit: None,
+            }),
+        )
+        .await;
+        let frames = collect_run(&mut ws, run_id).await;
+        let done = frames
+            .iter()
+            .find_map(|f| match f {
+                Frame::Json(WsServerMessage::Done {
+                    ok,
+                    result_count,
+                    diagnostics,
+                    ..
+                }) => Some((*ok, *result_count, diagnostics)),
+                _ => None,
+            })
+            .expect("Done");
+        assert!(!done.0, "{run_id}");
+        assert_eq!(done.1, 0, "{run_id}");
+        let ds1085s: Vec<_> = done.2.iter().filter(|d| d.code == "DS1085").collect();
+        assert_eq!(ds1085s.len(), 1, "{run_id}: {:?}", done.2);
+        assert_eq!(ds1085s[0].cell_index, Some(target));
+        assert!(
+            ds1085s[0].message.contains("`bad` (cell 2)"),
+            "{}",
+            ds1085s[0].message
+        );
+        // Secondary label points back to upstream cell 1.
+        assert_eq!(ds1085s[0].secondary.len(), 1);
+        assert_eq!(ds1085s[0].secondary[0].span.cell_index, 1);
+        // No upstream DS2003 leaked into the target run.
+        assert!(
+            done.2.iter().all(|d| d.cell_index == Some(target)),
+            "upstream diagnostic leaked: {:?}",
+            done.2
+        );
+    }
+
+    // 2. Upstream query error (not a `let`) and upstream `let` warning NEVER block target cell.
+    let cells_upstream_query_err = vec![
+        Cell::datascript(
+            "let sorted_orders = from 'data/orders.csv' | sort by amount;\n\
+             from 'data/missing_file.csv' | project nope",
+        ),
+        Cell::datascript("from sorted_orders | take 2"),
+    ];
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-upstream-q-err".into(),
+            path: None,
+            cells: cells_upstream_query_err,
+            target_cell_index: 1,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-upstream-q-err").await;
+    let done = frames
+        .iter()
+        .find_map(|f| match f {
+            Frame::Json(WsServerMessage::Done {
+                ok,
+                result_count,
+                diagnostics,
+                ..
+            }) => Some((*ok, *result_count, diagnostics)),
+            _ => None,
+        })
+        .expect("Done");
+    assert!(
+        done.0,
+        "upstream query error should not block: {:?}",
+        done.2
+    );
+    assert_eq!(done.1, 1);
+    // Upstream DS2103 warning is suppressed from target run diagnostics.
+    assert!(
+        done.2.is_empty(),
+        "expected no diagnostics, got {:?}",
+        done.2
+    );
+
+    // 3. Statement mode succeeds while another query statement in the same cell has an error;
+    //    whole-cell mode on that same cell is blocked by the broken statement.
+    let cells_mixed_stmts = vec![Cell::datascript(
+        "let min_amt = 100.0;\n\
+         from 'data/orders.csv' | project nonexistent_col;\n\
+         from 'data/orders.csv' | where amount > min_amt | project orderId | sort by orderId asc",
+    )];
+    // 3a. `mode: "statement", statementIndex: 1` succeeds and emits `statementIndex: 1`.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-stmt-1".into(),
+            path: None,
+            cells: cells_mixed_stmts.clone(),
+            target_cell_index: 0,
+            mode: RunMode::Statement,
+            statement_index: Some(1),
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-stmt-1").await;
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::ResultStarted {
+            statement_index: 1,
+            source_count: 1,
+            ..
+        })
+    )));
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::ResultDone {
+            statement_index: 1,
+            rows: 2,
+            truncated: false,
+            ..
+        })
+    )));
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::Done {
+            ok: true,
+            result_count: 1,
+            diagnostics,
+            ..
+        }) if diagnostics.is_empty()
+    )));
+
+    // 3b. `mode: "cell"` on the same cell is blocked by statement 0's DS1001 (0 results).
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-whole-blocked".into(),
+            path: None,
+            cells: cells_mixed_stmts,
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-whole-blocked").await;
+    let done = frames
+        .iter()
+        .find_map(|f| match f {
+            Frame::Json(WsServerMessage::Done {
+                ok,
+                result_count,
+                diagnostics,
+                ..
+            }) => Some((*ok, *result_count, diagnostics)),
+            _ => None,
+        })
+        .expect("Done");
+    assert!(!done.0);
+    assert_eq!(done.1, 0);
+    assert!(done.2.iter().any(|d| d.code == "DS1001"), "{:?}", done.2);
+
+    // 4. `mode: "bindings"` validates a cell's `let`s while ignoring a half-typed query in the
+    //    same cell, and suppresses `DS0004`.
+    let cells_bindings = vec![Cell::datascript(
+        "let orders = from 'data/orders.csv';\n\
+         let cutoff = 50.0;\n\
+         from orders | where ",
+    )];
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-bindings".into(),
+            path: None,
+            cells: cells_bindings,
+            target_cell_index: 0,
+            mode: RunMode::Bindings,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-bindings").await;
+    let done = frames
+        .iter()
+        .find_map(|f| match f {
+            Frame::Json(WsServerMessage::Done {
+                ok,
+                result_count,
+                bindings_count,
+                diagnostics,
+                ..
+            }) => Some((*ok, *result_count, *bindings_count, diagnostics)),
+            _ => None,
+        })
+        .expect("Done");
+    assert!(done.0, "{:?}", done.3);
+    assert_eq!(done.1, 0);
+    assert_eq!(done.2, 2);
+    assert!(done.3.is_empty(), "DS0004 must be suppressed: {:?}", done.3);
+
+    // 5. `DS0004` is also suppressed when running a `let`-only cell in `mode: "cell"`.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-let-only-cell".into(),
+            path: None,
+            cells: vec![Cell::datascript(
+                "let a = 1;\nlet orders = from 'data/orders.csv';",
+            )],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-let-only-cell").await;
+    let done = frames
+        .iter()
+        .find_map(|f| match f {
+            Frame::Json(WsServerMessage::Done {
+                ok,
+                result_count,
+                bindings_count,
+                diagnostics,
+                ..
+            }) => Some((*ok, *result_count, *bindings_count, diagnostics)),
+            _ => None,
+        })
+        .expect("Done");
+    assert!(done.0, "{:?}", done.3);
+    assert_eq!(done.1, 0);
+    assert_eq!(done.2, 2);
+    assert!(done.3.is_empty(), "DS0004 must be suppressed: {:?}", done.3);
+
+    // 6. Sandbox enforcement over WS: reading `../outside.csv` returns `DS3007`.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-sandbox".into(),
+            path: None,
+            cells: vec![Cell::datascript("from '../outside.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-sandbox").await;
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::Done {
+            ok: false,
+            result_count: 0,
+            diagnostics,
+            ..
+        }) if diagnostics.iter().any(|d| d.code == "DS3007")
+    )));
+
+    server.stop().await;
+}
+
+struct DropNotifier(Arc<AtomicBool>);
+impl Drop for DropNotifier {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Clean channel-backed slow stream engine for cancellation & `CheckOnly` verification.
+struct SlowStreamEngine {
+    caps: Capabilities,
+    executions: AtomicUsize,
+    first_batch_sent: Arc<Notify>,
+    stream_dropped: Arc<AtomicBool>,
+}
+
+impl SlowStreamEngine {
+    fn new() -> Self {
+        SlowStreamEngine {
+            caps: Capabilities::full(),
+            executions: AtomicUsize::new(0),
+            first_batch_sent: Arc::new(Notify::new()),
+            stream_dropped: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn schema() -> SchemaRef {
+        Arc::new(Schema::new(vec![
+            Field::new("n", DataType::Int64, false),
+            Field::new("amount", DataType::Float64, false),
+        ]))
+    }
+}
+
+#[async_trait::async_trait]
+impl Engine for SlowStreamEngine {
+    fn name(&self) -> &str {
+        "slow"
+    }
+
+    fn capabilities(&self) -> &Capabilities {
+        &self.caps
+    }
+
+    async fn schema_of(
+        &self,
+        _source: &SourceRef,
+        _ctx: &ExecContext,
+    ) -> Result<SchemaRef, SourceError> {
+        Ok(Self::schema())
+    }
+
+    async fn execute(
+        &self,
+        plan: &QueryPlan,
+        _ctx: &ExecContext,
+    ) -> Result<ResultStream, Diagnostic> {
+        self.executions.fetch_add(1, Ordering::SeqCst);
+        self.stream_dropped.store(false, Ordering::SeqCst);
+
+        let schema = plan.output_schema.clone();
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            schema
+                .fields()
+                .iter()
+                .map(|f| -> arrow_array::ArrayRef {
+                    match f.data_type() {
+                        DataType::Int64 => Arc::new(Int64Array::from(vec![1, 2])),
+                        _ => Arc::new(Float64Array::from(vec![10.0, 20.0])),
+                    }
+                })
+                .collect(),
+        )
+        .unwrap();
+
+        let sent = self.first_batch_sent.clone();
+        let drop_guard = DropNotifier(self.stream_dropped.clone());
+        let stream = futures::stream::unfold(
+            (0usize, drop_guard, batch, sent),
+            |(idx, guard, batch, sent)| async move {
+                if idx == 0 {
+                    sent.notify_one();
+                    Some((Ok(batch.clone()), (1, guard, batch, sent)))
+                } else {
+                    // Park forever until dropped (cancelled).
+                    std::future::pending::<()>().await;
+                    unreachable!()
+                }
+            },
+        );
+        Ok(ResultStream {
+            schema,
+            batches: Box::pin(stream),
+        })
+    }
+}
+
+#[tokio::test]
+async fn cancel_and_disconnect_drop_run_stream_immediately_and_check_only_never_executes() {
+    let (tmp, root) = setup_workspace();
+    let engine = Arc::new(SlowStreamEngine::new());
+    let mut cfg = ServerConfig::new(&root);
+    cfg.config_dir = Some(tmp.path().join("cfg"));
+    let server = TestServer::start_with_engine(engine.clone(), cfg).await;
+    let (cookie, _) = server.sign_in().await;
+    let mut ws = server
+        .connect_ws(Some(&cookie), Some(&server.origin()))
+        .await
+        .unwrap();
+
+    // 1. `CellRunPlan::CheckOnly` (D-067, M4-08): upstream cell cannot be split (`)))`) — must
+    //    emit `DS1085` WITHOUT calling `Engine::execute`!
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-check-only".into(),
+            path: None,
+            cells: vec![
+                Cell::datascript(")))"),
+                Cell::datascript("from 'data/orders.csv'"),
+            ],
+            target_cell_index: 1,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-check-only").await;
+    assert_eq!(
+        engine.executions.load(Ordering::SeqCst),
+        0,
+        "CheckOnly must never execute the target cell"
+    );
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::Done {
+            ok: false,
+            result_count: 0,
+            diagnostics,
+            ..
+        }) if diagnostics.iter().any(|d| d.code == "DS1085")
+    )));
+
+    // 1b. `CellRunPlan::CheckOnly` on a `bindings`-mode and `let`-only cell emits `DS1085` and
+    //     never emits `DS0004`.
+    for (run_id, mode) in [
+        ("r-check-only-bindings", RunMode::Bindings),
+        ("r-check-only-let-cell", RunMode::Cell),
+    ] {
+        send_client(
+            &mut ws,
+            &WsClientMessage::Run(WsRunRequest {
+                run_id: run_id.into(),
+                path: None,
+                cells: vec![Cell::datascript(")))"), Cell::datascript("let x = 1;")],
+                target_cell_index: 1,
+                mode,
+                statement_index: None,
+                now_micros: None,
+                row_limit: None,
+            }),
+        )
+        .await;
+        let frames = collect_run(&mut ws, run_id).await;
+        assert!(frames.iter().any(|f| matches!(
+            f,
+            Frame::Json(WsServerMessage::Done {
+                ok: false,
+                result_count: 0,
+                diagnostics,
+                ..
+            }) if diagnostics.iter().any(|d| d.code == "DS1085")
+                && !diagnostics.iter().any(|d| d.code == "DS0004")
+        )));
+    }
+    assert_eq!(engine.executions.load(Ordering::SeqCst), 0);
+
+    // 2. Explicit `cancel` message drops `RunStream` immediately and sends `cancelled`.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-cancel".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+
+    // Wait for Started, ResultStarted, and the first Batch frame.
+    let mut saw_batch = false;
+    while !saw_batch {
+        match recv_frame(&mut ws, Duration::from_secs(5)).await {
+            Frame::Batch { header, .. } if header.run_id == "r-cancel" => saw_batch = true,
+            Frame::Json(
+                WsServerMessage::Started { .. } | WsServerMessage::ResultStarted { .. },
+            ) => {}
+            Frame::Json(WsServerMessage::WorkspaceChanged(_)) => {}
+            other => panic!("unexpected frame before first batch: {other:?}"),
+        }
+    }
+    assert!(!engine.stream_dropped.load(Ordering::SeqCst));
+
+    send_client(
+        &mut ws,
+        &WsClientMessage::Cancel {
+            run_id: "r-cancel".into(),
+        },
+    )
+    .await;
+    let cancelled = loop {
+        match recv_frame(&mut ws, Duration::from_secs(5)).await {
+            Frame::Json(WsServerMessage::WorkspaceChanged(_)) => continue,
+            other => break other,
+        }
+    };
+    assert!(
+        matches!(
+            cancelled,
+            Frame::Json(WsServerMessage::Cancelled { ref run_id }) if run_id == "r-cancel"
+        ),
+        "expected Cancelled, got {cancelled:?}"
+    );
+    assert!(
+        engine.stream_dropped.load(Ordering::SeqCst),
+        "RunStream must be dropped before `cancelled` is emitted"
+    );
+
+    // 3. Dropping/closing the WebSocket connection drops in-flight `RunStream` immediately.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-drop".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    loop {
+        match recv_frame(&mut ws, Duration::from_secs(5)).await {
+            Frame::Batch { header, .. } if header.run_id == "r-drop" => break,
+            Frame::Json(
+                WsServerMessage::Started { .. }
+                | WsServerMessage::ResultStarted { .. }
+                | WsServerMessage::WorkspaceChanged(_),
+            ) => {}
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    }
+    assert!(!engine.stream_dropped.load(Ordering::SeqCst));
+    drop(ws);
+
+    // Wait briefly for the server socket loop to observe disconnect and abort the run task.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while !engine.stream_dropped.load(Ordering::SeqCst) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "stream was not dropped after WS disconnect"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    server.stop().await;
+}
+
+async fn recv_workspace_change_matching(
+    ws: &mut WsConn,
+    timeout: Duration,
+    mut pred: impl FnMut(&WorkspaceChangedEvent) -> bool,
+) -> Vec<WorkspaceChangedEvent> {
+    let mut seen = Vec::new();
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for matching workspaceChanged; seen so far: {seen:?}"
+        );
+        if let Frame::Json(WsServerMessage::WorkspaceChanged(ev)) = recv_frame(ws, remaining).await
+        {
+            let matched = pred(&ev);
+            seen.push(ev);
+            if matched {
+                return seen;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn file_watcher_invalidates_schema_cache_and_suppresses_server_own_saves() {
+    let (tmp, root) = setup_workspace();
+    // Seed an existing notebook before starting the server.
+    std::fs::write(
+        root.join("notebooks/auto.dsnb"),
+        "```ds\nfrom '../data/orders.csv' | take 1\n```\n",
+    )
+    .unwrap();
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, client) = server.sign_in().await;
+    let mut ws = server
+        .connect_ws(Some(&cookie), Some(&server.origin()))
+        .await
+        .unwrap();
+
+    // Give the OS watcher a brief moment to settle after initial setup.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // 1. Schema cache invalidation: query a missing file first so `DS3001` is cached.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-before-create".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/later.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-before-create").await;
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::Done {
+            ok: false,
+            diagnostics,
+            ..
+        }) if diagnostics.iter().any(|d| d.code == "DS3001")
+    )));
+
+    // Externally create `data/later.csv` on disk -> watcher broadcasts change & invalidates cache.
+    std::fs::write(root.join("data/later.csv"), "a\n10\n20\n").unwrap();
+    let events = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes.iter().any(|c| c.path == "data/later.csv")
+    })
+    .await;
+    let created = events
+        .iter()
+        .flat_map(|e| &e.changes)
+        .find(|c| c.path == "data/later.csv")
+        .unwrap();
+    assert!(matches!(
+        created.kind,
+        FileChangeKind::Created | FileChangeKind::Modified
+    ));
+
+    // Running `from 'data/later.csv'` now succeeds because the cached `DS3001` was invalidated!
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-after-create".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/later.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-after-create").await;
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(f, Frame::Json(WsServerMessage::ResultDone { rows: 2, .. })))
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(f, Frame::Json(WsServerMessage::Done { ok: true, .. })))
+    );
+
+    // 2. Server's own `PUT /api/file` must NOT emit any `workspaceChanged` notification!
+    let doc: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "notebooks/auto.dsnb")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let put_resp = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "notebooks/auto.dsnb",
+            "expectedVersion": doc.version,
+            "cells": [Cell::datascript("from '../data/orders.csv' | take 2")],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), StatusCode::OK);
+    let write_res: WriteResult = put_resp.json().await.unwrap();
+    assert_ne!(write_res.version, doc.version);
+
+    // Wait past the debounce window, then write an unrelated external sentinel file so we know
+    // the watcher has flushed all pending OS events from the PUT above.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    std::fs::write(root.join("sentinel.txt"), "ping\n").unwrap();
+    let seen = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes.iter().any(|c| c.path == "sentinel.txt")
+    })
+    .await;
+    let leaked_put_events: Vec<_> = seen
+        .iter()
+        .flat_map(|e| &e.changes)
+        .filter(|c| c.path == "notebooks/auto.dsnb" || c.path.contains(".ds-tmp-"))
+        .collect();
+    assert!(
+        leaked_put_events.is_empty(),
+        "server's own PUT must not broadcast workspaceChanged, saw: {leaked_put_events:?}"
+    );
+
+    // 3. A subsequent EXTERNAL edit to `notebooks/auto.dsnb` MUST broadcast `workspaceChanged`
+    //    with the new file version matching `GET /api/file`.
+    std::fs::write(
+        root.join("notebooks/auto.dsnb"),
+        "```ds\nfrom '../data/orders.csv' | take 5\n```\n",
+    )
+    .unwrap();
+    let ext_events = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes.iter().any(|c| c.path == "notebooks/auto.dsnb")
+    })
+    .await;
+    let ext_change = ext_events
+        .iter()
+        .flat_map(|e| &e.changes)
+        .find(|c| c.path == "notebooks/auto.dsnb")
+        .unwrap();
+    assert_eq!(ext_change.kind, FileChangeKind::Modified);
+
+    let reloaded: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "notebooks/auto.dsnb")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        ext_change.version.as_deref(),
+        Some(reloaded.version.as_str())
+    );
+
+    // 4. External deletion of `data/later.csv` broadcasts `Removed` and invalidates schema cache.
+    std::fs::remove_file(root.join("data/later.csv")).unwrap();
+    let rm_events = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes
+            .iter()
+            .any(|c| c.path == "data/later.csv" && c.kind == FileChangeKind::Removed)
+    })
+    .await;
+    assert!(
+        rm_events
+            .iter()
+            .flat_map(|e| &e.changes)
+            .any(|c| c.path == "data/later.csv" && c.kind == FileChangeKind::Removed)
+    );
+
+    // 5. Server's own `POST /api/file` must NOT emit a `workspaceChanged` notification either.
+    let post_resp = client
+        .post(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "notebooks/created.dsnb",
+            "cells": [Cell::datascript("let x = 1;")],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post_resp.status(), StatusCode::CREATED);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    std::fs::write(root.join("sentinel2.txt"), "ping2\n").unwrap();
+    let seen_post = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.changes.iter().any(|c| c.path == "sentinel2.txt")
+    })
+    .await;
+    assert!(
+        !seen_post
+            .iter()
+            .flat_map(|e| &e.changes)
+            .any(|c| c.path == "notebooks/created.dsnb"),
+        "server's own POST must not broadcast workspaceChanged: {seen_post:?}"
+    );
+
+    // 6. External directory moved into workspace broadcasts `workspaceChanged` AND invalidates
+    //    cached `DS3001` for files inside it (even though OS does not emit child events).
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-before-dir-move".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'moved/fresh.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-before-dir-move").await;
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::Done {
+            ok: false,
+            diagnostics,
+            ..
+        }) if diagnostics.iter().any(|d| d.code == "DS3001")
+    )));
+
+    let staging_dir = tmp.path().join("staging_moved");
+    std::fs::create_dir_all(&staging_dir).unwrap();
+    std::fs::write(staging_dir.join("fresh.csv"), "v\n42\n").unwrap();
+    std::fs::rename(&staging_dir, root.join("moved")).unwrap();
+
+    let dir_events = recv_workspace_change_matching(&mut ws, Duration::from_secs(5), |ev| {
+        ev.rescan
+            || ev
+                .changes
+                .iter()
+                .any(|c| c.path == "moved" || c.path == "moved/fresh.csv")
+    })
+    .await;
+    assert!(!dir_events.is_empty());
+
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-after-dir-move".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'moved/fresh.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-after-dir-move").await;
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(f, Frame::Json(WsServerMessage::ResultDone { rows: 1, .. })))
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(f, Frame::Json(WsServerMessage::Done { ok: true, .. })))
+    );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn runtime_error_and_protocol_validation_errors_are_reported_cleanly() {
+    let (tmp, root) = setup_workspace();
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, _) = server.sign_in().await;
+    let mut ws = server
+        .connect_ws(Some(&cookie), Some(&server.origin()))
+        .await
+        .unwrap();
+
+    // 1. Mid-stream runtime error (`DS4003` integer division by zero): reported in
+    //    `resultDone.diagnostics` with `done.ok == false` and NOT duplicated in `done.diagnostics`.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-div0".into(),
+            path: None,
+            cells: vec![Cell::datascript(
+                "from 'data/orders.csv' | extend bad = 1 / 0",
+            )],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-div0").await;
+    let result_done_diags = frames
+        .iter()
+        .find_map(|f| match f {
+            Frame::Json(WsServerMessage::ResultDone { diagnostics, .. }) => Some(diagnostics),
+            _ => None,
+        })
+        .expect("ResultDone");
+    assert!(
+        result_done_diags.iter().any(|d| d.code == "DS4003"),
+        "expected DS4003 in ResultDone, got {result_done_diags:?}"
+    );
+    let done = frames
+        .iter()
+        .find_map(|f| match f {
+            Frame::Json(WsServerMessage::Done {
+                ok, diagnostics, ..
+            }) => Some((*ok, diagnostics)),
+            _ => None,
+        })
+        .expect("Done");
+    assert!(!done.0);
+    assert!(
+        done.1.is_empty(),
+        "mid-stream error should not be duplicated in Done: {:?}",
+        done.1
+    );
+
+    // 2. Malformed JSON -> Error with runId: None.
+    ws.send(WsMsg::Text("{not json".into())).await.unwrap();
+    let err_frame = recv_frame(&mut ws, Duration::from_secs(5)).await;
+    assert!(matches!(
+        err_frame,
+        Frame::Json(WsServerMessage::Error { run_id: None, .. })
+    ));
+
+    // 3. Unexpected client binary frame -> Error with runId: None.
+    ws.send(WsMsg::Binary(vec![1, 2, 3].into())).await.unwrap();
+    let err_frame = recv_frame(&mut ws, Duration::from_secs(5)).await;
+    assert!(matches!(
+        err_frame,
+        Frame::Json(WsServerMessage::Error { run_id: None, .. })
+    ));
+
+    // 4. Request-level validation errors return `Error` carrying `runId`.
+    let bad_requests = vec![
+        // Missing statementIndex for mode: "statement"
+        WsRunRequest {
+            run_id: "e-missing-stmt".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Statement,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        },
+        // Unexpected statementIndex for mode: "cell"
+        WsRunRequest {
+            run_id: "e-extra-stmt".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: Some(0),
+            now_micros: None,
+            row_limit: None,
+        },
+        // Out-of-bounds targetCellIndex
+        WsRunRequest {
+            run_id: "e-oob-cell".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 5,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        },
+        // Non-DataScript (Markdown) target cell
+        WsRunRequest {
+            run_id: "e-md-cell".into(),
+            path: None,
+            cells: vec![Cell::markdown("# Title")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        },
+        // Out-of-bounds statementIndex
+        WsRunRequest {
+            run_id: "e-oob-stmt".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Statement,
+            statement_index: Some(3),
+            now_micros: None,
+            row_limit: None,
+        },
+        // Sandbox-escaping notebook path
+        WsRunRequest {
+            run_id: "e-bad-path".into(),
+            path: Some("../../etc/passwd".into()),
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        },
+    ];
+
+    for req in bad_requests {
+        let expected_id = req.run_id.clone();
+        send_client(&mut ws, &WsClientMessage::Run(req)).await;
+        let frames = collect_run(&mut ws, &expected_id).await;
+        assert!(
+            matches!(
+                &frames[0],
+                Frame::Json(WsServerMessage::Error { run_id: Some(id), .. }) if id == &expected_id
+            ),
+            "expected Error for {expected_id}, got {frames:?}"
+        );
+    }
+
+    // 5. Runtime error originating in an upstream `let` keeps its real diagnostic (`DS4003`, NOT
+    //    `DS1085`), maps its span to cell 0, and stops before executing statement 1.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-upstream-rt-err".into(),
+            path: None,
+            cells: vec![
+                Cell::datascript("let bad = from 'data/orders.csv' | extend boom = 1 / 0;"),
+                Cell::datascript("from bad;\nfrom 'data/orders.csv' | take 1"),
+            ],
+            target_cell_index: 1,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-upstream-rt-err").await;
+    let rd = frames
+        .iter()
+        .find_map(|f| match f {
+            Frame::Json(WsServerMessage::ResultDone {
+                statement_index,
+                diagnostics,
+                ..
+            }) => Some((*statement_index, diagnostics)),
+            _ => None,
+        })
+        .expect("ResultDone for failing statement 0");
+    assert_eq!(rd.0, 0);
+    assert!(
+        rd.1.iter()
+            .any(|d| d.code == "DS4003" && d.cell_index == Some(0)),
+        "expected DS4003 mapped to upstream cell 0, got {:?}",
+        rd.1
+    );
+    assert!(
+        !rd.1.iter().any(|d| d.code == "DS1085"),
+        "runtime error must not be rewritten as DS1085: {:?}",
+        rd.1
+    );
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::Done {
+            ok: false,
+            result_count: 1,
+            diagnostics,
+            ..
+        }) if diagnostics.is_empty()
+    )));
+
+    // 6. Empty cell (`""`) in `mode: "cell"` still emits `DS0004` (suppression is only for
+    //    `let`-only cells and `mode: "bindings"`).
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-empty-cell".into(),
+            path: None,
+            cells: vec![Cell::datascript("")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-empty-cell").await;
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::Done {
+            ok: true,
+            result_count: 0,
+            bindings_count: 0,
+            diagnostics,
+            ..
+        }) if diagnostics.iter().any(|d| d.code == "DS0004")
+    )));
+
+    // 7. Cancelling an unknown or already-finished `runId` is a silent no-op.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Cancel {
+            run_id: "never-existed".into(),
+        },
+    )
+    .await;
+    send_client(
+        &mut ws,
+        &WsClientMessage::Cancel {
+            run_id: "r-empty-cell".into(),
+        },
+    )
+    .await;
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-after-noop-cancel".into(),
+            path: None,
+            cells: vec![Cell::datascript("let x = 1;")],
+            target_cell_index: 0,
+            mode: RunMode::Bindings,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-after-noop-cancel").await;
+    assert!(
+        !frames
+            .iter()
+            .any(|f| matches!(f, Frame::Json(WsServerMessage::Cancelled { .. }))),
+        "unknown/finished cancel must not emit Cancelled: {frames:?}"
+    );
+
+    // 8. In-root symlink notebook `path` is rejected with WS `error`.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            root.join("data/orders.csv"),
+            root.join("notebooks/link.dsnb"),
+        )
+        .unwrap();
+        send_client(
+            &mut ws,
+            &WsClientMessage::Run(WsRunRequest {
+                run_id: "r-symlink-path".into(),
+                path: Some("notebooks/link.dsnb".into()),
+                cells: vec![Cell::datascript("let x = 1;")],
+                target_cell_index: 0,
+                mode: RunMode::Bindings,
+                statement_index: None,
+                now_micros: None,
+                row_limit: None,
+            }),
+        )
+        .await;
+        let frames = collect_run(&mut ws, "r-symlink-path").await;
+        assert!(matches!(
+            &frames[0],
+            Frame::Json(WsServerMessage::Error {
+                run_id: Some(id),
+                ..
+            }) if id == "r-symlink-path"
+        ));
+    }
+
+    server.stop().await;
+}
+
+/// Engine that fails inside `Engine::execute` (before yielding a `ResultStream`).
+struct FailingStartEngine {
+    caps: Capabilities,
+}
+
+#[async_trait::async_trait]
+impl Engine for FailingStartEngine {
+    fn name(&self) -> &str {
+        "failing-start"
+    }
+
+    fn capabilities(&self) -> &Capabilities {
+        &self.caps
+    }
+
+    async fn schema_of(
+        &self,
+        _source: &SourceRef,
+        _ctx: &ExecContext,
+    ) -> Result<SchemaRef, SourceError> {
+        Ok(SlowStreamEngine::schema())
+    }
+
+    async fn execute(
+        &self,
+        _plan: &QueryPlan,
+        _ctx: &ExecContext,
+    ) -> Result<ResultStream, Diagnostic> {
+        Err(Diagnostic::error(
+            datascript_diagnostics::codes::DS4002,
+            "engine failed to start query",
+        ))
+    }
+}
+
+#[tokio::test]
+async fn multiplexed_runs_duplicate_run_id_and_query_start_error() {
+    // 1. Concurrent multiplexed runs + duplicate active `runId` rejection.
+    let (tmp, root) = setup_workspace();
+    let slow = Arc::new(SlowStreamEngine::new());
+    let mut cfg = ServerConfig::new(&root);
+    cfg.config_dir = Some(tmp.path().join("cfg"));
+    let server = TestServer::start_with_engine(slow, cfg).await;
+    let (cookie, _) = server.sign_in().await;
+    let mut ws = server
+        .connect_ws(Some(&cookie), Some(&server.origin()))
+        .await
+        .unwrap();
+
+    for id in ["mux-1", "mux-2"] {
+        send_client(
+            &mut ws,
+            &WsClientMessage::Run(WsRunRequest {
+                run_id: id.into(),
+                path: None,
+                cells: vec![Cell::datascript("from 'data/orders.csv'")],
+                target_cell_index: 0,
+                mode: RunMode::Cell,
+                statement_index: None,
+                now_micros: None,
+                row_limit: None,
+            }),
+        )
+        .await;
+    }
+
+    let mut saw_mux1 = false;
+    let mut saw_mux2 = false;
+    while !(saw_mux1 && saw_mux2) {
+        if let Frame::Batch { header, .. } = recv_frame(&mut ws, Duration::from_secs(5)).await {
+            if header.run_id == "mux-1" {
+                saw_mux1 = true;
+            } else if header.run_id == "mux-2" {
+                saw_mux2 = true;
+            }
+        }
+    }
+
+    // Sending a duplicate active `runId` returns `Error` with `runId: None` (naming the colliding
+    // id in the message) so a client routing by `runId` never terminates the healthy active run.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "mux-1".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let dup_err = loop {
+        match recv_frame(&mut ws, Duration::from_secs(5)).await {
+            Frame::Json(WsServerMessage::WorkspaceChanged(_)) => continue,
+            other => break other,
+        }
+    };
+    assert!(
+        matches!(
+            dup_err,
+            Frame::Json(WsServerMessage::Error {
+                run_id: None,
+                ref error,
+            }) if error.contains("mux-1")
+        ),
+        "expected unattached Error naming `mux-1`, got {dup_err:?}"
+    );
+
+    // Fill up to `MAX_CONCURRENT_RUNS` active runs (2 are already running: `mux-1` and `mux-2`),
+    // then verify the next run is rejected with `Error { runId: Some(...) }`.
+    let mut extra_ids = Vec::new();
+    for i in 3..=MAX_CONCURRENT_RUNS {
+        let id = format!("mux-{i}");
+        send_client(
+            &mut ws,
+            &WsClientMessage::Run(WsRunRequest {
+                run_id: id.clone(),
+                path: None,
+                cells: vec![Cell::datascript("from 'data/orders.csv'")],
+                target_cell_index: 0,
+                mode: RunMode::Cell,
+                statement_index: None,
+                now_micros: None,
+                row_limit: None,
+            }),
+        )
+        .await;
+        extra_ids.push(id);
+    }
+    let mut seen_extra = std::collections::HashSet::new();
+    while seen_extra.len() < extra_ids.len() {
+        if let Frame::Batch { header, .. } = recv_frame(&mut ws, Duration::from_secs(5)).await
+            && extra_ids.contains(&header.run_id)
+        {
+            seen_extra.insert(header.run_id);
+        }
+    }
+
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "mux-overflow".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let overflow_frames = collect_run(&mut ws, "mux-overflow").await;
+    assert!(
+        matches!(
+            &overflow_frames[0],
+            Frame::Json(WsServerMessage::Error {
+                run_id: Some(id),
+                error,
+            }) if id == "mux-overflow" && error.contains("too many concurrent runs")
+        ),
+        "expected concurrency-cap Error, got {overflow_frames:?}"
+    );
+
+    // Cancel all active runs cleanly.
+    let mut all_ids = vec!["mux-1".to_owned(), "mux-2".to_owned()];
+    all_ids.extend(extra_ids);
+    for id in all_ids {
+        send_client(&mut ws, &WsClientMessage::Cancel { run_id: id.clone() }).await;
+        let frame = loop {
+            match recv_frame(&mut ws, Duration::from_secs(5)).await {
+                Frame::Json(WsServerMessage::WorkspaceChanged(_)) => continue,
+                other => break other,
+            }
+        };
+        assert!(matches!(
+            frame,
+            Frame::Json(WsServerMessage::Cancelled { ref run_id }) if run_id == &id
+        ));
+    }
+    server.stop().await;
+
+    // 2. Query-start error (`Engine::execute` returns `Err`) reports in `done.diagnostics` with
+    //    `resultCount: 0` and `ok: false`.
+    let (tmp2, root2) = setup_workspace();
+    let fail_engine = Arc::new(FailingStartEngine {
+        caps: Capabilities::full(),
+    });
+    let mut cfg2 = ServerConfig::new(&root2);
+    cfg2.config_dir = Some(tmp2.path().join("cfg"));
+    let server2 = TestServer::start_with_engine(fail_engine, cfg2).await;
+    let (cookie2, _) = server2.sign_in().await;
+    let mut ws2 = server2
+        .connect_ws(Some(&cookie2), Some(&server2.origin()))
+        .await
+        .unwrap();
+
+    send_client(
+        &mut ws2,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-start-fail".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws2, "r-start-fail").await;
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::Done {
+            ok: false,
+            result_count: 0,
+            diagnostics,
+            ..
+        }) if diagnostics.iter().any(|d| d.code == "DS4002")
+    )));
+
+    server2.stop().await;
+}
