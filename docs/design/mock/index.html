@@ -7,7 +7,7 @@
 <!--
   Static design mock for `ds ui` (see ../DESIGN.md). Not production code.
   Fonts: Inter + JetBrains Mono, self-hosted Latin subsets in ./fonts/ (OFL-1.1).
-  URL hash: #screen=workspace|inspector|diagnostics|scratchpad|conflict|components&theme=dark|light&scroll=N&clean
+  URL hash: #screen=workspace|inspector|diagnostics|scratchpad|conflict|components|quickopen&theme=dark|light&scroll=N&clean
 -->
 <style>
 /* Latin subsets from @fontsource 5.3.0 (SIL OFL 1.1, licenses in fonts/). */
@@ -84,6 +84,7 @@
   --viz-5: #a28ce6; --viz-6: #96c160; --viz-7: #e08b55; --viz-8: #70b4de;
 
   --shadow-overlay: 0 8px 24px -6px rgba(0, 0, 0, 0.55);
+  --scrim: rgba(0, 0, 0, 0.45);
   color-scheme: dark;
 }
 
@@ -130,6 +131,7 @@
   --viz-5: #6e55c7; --viz-6: #5a8a1f; --viz-7: #c25e1f; --viz-8: #2a83b5;
 
   --shadow-overlay: 0 8px 24px -6px rgba(30, 28, 24, 0.16);
+  --scrim: rgba(28, 27, 25, 0.20);
   color-scheme: light;
 }
 
@@ -156,13 +158,16 @@ button { font: inherit; color: inherit; }
 body[data-screen="workspace"]   #app,
 body[data-screen="inspector"]   #app,
 body[data-screen="diagnostics"] #app,
-body[data-screen="conflict"]    #app { display: grid; }
+body[data-screen="conflict"]    #app,
+body[data-screen="quickopen"]   #app { display: grid; }
 body[data-screen="scratchpad"]  #scratch { display: grid; }
 body[data-screen="components"]  #sheet { display: block; }
 body:not([data-screen="inspector"])   .only-inspector   { display: none !important; }
 body:not([data-screen="diagnostics"]) .only-diagnostics { display: none !important; }
 body[data-screen="diagnostics"]       .not-diagnostics  { display: none !important; }
 body:not([data-screen="conflict"])    .only-conflict    { display: none !important; }
+body:not([data-screen="quickopen"])   .only-quickopen   { display: none !important; }
+body[data-screen="quickopen"] .run.is-hover .run-tip { display: none; }
 body[data-screen="conflict"]          .not-conflict     { display: none !important; }
 body[data-screen="inspector"]         .not-inspector    { display: none !important; }
 
@@ -220,7 +225,7 @@ body[data-screen="inspector"] .workspace { grid-template-columns: var(--w-left) 
   border: var(--bw) solid var(--border-default); border-bottom-width: 2px; border-radius: var(--r-sm); background: var(--surface-raised);
 }
 .kbd-group { display: inline-flex; gap: 2px; }
-.hint { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-tertiary); }
+.hint { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-tertiary); white-space: nowrap; }
 .btn-primary .kbd { background: transparent; color: var(--text-on-accent); border-color: rgba(255,255,255,0.4); }
 
 .input {
@@ -528,6 +533,22 @@ table.grid { border-collapse: separate; border-spacing: 0; font: 400 12px/16px v
 .menu .mi.danger, .menu .mi.danger .i { color: var(--error); }
 .menu .sepr { height: 1px; background: var(--border-subtle); margin: var(--sp-1) calc(-1 * var(--sp-1)); }
 .qo { width: 100%; max-width: 520px; }
+/* Quick Open (M4-05): modal over a flat scrim, anchored near the top so results grow downward. */
+.scrim { position: fixed; inset: 0; background: var(--scrim); z-index: 50; }
+.qo-modal { position: fixed; z-index: 51; top: 88px; left: 50%; transform: translateX(-50%); width: 640px; max-width: none; overflow: hidden; }
+.qo-modal .qo-foot { gap: var(--sp-3); }
+.qo-modal .qo-row { height: 32px; }
+.qo-count { margin-left: auto; font: 12px/16px var(--font-mono); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.qo-row .nm3 { color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.qo-row .nm3 b { color: var(--text-primary); font-weight: 600; }
+.qo-row .tag { font: 500 11px/16px var(--font-sans); color: var(--text-tertiary); margin-left: 6px; }
+.qo-row .path { flex: none; }
+.qo-row.is-sel .nm3 { color: var(--text-primary); }
+.qo-group { padding: var(--sp-2) var(--sp-3) var(--sp-1) calc(var(--sp-3) + var(--sp-1)); }
+.qo-foot .sp { flex: 1; }
+.qo-foot code { font: 12px/16px var(--font-mono); color: var(--text-secondary); }
+.qo-empty { padding: var(--sp-6) var(--sp-4); text-align: center; color: var(--text-secondary); font-size: 13px; }
+.qo-empty b { color: var(--text-primary); font-weight: 600; }
 .qo-input { height: 44px; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-3); border-bottom: var(--bw) solid var(--border-subtle); font-size: 15px; }
 .qo-row { height: 32px; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-3); margin: 0 var(--sp-1); border-radius: var(--r-sm); font-size: 13px; }
 .qo-row b { font-weight: 600; }
@@ -913,6 +934,26 @@ body.clean .mockbar { display: none; }
     </div>
     <div class="pane-foot"><span>Computed over all 4,589 loaded rows</span></div>
   </aside>
+  <!-- Screen g: Quick Open (⌘P), M4-05 -->
+  <div class="scrim only-quickopen"></div>
+  <div class="qo qo-modal overlay only-quickopen" role="dialog" aria-label="Quick Open">
+    <div class="qo-input"><svg class="i dim"><use href="#i-search"/></svg><span>ord<span class="caret"></span></span><span class="qo-count">6 of 214</span></div>
+    <div style="padding:4px 0">
+      <div class="qo-row is-sel"><svg class="i dim"><use href="#i-table"/></svg><span class="nm3"><b>ord</b>ers.parquet</span><span class="path">data/</span></div>
+      <div class="qo-row"><svg class="i dim"><use href="#i-table"/></svg><span class="nm3"><b>ord</b>er_lines.csv</span><span class="path">data/raw/2026-q3/</span></div>
+      <div class="qo-row"><svg class="i dim"><use href="#i-table"/></svg><span class="nm3"><b>ord</b>ers_2025_archive.parquet</span><span class="path">data/archive/</span></div>
+      <div class="qo-row"><svg class="i dim"><use href="#i-notebook"/></svg><span class="nm3">rec<b>ord</b>s-audit.dsnb</span><span class="path">notebooks/archive/</span></div>
+      <div class="qo-row"><svg class="i dim"><use href="#i-file-code"/></svg><span class="nm3">cohort_retention_by_<b>ord</b>er_month.ds</span><span class="path">scripts/</span></div>
+      <div class="qo-row"><svg class="i dim"><use href="#i-table"/></svg><span class="nm3">vend<b>or</b>_<b>d</b>im.csv</span><span class="path">data/</span></div>
+    </div>
+    <div class="qo-foot">
+      <span class="hint"><span class="kbd">↑↓</span>navigate</span>
+      <span class="hint"><span class="kbd">↵</span>show schema</span>
+      <span class="hint"><span class="kbd">⇧↵</span>insert <code>from '../data/orders.parquet'</code></span>
+      <span class="sp"></span>
+      <span class="hint"><span class="kbd">⎋</span>close</span>
+    </div>
+  </div>
 </div>
 
 <!-- ═══════════════════════════════ Screen d: Launch Scratchpad ═══════════════════════════════ -->
@@ -1146,7 +1187,7 @@ body.clean .mockbar { display: none; }
   </div>
 
   <!-- Overlays (later) -->
-  <div class="sec-title"><h2>Overlays</h2><span class="proposal">quick open: later · M4-05</span><span class="proposal">completion / hover: later · M4-04, M4-15</span></div>
+  <div class="sec-title"><h2>Overlays</h2><span class="proposal">quick open: later · M4-05 (full screen: g)</span><span class="proposal">completion / hover: later · M4-04, M4-15</span></div>
   <div class="specimen" style="grid-template-columns: 260px minmax(0,1fr) minmax(0,1fr); align-items:start">
     <div class="menu overlay">
       <div class="mi"><svg class="i"><use href="#i-play"/></svg>Run cell<span class="sc kbd-group"><span class="kbd">⌘↵</span></span></div>
@@ -1157,14 +1198,22 @@ body.clean .mockbar { display: none; }
       <div class="sepr"></div>
       <div class="mi danger"><svg class="i"><use href="#i-trash"/></svg>Delete cell<span class="sc">⌘⌫</span></div>
     </div>
+    <div class="stack" style="gap:16px">
     <div class="qo overlay">
-      <div class="qo-input"><svg class="i dim"><use href="#i-search"/></svg><span>ord<span class="caret"></span></span><span class="dim" style="margin-left:auto;font-size:12px"></span></div>
-      <div style="padding:4px 0">
-        <div class="qo-row is-sel"><svg class="i dim"><use href="#i-table"/></svg><span><b>ord</b>ers.parquet</span><span class="path">data/</span></div>
-        <div class="qo-row"><svg class="i dim"><use href="#i-table"/></svg><span>shopify_<b>ord</b>ers_export…</span><span class="path">data/raw/</span></div>
-        <div class="qo-row"><svg class="i dim"><use href="#i-notebook"/></svg><span>rec<b>ord</b>s-audit.dsnb</span><span class="path">notebooks/</span></div>
+      <div class="qo-input"><svg class="i dim"><use href="#i-search"/></svg><span class="dim">Go to file<span class="caret" style="margin-left:0"></span></span></div>
+      <div class="label-caps qo-group">Recent</div>
+      <div style="padding:0 0 4px">
+        <div class="qo-row is-sel"><svg class="i dim"><use href="#i-file-code"/></svg><span class="nm3">adhoc_revenue_checks.ds</span><span class="path">notebooks/</span></div>
+        <div class="qo-row"><svg class="i dim"><use href="#i-notebook"/></svg><span class="nm3">churn-cohorts.dsnb</span><span class="path">notebooks/</span></div>
+        <div class="qo-row"><svg class="i dim"><use href="#i-table"/></svg><span class="nm3">orders.parquet</span><span class="path">data/</span></div>
+        <div class="qo-row"><svg class="i dim"><use href="#i-notebook"/></svg><span class="nm3">sales.dsnb<span class="tag">open</span></span><span class="path">notebooks/</span></div>
       </div>
-      <div class="qo-foot"><span class="hint"><span class="kbd">↑↓</span>navigate</span><span class="hint"><span class="kbd">↵</span>open</span><span class="hint"><span class="kbd">⎋</span>close</span></div>
+      <div class="qo-foot"><span class="hint"><span class="kbd">↑↓</span>navigate</span><span class="hint"><span class="kbd">↵</span>open</span><span class="sp"></span><span class="hint"><span class="kbd">⎋</span>close</span></div>
+    </div>
+    <div class="qo overlay">
+      <div class="qo-input"><svg class="i dim"><use href="#i-search"/></svg><span>ordrs_2027<span class="caret"></span></span><span class="qo-count">0 of 214</span></div>
+      <div class="qo-empty">No files match <b>ordrs_2027</b>.<br><span class="dim">Hidden files are not searched.</span></div>
+    </div>
     </div>
     <div class="stack" style="gap:16px">
       <div class="overlay" style="width:380px;font-size:13px">
@@ -1224,6 +1273,7 @@ body.clean .mockbar { display: none; }
   <button data-s="scratchpad">d · Scratchpad</button>
   <button data-s="conflict">e · Conflict</button>
   <button data-s="components">f · Components</button>
+  <button data-s="quickopen">g · Quick open</button>
   <span style="width:1px;height:16px;background:var(--border-default);margin:0 4px"></span>
   <button id="theme" title="Toggle theme (T)"><svg class="i i-12" style="vertical-align:-2px"><use href="#i-moon"/></svg> <span>Dark</span></button>
 </nav>
@@ -1292,7 +1342,7 @@ body.clean .mockbar { display: none; }
   document.addEventListener("keydown", (e) => {
     if (e.key === "t") { state.theme = state.theme === "dark" ? "light" : "dark"; push(); }
     if (e.key === "h") { state.clean = !state.clean; push(); }
-    const i = "123456".indexOf(e.key); if (i >= 0) { state.screen = ["workspace", "inspector", "diagnostics", "scratchpad", "conflict", "components"][i]; push(); }
+    const i = "1234567".indexOf(e.key); if (i >= 0) { state.screen = ["workspace", "inspector", "diagnostics", "scratchpad", "conflict", "components", "quickopen"][i]; push(); }
   });
   window.addEventListener("hashchange", () => { readHash(); apply(); });
   readHash(); apply();

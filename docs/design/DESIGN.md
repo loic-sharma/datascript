@@ -78,6 +78,7 @@ so no class names carry raw hex values.
 | `--viz-7` | `#e08b55` | `#c25e1f` |
 | `--viz-8` | `#70b4de` | `#2a83b5` |
 | `--shadow-overlay` | `0 8px 24px -6px rgba(0, 0, 0, 0.55)` | `0 8px 24px -6px rgba(30, 28, 24, 0.16)` |
+| `--scrim` | `rgba(0, 0, 0, 0.45)` | `rgba(28, 27, 25, 0.20)` |
 
 What each group is for:
 
@@ -97,6 +98,7 @@ What each group is for:
 | `--error / --warning / --success / --info` | Text and icons for that severity. `info` is teal, so it never reads as the accent |
 | `--*-fill / --*-border` | Banner and pill backgrounds and outlines for that severity |
 | `--syn-*` | CodeMirror highlighting. Low saturation; keywords are soft blue, never the indigo accent hue |
+| `--scrim` | Flat dimming layer behind modal overlays (Quick Open, Command Palette). No blur, no gradient |
 | `--viz-1…8` | Categorical series colors for ECharts, in this order. Profiler sparkbars stay neutral grey (`--text-tertiary`) and use `--accent` only for the selected column |
 
 ### 2.2 Contrast
@@ -331,6 +333,20 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 - **Save indicator.** In the breadcrumb, 12px: `✓ Saved` (tertiary) → `◌ Saving…` (tertiary, spinning)
   → `⏸ Auto-save paused` (warning). Scratchpads show an `Unsaved` pill and a `Save… ⌘S` ghost button.
 - **Insert divider.** Hairline with `+ DataScript` / `+ Markdown` small buttons; accent line on hover.
+- **Quick Open (`⌘P`, M4-05; mock screen g).** A 640px modal, 88px from the top, on `--scrim`, with
+  `--surface-overlay`, `--r-lg` and `--shadow-overlay`. It has three parts:
+  - **Input**: 44px, 15px sans, dim search icon, and a `6 of 214` match count in mono on the right.
+  - **Results**: 32px rows with a monochrome file-type icon and the file name. Fuzzy-matched
+    characters are 600-weight `--text-primary`; the rest of the name is `--text-secondary`. The
+    folder path is dim mono on the right. The highlighted row gets `--fill-selected` with no
+    outline, and the list starts on the best match.
+  - **Footer**: keycap hints. `↵` opens a notebook or script; on a data file it selects the file
+    and shows its Source Schema, the same as a single click in the tree. `⇧↵` on a data file
+    inserts `from '<rel>'` into the active cell, with `<rel>` relative to the active notebook's
+    folder (as in WEB_UI.md §4.1), and the footer shows that exact path.
+
+  With an empty query it lists **Recent** files, and the open file is tagged `open`. With no
+  matches it shows one plain sentence and notes that hidden files are not searched.
 - **Tree.** Selected = `--fill-selected`; active (open) file adds a 2px accent marker at the pane edge;
   focused = inset accent ring; hover = `--fill-hover`. Other files and their icons are dimmed. Long
   names are truncated **in the middle**: a flex row with an ellipsizing head and a fixed tail (the
@@ -383,3 +399,6 @@ The side-by-side comparison used for these decisions is kept in
    Should it instead keep a date/number suffix whole when one is detected (for example `…_2026-09-30`)?
 9. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
    (`#ffffff` canvas) would be crisper but colder than the dark theme. Keep warm?
+10. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
+    Alternatives: `↵` inserts a preview cell (`from '<rel>' | take 100`), or data files are left out
+    of Quick Open so it only opens notebooks and scripts. Which should it be?
