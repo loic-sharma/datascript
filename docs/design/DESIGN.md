@@ -400,8 +400,9 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
   text, so a reflexive `↵` can't delete anything. The component sheet shows both cases.
 - **Tree.** Selected = `--fill-selected`; active (open) file adds a 2px accent marker at the pane edge;
   focused = inset accent ring; hover = `--fill-hover`. Other files and their icons are dimmed. Long
-  names are truncated **in the middle**: a flex row with an ellipsizing head and a fixed tail (the
-  last ~6–8 characters), with the extension label outside the name.
+  names are **cut at the end** with `…`, as in VS Code and Obsidian. The extension label sits outside
+  the name and always stays visible, and hovering the row shows the full name. The same applies to
+  file paths in the Scratchpad quick-preview list and to tab names.
 
 ## 7. Do / don't
 
@@ -432,20 +433,19 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | 2026-11-28 | **Hovered Markdown cells keep a faint outline** (`--border-subtle`) alongside the floating toolbar and drag handle | Toolbar only | The outline anchors the toolbar to its cell and shows the area a click (edit) or drag (reorder) acts on. Rendered Markdown has no other visible bounds |
 | 2026-11-28 | **Profiler text columns: compact share bar, ranked list on expand**, plus word labels for ≈ unique / single value / all NULL | Ranked list always shown; top value as text | Every column stays one 36px row, so 9+ columns fit the pane. The bar still shows at a glance whether one value dominates |
 | 2026-11-28 | **Header buttons show shortcuts in tooltips** (`Run all ⌘⇧↵`, `Save ⌘S`); Save… loses its inline keycaps | Inline keycaps in both buttons | The same rule as the Run button everywhere: the header stays word-only, and shortcuts appear where the pointer or focus already is |
+| 2026-11-28 | **Long file names are cut at the end**, with the full name on hover and the extension label always visible | Middle truncation with a fixed tail; middle truncation keeping whole last words | Matches VS Code and Obsidian, and is the simplest to build. Dated exports that differ only at the end look alike until hovered |
 
 The side-by-side comparisons used for these decisions (accent, fonts, cell fill, Markdown hover) are kept in
 [mock/screenshots/decide/](mock/screenshots/decide/).
 
 ## 9. Open questions
 
-1. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
-   Should it instead keep a date/number suffix whole when one is detected (for example `…_2026-09-30`)?
-2. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
+1. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
    (`#ffffff` canvas) would be crisper but colder than the dark theme. Keep warm?
-3. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
+2. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
    Alternatives: `↵` inserts a preview cell (`from '<rel>' | take 100`), or data files are left out
    of Quick Open so it only opens notebooks and scripts. Which should it be?
-4. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
+3. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
    glance, but drop the folder path (it moves to a tooltip) and need overflow handling. Adopt tabs
    when M4-17 lands, ship them in v1 instead of the breadcrumb, or keep the breadcrumb and add tabs
    as a separate row?

@@ -295,10 +295,6 @@ body[data-screen="inspector"] .workspace { grid-template-columns: var(--w-left) 
 .row.is-other { color: var(--text-tertiary); }
 .row.is-other .i { color: var(--text-disabled); }
 .row .guide { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border-subtle); }
-/* middle truncation: head ellipsizes, tail always visible */
-.mid { flex: 1; min-width: 0; display: flex; }
-.mid .h { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.mid .t { flex: none; white-space: nowrap; }
 .tree-section { margin-top: var(--sp-3); padding: 0 var(--sp-3); height: var(--h-tree-row); display: flex; align-items: center; justify-content: space-between; }
 .pane-foot { flex: none; height: 32px; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-3); border-top: var(--bw) solid var(--border-subtle); font-size: 12px; color: var(--text-tertiary); }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); flex: none; }
@@ -492,7 +488,7 @@ table.grid { border-collapse: separate; border-spacing: 0; font: 400 12px/16px v
 .qp-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) 72px 72px auto; gap: var(--sp-3); align-items: center; height: 36px; padding: 0 var(--sp-2) 0 var(--sp-3); border-bottom: var(--bw) solid var(--border-subtle); font-size: 13px; }
 .qp-row:last-child { border-bottom: 0; }
 .qp-row .i { color: var(--text-tertiary); }
-.qp-row .p { font: 400 12px/16px var(--font-mono); display: flex; min-width: 0; }
+.qp-row .p { font: 400 12px/16px var(--font-mono); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qp-row .sz { font: 400 12px/16px var(--font-mono); color: var(--text-tertiary); text-align: right; font-variant-numeric: tabular-nums; }
 .qp-row.is-hover { background: var(--fill-hover); }
 
@@ -691,7 +687,7 @@ body.clean .mockbar { display: none; }
         <div class="row"><svg class="i chev"><use href="#i-chev-d"/></svg><svg class="i"><use href="#i-folder-open"/></svg><span class="name">data</span></div>
         <div class="row" style="--depth:1"><span class="guide" style="left:14px"></span><svg class="i chev"><use href="#i-chev-d"/></svg><svg class="i"><use href="#i-folder-open"/></svg><span class="name">raw</span></div>
         <div class="row" style="--depth:2"><span class="guide" style="left:14px"></span><span class="guide" style="left:26px"></span><svg class="i chev"><use href="#i-chev-d"/></svg><svg class="i"><use href="#i-folder-open"/></svg><span class="name">2026-q3</span></div>
-        <div class="row" style="--depth:3" title="events_2026-09-30_export_from_segment_full.ndjson"><span class="guide" style="left:14px"></span><span class="guide" style="left:26px"></span><span class="guide" style="left:38px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="mid"><span class="h">events_2026-09-30_export_from_segm</span><span class="t">ent_full</span></span><span class="ext">ndjson</span></div>
+        <div class="row" style="--depth:3" title="events_2026-09-30_export_from_segment_full.ndjson"><span class="guide" style="left:14px"></span><span class="guide" style="left:26px"></span><span class="guide" style="left:38px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">events_2026-09-30_export_from_segment_full</span><span class="ext">ndjson</span></div>
         <div class="row" style="--depth:3"><span class="guide" style="left:14px"></span><span class="guide" style="left:26px"></span><span class="guide" style="left:38px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">refunds_sept</span><span class="ext">jsonl</span></div>
         <div class="row" style="--depth:1"><span class="guide" style="left:14px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">customers</span><span class="ext">csv</span></div>
         <div class="row" style="--depth:1"><span class="guide" style="left:14px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">orders</span><span class="ext">parquet</span></div>
@@ -1026,7 +1022,7 @@ body.clean .mockbar { display: none; }
         <div class="row"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">customers</span><span class="ext">csv</span></div>
         <div class="row"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">orders_2026-09</span><span class="ext">parquet</span></div>
         <div class="row"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">refunds</span><span class="ext">jsonl</span></div>
-        <div class="row is-hover" title="shopify_orders_export_2026-07-01_to_2026-09-30.csv"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="mid"><span class="h">shopify_orders_export_2026-07-01_to_2026-09-</span><span class="t">30</span></span><span class="ext">csv</span></div>
+        <div class="row is-hover" title="shopify_orders_export_2026-07-01_to_2026-09-30.csv"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">shopify_orders_export_2026-07-01_to_2026-09-30</span><span class="ext">csv</span></div>
         <div class="row"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">support_tickets</span><span class="ext">tsv</span></div>
         <div class="row is-other"><span class="chev-sp"></span><svg class="i"><use href="#i-file"/></svg><span class="name">board-pack-q3.pdf</span></div>
         <div class="row is-other"><span class="chev-sp"></span><svg class="i"><use href="#i-file"/></svg><span class="name">README.txt</span></div>
@@ -1077,7 +1073,7 @@ body.clean .mockbar { display: none; }
         <div class="qp">
           <div class="qp-head"><span class="label-caps">Data files in q3-exports</span><span class="dim" style="font-size:12px">· Preview runs <span class="mono">from '…' | take 100</span></span><span class="sp"></span><button class="ibtn" title="Dismiss"><svg class="i"><use href="#i-x"/></svg></button></div>
           <div class="qp-row"><svg class="i"><use href="#i-table"/></svg><span class="p">customers.csv</span><span class="ext" style="text-align:right">csv</span><span class="sz">1.2 MB</span><button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-eye"/></svg>Preview</button></div>
-          <div class="qp-row is-hover"><svg class="i"><use href="#i-table"/></svg><span class="p"><span class="mid"><span class="h">shopify_orders_export_2026-07-01_to_2026-09-</span><span class="t">30.csv</span></span></span><span class="ext" style="text-align:right">csv</span><span class="sz">48.6 MB</span><button class="btn btn-secondary btn-sm"><svg class="i i-12"><use href="#i-eye"/></svg>Preview</button></div>
+          <div class="qp-row is-hover"><svg class="i"><use href="#i-table"/></svg><span class="p">shopify_orders_export_2026-07-01_to_2026-09-30.csv</span><span class="ext" style="text-align:right">csv</span><span class="sz">48.6 MB</span><button class="btn btn-secondary btn-sm"><svg class="i i-12"><use href="#i-eye"/></svg>Preview</button></div>
           <div class="qp-row"><svg class="i"><use href="#i-table"/></svg><span class="p">orders_2026-09.parquet</span><span class="ext" style="text-align:right">parquet</span><span class="sz">212 MB</span><button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-eye"/></svg>Preview</button></div>
           <div class="qp-row"><svg class="i"><use href="#i-table"/></svg><span class="p">by-country/ventes_françaises_2026.csv</span><span class="ext" style="text-align:right">csv</span><span class="sz">3.4 MB</span><button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-eye"/></svg>Preview</button></div>
           <div class="qp-row"><svg class="i"><use href="#i-table"/></svg><span class="p">by-country/売上_東京.csv</span><span class="ext" style="text-align:right">csv</span><span class="sz">910 KB</span><button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-eye"/></svg>Preview</button></div>
@@ -1180,8 +1176,8 @@ body.clean .mockbar { display: none; }
       <div class="row is-selected is-active"><span class="chev-sp"></span><svg class="i"><use href="#i-notebook"/></svg><span class="name">sales</span><span class="ext">dsnb</span><span class="dim" style="font-size:11px;width:64px;text-align:right">selected</span></div>
       <div class="row is-focused"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">orders</span><span class="ext">parquet</span><span class="dim" style="font-size:11px;width:64px;text-align:right">focused</span></div>
       <div class="row is-other"><span class="chev-sp"></span><svg class="i"><use href="#i-file"/></svg><span class="name">README.md</span><span class="dim" style="font-size:11px;width:64px;text-align:right">other</span></div>
-      <div class="row" style="width:240px" title="events_2026-09-30_export_from_segment_full.ndjson"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="mid"><span class="h">events_2026-09-30_export_from_segm</span><span class="t">ent_full</span></span><span class="ext">ndjson</span></div>
-      <div class="dim" style="font-size:12px;padding:4px 12px 0">↑ long name truncated in the middle; extension and tail stay visible.</div>
+      <div class="row" style="width:240px" title="events_2026-09-30_export_from_segment_full.ndjson"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">events_2026-09-30_export_from_segment_full</span><span class="ext">ndjson</span></div>
+      <div class="dim" style="font-size:12px;padding:4px 12px 0">↑ long names are cut at the end (like VS Code and Obsidian); the extension label stays visible and hovering shows the full name.</div>
     </div>
     <div class="card">
       <div class="stack">
