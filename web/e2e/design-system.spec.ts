@@ -192,7 +192,7 @@ test.describe("design system tokens, zero-flash theming & CSP (production ds ui)
 });
 
 test.describe("dev-only /__gallery interactive & visual-regression baselines", () => {
-  test.describe.configure({ mode: "serial" });
+  test.describe.configure({ mode: "default" });
 
   let viteDev: ViteDevInstance | undefined;
 
