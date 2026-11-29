@@ -109,8 +109,18 @@ export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(
 
     const handleClear = () => {
       if (!isControlled && internalRef.current) {
-        internalRef.current.value = "";
+        const el = internalRef.current;
+        const nativeValueSetter = Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )?.set;
+        if (nativeValueSetter) {
+          nativeValueSetter.call(el, "");
+        } else {
+          el.value = "";
+        }
         setUncontrolledHasValue(false);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
       }
       onClear?.();
       internalRef.current?.focus();

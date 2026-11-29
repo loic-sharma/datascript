@@ -245,7 +245,7 @@ pub(crate) async fn index_handler(
     }
 
     if state.auth.has_valid_cookie(&headers) {
-        return assets::serve_index(state.prefs.load().theme);
+        return assets::serve_index_for_state(&state).await;
     }
 
     unauthenticated_page()

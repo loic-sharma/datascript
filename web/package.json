@@ -23,7 +23,8 @@
     "codemirror": "^6.0.1",
     "lucide-react": "^1.84.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "tailwind-merge": "^3.7.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

@@ -2,7 +2,8 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./e2e",
-  snapshotPathTemplate: "{testDir}/__snapshots__/{testFileName}/{arg}{ext}",
+  snapshotPathTemplate:
+    "{testDir}/__snapshots__/{testFileName}/{arg}-{platform}{ext}",
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
@@ -12,8 +13,7 @@ export default defineConfig({
   expect: {
     toHaveScreenshot: {
       animations: "disabled",
-      threshold: 0.25,
-      maxDiffPixelRatio: 0.05,
+      maxDiffPixelRatio: 0.005,
     },
   },
   use: {

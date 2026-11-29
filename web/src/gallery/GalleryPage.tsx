@@ -295,6 +295,7 @@ function ColorTokenSwatches({ theme }: { theme: "dark" | "light" }) {
 export function GalleryPage() {
   const { resolved, setTheme } = useTheme();
   const [filterText, setFilterText] = useState("orders");
+  const [uncontrolledMirror, setUncontrolledMirror] = useState("");
   const [splitWidth, setSplitWidth] = useState(256);
   const [menuAction, setMenuAction] = useState<string | null>(null);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
@@ -859,7 +860,12 @@ export function GalleryPage() {
                 <span className="text-[11px] text-text-tertiary">Default</span>
                 <TextInput
                   aria-label="Default filter input"
+                  data-testid="gallery-uncontrolled-input"
+                  data-last-change={uncontrolledMirror}
                   placeholder="Filter files"
+                  onChange={(e) => setUncontrolledMirror(e.target.value)}
+                  onClear={() => {}}
+                  clearLabel="Clear default input"
                   leadingIcon={<Icon icon={Search} size={16} />}
                   trailing={<Kbd>⌘P</Kbd>}
                 />

@@ -23,6 +23,17 @@ describe("cn", () => {
     expect(cn("a", false, null, undefined, "", "b", "c")).toBe("a b c");
     expect(cn(false, undefined)).toBe("");
   });
+
+  it("resolves conflicting Tailwind utilities including custom semantic color tokens", () => {
+    expect(cn("h-7 px-3", "h-8")).toBe("px-3 h-8");
+    expect(cn("w-6 h-6", "w-5 h-5")).toBe("w-5 h-5");
+    expect(cn("text-[13px] text-text-primary", "text-error")).toBe(
+      "text-[13px] text-error",
+    );
+    expect(cn("bg-surface-raised border-border-default", "bg-surface-overlay")).toBe(
+      "border-border-default bg-surface-overlay",
+    );
+  });
 });
 
 describe("FileIcon helpers", () => {

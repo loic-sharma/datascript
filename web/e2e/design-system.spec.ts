@@ -282,6 +282,15 @@ test.describe("dev-only /__gallery interactive & visual-regression baselines", (
     await input.fill("customers");
     await expect(input).toHaveValue("customers");
 
+    // Uncontrolled TextInput clear fires React onChange and restores focus.
+    const uncontrolled = page.getByTestId("gallery-uncontrolled-input");
+    await uncontrolled.fill("sales");
+    await expect(uncontrolled).toHaveAttribute("data-last-change", "sales");
+    await page.getByRole("button", { name: "Clear default input" }).click();
+    await expect(uncontrolled).toHaveValue("");
+    await expect(uncontrolled).toHaveAttribute("data-last-change", "");
+    await expect(uncontrolled).toBeFocused();
+
     // Live Radix Tooltip opens on pointer hover (after ~400ms delay).
     await page.getByTestId("gallery-tooltip-trigger").hover();
     await expect(page.getByRole("tooltip")).toContainText("Run cell");
@@ -332,6 +341,10 @@ test.describe("dev-only /__gallery interactive & visual-regression baselines", (
       test(`visual baseline: gallery ${theme} @ ${width}x${height}`, async ({
         page,
       }) => {
+        test.skip(
+          process.platform !== "linux" && process.env.DS_VISUAL_TESTS !== "1",
+          "Canonical visual baselines target Linux (ubuntu-latest CI); set DS_VISUAL_TESTS=1 or run update-web-snapshots.yml",
+        );
         await page.setViewportSize({ width, height });
         await page.goto(`${viteDev!.origin}/__gallery?theme=${theme}`, {
           waitUntil: "networkidle",
