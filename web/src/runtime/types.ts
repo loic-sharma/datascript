@@ -1,0 +1,462 @@
+/**
+ * Shared TypeScript contracts for the DataScript web UI `Runtime` abstraction and the
+ * `datascript-server` HTTP/WebSocket wire protocol.
+ *
+ * See `docs/WEB_UI.md §6` and `docs/WEB_UI_WIRE.md`.
+ */
+
+// ---------------------------------------------------------------------------
+// Notebook cells & documents
+// ---------------------------------------------------------------------------
+
+export type CellKind = "datascript" | "markdown";
+
+export interface Cell {
+  kind: CellKind;
+  text: string;
+}
+
+export type WorkspaceFileKind = "notebook" | "script";
+
+export type FileEntryKind = "directory" | "notebook" | "script" | "data" | "other";
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  kind: FileEntryKind;
+  sizeBytes?: number;
+  isHidden: boolean;
+  /** Present on `POST /api/file` responses; omitted on `GET /api/files`. */
+  version?: string;
+}
+
+export interface FileListResponse {
+  dir: string;
+  entries: FileEntry[];
+}
+
+export interface ListFilesOptions {
+  includeHidden?: boolean;
+}
+
+export interface NotebookFileDocument {
+  path: string;
+  kind: "notebook";
+  version: string;
+  cells: Cell[];
+  frontmatter?: string;
+}
+
+export interface ScriptFileDocument {
+  path: string;
+  kind: "script";
+  version: string;
+  text: string;
+}
+
+export type FileDocument = NotebookFileDocument | ScriptFileDocument;
+
+export type FileDocumentInput =
+  | { cells: Cell[]; text?: never }
+  | { text: string; cells?: never };
+
+export interface WriteResult {
+  version: string;
+}
+
+// ---------------------------------------------------------------------------
+// Workspace info & preferences (`GET /api/info`, `PATCH /api/prefs`)
+// ---------------------------------------------------------------------------
+
+export type Theme = "dark" | "light" | "system";
+
+export interface RuntimeCapabilities {
+  readonly workspaceFiles: boolean;
+  readonly streamingExport: boolean;
+  readonly exportFormats: readonly string[];
+  readonly hostTables: boolean;
+}
+
+export interface WorkspacePrefs {
+  rowLimit: number;
+  theme: Theme;
+}
+
+export interface WorkspaceInfo {
+  rootName: string;
+  capabilities: RuntimeCapabilities;
+  prefs: WorkspacePrefs;
+  hostTables: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics (UTF-16 positions, D-025)
+// ---------------------------------------------------------------------------
+
+export type DiagnosticSeverity = "error" | "warning" | "info";
+
+export type Applicability =
+  | "machine-applicable"
+  | "maybe-incorrect"
+  | "has-placeholders";
+
+export interface CellUtf16Span {
+  cellIndex: number;
+  start: number;
+  end: number;
+  line: number;
+  column: number;
+  endLine: number;
+  endColumn: number;
+}
+
+export interface CellLabel {
+  span: CellUtf16Span;
+  message: string;
+}
+
+export interface CellTextEdit {
+  span: CellUtf16Span;
+  replacement: string;
+}
+
+export interface CellSuggestion {
+  applicability: Applicability;
+  edits: CellTextEdit[];
+}
+
+export interface CellHelp {
+  message: string;
+  suggestion: CellSuggestion | null;
+}
+
+export interface CellDiagnostic {
+  code: string;
+  severity: DiagnosticSeverity;
+  message: string;
+  cellIndex: number | null;
+  primary: CellLabel | null;
+  secondary: CellLabel[];
+  help: CellHelp[];
+  notes: string[];
+}
+
+export interface JsonSpan {
+  file: string;
+  start: number;
+  end: number;
+  line: number;
+  column: number;
+  endLine: number;
+  endColumn: number;
+}
+
+export interface JsonLabel {
+  span: JsonSpan;
+  message: string;
+}
+
+export interface JsonTextEdit {
+  span: JsonSpan;
+  replacement: string;
+}
+
+export interface JsonSuggestion {
+  applicability: Applicability;
+  edits: JsonTextEdit[];
+}
+
+export interface JsonHelp {
+  message: string;
+  suggestion: JsonSuggestion | null;
+}
+
+export interface JsonDiagnostic {
+  code: string;
+  severity: DiagnosticSeverity;
+  message: string;
+  file: string | null;
+  primary: JsonLabel | null;
+  secondary: JsonLabel[];
+  help: JsonHelp[];
+  notes: string[];
+}
+
+export interface JsonReport {
+  version: number;
+  diagnostics: JsonDiagnostic[];
+}
+
+// ---------------------------------------------------------------------------
+// Whole-notebook / script checking (`POST /api/check`)
+// ---------------------------------------------------------------------------
+
+export type CheckRequest =
+  | { path?: string; cells: Cell[]; text?: never }
+  | { path?: string; text: string; cells?: never };
+
+export interface LetColumn {
+  name: string;
+  type: string;
+  arrowType?: string;
+}
+
+export type LetSummaryKind = "scalar" | "table";
+
+export interface LetSummary {
+  name: string;
+  kind: LetSummaryKind;
+  cellIndex: number;
+  type?: string;
+  value?: string;
+  columns?: LetColumn[];
+}
+
+export interface CellCheckResult {
+  cellIndex: number;
+  diagnostics: CellDiagnostic[];
+  inScopeLets: LetSummary[];
+}
+
+export interface CheckResponse {
+  version: number;
+  cells: CellCheckResult[];
+  unattachedDiagnostics?: CellDiagnostic[];
+}
+
+// ---------------------------------------------------------------------------
+// Schema inspection (`GET /api/schema?source=`)
+// ---------------------------------------------------------------------------
+
+export type SchemaKind = "file" | "table";
+
+export interface SchemaColumn {
+  name: string;
+  type: string;
+  arrowType?: string;
+}
+
+export interface SchemaResponse {
+  source: string;
+  kind: SchemaKind;
+  format?: string;
+  sizeBytes?: number;
+  columns: SchemaColumn[];
+}
+
+// ---------------------------------------------------------------------------
+// RenderSpec (ARCHITECTURE.md § Render layer, D-047)
+// ---------------------------------------------------------------------------
+
+export type RenderKind =
+  | "table"
+  | "timechart"
+  | "linechart"
+  | "areachart"
+  | "barchart"
+  | "columnchart"
+  | "piechart"
+  | "scatterchart"
+  | "card";
+
+export type RenderLegend = "visible" | "hidden";
+
+export type RenderStacking = "default" | "stacked" | "stacked100";
+
+export interface RenderSpec {
+  kind: RenderKind;
+  x?: string;
+  y?: string[];
+  series?: string[];
+  title?: string;
+  xtitle?: string;
+  ytitle?: string;
+  legend?: RenderLegend;
+  ymin?: number;
+  ymax?: number;
+  stacking?: RenderStacking;
+}
+
+// ---------------------------------------------------------------------------
+// Streaming execution (`WS /api/ws`, M4-09), IDE (M4-04), export (M4-14)
+// ---------------------------------------------------------------------------
+
+export type RunMode = "cell" | "statement" | "bindings";
+
+export interface RunRequest {
+  path?: string | null;
+  cells: Cell[];
+  targetCellIndex: number;
+  mode: RunMode;
+  statementIndex?: number;
+  nowMicros?: number;
+  rowLimit?: number;
+}
+
+export type RunEvent =
+  | {
+      type: "started";
+      runId: string;
+      nowMicros: number;
+      rowLimit: number;
+    }
+  | {
+      type: "resultStarted";
+      runId: string;
+      statementIndex: number;
+      sourceCount: number;
+      columns: SchemaColumn[];
+      render?: RenderSpec;
+    }
+  | {
+      type: "batch";
+      runId: string;
+      statementIndex: number;
+      batchIndex: number;
+      rows: number;
+      /** Arrow IPC stream bytes for this single RecordBatch. */
+      payload: Uint8Array;
+    }
+  | {
+      type: "resultDone";
+      runId: string;
+      statementIndex: number;
+      rows: number;
+      truncated: boolean;
+      durationMs: number;
+      diagnostics: CellDiagnostic[];
+    }
+  | {
+      type: "done";
+      runId: string;
+      ok: boolean;
+      durationMs: number;
+      resultCount: number;
+      bindingsCount: number;
+      version: number;
+      diagnostics: CellDiagnostic[];
+    }
+  | {
+      type: "cancelled";
+      runId: string;
+    }
+  | {
+      type: "error";
+      runId?: string;
+      error: string;
+    };
+
+export interface RunHandle {
+  readonly runId: string;
+  cancel(): void;
+}
+
+export interface IdeRequest {
+  path?: string | null;
+  cells: Cell[];
+  targetCellIndex: number;
+  /** UTF-16 code-unit offset inside the target cell. */
+  offset: number;
+}
+
+export interface CompletionItem {
+  label: string;
+  kind: string;
+  detail?: string;
+  documentation?: string;
+  insertText?: string;
+}
+
+export interface CompletionResponse {
+  items: CompletionItem[];
+  isIncomplete?: boolean;
+}
+
+export interface HoverResponse {
+  contents: string;
+  span?: CellUtf16Span;
+}
+
+export interface SignatureParameter {
+  label: string;
+  documentation?: string;
+}
+
+export interface SignatureInfo {
+  label: string;
+  documentation?: string;
+  parameters: SignatureParameter[];
+}
+
+export interface SignatureHelpResponse {
+  signatures: SignatureInfo[];
+  activeSignature?: number;
+  activeParameter?: number;
+}
+
+export interface ExportRequest {
+  path?: string | null;
+  cells: Cell[];
+  targetCellIndex: number;
+  statementIndex: number;
+  nowMicros?: number;
+  format: string;
+}
+
+export type FileChangeKind = "created" | "modified" | "removed";
+
+export interface WorkspaceFileChange {
+  path: string;
+  kind: FileChangeKind;
+  version?: string;
+}
+
+export interface WorkspaceEvent {
+  type: "workspaceChanged";
+  changes: WorkspaceFileChange[];
+  rescan?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// The `Runtime` interface (WEB_UI.md §6)
+// ---------------------------------------------------------------------------
+
+/**
+ * Abstract runtime interface implemented by `ServerRuntime` (`ds ui`), future `WasmRuntime`
+ * (M5-03), and potential future desktop shells. UI components talk exclusively to `Runtime` and
+ * never call `fetch` or `WebSocket` directly.
+ */
+export interface Runtime {
+  readonly capabilities: RuntimeCapabilities;
+
+  // Workspace info & preferences
+  getInfo(): Promise<WorkspaceInfo>;
+  updatePrefs(patch: Partial<WorkspacePrefs>): Promise<WorkspacePrefs>;
+
+  // Language & execution
+  check(req: CheckRequest): Promise<CheckResponse>;
+  run(req: RunRequest, onEvent: (ev: RunEvent) => void): RunHandle;
+  complete(req: IdeRequest): Promise<CompletionResponse>;
+  hover(req: IdeRequest): Promise<HoverResponse | null>;
+  signatureHelp(req: IdeRequest): Promise<SignatureHelpResponse | null>;
+  schemaOf(source: string): Promise<SchemaResponse>;
+  exportResult(req: ExportRequest): Promise<void>;
+
+  // Workspace files (when capabilities.workspaceFiles is true)
+  listFiles(dir?: string, options?: ListFilesOptions): Promise<FileEntry[]>;
+  readFile(path: string): Promise<FileDocument>;
+  writeFile(
+    path: string,
+    doc: FileDocumentInput,
+    expectedVersion: string,
+  ): Promise<WriteResult>;
+  createFile(path: string, doc?: FileDocumentInput): Promise<FileEntry>;
+
+  // Added in M4-16:
+  createDir?(path: string): Promise<FileEntry>;
+  renameFile?(from: string, to: string): Promise<FileEntry>;
+  deleteFile?(path: string): Promise<void>;
+
+  // Added in M4-09 (consumes M4-10's WS file-change events):
+  subscribeWorkspace?(onEvent: (ev: WorkspaceEvent) => void): () => void;
+}

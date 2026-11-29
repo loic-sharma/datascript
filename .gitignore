@@ -8,5 +8,10 @@ target/
 !/.vscode/extensions.json
 node_modules/
 
+# Web UI build and Playwright artifacts
+/web/dist/
+/web/playwright-report/
+/web/test-results/
+
 # Test fixtures are generated and committed verbatim; never let a global ignore (e.g. *.gz) drop one.
 !/tests/data/**

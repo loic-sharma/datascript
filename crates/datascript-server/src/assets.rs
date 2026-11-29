@@ -15,38 +15,53 @@ use crate::auth;
 /// Strict Content-Security-Policy sent on SPA HTML responses (WEB_UI.md §6).
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data: blob:; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'";
 
+/// Fallback HTML served when `web/dist/index.html` has not been built yet (for example on a fresh
+/// clone built with `cargo build` before running `npm run build` in `web/`).
+const FALLBACK_INDEX_HTML: &str = r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DataScript UI</title>
+</head>
+<body>
+  <main>
+    <h1>DataScript UI</h1>
+    <p>The web UI bundle has not been built yet. Run <code>npm run build</code> inside <code>web/</code> (see <code>web/README.md</code>).</p>
+  </main>
+</body>
+</html>
+"#;
+
 #[derive(RustEmbed)]
 #[folder = "../../web/dist/"]
+#[allow_missing = true]
 struct Assets;
 
-/// Serves the embedded SPA `index.html` with strict CSP and security headers.
+/// Serves the embedded SPA `index.html` with strict CSP and security headers, falling back to a
+/// built-in placeholder when `web/dist/` has not been built yet.
 pub(crate) fn serve_index() -> Response {
-    match Assets::get("index.html") {
-        Some(file) => {
-            let mut resp = (StatusCode::OK, file.data.into_owned()).into_response();
-            let headers = resp.headers_mut();
-            headers.insert(
-                CONTENT_TYPE,
-                HeaderValue::from_static("text/html; charset=utf-8"),
-            );
-            headers.insert(
-                "content-security-policy",
-                HeaderValue::from_static(CONTENT_SECURITY_POLICY),
-            );
-            headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-            headers.insert(
-                "x-content-type-options",
-                HeaderValue::from_static("nosniff"),
-            );
-            resp
-        }
-        None => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "embedded web/dist/index.html is missing",
-        )
-            .into_response(),
-    }
+    let body = match Assets::get("index.html") {
+        Some(file) => file.data.into_owned(),
+        None => FALLBACK_INDEX_HTML.as_bytes().to_vec(),
+    };
+    let mut resp = (StatusCode::OK, body).into_response();
+    let headers = resp.headers_mut();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(
+        "content-security-policy",
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+    );
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    resp
 }
 
 /// Serves embedded static assets (JS, CSS, SVG, fonts, WASM) for authenticated sessions.
@@ -184,5 +199,28 @@ mod tests {
         assert!(percent_decode_utf8("bad%2").is_none());
         assert!(percent_decode_utf8("bad%ZZ").is_none());
         assert!(percent_decode_utf8("bad%FF").is_none());
+    }
+
+    #[test]
+    fn serve_index_always_returns_html_with_strict_csp() {
+        let resp = serve_index();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(
+            resp.headers().get("content-security-policy").unwrap(),
+            CONTENT_SECURITY_POLICY
+        );
+        assert_eq!(resp.headers().get(CACHE_CONTROL).unwrap(), "no-store");
+        assert_eq!(
+            resp.headers().get("referrer-policy").unwrap(),
+            "no-referrer"
+        );
+        assert_eq!(
+            resp.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
     }
 }
