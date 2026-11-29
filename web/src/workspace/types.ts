@@ -8,6 +8,8 @@ export interface EditableCell {
   readonly id: string;
   readonly kind: CellKind;
   readonly text: string;
+  /** For Markdown cells: `true` when editing raw source in CodeMirror; `false`/omitted when rendered. */
+  readonly editing?: boolean;
 }
 
 export type TabSaveStatus =

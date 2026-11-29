@@ -79,6 +79,7 @@ export function applyAddCell(
     id: nextClientId("cell"),
     kind,
     text: "",
+    ...(kind === "markdown" ? { editing: true } : {}),
   };
   const insertAt =
     afterIndex !== undefined
@@ -90,6 +91,60 @@ export function applyAddCell(
     ...cells.slice(insertAt),
   ];
   return { nextCells, newCell };
+}
+
+export function applyMoveCell(
+  cells: readonly EditableCell[],
+  fromIndex: number,
+  toIndex: number,
+): EditableCell[] | null {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    fromIndex >= cells.length ||
+    toIndex < 0 ||
+    toIndex >= cells.length
+  ) {
+    return null;
+  }
+  const next = [...cells];
+  const [moved] = next.splice(fromIndex, 1);
+  if (!moved) {
+    return null;
+  }
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
+export function applyConvertCellKind(
+  cells: readonly EditableCell[],
+  cellId: string,
+  nextKind: CellKind,
+): EditableCell[] | null {
+  const existing = cells.find((c) => c.id === cellId);
+  if (!existing || existing.kind === nextKind) {
+    return null;
+  }
+  return cells.map((c) =>
+    c.id === cellId
+      ? {
+          id: c.id,
+          kind: nextKind,
+          text: c.text,
+          ...(nextKind === "markdown" ? { editing: true } : {}),
+        }
+      : c,
+  );
+}
+
+export function applySetCellEditing(
+  cells: readonly EditableCell[],
+  cellId: string,
+  editing: boolean,
+): EditableCell[] {
+  return cells.map((c) =>
+    c.id === cellId && c.kind === "markdown" ? { ...c, editing } : c,
+  );
 }
 
 export function applyDeleteCell(

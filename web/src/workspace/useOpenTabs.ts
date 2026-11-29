@@ -7,7 +7,6 @@ import {
   type RefObject,
 } from "react";
 import type {
-  Cell,
   CellKind,
   FileEntry,
   Runtime,
@@ -15,26 +14,20 @@ import type {
 } from "../runtime/index.ts";
 import type { CodeMirrorHandle } from "./CodeMirrorEditor.tsx";
 import {
-  basenamePosix,
-  dirnamePosix,
-  formatDataFileSnippet,
-  isHostTablePosition,
-  isTablePosition,
-} from "./paths.ts";
-import {
   applyAddCell,
   applyCellChange,
+  applyConvertCellKind,
   applyDeleteCell,
-  cellsEqual,
+  applyMoveCell,
+  applySetCellEditing,
   createScratchpadTab,
-  findSnippetTargetCell,
   isPristineScratchpad,
   nextClientId,
   removeTabOnClose,
   type PendingDiscardTab,
   type ShowToast,
 } from "./tabHelpers.ts";
-import type { EditableCell, OpenTab, SelectedSource } from "./types.ts";
+import type { EditableCell, OpenTab } from "./types.ts";
 import { useSaveQueues, type SaveQueuesHandle } from "./useSaveQueues.ts";
 
 export interface RequestTabCloseDeps {
@@ -133,112 +126,9 @@ export async function requestTabClose(
   deps.closeTabImmediately(tabId);
 }
 
-export interface ConvertScratchpadToFileDeps {
-  readonly runtime: Pick<Runtime, "createFile" | "readFile">;
-  readonly getTabs: () => readonly OpenTab[];
-  readonly getActiveTabId: () => string;
-  readonly updateTabs: (updater: (prev: OpenTab[]) => OpenTab[]) => void;
-  readonly expandAndRefreshParentChain: (filePath: string) => Promise<void>;
-  readonly attachSaveQueue: SaveQueuesHandle["attach"];
-  readonly showToast: ShowToast;
-}
-
-/**
- * Persists the active Scratchpad tab to `fullPath`, converts the tab in place to a saved
- * notebook, attaches its `FileSaveQueue`, and reconciles any edits made while `createFile` or
- * directory refreshes were in flight.
- */
-export async function convertScratchpadToFile(
-  fullPath: string,
-  deps: ConvertScratchpadToFileDeps,
-): Promise<void> {
-  const tab = deps.getTabs().find((t) => t.id === deps.getActiveTabId());
-  if (!tab || tab.path !== null) {
-    return;
-  }
-  const targetTabId = tab.id;
-  const sentCells: Cell[] = tab.cells.map(({ kind, text }) => ({
-    kind,
-    text,
-  }));
-
-  const created = await deps.runtime.createFile(fullPath, {
-    cells: sentCells,
-  });
-
-  await deps.expandAndRefreshParentChain(created.path);
-
-  // Guard in case the tab was somehow closed before completion.
-  if (!deps.getTabs().some((t) => t.id === targetTabId)) {
-    return;
-  }
-
-  // File now exists on disk: always convert the tab to point to it so we never leave an
-  // orphaned file behind an unsaved Scratchpad. If the fallback version read fails, surface
-  // an explicit auto-save init error banner with a Retry button (and never report "Saved").
-  deps.updateTabs((prev) =>
-    prev.map((t) =>
-      t.id === targetTabId
-        ? {
-            ...t,
-            kind: "notebook",
-            path: created.path,
-            title: created.name || basenamePosix(created.path),
-            quickPreviewDismissed: true,
-            autoSaveInitError: null,
-          }
-        : t,
-    ),
-  );
-
-  let initialVersion: string;
-  try {
-    initialVersion =
-      created.version ?? (await deps.runtime.readFile(created.path)).version;
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    deps.updateTabs((prev) =>
-      prev.map((t) =>
-        t.id === targetTabId ? { ...t, autoSaveInitError: message } : t,
-      ),
-    );
-    deps.showToast(
-      `Created ${created.path}, but could not initialize auto-save.`,
-      "error",
-    );
-    return;
-  }
-
-  if (!deps.getTabs().some((t) => t.id === targetTabId)) {
-    return;
-  }
-
-  const queue = deps.attachSaveQueue(targetTabId, created.path, initialVersion);
-
-  // Reconcile any edits made while `createFile` / directory refresh was in flight.
-  const latestTab = deps.getTabs().find((t) => t.id === targetTabId);
-  if (latestTab) {
-    const latestCells: Cell[] = latestTab.cells.map(({ kind, text }) => ({
-      kind,
-      text,
-    }));
-    if (!cellsEqual(sentCells, latestCells)) {
-      queue.enqueue({ cells: latestCells });
-    }
-  }
-
-  const savedDir = dirnamePosix(created.path);
-  deps.showToast(
-    savedDir
-      ? `Saved to ${created.path}. Relative paths now resolve from ${savedDir}/.`
-      : `Saved to ${created.path}.`,
-  );
-}
-
 export interface UseOpenTabsOptions {
   readonly runtime: Runtime;
   readonly showToast: ShowToast;
-  readonly expandAndRefreshParentChain: (filePath: string) => Promise<void>;
 }
 
 export interface SaveActiveTabOptions {
@@ -250,13 +140,19 @@ export interface OpenTabsState {
   readonly tabs: readonly OpenTab[];
   readonly tabsRef: RefObject<OpenTab[]>;
   readonly activeTabId: string;
+  readonly activeTabIdRef: RefObject<string>;
   readonly activeTab: OpenTab;
   readonly pendingDiscardTab: PendingDiscardTab | null;
   readonly saveQueues: SaveQueuesHandle;
   readonly editorStateCacheRef: RefObject<Map<string, EditorState>>;
+  readonly editorHandlesRef: RefObject<Map<string, CodeMirrorHandle>>;
   readonly scrollTopCacheRef: RefObject<Map<string, number>>;
   readonly canvasScrollRef: RefObject<HTMLDivElement | null>;
   readonly updateTabs: (updater: (prev: OpenTab[]) => OpenTab[]) => void;
+  readonly activateTab: (tabId: string) => void;
+  readonly disposeTabResources: (tab: OpenTab) => void;
+  readonly fetchIntoTab: (tabId: string, filePath: string) => Promise<void>;
+  readonly requestEditorFocus: (editorId: string) => void;
   readonly scrollTabToTop: (tabId: string) => void;
   readonly handleSelectTab: (tabId: string) => void;
   readonly handleOpenFile: (entry: FileEntry) => void;
@@ -277,30 +173,37 @@ export interface OpenTabsState {
     afterIndex?: number,
   ) => void;
   readonly handleDeleteCell: (tabId: string, cellId: string) => void;
+  readonly handleMoveCell: (
+    tabId: string,
+    fromIndex: number,
+    toIndex: number,
+  ) => void;
+  readonly handleConvertCellKind: (
+    tabId: string,
+    cellId: string,
+    nextKind: CellKind,
+  ) => void;
+  readonly handleSetCellEditing: (
+    tabId: string,
+    cellId: string,
+    editing: boolean,
+  ) => void;
   readonly handleDismissQuickPreview: (tabId: string) => void;
   readonly handleRegisterEditorHandle: (
     editorId: string,
     handle: CodeMirrorHandle | null,
   ) => void;
   readonly handleRetryLoad: (tabId: string) => void;
-  readonly handleInsertDataFile: (entry: FileEntry) => void;
-  readonly handleInsertHostTable: (tableName: string) => void;
-  readonly handleInsertSelectedSource: (source: SelectedSource) => void;
-  readonly handlePreviewDataFile: (entry: FileEntry) => void;
-  readonly handleCreateNotebook: (fullPath: string) => Promise<void>;
-  readonly handleSaveScratchpad: (fullPath: string) => Promise<void>;
   readonly handleSaveActiveTab: (options: SaveActiveTabOptions) => void;
 }
 
 /**
  * Manages open workspace tabs, CodeMirror state/scroll caches, `FileSaveQueue` wiring,
- * debounced edits, pending-close flush synchronization, Scratchpad creation/conversion,
- * and notebook-relative snippet insertion.
+ * debounced edits, cell structure mutations, and pending-close flush synchronization.
  */
 export function useOpenTabs({
   runtime,
   showToast,
-  expandAndRefreshParentChain,
 }: UseOpenTabsOptions): OpenTabsState {
   // Open tabs state (starts with a Scratchpad per WEB_UI.md §2)
   const initialScratchpad = useMemo(() => createScratchpadTab(), []);
@@ -338,6 +241,16 @@ export function useOpenTabs({
   const editorHandlesRef = useRef<Map<string, CodeMirrorHandle>>(new Map());
   // Editor ID waiting to receive focus once mounted
   const pendingFocusEditorIdRef = useRef<string | null>(null);
+
+  const requestEditorFocus = useCallback((editorId: string) => {
+    const existing = editorHandlesRef.current.get(editorId);
+    if (existing) {
+      pendingFocusEditorIdRef.current = null;
+      existing.focus();
+      return;
+    }
+    pendingFocusEditorIdRef.current = editorId;
+  }, []);
 
   // Synchronously updates `tabsRef.current` alongside React state so save queues always see
   // the exact latest cell/script list even under rapid consecutive edits.
@@ -604,7 +517,7 @@ export function useOpenTabs({
   }, [setPendingDiscardTab, closeTabImmediately]);
 
   // ---------------------------------------------------------------------------
-  // Document edits & auto-save queue wiring
+  // Document edits, cell structure mutations & auto-save queue wiring
   // ---------------------------------------------------------------------------
 
   const handleCellChange = useCallback(
@@ -694,6 +607,73 @@ export function useOpenTabs({
     [updateTabs, saveQueues],
   );
 
+  const handleMoveCell = useCallback(
+    (tabId: string, fromIndex: number, toIndex: number) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) {
+        return;
+      }
+      const nextCells = applyMoveCell(tab.cells, fromIndex, toIndex);
+      if (!nextCells) {
+        return;
+      }
+      const movedCell = nextCells[toIndex];
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                cells: nextCells,
+                activeCellId: movedCell?.id ?? t.activeCellId,
+              }
+            : t,
+        ),
+      );
+      saveQueues.enqueueNotebook(tabId, nextCells);
+    },
+    [updateTabs, saveQueues],
+  );
+
+  const handleConvertCellKind = useCallback(
+    (tabId: string, cellId: string, nextKind: CellKind) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) {
+        return;
+      }
+      const nextCells = applyConvertCellKind(tab.cells, cellId, nextKind);
+      if (!nextCells) {
+        return;
+      }
+      // Keep editor focus after converting between DataScript and Markdown.
+      pendingFocusEditorIdRef.current = cellId;
+      updateTabs((prev) =>
+        prev.map((t) => (t.id === tabId ? { ...t, cells: nextCells } : t)),
+      );
+      saveQueues.enqueueNotebook(tabId, nextCells);
+    },
+    [updateTabs, saveQueues],
+  );
+
+  const handleSetCellEditing = useCallback(
+    (tabId: string, cellId: string, editing: boolean) => {
+      if (editing) {
+        pendingFocusEditorIdRef.current = cellId;
+      }
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                cells: applySetCellEditing(t.cells, cellId, editing),
+                ...(editing ? { activeCellId: cellId } : {}),
+              }
+            : t,
+        ),
+      );
+    },
+    [updateTabs],
+  );
+
   const handleDismissQuickPreview = useCallback(
     (tabId: string) => {
       updateTabs((prev) =>
@@ -730,203 +710,6 @@ export function useOpenTabs({
     [fetchIntoTab],
   );
 
-  // ---------------------------------------------------------------------------
-  // Data-file & attached-table snippet insertion (notebook-relative paths)
-  // ---------------------------------------------------------------------------
-
-  const insertSnippetIntoActiveEditor = useCallback(
-    (
-      buildSnippet: (
-        activeDocPath: string | null,
-        docText: string,
-        cursorOffset: number,
-      ) => string,
-    ) => {
-      const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab || tab.loading || tab.loadError) {
-        return;
-      }
-
-      if (tab.kind === "script") {
-        const handle = editorHandlesRef.current.get(tab.scriptEditorId);
-        if (handle) {
-          handle.insertSnippet((docText, offset) =>
-            buildSnippet(tab.path, docText, offset),
-          );
-        }
-        return;
-      }
-
-      // Notebook or Scratchpad: prefer active cell if DataScript, else last DataScript cell.
-      const targetCell = findSnippetTargetCell(tab);
-      if (targetCell) {
-        const handle = editorHandlesRef.current.get(targetCell.id);
-        if (handle) {
-          handle.insertSnippet((docText, offset) =>
-            buildSnippet(tab.path, docText, offset),
-          );
-          updateTabs((prev) =>
-            prev.map((t) =>
-              t.id === tab.id ? { ...t, activeCellId: targetCell.id } : t,
-            ),
-          );
-          return;
-        }
-      }
-
-      // No DataScript cell exists yet: create one pre-populated with the snippet.
-      const snippet = buildSnippet(tab.path, "", 0);
-      const newCell: EditableCell = {
-        id: nextClientId("cell"),
-        kind: "datascript",
-        text: snippet,
-      };
-      const nextCells = [...tab.cells, newCell];
-      pendingFocusEditorIdRef.current = newCell.id;
-      updateTabs((prev) =>
-        prev.map((t) =>
-          t.id === tab.id
-            ? { ...t, cells: nextCells, activeCellId: newCell.id }
-            : t,
-        ),
-      );
-      saveQueues.enqueueNotebook(tab.id, nextCells);
-    },
-    [updateTabs, saveQueues],
-  );
-
-  const handleInsertDataFile = useCallback(
-    (entry: FileEntry) => {
-      insertSnippetIntoActiveEditor((docPath, docText, offset) =>
-        formatDataFileSnippet(docPath, entry.path, {
-          tablePosition: isTablePosition(docText, offset),
-        }),
-      );
-    },
-    [insertSnippetIntoActiveEditor],
-  );
-
-  const handleInsertHostTable = useCallback(
-    (tableName: string) => {
-      insertSnippetIntoActiveEditor((_docPath, docText, offset) =>
-        isHostTablePosition(docText, offset) ? tableName : `from ${tableName}`,
-      );
-    },
-    [insertSnippetIntoActiveEditor],
-  );
-
-  const handleInsertSelectedSource = useCallback(
-    (source: SelectedSource) => {
-      if (source.kind === "file") {
-        handleInsertDataFile(source.entry);
-      } else {
-        handleInsertHostTable(source.name);
-      }
-    },
-    [handleInsertDataFile, handleInsertHostTable],
-  );
-
-  const handlePreviewDataFile = useCallback(
-    (entry: FileEntry) => {
-      const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab || tab.kind !== "scratchpad") {
-        return;
-      }
-      const snippet = formatDataFileSnippet(tab.path, entry.path, {
-        preview: true,
-      });
-      const firstCell = tab.cells[0];
-      if (firstCell && firstCell.kind === "datascript") {
-        const handle = editorHandlesRef.current.get(firstCell.id);
-        if (handle) {
-          handle.replaceDoc(snippet);
-          return;
-        }
-        handleCellChange(tab.id, firstCell.id, snippet);
-      }
-    },
-    [handleCellChange],
-  );
-
-  // ---------------------------------------------------------------------------
-  // Creating a new notebook & saving a Scratchpad
-  // ---------------------------------------------------------------------------
-
-  const handleCreateNotebook = useCallback(
-    async (fullPath: string) => {
-      const initialCells = [{ kind: "datascript" as const, text: "" }];
-      const created = await runtime.createFile(fullPath, {
-        cells: initialCells,
-      });
-
-      await expandAndRefreshParentChain(created.path);
-
-      const firstCell: EditableCell = {
-        id: nextClientId("cell"),
-        kind: "datascript",
-        text: "",
-      };
-      const newTab: OpenTab = {
-        id: nextClientId("tab"),
-        kind: "notebook",
-        path: created.path,
-        title: created.name || basenamePosix(created.path),
-        loading: false,
-        loadError: null,
-        cells: [firstCell],
-        scriptText: "",
-        scriptEditorId: nextClientId("script"),
-        activeCellId: firstCell.id,
-        quickPreviewDismissed: true,
-        saveState: null,
-      };
-      pendingFocusEditorIdRef.current = firstCell.id;
-
-      const onlyPristineScratchpad =
-        tabsRef.current.length === 1 &&
-        isPristineScratchpad(tabsRef.current[0]!);
-      if (onlyPristineScratchpad) {
-        disposeTabResources(tabsRef.current[0]!);
-        updateTabs(() => [newTab]);
-      } else {
-        updateTabs((prev) => [...prev, newTab]);
-      }
-      activateTab(newTab.id);
-
-      if (created.version) {
-        saveQueues.attach(newTab.id, created.path, created.version);
-      } else {
-        void fetchIntoTab(newTab.id, created.path);
-      }
-      showToast(`Created ${created.path}.`);
-    },
-    [
-      runtime,
-      expandAndRefreshParentChain,
-      disposeTabResources,
-      updateTabs,
-      activateTab,
-      saveQueues,
-      fetchIntoTab,
-      showToast,
-    ],
-  );
-
-  const handleSaveScratchpad = useCallback(
-    async (fullPath: string) => {
-      await convertScratchpadToFile(fullPath, {
-        runtime,
-        getTabs: () => tabsRef.current,
-        getActiveTabId: () => activeTabIdRef.current,
-        updateTabs,
-        expandAndRefreshParentChain,
-        attachSaveQueue: saveQueues.attach,
-        showToast,
-      });
-    },
-    [runtime, updateTabs, expandAndRefreshParentChain, saveQueues, showToast],
-  );
-
   const handleSaveActiveTab = useCallback(
     ({ canSaveScratchpad, onOpenSaveScratchpad }: SaveActiveTabOptions) => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
@@ -958,13 +741,19 @@ export function useOpenTabs({
     tabs,
     tabsRef,
     activeTabId,
+    activeTabIdRef,
     activeTab,
     pendingDiscardTab,
     saveQueues,
     editorStateCacheRef,
+    editorHandlesRef,
     scrollTopCacheRef,
     canvasScrollRef,
     updateTabs,
+    activateTab,
+    disposeTabResources,
+    fetchIntoTab,
+    requestEditorFocus,
     scrollTabToTop,
     handleSelectTab,
     handleOpenFile,
@@ -977,15 +766,12 @@ export function useOpenTabs({
     handleFocusCell,
     handleAddCell,
     handleDeleteCell,
+    handleMoveCell,
+    handleConvertCellKind,
+    handleSetCellEditing,
     handleDismissQuickPreview,
     handleRegisterEditorHandle,
     handleRetryLoad,
-    handleInsertDataFile,
-    handleInsertHostTable,
-    handleInsertSelectedSource,
-    handlePreviewDataFile,
-    handleCreateNotebook,
-    handleSaveScratchpad,
     handleSaveActiveTab,
   };
 }

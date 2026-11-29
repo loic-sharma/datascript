@@ -120,9 +120,12 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
         .toContain("from '../data/orders.csv'");
       await expect(activeTab).toHaveAttribute("data-save-status", "saved");
 
-      // Second consecutive auto-save editing cell 0 (Markdown cell).
+      // Second consecutive auto-save editing cell 0 (Markdown cell renders by default; click to edit).
+      await cells.nth(0).getByTestId("markdown-rendered").click();
       const cell0Editor = cells.nth(0).locator(".cm-content");
+      await expect(cell0Editor).toBeVisible();
       await cell0Editor.click();
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+ArrowDown`);
       await page.keyboard.press("End");
       await page.keyboard.type("\nUpdated note.");
 
@@ -206,8 +209,8 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       await page.getByTestId("conflict-reload-button").click();
       await expect(page.getByTestId("conflict-banner")).toBeHidden();
       await expect(tab).toHaveAttribute("data-save-status", "saved");
-      await expect(cells.nth(0).locator(".cm-content")).toContainText(
-        "# External edit v1",
+      await expect(cells.nth(0).getByTestId("markdown-rendered")).toContainText(
+        "External edit v1",
       );
       await expect(cells.nth(1).locator(".cm-content")).toContainText(
         "from 'orders.csv' | take 25",
