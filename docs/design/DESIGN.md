@@ -373,6 +373,17 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
   - Tabs shrink to 120px at most. The active tab never shrinks; beyond that the row clips and
     scrolls. `+` opens a new Scratchpad (`Alt+N`). Run all, Save… and the inspector toggle stay on
     the right.
+- **Profiler rows.** One 36px row per column, so a typical result fits the 320px pane without
+  scrolling: type glyph, name, distinct count, null % (amber when above 0), and a 64px distribution:
+  - **Number, date and timespan:** a histogram of up to 13 bins in neutral grey (`--text-tertiary`),
+    indigo only on the selected column. Expanding the row shows min, max, mean, p50, sum and σ.
+  - **Text and bool:** a stacked share bar with one segment per top value, fading from strongest to
+    weakest. Expanding the row shows the ranked top values with share bars and an "N others" line.
+  - **Edge cases use a word instead of a chart:** `≈ unique` when distinct values are at least 95%
+    of non-null rows (IDs, emails), `all "EUR"` when there is exactly one value, and `all NULL` when
+    there are none.
+
+  Screen b shows the profiler in use; the component sheet shows every row type.
 - **Dialogs and the primary button.** Dialogs (Save Scratchpad, confirm delete in M4-16, and
   later Export) are 460px on `--surface-overlay` over `--scrim`, with a 15/600 title, a 13px body,
   and a footer of right-aligned buttons under a hairline. The **primary button appears only in
@@ -412,24 +423,23 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | 2026-11-28 | **Primary button only in dialogs**, one per dialog, on the `↵` action, never destructive | Drop it; use it on the workspace too | Dialogs get an obvious default. The accent stays off workspace surfaces. Delete confirms default to Cancel |
 | 2026-11-28 | **DataScript cells keep a fill**: `--surface-raised` with a faint `--border-subtle` outline, stronger on hover and focus | Outline only on the canvas color (always `--border-default`) | Cells read as distinct blocks with hairline outlines. The difference shows mostly in dark; in light, white cells on `#fafaf8` look almost the same either way. Markdown cells stay unfilled |
 | 2026-11-28 | **Hovered Markdown cells keep a faint outline** (`--border-subtle`) alongside the floating toolbar and drag handle | Toolbar only | The outline anchors the toolbar to its cell and shows the area a click (edit) or drag (reorder) acts on. Rendered Markdown has no other visible bounds |
+| 2026-11-28 | **Profiler text columns: compact share bar, ranked list on expand**, plus word labels for ≈ unique / single value / all NULL | Ranked list always shown; top value as text | Every column stays one 36px row, so 9+ columns fit the pane. The bar still shows at a glance whether one value dominates |
 
 The side-by-side comparisons used for these decisions (accent, fonts, cell fill, Markdown hover) are kept in
 [mock/screenshots/decide/](mock/screenshots/decide/).
 
 ## 9. Open questions
 
-1. **Profiler distributions.** Neutral grey sparkbars, accent only for the selected column. Should
-   string columns show a stacked top-values bar (as mocked) or a ranked bar list everywhere?
-2. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
+1. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
    keycap hint (`⇧⌘↵`, not yet in WEB_UI.md §5)?
-3. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
+2. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
    Should it instead keep a date/number suffix whole when one is detected (for example `…_2026-09-30`)?
-4. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
+3. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
    (`#ffffff` canvas) would be crisper but colder than the dark theme. Keep warm?
-5. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
+4. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
    Alternatives: `↵` inserts a preview cell (`from '<rel>' | take 100`), or data files are left out
    of Quick Open so it only opens notebooks and scripts. Which should it be?
-6. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
+5. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
    glance, but drop the folder path (it moves to a tooltip) and need overflow handling. Adopt tabs
    when M4-17 lands, ship them in v1 instead of the breadcrumb, or keep the breadcrumb and add tabs
    as a separate row?
