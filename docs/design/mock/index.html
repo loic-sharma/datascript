@@ -7,7 +7,7 @@
 <!--
   Static design mock for `ds ui` (see ../DESIGN.md). Not production code.
   Fonts: Inter + JetBrains Mono, self-hosted Latin subsets in ./fonts/ (OFL-1.1).
-  URL hash: #screen=workspace|inspector|diagnostics|scratchpad|conflict|components|quickopen&theme=dark|light&scroll=N&clean
+  URL hash: #screen=workspace|inspector|diagnostics|scratchpad|conflict|components|quickopen&theme=dark|light&header=crumbs|tabs&scroll=N&clean
 -->
 <style>
 /* Latin subsets from @fontsource 5.3.0 (SIL OFL 1.1, licenses in fonts/). */
@@ -24,7 +24,7 @@
 
   --h-topbar: 40px;      /* pane headers */
   --h-tree-row: 24px;
-  --h-tab: 32px;
+  --h-tab: 40px;        /* same as pane headers, so a tab bar can replace the breadcrumb */
   --h-cell-head: 32px;
   --h-grid-head: 32px;
   --h-grid-row: 28px;
@@ -521,6 +521,21 @@ table.grid { border-collapse: separate; border-spacing: 0; font: 400 12px/16px v
 .tab.is-active .x, .tab.is-hover .x { visibility: visible; }
 .tab.is-hover { color: var(--text-secondary); background: var(--fill-hover); }
 .tab .dirty { width: 8px; height: 8px; border-radius: 50%; background: var(--text-secondary); }
+.tab .tname { overflow: hidden; text-overflow: ellipsis; min-width: 40px; flex-shrink: 1; }
+.hdr-tabs .tab .hintp { min-width: 0; overflow: hidden; flex-shrink: 100; }
+.tab .tslot { width: 20px; height: 20px; display: grid; place-items: center; flex: none; }
+.tab .tslot .ibtn { width: 20px; height: 20px; }
+.tab .tslot .warn { color: var(--warning); }
+/* Header variant (proposal, M4-17): open-file tabs replace the breadcrumb. Mock bar "Header", or #…&header=tabs */
+.hdr-tabs { display: none; }
+body.hdr-tabs-on .pane-center > .pane-head .crumbs { display: none; }
+body.hdr-tabs-on .hdr-tabs { display: flex; }
+body.hdr-tabs-on .pane-center > .pane-head { background: var(--surface-sunken); padding-left: var(--sp-2); }
+.hdr-tabs { align-self: stretch; flex: 1; min-width: 0; margin: 0 0 -1px 4px; border-left: var(--bw) solid var(--border-subtle); }
+.hdr-tabs { overflow: hidden; }
+.hdr-tabs .tab { flex: 0 1 auto; min-width: 120px; max-width: 260px; }
+.hdr-tabs .tab.is-active { margin-bottom: 0; flex-shrink: 0; }
+.hdr-tabs .tab-new { align-self: center; margin-left: var(--sp-1); flex: none; }
 .empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-2); padding: var(--sp-8) var(--sp-4); }
 .empty .ico { width: 40px; height: 40px; display: grid; place-items: center; border: var(--bw) solid var(--border-default); border-radius: var(--r-lg); color: var(--text-tertiary); margin-bottom: var(--sp-1); }
 .empty h3 { margin: 0; font-size: 14px; font-weight: 600; }
@@ -678,6 +693,13 @@ body.clean .mockbar { display: none; }
         <span class="save not-inspector not-conflict"><svg class="i i-12"><use href="#i-check"/></svg>Saved</span>
         <span class="save only-inspector"><svg class="i i-12 spin"><use href="#i-loader"/></svg>Saving…</span>
         <span class="save paused only-conflict"><svg class="i i-12"><use href="#i-pause"/></svg>Auto-save paused</span>
+      </div>
+      <div class="hdr-tabs" role="tablist" aria-label="Open files">
+        <div class="tab is-active" role="tab" aria-selected="true" title="notebooks/sales.dsnb"><svg class="i"><use href="#i-notebook"/></svg><span class="tname">sales.dsnb</span><span class="tslot"><span class="not-inspector not-conflict"><button class="ibtn x" aria-label="Close"><svg class="i i-12"><use href="#i-x"/></svg></button></span><svg class="i i-12 spin only-inspector" aria-label="Saving"><use href="#i-loader"/></svg><svg class="i i-12 warn only-conflict" aria-label="Changed on disk"><use href="#i-warn"/></svg></span></div>
+        <div class="tab" role="tab" title="notebooks/adhoc_revenue_checks.ds"><svg class="i"><use href="#i-file-code"/></svg><span class="tname">adhoc_revenue_checks.ds</span><span class="tslot"><button class="ibtn x" aria-label="Close"><svg class="i i-12"><use href="#i-x"/></svg></button></span></div>
+        <div class="tab" role="tab" title="notebooks/archive/sales.dsnb"><svg class="i"><use href="#i-notebook"/></svg><span class="tname">sales.dsnb</span><span class="hintp">…/archive</span><span class="tslot"><button class="ibtn x" aria-label="Close"><svg class="i i-12"><use href="#i-x"/></svg></button></span></div>
+        <div class="tab" role="tab" title="Scratchpad (unsaved)"><svg class="i"><use href="#i-notebook"/></svg><span class="tname">Scratchpad</span><span class="tslot"><span class="dirty" aria-label="Unsaved"></span></span></div>
+        <button class="ibtn tab-new" title="New Scratchpad (Alt+N)"><svg class="i"><use href="#i-plus"/></svg></button>
       </div>
       <div class="head-actions">
         <button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-play-all"/></svg>Run all</button>
@@ -990,6 +1012,10 @@ body.clean .mockbar { display: none; }
         <span class="seg-c">q3-exports</span><span class="sep">/</span><span class="cur">Scratchpad</span>
         <span class="pill" style="margin-left:8px">Unsaved</span>
       </div>
+      <div class="hdr-tabs" role="tablist" aria-label="Open files">
+        <div class="tab is-active" role="tab" aria-selected="true" title="Scratchpad (unsaved)"><svg class="i"><use href="#i-notebook"/></svg><span class="tname">Scratchpad</span><span class="tslot"><span class="dirty" aria-label="Unsaved"></span></span></div>
+        <button class="ibtn tab-new" title="New Scratchpad (Alt+N)"><svg class="i"><use href="#i-plus"/></svg></button>
+      </div>
       <div class="head-actions">
         <button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-save"/></svg>Save… <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">S</span></span></button>
         <span class="vr"></span>
@@ -1275,6 +1301,7 @@ body.clean .mockbar { display: none; }
   <button data-s="components">f · Components</button>
   <button data-s="quickopen">g · Quick open</button>
   <span style="width:1px;height:16px;background:var(--border-default);margin:0 4px"></span>
+  <button id="hdr" title="Toggle header variant (B)">Header: <span>Breadcrumb</span></button>
   <button id="theme" title="Toggle theme (T)"><svg class="i i-12" style="vertical-align:-2px"><use href="#i-moon"/></svg> <span>Dark</span></button>
 </nav>
 
@@ -1317,11 +1344,12 @@ body.clean .mockbar { display: none; }
     root.innerHTML = html;
   }
 
-  const state = { screen: "workspace", theme: "dark", clean: false };
+  const state = { screen: "workspace", theme: "dark", header: "crumbs", clean: false };
   function readHash() {
     const p = new URLSearchParams(location.hash.slice(1));
     state.screen = p.get("screen") || state.screen;
     state.theme = p.get("theme") || state.theme;
+    state.header = p.get("header") || "crumbs";
     state.clean = p.has("clean");
     state.scroll = Number(p.get("scroll") || 0);
   }
@@ -1329,6 +1357,8 @@ body.clean .mockbar { display: none; }
     document.body.dataset.screen = state.screen;
     document.documentElement.dataset.theme = state.theme;
     document.body.classList.toggle("clean", state.clean);
+    document.body.classList.toggle("hdr-tabs-on", state.header === "tabs");
+    document.querySelector("#hdr span").textContent = state.header === "tabs" ? "Tabs" : "Breadcrumb";
     document.querySelectorAll(".mockbar [data-s]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.s === state.screen)));
     const t = document.getElementById("theme");
     t.querySelector("use").setAttribute("href", state.theme === "dark" ? "#i-moon" : "#i-sun");
@@ -1336,12 +1366,15 @@ body.clean .mockbar { display: none; }
     renderSwatches();
     if (state.scroll) requestAnimationFrame(() => { const el = document.getElementById(state.screen === "components" ? "sheet" : "nb-scroll"); if (el) el.scrollTop = state.scroll; });
   }
-  function push() { history.replaceState(null, "", `#screen=${state.screen}&theme=${state.theme}${state.clean ? "&clean" : ""}`); apply(); }
+  function push() { history.replaceState(null, "", `#screen=${state.screen}&theme=${state.theme}${state.header === "tabs" ? "&header=tabs" : ""}${state.clean ? "&clean" : ""}`); apply(); }
+  const toggleHeader = () => { state.header = state.header === "tabs" ? "crumbs" : "tabs"; push(); };
+  document.getElementById("hdr").addEventListener("click", toggleHeader);
   document.querySelectorAll(".mockbar [data-s]").forEach((b) => b.addEventListener("click", () => { state.screen = b.dataset.s; push(); }));
   document.getElementById("theme").addEventListener("click", () => { state.theme = state.theme === "dark" ? "light" : "dark"; push(); });
   document.addEventListener("keydown", (e) => {
     if (e.key === "t") { state.theme = state.theme === "dark" ? "light" : "dark"; push(); }
     if (e.key === "h") { state.clean = !state.clean; push(); }
+    if (e.key === "b") toggleHeader();
     const i = "1234567".indexOf(e.key); if (i >= 0) { state.screen = ["workspace", "inspector", "diagnostics", "scratchpad", "conflict", "components", "quickopen"][i]; push(); }
   });
   window.addEventListener("hashchange", () => { readHash(); apply(); });

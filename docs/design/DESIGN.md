@@ -266,7 +266,7 @@ gaps inside a control).
 |---|---|
 | Pane header (left, center breadcrumb, right) | 40px |
 | Tree row | 24px; indent 12px per level; indent guides 1px `--border-subtle` |
-| Tab (M4-17) | 32px |
+| Tab (M4-17) | 40px, the same as pane headers, so a tab bar can replace the breadcrumb row |
 | Cell header (Run, status, toolbar) | 32px |
 | Grid header / grid row | 32px / 28px; row-number gutter 48px |
 | Grid footer, pane footer | 32px |
@@ -347,6 +347,22 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 
   With an empty query it lists **Recent** files, and the open file is tagged `open`. With no
   matches it shows one plain sentence and notes that hidden files are not searched.
+- **Center header: breadcrumb or tabs.** M4 v1 shows a path breadcrumb (`acme-analytics / notebooks /
+  sales.dsnb`) with the save state after it. The **tabs variant** (proposal for M4-17; mock bar
+  "Header", key `B`, or `#…&header=tabs`; screenshots in
+  [mock/screenshots/tabs-variant/](mock/screenshots/tabs-variant/)) puts open-file tabs in the same
+  40px row instead:
+  - The row turns `--surface-sunken`. The active tab is `--surface-base` with a 2px accent top line,
+    so it joins the canvas below. Inactive tabs are `--text-tertiary` with hairline separators.
+  - The file-type icon plus name replace the breadcrumb. The full path is in the tab's tooltip.
+    Same-name tabs get a dim folder hint (`sales.dsnb …/archive`), which drops before the name
+    does when space runs out.
+  - Save state moves into the tab's 20px trailing slot. The close button shows on the active or
+    hovered tab, a spinner while saving, a warning icon while changed on disk (the banner still
+    explains it), and a dot when unsaved (Scratchpads).
+  - Tabs shrink to 120px at most. The active tab never shrinks; beyond that the row clips and
+    scrolls. `+` opens a new Scratchpad (`Alt+N`). Run all, Save… and the inspector toggle stay on
+    the right.
 - **Tree.** Selected = `--fill-selected`; active (open) file adds a 2px accent marker at the pane edge;
   focused = inset accent ring; hover = `--fill-hover`. Other files and their icons are dimmed. Long
   names are truncated **in the middle**: a flex row with an ellipsizing head and a fixed tail (the
@@ -402,3 +418,7 @@ The side-by-side comparison used for these decisions is kept in
 10. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
     Alternatives: `↵` inserts a preview cell (`from '<rel>' | take 100`), or data files are left out
     of Quick Open so it only opens notebooks and scripts. Which should it be?
+11. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
+    glance, but drop the folder path (it moves to a tooltip) and need overflow handling. Adopt tabs
+    when M4-17 lands, ship them in v1 instead of the breadcrumb, or keep the breadcrumb and add tabs
+    as a separate row?
