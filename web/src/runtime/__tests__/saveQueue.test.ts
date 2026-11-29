@@ -431,7 +431,7 @@ describe("FileSaveQueue", () => {
     );
   });
 
-  it("stops on non-retryable 401 without retry spam and resends the failed payload with old version on manual flush", async () => {
+  it("stops on definite 4xx (401/413) without retry spam, retries on flush if unedited, and lets newer edits supersede rejected payloads", async () => {
     const authErr = new RuntimeError("unauthorized", "session expired", {
       status: 401,
     });
@@ -444,8 +444,7 @@ describe("FileSaveQueue", () => {
         ) => Promise<WriteResult>
       >()
       .mockRejectedValueOnce(authErr)
-      .mockResolvedValueOnce({ version: "v2" })
-      .mockResolvedValueOnce({ version: "v3" });
+      .mockResolvedValueOnce({ version: "v2" });
 
     const queue = new FileSaveQueue({
       runtime: { writeFile },
@@ -462,29 +461,58 @@ describe("FileSaveQueue", () => {
       status: "error",
       version: "v1",
       hasUnsavedChanges: true,
+      unsavedDoc: nb("edit-1"),
       error: authErr,
     });
     // No automatic retries on 401.
     await vi.advanceTimersByTimeAsync(5000);
     expect(writeFile).toHaveBeenCalledTimes(1);
 
-    // User makes another edit after re-authenticating and flushes:
-    // queue still sends edit-1 with old v1 first, then edit-2 with v2.
-    queue.enqueue(nb("edit-2"));
+    // Clicking Retry / flush without making a new edit still resends edit-1 with v1.
     const flushRes = await queue.flush();
-    expect(flushRes).toEqual({ ok: true, status: "idle", version: "v3" });
+    expect(flushRes).toEqual({ ok: true, status: "idle", version: "v2" });
     expect(writeFile).toHaveBeenNthCalledWith(
       2,
       "sales.dsnb",
       nb("edit-1"),
       "v1",
     );
-    expect(writeFile).toHaveBeenNthCalledWith(
-      3,
-      "sales.dsnb",
-      nb("edit-2"),
-      "v2",
-    );
+  });
+
+  it("a definite 4xx (e.g. 413 payload too large) does not block newer smaller edits", async () => {
+    const sent: string[] = [];
+    const runtime = {
+      writeFile: vi.fn(
+        async (_path: string, doc: FileDocumentInput, expectedVersion: string) => {
+          const text = "cells" in doc && doc.cells ? doc.cells[0]!.text : doc.text ?? "";
+          sent.push(`${text}@${expectedVersion}`);
+          if (text.startsWith("HUGE")) {
+            throw new RuntimeError("bad_request", "length limit exceeded", {
+              status: 413,
+            });
+          }
+          return { version: "v2" };
+        },
+      ),
+    };
+
+    const queue = new FileSaveQueue({
+      runtime,
+      path: "a.dsnb",
+      initialVersion: "v1",
+      debounceMs: 10,
+    });
+
+    queue.enqueue(nb("HUGE paste"));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(queue.getState().status).toBe("error");
+
+    // User undoes the huge paste; the smaller edit must supersede it and save cleanly with v1.
+    queue.enqueue(nb("small"));
+    await vi.advanceTimersByTimeAsync(10);
+    const result = await queue.flush();
+    expect(result).toEqual({ ok: true, status: "idle", version: "v2" });
+    expect(sent).toEqual(["HUGE paste@v1", "small@v1"]);
   });
 
   it("ignores stale in-flight responses after resetFromDisk (Reload from disk) and notifies subscribers", async () => {
@@ -684,10 +712,80 @@ describe("FileSaveQueue", () => {
     expect(writeFile).toHaveBeenCalledTimes(2);
     expect(queue.getState().status).toBe("saving");
 
-    // Disposing settles all waiting flush promises cleanly instead of hanging.
+    // Disposing settles all waiting flush promises cleanly with kind "disposed" instead of hanging.
     queue.dispose();
     const [res1, res2] = await Promise.all([flush1, flush2]);
     expect(res1.ok).toBe(false);
     expect(res2.ok).toBe(false);
+    if (!res1.ok && !res2.ok) {
+      expect(res1.error.kind).toBe("disposed");
+      expect(res2.error.kind).toBe("disposed");
+    }
+    const afterDispose = await queue.flush();
+    expect(afterDispose.ok).toBe(false);
+    if (!afterDispose.ok) {
+      expect(afterDispose.error.kind).toBe("disposed");
+    }
+  });
+
+  it("enforces at most one PUT in flight even across resolveConflictWithVersion and resetFromDisk", async () => {
+    let activeCalls = 0;
+    let maxConcurrent = 0;
+    const deferreds: Array<Deferred<WriteResult>> = [];
+
+    const writeFile = vi.fn(() => {
+      activeCalls += 1;
+      maxConcurrent = Math.max(maxConcurrent, activeCalls);
+      const d = createDeferred<WriteResult>();
+      deferreds.push(d);
+      return d.promise.finally(() => {
+        activeCalls -= 1;
+      });
+    });
+
+    const queue = new FileSaveQueue({
+      runtime: { writeFile },
+      path: "sales.dsnb",
+      initialVersion: "v1",
+      debounceMs: 0,
+    });
+
+    // Start PUT #1 immediately (debounceMs: 0).
+    queue.enqueue(nb("edit-1"));
+    expect(writeFile).toHaveBeenCalledTimes(1);
+
+    // Calling resolveConflictWithVersion outside status "conflict" throws instead of firing a 2nd PUT.
+    expect(() => queue.resolveConflictWithVersion("v9")).toThrowError(
+      RuntimeError,
+    );
+    expect(writeFile).toHaveBeenCalledTimes(1);
+
+    // Calling resetFromDisk while PUT #1 is still on the wire, then immediately editing,
+    // must NOT start PUT #2 until PUT #1 settles.
+    queue.resetFromDisk("v-reloaded");
+    queue.enqueue(nb("edit-after-reload"));
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(queue.getState().status).toBe("pending");
+
+    // Once stale PUT #1 settles, its stale version is ignored and PUT #2 starts with v-reloaded.
+    deferreds[0]!.resolve({ version: "v-stale" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(writeFile).toHaveBeenCalledTimes(2);
+    expect(writeFile).toHaveBeenNthCalledWith(
+      2,
+      "sales.dsnb",
+      nb("edit-after-reload"),
+      "v-reloaded",
+    );
+    expect(maxConcurrent).toBe(1);
+
+    deferreds[1]!.resolve({ version: "v-final" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queue.getState()).toMatchObject({
+      status: "idle",
+      version: "v-final",
+      hasUnsavedChanges: false,
+    });
   });
 });

@@ -44,27 +44,36 @@ const LAUNCH_URL_RE =
   /^DataScript UI:\s+(http:\/\/127\.0\.0\.1:(\d+)\/\?token=[a-f0-9]+)\s*$/;
 
 const activeChildren = new Set<ChildProcess>();
-let exitHookInstalled = false;
+let exitHooksInstalled = false;
+
+function killAllActiveChildren(): void {
+  for (const proc of activeChildren) {
+    if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // Process already exited.
+      }
+    }
+  }
+  activeChildren.clear();
+}
 
 function trackChild(child: ChildProcess): void {
   activeChildren.add(child);
   child.once("exit", () => {
     activeChildren.delete(child);
   });
-  if (!exitHookInstalled) {
-    exitHookInstalled = true;
-    process.once("exit", () => {
-      for (const proc of activeChildren) {
-        if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
-          try {
-            proc.kill("SIGKILL");
-          } catch {
-            // Process already exited.
-          }
-        }
-      }
-      activeChildren.clear();
-    });
+  if (!exitHooksInstalled) {
+    exitHooksInstalled = true;
+    process.once("exit", killAllActiveChildren);
+    for (const signal of ["SIGINT", "SIGTERM"] as const) {
+      process.once(signal, () => {
+        killAllActiveChildren();
+        // Re-raise so Node/Playwright exits with the signal's standard status.
+        process.kill(process.pid, signal);
+      });
+    }
   }
 }
 
@@ -156,7 +165,8 @@ function waitForLaunchUrl(
   timeoutMs: number,
 ): Promise<{ launchUrl: string; port: number }> {
   return new Promise((resolve, reject) => {
-    let stdoutBuf = "";
+    let stdoutAll = "";
+    let stdoutPending = "";
     let stderrBuf = "";
     let settled = false;
 
@@ -179,14 +189,20 @@ function waitForLaunchUrl(
       cleanup();
       reject(
         new Error(
-          `${message}\n--- stdout ---\n${stdoutBuf}\n--- stderr ---\n${stderrBuf}`,
+          `${message}\n--- stdout ---\n${stdoutAll}\n--- stderr ---\n${stderrBuf}`,
         ),
       );
     };
 
     const onStdout = (chunk: Buffer) => {
-      stdoutBuf += chunk.toString("utf8");
-      for (const line of stdoutBuf.split(/\r?\n/)) {
+      const text = chunk.toString("utf8");
+      stdoutAll += text;
+      stdoutPending += text;
+      // Only test complete lines (terminated by `\n`) so a chunk split mid-token cannot match a
+      // truncated launch token.
+      const lines = stdoutPending.split(/\r?\n/);
+      stdoutPending = lines.pop() ?? "";
+      for (const line of lines) {
         const match = LAUNCH_URL_RE.exec(line.trim());
         if (match) {
           settled = true;

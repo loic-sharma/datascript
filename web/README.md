@@ -39,9 +39,11 @@ This writes the production bundle to `web/dist/` (gitignored). `crates/datascrip
   build `web/`.
 - **Debug builds (`cargo run` / `target/debug/ds`):** `rust-embed` reads `web/dist/` directly from
   disk on every request, so rebuilding `web/` takes effect immediately without recompiling Rust.
-- **Release builds (`cargo build --release`):** `crates/datascript-server/build.rs` watches
-  `web/dist/`, so running `npm run build` before `cargo build --release` embeds the fresh bundle
-  into the binary.
+- **Release builds (`cargo build --release`):** Always run `npm run build` in `web/` **before**
+  `cargo build --release`. Because `rust-embed` uses `#[allow_missing = true]` so fresh clones
+  compile without Node, a release build made without `web/dist/` will silently embed the fallback
+  page instead of the SPA. `crates/datascript-server/build.rs` watches `web/dist/` in release
+  builds so rebuilding `web/` triggers re-embedding.
 
 ## Local development with hot reload (`ds ui` + Vite proxy)
 

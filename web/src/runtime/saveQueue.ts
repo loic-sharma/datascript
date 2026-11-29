@@ -16,7 +16,10 @@ export interface SaveQueueState {
   readonly version: string;
   /** True whenever local edits have not yet been confirmed on disk. */
   readonly hasUnsavedChanges: boolean;
-  /** Latest unsaved document snapshot held in memory (or `null` when synced). */
+  /**
+   * Latest unsaved document snapshot held in memory (frozen, or `null` when synced).
+   * Safe to read directly from UI state without mutating.
+   */
   readonly unsavedDoc: FileDocumentInput | null;
   /** Most recent save error (conflict, transient retry error, or terminal error). */
   readonly error: RuntimeError | null;
@@ -43,11 +46,11 @@ export interface FileSaveQueueOptions {
   /** Debounce delay in milliseconds after edits stop. Defaults to 500 ms. */
   debounceMs?: number;
   /**
-   * Delay before resending a failed transient `PUT`, either a fixed millisecond count or a
+   * Delay before resending a failed unknown-outcome `PUT`, either a fixed millisecond count or a
    * function of the 1-based retry attempt. Defaults to capped exponential backoff (500ms, 1s, 2s…).
    */
   retryDelayMs?: number | ((attempt: number) => number);
-  /** Maximum automatic retries for transient errors before stopping in `"error"`. Defaults to 3. */
+  /** Maximum automatic retries for unknown-outcome errors before stopping in `"error"`. Defaults to 3. */
   maxRetries?: number;
 }
 
@@ -58,13 +61,15 @@ function defaultRetryDelayMs(attempt: number): number {
   return Math.min(500 * 2 ** (attempt - 1), 5_000);
 }
 
-function cloneDoc(doc: FileDocumentInput): FileDocumentInput {
+/** Deep-clones and freezes a document snapshot so neither caller nor queue state can mutate it. */
+function cloneAndFreezeDoc(doc: FileDocumentInput): FileDocumentInput {
   if ("cells" in doc && doc.cells !== undefined) {
-    return {
-      cells: doc.cells.map((cell) => ({ kind: cell.kind, text: cell.text })),
-    };
+    const cells = doc.cells.map((cell) =>
+      Object.freeze({ kind: cell.kind, text: cell.text }),
+    );
+    return Object.freeze({ cells: Object.freeze(cells) as typeof cells });
   }
-  return { text: doc.text };
+  return Object.freeze({ text: doc.text });
 }
 
 function toRuntimeError(err: unknown): RuntimeError {
@@ -78,7 +83,16 @@ function toRuntimeError(err: unknown): RuntimeError {
   return new RuntimeError("network", message, { cause: err });
 }
 
-function isAutoRetryable(err: RuntimeError): boolean {
+/**
+ * Errors where the client cannot tell whether the `PUT` landed on disk before failing.
+ * For these, the queue MUST resend the exact failed payload with the old `expectedVersion`
+ * (relying on the server's idempotent `PUT`) before sending newer edits.
+ *
+ * By contrast, definite `4xx` rejections (`400`, `401`, `403`, `404`, `413`, `422`, `428`) mean
+ * the server rejected the write before modifying disk, so newer edits (e.g. undoing an oversized
+ * paste after `413`) can safely supersede the rejected payload with the same old `expectedVersion`.
+ */
+function isOutcomeUnknown(err: RuntimeError): boolean {
   return (
     err.kind === "timeout" ||
     err.kind === "network" ||
@@ -90,12 +104,14 @@ function isAutoRetryable(err: RuntimeError): boolean {
  * Per-file serialized auto-save queue (WEB_UI.md §2, M4-21).
  *
  * Guarantees:
- * - At most one `PUT /api/file` in flight per file.
+ * - At most one `PUT /api/file` in flight per file on the wire under all call sequences.
  * - Edits made while a `PUT` is in flight merge into a single follow-up save sent with the fresh
  *   `version` returned by the previous response.
- * - After a timeout, lost response, or non-409 error, resends the exact same payload with the old
- *   `expectedVersion` (safe because `PUT` is idempotent on the server) and sends newer edits only
- *   after that answers.
+ * - After a timeout, lost response, or 5xx error (unknown outcome), resends the exact same payload
+ *   with the old `expectedVersion` (safe because `PUT` is idempotent on the server) and sends
+ *   newer edits only after that answers.
+ * - After a definite `4xx` rejection other than `409`, stops automatic retries without poisoning
+ *   subsequent edits (newer edits replace the rejected payload and send with the old version).
  * - A `409 Conflict` stops the queue for this file and keeps the unsaved edits in memory so the UI
  *   can show the "changed on disk" banner (`Reload from disk` / `Overwrite disk`).
  * - Pure TypeScript with no React or DOM dependency.
@@ -113,9 +129,15 @@ export class FileSaveQueue {
   private error: RuntimeError | null = null;
   private retryAttempt = 0;
 
-  /** Payload currently being sent by an active `writeFile` call. */
+  /**
+   * True while an underlying `runtime.writeFile(...)` promise is unsettled on the wire, even if
+   * `resetFromDisk` bumped `generation` so its result will be ignored. Guarantees at most one
+   * `PUT` per path is ever in flight concurrently.
+   */
+  private requestInFlight = false;
+  /** Payload currently being sent by the active generation's `writeFile` call. */
   private inFlightDoc: FileDocumentInput | null = null;
-  /** Exact payload that failed a non-409 save and must be resent with old `version` first. */
+  /** Exact payload that failed an unknown-outcome save and must be resent with old `version` first. */
   private retryDoc: FileDocumentInput | null = null;
   /** Newer merged edits waiting to be sent after any in-flight or retry save succeeds. */
   private nextDoc: FileDocumentInput | null = null;
@@ -177,7 +199,7 @@ export class FileSaveQueue {
       return;
     }
 
-    const snapshot = cloneDoc(doc);
+    const snapshot = cloneAndFreezeDoc(doc);
 
     if (this.status === "conflict") {
       this.conflictDoc = snapshot;
@@ -188,14 +210,25 @@ export class FileSaveQueue {
     this.nextDoc = snapshot;
     this.nextDocEnqueuedAt = Date.now();
 
-    // If a save is in flight or waiting to retry, keep the newer edit queued behind it.
-    if (this.inFlightDoc !== null || this.status === "retrying") {
+    // If a save is in flight (including a stale pre-reset request still settling on the wire)
+    // or waiting to retry, keep the newer edit queued behind it.
+    if (
+      this.inFlightDoc !== null ||
+      this.requestInFlight ||
+      this.status === "retrying"
+    ) {
+      if (this.inFlightDoc === null && this.status !== "retrying") {
+        // A stale request from before `resetFromDisk` is still settling; stay "pending" until it
+        // completes and triggers `drainAfterStaleRequest()`.
+        this.status = "pending";
+      }
       this.emitState();
       return;
     }
 
-    // If previously stopped in terminal "error" (retries exhausted or non-retryable failure),
-    // keep any pending `retryDoc` intact and schedule a fresh debounced attempt.
+    // If previously stopped in terminal "error", preserve any unknown-outcome `retryDoc` and
+    // schedule a fresh debounced attempt. (For definite 4xx errors, `retryDoc` was already
+    // cleared so `this.nextDoc` replaces the rejected payload cleanly.)
     if (this.status === "error") {
       this.retryAttempt = 0;
       this.error = null;
@@ -220,7 +253,7 @@ export class FileSaveQueue {
         ok: false,
         status: "error",
         version: this.version,
-        error: new RuntimeError("bad_request", "Save queue has been disposed"),
+        error: new RuntimeError("disposed", "Save queue has been disposed"),
       });
     }
 
@@ -252,7 +285,7 @@ export class FileSaveQueue {
       this.flushWaiters.push(resolve);
     });
 
-    if (this.inFlightDoc === null) {
+    if (this.inFlightDoc === null && !this.requestInFlight) {
       this.clearTimers();
       if (this.status === "error") {
         this.retryAttempt = 0;
@@ -265,11 +298,17 @@ export class FileSaveQueue {
   }
 
   /**
-   * Resets the queue after reloading the file from disk (M4-02's "Reload from disk" action).
-   * Discards unsaved edits and any in-flight save response from before the reset, and settles any
-   * pending `flush()` waiters with the reloaded version.
+   * Resets the queue after reloading the file from disk (M4-02's "Reload from disk" action, or
+   * M4-09 external-reload handling).
+   *
+   * Discards unsaved edits and ignores any in-flight save response from before the reset, while
+   * still serializing any subsequent save behind an unsettled wire request so at most one `PUT`
+   * per path is ever in flight. Settles any pending `flush()` waiters with the reloaded version.
    */
   resetFromDisk(newVersion: string): void {
+    if (this.disposed) {
+      return;
+    }
     this.generation += 1;
     this.clearTimers();
     this.version = newVersion;
@@ -292,6 +331,9 @@ export class FileSaveQueue {
   /**
    * Resolves a `409` conflict by adopting the latest on-disk `diskVersion` and immediately saving
    * the preserved in-memory edits on top of it (M4-02's "Overwrite disk" action).
+   *
+   * Must only be called when `getState().status === "conflict"` (in which case no save is in
+   * flight); throws a `RuntimeError("bad_request")` otherwise.
    */
   resolveConflictWithVersion(diskVersion: string): Promise<FlushResult> {
     if (this.disposed) {
@@ -299,11 +341,18 @@ export class FileSaveQueue {
         ok: false,
         status: "error",
         version: this.version,
-        error: new RuntimeError("bad_request", "Save queue has been disposed"),
+        error: new RuntimeError("disposed", "Save queue has been disposed"),
       });
     }
 
-    const latestUnsaved = this.getLatestUnsavedDoc();
+    if (this.status !== "conflict") {
+      throw new RuntimeError(
+        "bad_request",
+        `resolveConflictWithVersion() requires status "conflict" (current status: "${this.status}")`,
+      );
+    }
+
+    const latestUnsaved = this.conflictDoc;
     this.generation += 1;
     this.clearTimers();
     this.version = diskVersion;
@@ -312,7 +361,7 @@ export class FileSaveQueue {
     this.inFlightDoc = null;
     this.retryDoc = null;
     this.conflictDoc = null;
-    this.nextDoc = latestUnsaved ? cloneDoc(latestUnsaved) : null;
+    this.nextDoc = latestUnsaved;
     this.nextDocEnqueuedAt = Date.now();
     this.status = this.nextDoc ? "pending" : "idle";
     this.emitState();
@@ -333,7 +382,7 @@ export class FileSaveQueue {
     this.nextDoc = null;
     this.conflictDoc = null;
     this.flushRequested = false;
-    const err = new RuntimeError("bad_request", "Save queue has been disposed");
+    const err = new RuntimeError("disposed", "Save queue has been disposed");
     this.settleFlushWaiters({
       ok: false,
       status: "error",
@@ -373,11 +422,17 @@ export class FileSaveQueue {
   }
 
   private startNextWrite(): void {
-    if (this.disposed || this.inFlightDoc !== null || this.status === "conflict") {
+    if (
+      this.disposed ||
+      this.requestInFlight ||
+      this.inFlightDoc !== null ||
+      this.status === "conflict"
+    ) {
       return;
     }
 
-    // Always resend a failed non-409 payload first with the old `version` before sending newer edits.
+    // Always resend an unknown-outcome failed payload first with the old `version` before sending
+    // newer edits.
     let payload: FileDocumentInput | null = null;
     if (this.retryDoc !== null) {
       payload = this.retryDoc;
@@ -399,6 +454,7 @@ export class FileSaveQueue {
       return;
     }
 
+    this.requestInFlight = true;
     this.inFlightDoc = payload;
     this.status = "saving";
     this.emitState();
@@ -406,34 +462,61 @@ export class FileSaveQueue {
     const attemptGen = this.generation;
     const expectedVersion = this.version;
 
-    // Send a clone so the runtime cannot accidentally mutate our stored snapshot.
-    const requestPayload = cloneDoc(payload);
-
     let writePromise: Promise<{ version: string }>;
     try {
-      writePromise = this.runtime.writeFile(
-        this.path,
-        requestPayload,
-        expectedVersion,
-      );
+      writePromise = this.runtime.writeFile(this.path, payload, expectedVersion);
     } catch (syncError) {
       writePromise = Promise.reject(syncError);
     }
 
     void writePromise.then(
       (result) => {
-        if (this.disposed || attemptGen !== this.generation) {
+        this.requestInFlight = false;
+        if (this.disposed) {
+          return;
+        }
+        if (attemptGen !== this.generation) {
+          this.drainAfterStaleRequest();
           return;
         }
         this.onWriteSuccess(result.version);
       },
       (rawError: unknown) => {
-        if (this.disposed || attemptGen !== this.generation) {
+        this.requestInFlight = false;
+        if (this.disposed) {
+          return;
+        }
+        if (attemptGen !== this.generation) {
+          this.drainAfterStaleRequest();
           return;
         }
         this.onWriteFailure(toRuntimeError(rawError));
       },
     );
+  }
+
+  /**
+   * Called when an unsettled `PUT` from before `resetFromDisk` finally completes on the wire.
+   * Starts any edits queued after the reset without ever overlapping two wire requests.
+   */
+  private drainAfterStaleRequest(): void {
+    if (this.status === "conflict" || this.inFlightDoc !== null) {
+      return;
+    }
+    if (this.nextDoc === null && this.retryDoc === null) {
+      return;
+    }
+    const elapsed = Math.max(0, Date.now() - this.nextDocEnqueuedAt);
+    const remaining = this.flushRequested
+      ? 0
+      : Math.max(0, this.debounceMs - elapsed);
+    if (remaining === 0) {
+      this.startNextWrite();
+    } else {
+      this.status = "pending";
+      this.scheduleDebounce(remaining);
+      this.emitState();
+    }
   }
 
   private onWriteSuccess(newVersion: string): void {
@@ -493,22 +576,43 @@ export class FileSaveQueue {
       return;
     }
 
-    // Non-409 failure: keep the exact failed payload to resend with the old `expectedVersion`.
-    this.retryDoc = failedDoc;
-    this.error = err;
+    if (isOutcomeUnknown(err)) {
+      // Unknown outcome (timeout, network error, 5xx): keep the exact failed payload to resend
+      // with the old `expectedVersion` before sending any newer edits.
+      this.retryDoc = failedDoc;
+      this.error = err;
 
-    if (isAutoRetryable(err) && this.retryAttempt < this.maxRetries) {
-      this.retryAttempt += 1;
-      this.status = "retrying";
-      const delay = this.retryDelay(this.retryAttempt);
-      this.scheduleRetry(delay);
+      if (this.retryAttempt < this.maxRetries) {
+        this.retryAttempt += 1;
+        this.status = "retrying";
+        const delay = this.retryDelay(this.retryAttempt);
+        this.scheduleRetry(delay);
+        this.emitState();
+        return;
+      }
+
+      // Retries exhausted: stop automatic retries while preserving `retryDoc` and `nextDoc`.
+      this.clearTimers();
+      this.status = "error";
+      this.flushRequested = false;
       this.emitState();
+      this.settleFlushWaiters({
+        ok: false,
+        status: "error",
+        version: this.version,
+        error: err,
+      });
       return;
     }
 
-    // Retries exhausted or non-retryable error (e.g. 401/403/404/428/400): stop automatic retries
-    // while preserving `retryDoc` and `nextDoc` in memory so an explicit retry/flush still resends
-    // `retryDoc` with the old `version` first.
+    // Definite 4xx rejection (e.g. 400, 401, 403, 404, 413, 422, 428): the server rejected the
+    // request before writing to disk, so `this.version` is still current. Do NOT lock `retryDoc`
+    // to a rejected payload; keep the latest unsaved doc in `nextDoc` so a newer edit cleanly
+    // supersedes it, while an explicit `flush()` without edits still retries it with `this.version`.
+    this.retryDoc = null;
+    this.nextDoc = this.nextDoc ?? failedDoc;
+    this.error = err;
+    this.retryAttempt = 0;
     this.clearTimers();
     this.status = "error";
     this.flushRequested = false;
@@ -534,7 +638,7 @@ export class FileSaveQueue {
       status: this.status,
       version: this.version,
       hasUnsavedChanges: latest !== null,
-      unsavedDoc: latest ? cloneDoc(latest) : null,
+      unsavedDoc: latest,
       error: this.error,
       retryAttempt: this.retryAttempt,
     };

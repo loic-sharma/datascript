@@ -68,5 +68,15 @@ workspace shell is M4-02. Split out of M4-02.
 - [x] `cargo build --workspace` passes on a fresh clone without running the web build first.
 
 ## Follow-ups
+- **Note (save queue retry refinement):** Resending the exact failed payload with the old
+  `expectedVersion` before newer edits applies when the server outcome is unknown (`timeout`,
+  `network`, `server_error` 5xx). On a definite `4xx` rejection other than `409` (such as `400`,
+  `401`, `403`, `404`, `413`, `422`, `428`), the server rejected the write before modifying disk,
+  so `retryDoc` is cleared and newer edits can safely supersede the rejected payload with the same
+  old `expectedVersion` (e.g. undoing an oversized paste after `413`).
 - Isolate `ui-prefs.json` in the Playwright harness (e.g. via a config-dir flag or env var on
   `ds ui`) once theme/preferences persistence is tested in E2E (carried over to M4-02).
+- Align axum's JSON body limit on `/api/file` and `/api/check` with `MAX_EDITABLE_FILE_BYTES`
+  (16 MiB) instead of axum's default 2 MiB limit (tracked in M4-23).
+- Ensure release packaging runs `npm run build` in `web/` before `cargo build --release` so
+  release binaries embed the built SPA instead of the fallback page (carried over to M6-02).
