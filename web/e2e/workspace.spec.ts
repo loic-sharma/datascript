@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { Page } from "@playwright/test";
 import {
   attachCspMonitor,
   expect,
@@ -8,7 +9,28 @@ import {
   test,
 } from "./harness.ts";
 
-const MOD_KEY = process.platform === "darwin" ? "Meta" : "Control";
+/**
+ * Matches the browser's own `isMacPlatform()` detection (`web/src/workspace/platform.ts`).
+ * Note: `devices["Desktop Chrome"]` in `playwright.config.ts` emulates Windows even on macOS
+ * hosts, so tests must query the browser rather than Node's `process.platform`.
+ */
+async function getBrowserModKey(page: Page): Promise<"Meta" | "Control"> {
+  const isMac = await page.evaluate(() => {
+    const nav = navigator as Navigator & {
+      userAgentData?: { platform?: string };
+    };
+    const platform =
+      nav.userAgentData?.platform ||
+      navigator.platform ||
+      navigator.userAgent ||
+      "";
+    return /mac|iphone|ipad|ipod/i.test(platform);
+  });
+  return isMac ? "Meta" : "Control";
+}
+
+/** CodeMirror editing modifier (select-all / undo) follows the host OS in Playwright Chromium. */
+const EDITOR_MOD_KEY = process.platform === "darwin" ? "Meta" : "Control";
 
 const SAMPLE_ORDERS_CSV =
   "orderId,customerId,amount,timestamp\n1,c-001,120.5,2026-01-10T00:00:00Z\n2,c-002,89.0,2026-01-11T00:00:00Z\n";
@@ -78,7 +100,7 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       // Focus cell 2 (third cell) and insert `data/orders.csv` via tree double-click -> `../data/orders.csv`.
       const cell2Editor = cells.nth(2).locator(".cm-content");
       await cell2Editor.click();
-      await page.keyboard.press(`${MOD_KEY}+a`);
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
       await page.keyboard.press("Backspace");
 
       await page.getByTestId("tree-row-data").click();
@@ -147,6 +169,7 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
     try {
       const monitor = await attachCspMonitor(page);
       await signIn(page, instance);
+      const modKey = await getBrowserModKey(page);
 
       await page.getByTestId("tree-row-analysis.dsnb").click();
       const cells = page.getByTestId("notebook-cell");
@@ -170,7 +193,7 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       await cell1Editor.click();
       await page.keyboard.press("End");
       await page.keyboard.type(" // local v1");
-      await page.keyboard.press(`${MOD_KEY}+s`);
+      await page.keyboard.press(`${modKey}+s`);
 
       await expect(page.getByTestId("conflict-banner")).toBeVisible();
       await expect(tab).toHaveAttribute("data-save-status", "conflict");
@@ -203,9 +226,9 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
 
       const reloadedCell1 = cells.nth(1).locator(".cm-content");
       await reloadedCell1.click();
-      await page.keyboard.press(`${MOD_KEY}+a`);
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
       await page.keyboard.type("from 'orders.csv' | take 99");
-      await page.keyboard.press(`${MOD_KEY}+s`);
+      await page.keyboard.press(`${modKey}+s`);
 
       await expect(page.getByTestId("conflict-banner")).toBeVisible();
       await expect(tab).toHaveAttribute("data-save-status", "conflict");
@@ -251,6 +274,7 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       const monitor = await attachCspMonitor(page);
       await page.setViewportSize({ width: 1280, height: 700 });
       await signIn(page, instance);
+      const modKey = await getBrowserModKey(page);
 
       // Open both files in tabs.
       await page.getByTestId("tree-row-alpha.dsnb").click();
@@ -298,7 +322,7 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       await firstCellEditor.click();
       await page.keyboard.press("End");
       await page.keyboard.type(" // editA");
-      await page.keyboard.press(`${MOD_KEY}+s`);
+      await page.keyboard.press(`${modKey}+s`);
 
       await putInFlight;
       await expect(alphaTab).toHaveAttribute("data-save-status", "saving");
@@ -328,7 +352,7 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       await betaEditor.click();
       await page.keyboard.press("End");
       await page.keyboard.type(" // editB");
-      await page.keyboard.press(`${MOD_KEY}+s`);
+      await page.keyboard.press(`${modKey}+s`);
       await expect(betaTab).toHaveAttribute("data-save-status", "saved");
 
       await canvas.evaluate((el) => {
@@ -349,7 +373,7 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
         .locator(".cm-content");
       await expect(alphaCell0Back).toContainText("// editA");
       await alphaCell0Back.click();
-      await page.keyboard.press(`${MOD_KEY}+z`);
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+z`);
       await expect(alphaCell0Back).not.toContainText("// editA");
 
       // Switch back to beta.ds -> scroll position AND undo history are preserved!
@@ -362,7 +386,7 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
         .locator(".cm-content");
       await expect(betaEditorBack).toContainText("// editB");
       await betaEditorBack.click();
-      await page.keyboard.press(`${MOD_KEY}+z`);
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+z`);
       await expect(betaEditorBack).not.toContainText("// editB");
 
       // Trigger changed-on-disk state on betaTab and verify tab reflects conflict.
@@ -373,7 +397,7 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       );
       await betaEditorBack.click();
       await page.keyboard.type("x");
-      await page.keyboard.press(`${MOD_KEY}+s`);
+      await page.keyboard.press(`${modKey}+s`);
       await expect(betaTab).toHaveAttribute("data-save-status", "conflict");
 
       expect(await monitor.getViolations()).toEqual([]);
@@ -501,10 +525,11 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       ).toBe(true);
 
       // 6. Left pane collapses via Cmd/Ctrl+B; right pane starts collapsed and toggles.
+      const modKey = await getBrowserModKey(page);
       await expect(page.getByTestId("right-pane")).toBeHidden();
-      await page.keyboard.press(`${MOD_KEY}+b`);
+      await page.keyboard.press(`${modKey}+b`);
       await expect(page.getByTestId("left-pane")).toBeHidden();
-      await page.keyboard.press(`${MOD_KEY}+b`);
+      await page.keyboard.press(`${modKey}+b`);
       await expect(page.getByTestId("left-pane")).toBeVisible();
 
       await page.getByTestId("toggle-right-pane").click();
@@ -562,7 +587,7 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       await page.getByTestId("tree-row-notes.dsnb").click();
       const editor = page.getByTestId("notebook-cell").first().locator(".cm-content");
       await editor.click();
-      await page.keyboard.press(`${MOD_KEY}+a`);
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
       await page.keyboard.type("from ");
       await page.getByTestId("tree-row-data").click();
       await page.getByTestId("tree-row-data/orders.csv").dblclick();
@@ -643,6 +668,15 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
         page.getByText(/Only loaded.*folders were searched/),
       ).toBeVisible();
       await page.getByRole("button", { name: "Clear filter" }).click();
+
+      // Opening New Notebook triggers deeper folder discovery so `d1/d2/d3/d4/d5/` appears in the picker.
+      await page.getByTestId("new-notebook-button").click();
+      await page.getByTestId("new-notebook-folder-select").click();
+      await expect(
+        page.getByRole("option", { name: "d1/d2/d3/d4/d5/" }),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
 
       // Expand down to depth 5 (`d1/d2/d3/d4/d5`) and verify toggling hidden files reloads it.
       for (const dir of [
@@ -762,9 +796,10 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
         "```ds\nfrom 'orders.csv' | take 77\n```\n",
         "utf8",
       );
+      const modKey = await getBrowserModKey(page);
       await conflictEditor.click();
       await page.keyboard.type(" // local-conflict");
-      await page.keyboard.press(`${MOD_KEY}+s`);
+      await page.keyboard.press(`${modKey}+s`);
       await expect(page.getByTestId("conflict-banner")).toBeVisible();
 
       await page.getByRole("button", { name: "Close conflict.dsnb" }).click();
@@ -793,7 +828,7 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
     }
   });
 
-  test("closing a tab whose pending flush hits 409 keeps the tab open, non-QWERTY shortcuts work, failed Scratchpad version fetch stays unsaved, and filter clicks ignore folder toggles", async ({
+  test("closing a tab whose pending flush hits 409 keeps the tab open, reopen cancels pending close, platform shortcuts & Scratchpad retry work, and filter clicks ignore folder toggles", async ({
     page,
   }) => {
     const instance = await startDsUi({
@@ -816,33 +851,62 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       await page.getByRole("button", { name: "Clear file filter" }).click();
       await expect(page.getByTestId("tree-row-data/orders.csv")).toBeHidden();
 
-      // 2. Non-QWERTY shortcut (logical `b` on a different physical `code`) toggles left pane.
-      await page.evaluate(() => {
+      // 2. Non-QWERTY shortcut (logical `b` on a different physical `code`) toggles left pane,
+      // strictly honoring the platform modifier (never hijacking the opposite modifier) and
+      // skipping while modal dialogs are open.
+      const modKey = await getBrowserModKey(page);
+      const isMac = modKey === "Meta";
+      await page.evaluate((mac) => {
         window.dispatchEvent(
           new KeyboardEvent("keydown", {
             key: "b",
             code: "KeyX",
-            ctrlKey: true,
+            metaKey: mac,
+            ctrlKey: !mac,
             bubbles: true,
             cancelable: true,
           }),
         );
-      });
+      }, isMac);
       await expect(page.getByTestId("left-pane")).toBeHidden();
-      await page.evaluate(() => {
+      await page.evaluate((mac) => {
         window.dispatchEvent(
           new KeyboardEvent("keydown", {
             key: "b",
             code: "KeyX",
-            ctrlKey: true,
+            metaKey: mac,
+            ctrlKey: !mac,
             bubbles: true,
             cancelable: true,
           }),
         );
-      });
+      }, isMac);
       await expect(page.getByTestId("left-pane")).toBeVisible();
 
-      // 3. Save Scratchpad stays unsaved (never falsely "saved" with no queue) if version fetch fails.
+      // Opposite modifier (e.g. Ctrl+B on macOS or Meta+B on Windows/Linux) must NOT toggle the sidebar.
+      await page.evaluate((mac) => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "b",
+            code: "KeyB",
+            ctrlKey: mac,
+            metaKey: !mac,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }, isMac);
+      await expect(page.getByTestId("left-pane")).toBeVisible();
+
+      // Shortcuts must not toggle sidebars while a modal dialog is open.
+      await page.getByTestId("new-notebook-button").click();
+      await expect(page.getByTestId("new-notebook-dialog")).toBeVisible();
+      await page.keyboard.press(`${modKey}+b`);
+      await expect(page.getByTestId("left-pane")).toBeVisible();
+      await page.keyboard.press("Escape");
+
+      // 3. Save Scratchpad converts the tab once `createFile` succeeds (no orphan file on disk),
+      // surfaces an auto-save init error banner if the fallback `GET` fails, and recovers on Retry.
       await page.route("**/api/file**", async (route) => {
         const req = route.request();
         if (req.method() === "POST") {
@@ -872,24 +936,23 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       // Also exercises dotted name without `.dsnb` -> becomes `broken.q1.dsnb`.
       await page.getByTestId("save-scratchpad-name-input").fill("broken.q1");
       await page.getByTestId("save-scratchpad-submit").click();
-      await expect(page.getByTestId("save-scratchpad-dialog")).toBeVisible();
-      await expect(
-        page.getByTestId("save-scratchpad-dialog").getByRole("alert"),
-      ).toContainText("simulated read failure");
-      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("save-scratchpad-dialog")).toBeHidden();
       await page.unroute("**/api/file**");
 
-      // Scratchpad tab was NOT half-converted to a saved tab without a queue.
-      await expect(page.getByTestId("open-tab").first()).toContainText(
-        "Scratchpad",
+      // Tab points to the created file on disk with error status (never falsely "saved") and Retry banner.
+      const brokenTab = page
+        .getByTestId("open-tab")
+        .filter({ hasText: "broken.q1.dsnb" });
+      await expect(brokenTab).toBeVisible();
+      await expect(brokenTab).toHaveAttribute("data-save-status", "error");
+      await expect(page.getByTestId("save-error-banner")).toContainText(
+        "Created broken.q1.dsnb, but could not start auto-save.",
       );
-      await expect(page.getByTestId("open-tab").first()).toHaveAttribute(
-        "data-save-status",
-        "unsaved",
-      );
+      await page.getByTestId("retry-save-button").click();
+      await expect(page.getByTestId("save-error-banner")).toBeHidden();
+      await expect(brokenTab).toHaveAttribute("data-save-status", "saved");
 
-      // 4. Closing a tab within the 500ms debounce when disk changed externally hits 409 and
-      // keeps the tab open with the conflict banner and preserved local edits.
+      // 4. Reopening a tab while its close flush is in flight cancels the pending close.
       await page.getByTestId("tree-row-report.dsnb").click();
       const reportEditor = page
         .getByTestId("notebook-cell")
@@ -897,6 +960,41 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
         .locator(".cm-content");
       await expect(reportEditor).toContainText("from 'data/orders.csv'");
 
+      let releaseClosePut: (() => void) | null = null;
+      let resolveClosePutStarted!: () => void;
+      const closePutInFlight = new Promise<void>((resolve) => {
+        resolveClosePutStarted = resolve;
+      });
+      await page.route("**/api/file", async (route) => {
+        if (route.request().method() === "PUT" && !releaseClosePut) {
+          resolveClosePutStarted();
+          await new Promise<void>((done) => {
+            releaseClosePut = done;
+          });
+        }
+        await route.continue();
+      });
+
+      await reportEditor.click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" // reopen-cancels-close");
+      await page.getByRole("button", { name: "Close report.dsnb" }).click();
+      await closePutInFlight;
+
+      // Reopen the same file from the tree while the close flush is still in flight.
+      await page.getByTestId("tree-row-report.dsnb").click();
+      releaseClosePut!();
+
+      const reportTab = page
+        .getByTestId("open-tab")
+        .filter({ hasText: "report.dsnb" });
+      await expect(reportTab).toBeVisible();
+      await expect(reportTab).toHaveAttribute("data-save-status", "saved");
+      await page.unroute("**/api/file");
+      await expect(reportEditor).toContainText("// reopen-cancels-close");
+
+      // 5. Closing a tab within the 500ms debounce when disk changed externally hits 409 and
+      // keeps the tab open with the conflict banner and preserved local edits.
       await reportEditor.click();
       await page.keyboard.press("End");
       await page.keyboard.type(" // keep-me-on-close");
@@ -911,9 +1009,6 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       await page.getByRole("button", { name: "Close report.dsnb" }).click();
 
       // Tab must remain open with conflict banner and local edit intact.
-      const reportTab = page
-        .getByTestId("open-tab")
-        .filter({ hasText: "report.dsnb" });
       await expect(reportTab).toBeVisible();
       await expect(reportTab).toHaveAttribute("data-save-status", "conflict");
       await expect(page.getByTestId("conflict-banner")).toBeVisible();
@@ -1053,10 +1148,11 @@ test.describe("M4-02 visual-regression baselines (both themes @ 1280 & 1440)", (
             .getByTestId("notebook-cell")
             .nth(2)
             .locator(".cm-content");
+          const visualModKey = await getBrowserModKey(page);
           await cell2.click();
           await page.keyboard.press("End");
           await page.keyboard.type(" // draft");
-          await page.keyboard.press(`${MOD_KEY}+s`);
+          await page.keyboard.press(`${visualModKey}+s`);
           await expect(page.getByTestId("conflict-banner")).toBeVisible();
 
           if (captureDir) {

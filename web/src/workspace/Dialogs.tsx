@@ -30,6 +30,8 @@ export interface NewNotebookDialogProps {
   onOpenChange: (open: boolean) => void;
   /** Workspace-relative directory paths (e.g. `["data", "notebooks"]`). */
   folders: readonly string[];
+  /** True when the folder list is partial because some nested directories have not been scanned. */
+  foldersTruncated?: boolean;
   /** Called with the validated workspace-relative POSIX `.dsnb` path; throws/returns error string on failure. */
   onCreate: (fullPath: string) => Promise<void>;
 }
@@ -42,6 +44,7 @@ export function NewNotebookDialog({
   open,
   onOpenChange,
   folders,
+  foldersTruncated = false,
   onCreate,
 }: NewNotebookDialogProps) {
   const [name, setName] = useState("");
@@ -164,6 +167,15 @@ export function NewNotebookDialog({
                   ))}
                 </SelectContent>
               </Select>
+              {foldersTruncated && (
+                <p
+                  data-testid="folders-truncated-note"
+                  className="m-0 text-[11px] leading-4 text-text-tertiary"
+                >
+                  Showing loaded folders only; expand deeper folders in the file
+                  tree to target them.
+                </p>
+              )}
             </div>
           </DialogBody>
           <DialogFooter>
@@ -194,6 +206,8 @@ export interface SaveScratchpadDialogProps {
   onOpenChange: (open: boolean) => void;
   /** Workspace-relative directory paths (e.g. `["data", "notebooks"]`). */
   folders: readonly string[];
+  /** True when the folder list is partial because some nested directories have not been scanned. */
+  foldersTruncated?: boolean;
   /** Current Scratchpad cells (used to generate concrete path warnings when a subfolder is chosen). */
   cells: readonly Cell[];
   /** Called with the validated workspace-relative POSIX `.dsnb` path. */
@@ -209,6 +223,7 @@ export function SaveScratchpadDialog({
   open,
   onOpenChange,
   folders,
+  foldersTruncated = false,
   cells,
   onSave,
 }: SaveScratchpadDialogProps) {
@@ -341,6 +356,15 @@ export function SaveScratchpadDialog({
                   ))}
                 </SelectContent>
               </Select>
+              {foldersTruncated && (
+                <p
+                  data-testid="folders-truncated-note"
+                  className="m-0 text-[11px] leading-4 text-text-tertiary"
+                >
+                  Showing loaded folders only; expand deeper folders in the file
+                  tree to target them.
+                </p>
+              )}
             </div>
 
             {warning && (

@@ -106,12 +106,12 @@ function TabTrailingSlot({
         <Icon icon={AlertTriangle} size={12} />
       </span>
     );
-  } else if (status === "error") {
+  } else if (status === "error" || status === "load_error") {
     indicator = (
       <span
         data-testid="tab-status-icon"
-        data-status="error"
-        aria-label="Save failed"
+        data-status={status}
+        aria-label={status === "load_error" ? "Could not open" : "Save failed"}
         className="inline-grid place-items-center text-error transition-opacity duration-100 group-hover/slot:opacity-0 group-focus-within/slot:opacity-0"
       >
         <Icon icon={AlertCircle} size={12} />

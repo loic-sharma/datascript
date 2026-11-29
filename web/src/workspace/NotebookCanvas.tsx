@@ -260,16 +260,21 @@ export function NotebookCanvas({
             </div>
           )}
 
-          {/* Terminal Save Error Banner */}
-          {isSaveError && (
+          {/* Terminal Save Error or Auto-save Init Failure Banner */}
+          {(isSaveError || Boolean(tab.autoSaveInitError)) && (
             <div
               data-testid="save-error-banner"
               className={cn("mb-4", isNotebookLike && "ml-7")}
             >
               <Banner
                 severity="error"
-                title={`Could not save ${tab.title}.`}
+                title={
+                  tab.autoSaveInitError
+                    ? `Created ${tab.title}, but could not start auto-save.`
+                    : `Could not save ${tab.title}.`
+                }
                 description={
+                  tab.autoSaveInitError ??
                   tab.saveState?.error?.message ??
                   "Edits are kept in this tab until saving succeeds."
                 }
@@ -277,6 +282,7 @@ export function NotebookCanvas({
                   <Button
                     variant="secondary"
                     size="sm"
+                    data-testid="retry-save-button"
                     onClick={() => onRetrySave(tab.id)}
                   >
                     Retry now

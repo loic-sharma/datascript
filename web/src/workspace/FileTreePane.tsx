@@ -33,6 +33,8 @@ export interface FileTreePaneProps {
   expandedDirs: ReadonlySet<string>;
   /** Whether hidden files and workspace clutter are included. */
   showHidden: boolean;
+  /** Whether the runtime exposes workspace file listing/editing (`capabilities.workspaceFiles`). */
+  workspaceFilesEnabled?: boolean;
   /** True when the initial bounded scan stopped before visiting every nested folder. */
   treeScanTruncated?: boolean;
   /** Error loading the root directory, if any. */
@@ -144,6 +146,7 @@ export function FileTreePane({
   loadingDirs,
   expandedDirs,
   showHidden,
+  workspaceFilesEnabled = true,
   treeScanTruncated = false,
   treeError,
   activeFilePath,
@@ -215,6 +218,7 @@ export function FileTreePane({
           <IconButton
             aria-label="New notebook"
             data-testid="new-notebook-button"
+            disabled={!workspaceFilesEnabled}
             onClick={onNewNotebook}
           >
             <Icon icon={FilePlus} size={16} />
@@ -228,6 +232,7 @@ export function FileTreePane({
           <IconButton
             aria-label="Show hidden files"
             data-testid="toggle-hidden-files"
+            disabled={!workspaceFilesEnabled}
             pressed={showHidden}
             onClick={onToggleHidden}
           >
@@ -238,7 +243,7 @@ export function FileTreePane({
           <IconButton
             aria-label="Collapse all"
             data-testid="collapse-all-button"
-            disabled={expandedDirs.size === 0}
+            disabled={!workspaceFilesEnabled || expandedDirs.size === 0}
             onClick={onCollapseAll}
           >
             <Icon icon={ChevronsDownUp} size={16} />
@@ -262,7 +267,13 @@ export function FileTreePane({
 
       {/* Scrollable tree */}
       <div className="flex-1 min-h-0 overflow-y-auto py-1">
-        {treeError ? (
+        {!workspaceFilesEnabled && hostTables.length === 0 ? (
+          <EmptyState
+            icon={Folder}
+            title="Workspace files unavailable"
+            description="This runtime does not expose a local workspace directory. Use a Scratchpad to run queries."
+          />
+        ) : treeError ? (
           <div className="px-2 py-2">
             <Banner
               severity="error"
@@ -330,6 +341,11 @@ export function FileTreePane({
           />
         ) : (
           <div role="tree" aria-label="Workspace files" className="pb-2">
+            {!workspaceFilesEnabled && (
+              <p className="m-0 px-3 py-2 text-[12px] leading-4 text-text-tertiary">
+                Workspace files are unavailable in this runtime.
+              </p>
+            )}
             {isFiltering && treeScanTruncated && (
               <p
                 data-testid="filter-truncated-notice"

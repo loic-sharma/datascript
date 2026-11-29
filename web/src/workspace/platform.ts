@@ -8,9 +8,9 @@ export function isMacPlatform(): boolean {
   }
   const platform =
     (navigator as Navigator & { userAgentData?: { platform?: string } })
-      .userAgentData?.platform ??
-    navigator.platform ??
-    navigator.userAgent ??
+      .userAgentData?.platform ||
+    navigator.platform ||
+    navigator.userAgent ||
     "";
   return /mac|iphone|ipad|ipod/i.test(platform);
 }

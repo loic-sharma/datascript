@@ -221,6 +221,18 @@ describe("tab disambiguation & file path validation helpers", () => {
       path: "sales.q3.dsnb",
       fileName: "sales.q3.dsnb",
     });
+    expect(normalizeNewWorkspaceFilePath(".", "Q3.DSNB")).toEqual({
+      ok: true,
+      path: "Q3.dsnb",
+      fileName: "Q3.dsnb",
+    });
+    expect(
+      normalizeNewWorkspaceFilePath(".", "Query.DS", { allowScript: true }),
+    ).toEqual({
+      ok: true,
+      path: "Query.ds",
+      fileName: "Query.ds",
+    });
     expect(
       normalizeNewWorkspaceFilePath("notebooks/", "q3-review.dsnb"),
     ).toEqual({
@@ -271,6 +283,10 @@ describe("tab disambiguation & file path validation helpers", () => {
     };
 
     expect(getTabSaveStatus({ ...baseTab, path: null })).toBe("unsaved");
+    // A tab that failed to load reports "load_error" ("Could not open"), never "Save failed".
+    expect(getTabSaveStatus({ ...baseTab, loadError: "File not found" })).toBe(
+      "load_error",
+    );
     // A non-loading tab with a disk path but no attached save queue must report "error", not "saved".
     expect(getTabSaveStatus(baseTab)).toBe("error");
     expect(getTabSaveStatus({ ...baseTab, loading: true })).toBe("saved");
@@ -337,6 +353,7 @@ describe("tab disambiguation & file path validation helpers", () => {
       "Auto-save paused: changed on disk",
     );
     expect(getTabSaveStatusLabel("error")).toBe("Save failed");
+    expect(getTabSaveStatusLabel("load_error")).toBe("Could not open");
     expect(getTabSaveStatusLabel("unsaved")).toBe("Unsaved");
   });
 });

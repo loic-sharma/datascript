@@ -42,6 +42,7 @@ import {
   isHostTablePosition,
   isTablePosition,
 } from "./paths.ts";
+import { isMacPlatform } from "./platform.ts";
 import type { EditableCell, OpenTab, SelectedSource } from "./types.ts";
 
 const DEFAULT_LEFT_WIDTH = 256;
@@ -55,6 +56,8 @@ const MAX_RIGHT_WIDTH = 520;
 const AUTO_SAVE_DEBOUNCE_MS = 500;
 const MAX_SCAN_DIRS = 40;
 const MAX_SCAN_DEPTH = 4;
+const MAX_PICKER_SCAN_DIRS = 120;
+const MAX_PICKER_SCAN_DEPTH = 8;
 const MAX_PREVIEW_DATA_FILES = 20;
 
 let idCounter = 0;
@@ -531,15 +534,84 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           "error",
         );
       } finally {
-        setLoadingDirs((prev) => {
-          const next = new Set(prev);
-          next.delete(dirPath);
-          return next;
-        });
+        if (scanGen === treeScanGenRef.current) {
+          setLoadingDirs((prev) => {
+            const next = new Set(prev);
+            next.delete(dirPath);
+            return next;
+          });
+        }
       }
     },
     [runtime, showToast],
   );
+
+  // When New Notebook or Save Scratchpad opens on a partially scanned workspace, continue scanning
+  // deeper directories on demand so the Folder picker lists nested directories up to a higher cap.
+  const scanFoldersForPicker = useCallback(async () => {
+    const scanGen = treeScanGenRef.current;
+    const includeHidden = showHiddenRef.current;
+    const known = entriesByDirRef.current;
+    const queue: Array<{ dir: string; depth: number }> = [];
+    const seen = new Set<string>(Object.keys(known));
+
+    for (const entries of Object.values(known)) {
+      for (const entry of entries) {
+        if (entry.kind === "directory" && !seen.has(entry.path)) {
+          const depth = entry.path.split("/").length;
+          if (depth <= MAX_PICKER_SCAN_DEPTH) {
+            seen.add(entry.path);
+            queue.push({ dir: entry.path, depth });
+          }
+        }
+      }
+    }
+
+    if (queue.length === 0) {
+      return;
+    }
+
+    const discovered: Record<string, readonly FileEntry[]> = {};
+    let visited = 0;
+    while (queue.length > 0 && visited < MAX_PICKER_SCAN_DIRS) {
+      if (scanGen !== treeScanGenRef.current) {
+        return;
+      }
+      const current = queue.shift()!;
+      visited += 1;
+      try {
+        const children = await runtime.listFiles(current.dir, {
+          includeHidden,
+        });
+        if (scanGen !== treeScanGenRef.current) {
+          return;
+        }
+        discovered[current.dir] = children;
+        for (const child of children) {
+          if (
+            child.kind === "directory" &&
+            !seen.has(child.path) &&
+            current.depth < MAX_PICKER_SCAN_DEPTH
+          ) {
+            seen.add(child.path);
+            queue.push({ dir: child.path, depth: current.depth + 1 });
+          }
+        }
+      } catch {
+        // Ignore unreadable directories.
+      }
+    }
+
+    if (scanGen !== treeScanGenRef.current) {
+      return;
+    }
+    if (Object.keys(discovered).length > 0) {
+      if (scanGenExtraDirsRef.current.gen === scanGen) {
+        Object.assign(scanGenExtraDirsRef.current.entries, discovered);
+      }
+      setEntriesByDir((prev) => ({ ...prev, ...discovered }));
+    }
+  }, [runtime]);
 
   useEffect(() => {
     let active = true;
@@ -725,6 +797,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     [runtime, updateTabs, attachSaveQueue],
   );
 
+  const handleSelectTab = useCallback((tabId: string) => {
+    // Selecting a tab while its close flush is in flight cancels the pending close.
+    closingTabIdsRef.current.delete(tabId);
+    setActiveTabId(tabId);
+  }, []);
+
   const handleOpenFile = useCallback(
     (entry: FileEntry) => {
       if (entry.kind !== "notebook" && entry.kind !== "script") {
@@ -732,6 +810,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       }
       const existing = tabsRef.current.find((t) => t.path === entry.path);
       if (existing) {
+        // Reopening a tab whose close flush is still in flight cancels the pending close.
+        closingTabIdsRef.current.delete(existing.id);
         setActiveTabId(existing.id);
         return;
       }
@@ -813,6 +893,15 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       const queueEntry = saveQueuesRef.current.get(tabId);
       const state = queueEntry?.queue.getState();
 
+      if (closing.autoSaveInitError) {
+        setPendingDiscardTab({
+          id: closing.id,
+          title: closing.title,
+          reason: "error",
+        });
+        return;
+      }
+
       if (state && state.hasUnsavedChanges) {
         if (state.status === "conflict" || state.status === "error") {
           setPendingDiscardTab({
@@ -835,7 +924,10 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             return;
           }
           if (result.ok) {
-            closeTabImmediately(tabId);
+            // Only close if the user did not reopen/reselect this tab during the flush.
+            if (closingTabIdsRef.current.has(tabId)) {
+              closeTabImmediately(tabId);
+            }
             return;
           }
 
@@ -1144,12 +1236,50 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     [runtime, showToast, setTabConflictBusy],
   );
 
-  const handleRetrySave = useCallback((tabId: string) => {
-    const queueEntry = saveQueuesRef.current.get(tabId);
-    if (queueEntry) {
-      void queueEntry.queue.flush();
-    }
-  }, []);
+  const handleRetrySave = useCallback(
+    async (tabId: string) => {
+      const queueEntry = saveQueuesRef.current.get(tabId);
+      if (queueEntry) {
+        void queueEntry.queue.flush();
+        return;
+      }
+
+      // Recover from a post-`createFile` version-fetch failure without losing local edits.
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab || !tab.path) {
+        return;
+      }
+      try {
+        const fresh = await runtime.readFile(tab.path);
+        const latestTab = tabsRef.current.find((t) => t.id === tabId);
+        if (!latestTab || !latestTab.path) {
+          return;
+        }
+        const queue = attachSaveQueue(tabId, latestTab.path, fresh.version);
+        updateTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId ? { ...t, autoSaveInitError: null } : t,
+          ),
+        );
+        if (latestTab.kind === "script") {
+          queue.enqueue({ text: latestTab.scriptText });
+        } else {
+          queue.enqueue({
+            cells: latestTab.cells.map(({ kind, text }) => ({ kind, text })),
+          });
+        }
+        void queue.flush();
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        updateTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId ? { ...t, autoSaveInitError: message } : t,
+          ),
+        );
+      }
+    },
+    [runtime, attachSaveQueue, updateTabs],
+  );
 
   const handleRetryLoad = useCallback(
     (tabId: string) => {
@@ -1394,11 +1524,6 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         cells: sentCells,
       });
 
-      // Resolve the initial disk version BEFORE mutating the tab to a saved notebook so a failed
-      // follow-up read never leaves a tab with a path and no attached save queue.
-      const initialVersion =
-        created.version ?? (await runtime.readFile(created.path)).version;
-
       await expandAndRefreshParentChain(created.path);
 
       // Guard in case the tab was somehow closed before completion.
@@ -1406,6 +1531,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         return;
       }
 
+      // File now exists on disk: always convert the tab to point to it so we never leave an
+      // orphaned file behind an unsaved Scratchpad. If the fallback version read fails, surface
+      // an explicit auto-save init error banner with a Retry button (and never report "Saved").
       updateTabs((prev) =>
         prev.map((t) =>
           t.id === targetTabId
@@ -1415,10 +1543,33 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
                 path: created.path,
                 title: created.name || basenamePosix(created.path),
                 quickPreviewDismissed: true,
+                autoSaveInitError: null,
               }
             : t,
         ),
       );
+
+      let initialVersion: string;
+      try {
+        initialVersion =
+          created.version ?? (await runtime.readFile(created.path)).version;
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        updateTabs((prev) =>
+          prev.map((t) =>
+            t.id === targetTabId ? { ...t, autoSaveInitError: message } : t,
+          ),
+        );
+        showToast(
+          `Created ${created.path}, but could not initialize auto-save.`,
+          "error",
+        );
+        return;
+      }
+
+      if (!tabsRef.current.some((t) => t.id === targetTabId)) {
+        return;
+      }
 
       const queue = attachSaveQueue(targetTabId, created.path, initialVersion);
 
@@ -1466,6 +1617,24 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   }, [resolvedTheme, setTheme, runtime, showToast]);
 
   // ---------------------------------------------------------------------------
+  // Dialog openers (trigger deeper folder discovery on demand when truncated)
+  // ---------------------------------------------------------------------------
+
+  const openNewNotebookDialog = useCallback(() => {
+    setNewNotebookOpen(true);
+    if (treeScanTruncated) {
+      void scanFoldersForPicker();
+    }
+  }, [treeScanTruncated, scanFoldersForPicker]);
+
+  const openSaveScratchpadDialog = useCallback(() => {
+    setSaveScratchpadOpen(true);
+    if (treeScanTruncated) {
+      void scanFoldersForPicker();
+    }
+  }, [treeScanTruncated, scanFoldersForPicker]);
+
+  // ---------------------------------------------------------------------------
   // Global keyboard shortcuts (Cmd/Ctrl+B, Cmd/Ctrl+Shift+B, Cmd/Ctrl+S)
   // ---------------------------------------------------------------------------
 
@@ -1474,7 +1643,19 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       if (connectionRef.current.status !== "ready") {
         return;
       }
-      const mod = event.metaKey || event.ctrlKey;
+      // Do not hijack shortcuts while a modal dialog (and its text input) is open.
+      if (
+        newNotebookOpenRef.current ||
+        saveScratchpadOpenRef.current ||
+        pendingDiscardTabRef.current !== null
+      ) {
+        return;
+      }
+      // Match strictly Cmd on macOS (preserving Emacs-style Ctrl+B in CodeMirror) and Ctrl elsewhere.
+      const mac = isMacPlatform();
+      const mod = mac
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
       if (!mod || event.altKey) {
         return;
       }
@@ -1493,13 +1674,6 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
 
       if (matchesShortcutLetter(event, "s", "KeyS") && !event.shiftKey) {
         event.preventDefault();
-        if (
-          newNotebookOpenRef.current ||
-          saveScratchpadOpenRef.current ||
-          pendingDiscardTabRef.current !== null
-        ) {
-          return;
-        }
         const tab = tabsRef.current.find(
           (t) => t.id === activeTabIdRef.current,
         );
@@ -1507,7 +1681,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           return;
         }
         if (tab.path === null) {
-          setSaveScratchpadOpen(true);
+          if (connectionRef.current.info.capabilities.workspaceFiles) {
+            openSaveScratchpadDialog();
+          }
           return;
         }
         const queueEntry = saveQueuesRef.current.get(tab.id);
@@ -1529,7 +1705,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, []);
+  }, [openSaveScratchpadDialog]);
 
   // ---------------------------------------------------------------------------
   // Render
@@ -1596,6 +1772,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             loadingDirs={loadingDirs}
             expandedDirs={expandedDirs}
             showHidden={showHidden}
+            workspaceFilesEnabled={info.capabilities.workspaceFiles}
             treeScanTruncated={treeScanTruncated}
             treeError={treeError}
             activeFilePath={activeTab.path}
@@ -1604,7 +1781,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             onToggleDir={handleToggleDir}
             onCollapseAll={handleCollapseAll}
             onToggleHidden={handleToggleHidden}
-            onNewNotebook={() => setNewNotebookOpen(true)}
+            onNewNotebook={openNewNotebookDialog}
             onRetryLoad={() => void scanWorkspaceTree(showHiddenRef.current)}
             onOpenFile={handleOpenFile}
             onSelectSource={setSelectedSource}
@@ -1630,10 +1807,10 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           leftOpen={leftOpen}
           rightOpen={rightOpen}
           resolvedTheme={resolvedTheme}
-          onSelectTab={setActiveTabId}
+          onSelectTab={handleSelectTab}
           onCloseTab={(id) => void handleCloseTab(id)}
           onNewScratchpad={handleNewScratchpad}
-          onSaveScratchpad={() => setSaveScratchpadOpen(true)}
+          onSaveScratchpad={openSaveScratchpadDialog}
           onToggleLeft={() => setLeftOpen((v) => !v)}
           onToggleRight={() => setRightOpen((v) => !v)}
           onToggleTheme={handleToggleTheme}
@@ -1657,7 +1834,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onDismissQuickPreview={handleDismissQuickPreview}
           onReloadFromDisk={(id) => void handleReloadFromDisk(id)}
           onOverwriteDisk={(id) => void handleOverwriteDisk(id)}
-          onRetrySave={handleRetrySave}
+          onRetrySave={(id) => void handleRetrySave(id)}
           onRetryLoad={handleRetryLoad}
         />
       </main>
@@ -1689,6 +1866,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         open={newNotebookOpen}
         onOpenChange={setNewNotebookOpen}
         folders={workspaceFolders}
+        foldersTruncated={treeScanTruncated}
         onCreate={handleCreateNotebook}
       />
 
@@ -1696,6 +1874,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         open={saveScratchpadOpen}
         onOpenChange={setSaveScratchpadOpen}
         folders={workspaceFolders}
+        foldersTruncated={treeScanTruncated}
         cells={activeTab.cells}
         onSave={handleSaveScratchpad}
       />

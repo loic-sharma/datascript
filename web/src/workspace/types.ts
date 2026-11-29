@@ -15,6 +15,7 @@ export type TabSaveStatus =
   | "saving"
   | "conflict"
   | "error"
+  | "load_error"
   | "unsaved";
 
 export interface OpenTab {
@@ -28,6 +29,8 @@ export interface OpenTab {
   readonly loading: boolean;
   /** Error message if `readFile` failed. */
   readonly loadError: string | null;
+  /** Error message if a newly created file exists on disk but auto-save queue init failed. */
+  readonly autoSaveInitError?: string | null;
   /** Cells for `notebook` and `scratchpad` tabs. */
   readonly cells: readonly EditableCell[];
   /** Script text for `script` (`.ds`) tabs. */
@@ -50,6 +53,9 @@ export type SelectedSource =
 export function getTabSaveStatus(tab: OpenTab): TabSaveStatus {
   if (tab.path === null) {
     return "unsaved";
+  }
+  if (tab.loadError !== null) {
+    return "load_error";
   }
   const state = tab.saveState;
   if (!state) {
@@ -82,6 +88,8 @@ export function getTabSaveStatusLabel(status: TabSaveStatus): string {
       return "Auto-save paused: changed on disk";
     case "error":
       return "Save failed";
+    case "load_error":
+      return "Could not open";
     case "unsaved":
       return "Unsaved";
   }

@@ -436,9 +436,14 @@ export function normalizeNewWorkspaceFilePath(
   }
 
   const lower = trimmed.toLowerCase();
-  const hasAcceptedExt =
-    lower.endsWith(".dsnb") || (Boolean(options.allowScript) && lower.endsWith(".ds"));
-  const fileName = hasAcceptedExt ? trimmed : `${trimmed}.dsnb`;
+  let fileName: string;
+  if (lower.endsWith(".dsnb")) {
+    fileName = `${trimmed.slice(0, -5)}.dsnb`;
+  } else if (options.allowScript && lower.endsWith(".ds")) {
+    fileName = `${trimmed.slice(0, -3)}.ds`;
+  } else {
+    fileName = `${trimmed}.dsnb`;
+  }
 
   const stem = fileName.slice(0, fileName.lastIndexOf("."));
   if (stem.trim().length === 0) {
