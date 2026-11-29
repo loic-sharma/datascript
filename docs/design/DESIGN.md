@@ -411,26 +411,25 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | 2026-11-28 | **Grid header gets its own token**, `--surface-grid-header` (`#2b2b2a` dark / `#f3f2ef` light) | Per-theme override in component CSS; no band, border only | Same look as before, with no theme check in component code. Must stay opaque because rows scroll under it |
 | 2026-11-28 | **Primary button only in dialogs**, one per dialog, on the `↵` action, never destructive | Drop it; use it on the workspace too | Dialogs get an obvious default. The accent stays off workspace surfaces. Delete confirms default to Cancel |
 | 2026-11-28 | **DataScript cells keep a fill**: `--surface-raised` with a faint `--border-subtle` outline, stronger on hover and focus | Outline only on the canvas color (always `--border-default`) | Cells read as distinct blocks with hairline outlines. The difference shows mostly in dark; in light, white cells on `#fafaf8` look almost the same either way. Markdown cells stay unfilled |
+| 2026-11-28 | **Hovered Markdown cells keep a faint outline** (`--border-subtle`) alongside the floating toolbar and drag handle | Toolbar only | The outline anchors the toolbar to its cell and shows the area a click (edit) or drag (reorder) acts on. Rendered Markdown has no other visible bounds |
 
-The side-by-side comparisons used for these decisions (accent, fonts, cell fill) are kept in
+The side-by-side comparisons used for these decisions (accent, fonts, cell fill, Markdown hover) are kept in
 [mock/screenshots/decide/](mock/screenshots/decide/).
 
 ## 9. Open questions
 
-1. **Markdown cell outline on hover.** The mock shows a faint outline plus the floating toolbar.
-   Toolbar only (no outline) would be even quieter.
-2. **Profiler distributions.** Neutral grey sparkbars, accent only for the selected column. Should
+1. **Profiler distributions.** Neutral grey sparkbars, accent only for the selected column. Should
    string columns show a stacked top-values bar (as mocked) or a ranked bar list everywhere?
-3. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
+2. **Run all placement.** A ghost button in the breadcrumb header. Fine, or should it carry a
    keycap hint (`⇧⌘↵`, not yet in WEB_UI.md §5)?
-4. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
+3. **Middle truncation length.** The tail kept visible is the last ~6–8 characters of the stem.
    Should it instead keep a date/number suffix whole when one is detected (for example `…_2026-09-30`)?
-5. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
+4. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
    (`#ffffff` canvas) would be crisper but colder than the dark theme. Keep warm?
-6. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
+5. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
    Alternatives: `↵` inserts a preview cell (`from '<rel>' | take 100`), or data files are left out
    of Quick Open so it only opens notebooks and scripts. Which should it be?
-7. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
+6. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
    glance, but drop the folder path (it moves to a tooltip) and need overflow handling. Adopt tabs
    when M4-17 lands, ship them in v1 instead of the breadcrumb, or keep the breadcrumb and add tabs
    as a separate row?
