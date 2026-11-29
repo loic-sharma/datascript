@@ -73,7 +73,7 @@ Produced by `StitchedProgram::map_diagnostics_utf16` and `StitchedProgram::map_c
     {
       "message": "a column with a similar name exists: `amount`",
       "suggestion": {
-        "applicability": "machine_applicable",
+        "applicability": "machine-applicable",
         "edits": [
           {
             "span": {
@@ -101,7 +101,7 @@ Produced by `StitchedProgram::map_diagnostics_utf16` and `StitchedProgram::map_c
 - `cellIndex`: `number | null` (`primary`'s cell index, else location-less diagnostic's cell)
 - `secondary`: labels may point into other cells (e.g. `DS1003` first definition, `DS1085` broken
   upstream `let`) so the UI can render cross-cell jump links.
-- `applicability`: `"machine_applicable" | "maybe_incorrect" | "has_placeholders"`
+- `applicability`: `"machine-applicable" | "maybe-incorrect" | "has-placeholders"`
 
 ### `RenderSpec`
 

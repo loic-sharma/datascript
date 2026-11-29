@@ -1,6 +1,6 @@
 # M4-21 — Web UI: scaffold, `Runtime` & save queue (M4 v1)
 
-**Status:** todo
+**Status:** done — Scaffolded `web/` (React, strict TS, Vite 8, Tailwind CSS 4, CodeMirror 6, Vitest, Playwright), added `rust-embed` missing-dist fallback, implemented `Runtime`/`ServerRuntime`/`FileSaveQueue`, Vitest unit tests (33), Playwright E2E harness + smoke tests (3), and CI `web` job.
 **Depends on:** M4-01, M4-20, M2-13
 **Crates:** `web/`
 **Diagnostic codes:** none
@@ -52,19 +52,31 @@ workspace shell is M4-02. Split out of M4-02.
     with fake timers and a fake `Runtime`.
 
 ## Acceptance criteria
-- [ ] Vitest unit tests for the save queue:
+- [x] Vitest unit tests for the save queue:
   - edits made while a slow `PUT` is in flight produce exactly one follow-up `PUT` with the fresh
     `version`, and no `409`;
   - a timed-out `PUT` is resent with the same cells and the old `version`, newer edits are sent
     only after it answers, and no conflict is reported whether or not the original had landed;
   - a `409` stops the queue and keeps unsaved edits;
   - flush resolves only after the last save answers.
-- [ ] Vitest unit tests for `ServerRuntime`'s error mapping (each status above, plus network
+- [x] Vitest unit tests for `ServerRuntime`'s error mapping (each status above, plus network
       failure) using a mocked `fetch`.
-- [ ] Playwright harness that builds `web/`, starts a real `ds ui` on a temp workspace, and signs
+- [x] Playwright harness that builds `web/`, starts a real `ds ui` on a temp workspace, and signs
       in. M4-02, M4-22 and later UI tasks reuse it. Smoke tests: the strict CSP header is present
       and the page logs no CSP violations, a page reload keeps the session, and two `ds ui`
       instances open at once both stay signed in.
-- [ ] `cargo build --workspace` passes on a fresh clone without running the web build first.
+- [x] `cargo build --workspace` passes on a fresh clone without running the web build first.
 
 ## Follow-ups
+- **Note (save queue retry refinement):** Resending the exact failed payload with the old
+  `expectedVersion` before newer edits applies when the server outcome is unknown (`timeout`,
+  `network`, `server_error` 5xx). On a definite `4xx` rejection other than `409` (such as `400`,
+  `401`, `403`, `404`, `413`, `422`, `428`), the server rejected the write before modifying disk,
+  so `retryDoc` is cleared and newer edits can safely supersede the rejected payload with the same
+  old `expectedVersion` (e.g. undoing an oversized paste after `413`).
+- Isolate `ui-prefs.json` in the Playwright harness (e.g. via a config-dir flag or env var on
+  `ds ui`) once theme/preferences persistence is tested in E2E (carried over to M4-02).
+- Align axum's JSON body limit on `/api/file` and `/api/check` with `MAX_EDITABLE_FILE_BYTES`
+  (16 MiB) instead of axum's default 2 MiB limit (tracked in M4-23).
+- Ensure release packaging runs `npm run build` in `web/` before `cargo build --release` so
+  release binaries embed the built SPA instead of the fallback page (carried over to M6-02).
