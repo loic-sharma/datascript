@@ -11,15 +11,8 @@ fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data")
 }
 
-fn orders_path() -> String {
-    data_dir()
-        .join("orders.csv")
-        .canonicalize()
-        .unwrap()
-        .display()
-        .to_string()
-        .trim_start_matches(r"\\?\")
-        .replace('\\', "/")
+fn copy_orders(dir: &Path) {
+    fs::copy(data_dir().join("orders.csv"), dir.join("orders.csv")).unwrap();
 }
 
 fn ds() -> Command {
@@ -42,12 +35,11 @@ fn write_file(dir: &Path, name: &str, text: &str) -> PathBuf {
 #[test]
 fn check_valid_notebook_with_cross_cell_lets_succeeds() {
     let dir = tempfile::tempdir().unwrap();
-    let orders = orders_path();
+    copy_orders(dir.path());
     let nb = write_file(
         dir.path(),
         "analysis.dsnb",
-        &format!(
-            "\
+        "\
 ---
 title: Orders analysis
 ---
@@ -56,7 +48,7 @@ title: Orders analysis
 
   ```ds
   let threshold = 100;
-  let big = from '{orders}' | where amount > threshold;
+  let big = from 'orders.csv' | where amount > threshold;
   ```
 
 Let's inspect the filtered orders.
@@ -67,8 +59,7 @@ from big
 | sort by n desc, customerId asc
 | take 3
 ~~~
-"
-        ),
+",
     );
 
     ds().args(["check", nb.to_str().unwrap()])
@@ -81,7 +72,7 @@ from big
 #[test]
 fn check_notebook_reports_exact_dsnb_lines_columns_and_cross_cell_ds1003() {
     let dir = tempfile::tempdir().unwrap();
-    let orders = orders_path();
+    copy_orders(dir.path());
     // Line 1: # Header
     // Line 2: (blank)
     // Line 3:   ```ds
@@ -92,13 +83,12 @@ fn check_notebook_reports_exact_dsnb_lines_columns_and_cross_cell_ds1003() {
     // Line 8: (blank)
     // Line 9: ```ds
     // Line 10: let cutoff = 200;
-    // Line 11: from '...' | project amout
+    // Line 11: from 'orders.csv' | project amout
     // Line 12: ```
     let nb = write_file(
         dir.path(),
         "errors.dsnb",
-        &format!(
-            "\
+        "\
 # Header
 
   ```ds
@@ -109,10 +99,9 @@ Middle prose
 
 ```ds
 let cutoff = 200;
-from '{orders}' | project amout
+from 'orders.csv' | project amout
 ```
-"
-        ),
+",
     );
     let nb_str = nb.to_str().unwrap();
 
@@ -132,11 +121,13 @@ from '{orders}' | project amout
     assert!(stderr.contains("4 |   let cutoff = 100;"), "{stderr}");
     assert!(stderr.contains("10 | let cutoff = 200;"), "{stderr}");
 
-    // Unknown column DS1001 points at line 11.
+    // Unknown column DS1001 points at line 11, column 29.
     assert!(stderr.contains("error[DS1001]"), "{stderr}");
-    assert!(stderr.contains("errors.dsnb:11:"), "{stderr}");
-    assert!(stderr.contains("11 | from "), "{stderr}");
-    assert!(stderr.contains("amout"), "{stderr}");
+    assert!(stderr.contains("errors.dsnb:11:29"), "{stderr}");
+    assert!(
+        stderr.contains("11 | from 'orders.csv' | project amout"),
+        "{stderr}"
+    );
 
     // JSON output reports exact 1-based UTF-16 `.dsnb` line and column numbers.
     let json_bytes = ds()
@@ -157,26 +148,25 @@ from '{orders}' | project amout
 
     let ds1001 = diags.iter().find(|d| d["code"] == "DS1001").unwrap();
     assert_eq!(ds1001["primary"]["span"]["line"], 11);
+    assert_eq!(ds1001["primary"]["span"]["column"], 29);
 }
 
 #[test]
 fn check_notebook_deny_warnings_and_mixed_with_ds_script() {
     let dir = tempfile::tempdir().unwrap();
-    let orders = orders_path();
+    copy_orders(dir.path());
     let nb = write_file(
         dir.path(),
         "warn.dsnb",
-        &format!(
-            "\
+        "\
 # Sort without direction
 
 ```ds
-from '{orders}' | sort by orderId | take 1
+from 'orders.csv' | sort by orderId | take 1
 ```
-"
-        ),
+",
     );
-    let script = write_file(dir.path(), "ok.ds", &format!("from '{orders}' | take 1\n"));
+    let script = write_file(dir.path(), "ok.ds", "from 'orders.csv' | take 1\n");
 
     // Without --deny-warnings: exit 0, warning printed at line 4 of warn.dsnb.
     ds().args(["check", script.to_str().unwrap(), nb.to_str().unwrap()])

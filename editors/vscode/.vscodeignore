@@ -5,6 +5,7 @@
 !LICENSE-MIT
 !LICENSE-APACHE
 !language-configuration.json
+!notebook-language-configuration.json
 !dist/extension.js
 !syntaxes/**
 !snippets/**

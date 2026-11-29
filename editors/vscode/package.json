@@ -63,7 +63,8 @@
         ],
         "extensions": [
           ".dsnb"
-        ]
+        ],
+        "configuration": "./notebook-language-configuration.json"
       }
     ],
     "grammars": [

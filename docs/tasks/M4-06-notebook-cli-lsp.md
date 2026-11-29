@@ -34,3 +34,9 @@ independent of `datascript-server`.
 - [x] VS Code extension activates on `.dsnb` files without interfering with regular `.md` files.
 
 ## Follow-ups
+- Informational note: `datascript_compiler::ide::RenameError::ShadowedByColumn` gained a public
+  `offset: usize` field so notebook hosts can map shadowed-column line numbers back to `.dsnb`
+  lines.
+- Informational note: if a future quick fix ever emits multi-line replacement text inside a
+  1–3 space indented top-level fence, continuation lines will start at column 0; CommonMark strips
+  up to `open.indent` leading spaces, so the resulting cell still parses identically.
