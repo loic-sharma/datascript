@@ -349,8 +349,8 @@ restating it.
 
 ```
 ┌──────────────────────┬─────────────────────────────────────────────┬──────────────────────────┐
-│  [Files]        [+ ] │ [sales.dsnb ×] [Scratchpad ×]           [+] │ [Profile] [Outline] [Let]│
-│ ──────────────────── │  notebooks / sales.dsnb          ▶ Run all  │ ──────────────────────── │
+│  [Files]        [+ ] │ [sales.dsnb ×] [Scratchpad ●] [+] ▶ Run all │ [Profile] [Outline] [Let]│
+│ ──────────────────── │ ─────────────────────────────────────────── │ ──────────────────────── │
 │  Filter files...     │ ┌─────────────────────────────────────────┐ │  4,589 Rows · 4 Columns  │
 │  ▾ data/             │ │ # Monthly Revenue Analysis              │ │  Filter columns...       │
 │      orders.parquet  │ │ Exploring top customers by region.      │ │  ─────────────────────── │
@@ -380,11 +380,11 @@ clicking a column header's stats trigger.
 > **Staged delivery:** M4 v1 is `M4-08` ∥ `M4-13` ∥ `M4-12` → `M4-01` → `M4-20` → (`M4-10` ∥
 > `M4-21` → `M4-22` → `M4-02` → `M4-15`) → `M4-09` → `M4-03` ∥ `M4-04` ∥ `M4-14`, where ∥ means the
 > tasks can run in parallel.
-> It ships a focused single-notebook view with a read-only file tree + `.dsnb` creation,
+> It ships a multi-file tab view (D-069) with a read-only file tree + `.dsnb` creation,
 > DataScript & Markdown cells, virtualized grid, ECharts, full-result export, auto-save/conflict
 > handling, and the collapsible Result Profiler + Source Schema inspector. After v1: Cell Command
 > Mode, Command Palette and Quick Open (`M4-05`), file rename/delete and folders (`M4-16`),
-> multi-file tabs and Outline/Scope tabs (`M4-17`), CLI/LSP `.dsnb` support (`M4-06`), optional
+> tab pinning and Outline/Scope tabs (`M4-17`), CLI/LSP `.dsnb` support (`M4-06`), optional
 > local output caching (`M4-07`), and precise upstream blocking (`M4-11`).
 
 ### 4.1 Left Pane — Working Directory Tree & Attached Tables
@@ -451,9 +451,11 @@ clicking a column header's stats trigger.
 
 ### 4.2 Center Pane — Notebook Canvas
 
-- **Header & tabs**: M4 v1 shows a clean path breadcrumb header for the active notebook/script;
-  `M4-17` adds a slim multi-file tab bar keeping open tabs' outputs, scroll position, and undo
-  history alive, with pinning and Quick Open (`Cmd/Ctrl+P`).
+- **Header & tabs** (D-069): the center pane's header is a slim multi-file tab bar, from M4 v1
+  (`M4-02`). Each open notebook, script or Scratchpad is a tab that keeps its outputs, scroll
+  position, and undo history alive; the tab shows the file's save state and its tooltip the full
+  path (there is no separate path breadcrumb). Tab pinning lands in `M4-17`, Quick Open
+  (`Cmd/Ctrl+P`) in `M4-05`.
 - **Cell list & reordering**:
   - Every cell has a quiet left gutter drag handle (pointer drag-and-drop reordering) and supports
     keyboard reordering in Command Mode (`Shift+Up`/`Shift+Down`, `Shift+K`/`Shift+J`, `M4-05`)
@@ -569,7 +571,7 @@ ignores `AltGraph` events on Windows European layouts.
 | Toggle left sidebar (Files) | `Cmd+B` | `Ctrl+B` |
 | Toggle right sidebar (Inspector; verify `preventDefault` in Chrome, toolbar fallback) | `Cmd+Shift+B` | `Ctrl+Shift+B` |
 | Save immediately / Save Scratchpad | `Cmd+S` | `Ctrl+S` |
-| Close active tab *(M4-17 tabs, chord wired in M4-05; outside text inputs in browser; `Cmd/Ctrl+W` in desktop shell)* | `Alt+W` | `Alt+W` |
+| Close active tab *(M4-02 tabs, chord wired in M4-05; outside text inputs in browser; `Cmd/Ctrl+W` in desktop shell)* | `Alt+W` | `Alt+W` |
 | New Scratchpad notebook *(M4-05; outside text inputs in browser; `Cmd/Ctrl+Shift+N` in desktop shell)* | `Alt+N` | `Alt+N` |
 | Toggle line comment (in cell editor) | `Cmd+/` | `Ctrl+/` |
 

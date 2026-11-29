@@ -1,0 +1,1437 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DataScript UI — design mock</title>
+<!--
+  Static design mock for `ds ui` (see ../DESIGN.md). Not production code.
+  Fonts: Inter + JetBrains Mono, self-hosted in ./fonts/ as per-script subsets (OFL-1.1).
+  URL hash: #screen=workspace|inspector|diagnostics|scratchpad|conflict|components|quickopen&theme=dark|light&scroll=N&clean
+-->
+<style>
+/* Inter + JetBrains Mono from @fontsource 5.3.0 (SIL OFL 1.1, licenses in fonts/). One file per script subset;
+   unicode-range means a browser downloads a subset only when the page uses one of its characters. */
+@font-face { font-family: "Inter"; src: url("fonts/inter-cyrillic-ext.woff2") format("woff2"); font-weight: 100 900; font-display: swap; unicode-range: U+0460-052F,U+1C80-1C8A,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F; }
+@font-face { font-family: "Inter"; src: url("fonts/inter-cyrillic.woff2") format("woff2"); font-weight: 100 900; font-display: swap; unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
+@font-face { font-family: "Inter"; src: url("fonts/inter-greek-ext.woff2") format("woff2"); font-weight: 100 900; font-display: swap; unicode-range: U+1F00-1FFF; }
+@font-face { font-family: "Inter"; src: url("fonts/inter-greek.woff2") format("woff2"); font-weight: 100 900; font-display: swap; unicode-range: U+0370-0377,U+037A-037F,U+0384-038A,U+038C,U+038E-03A1,U+03A3-03FF; }
+@font-face { font-family: "Inter"; src: url("fonts/inter-vietnamese.woff2") format("woff2"); font-weight: 100 900; font-display: swap; unicode-range: U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB; }
+@font-face { font-family: "Inter"; src: url("fonts/inter-latin-ext.woff2") format("woff2"); font-weight: 100 900; font-display: swap; unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: "Inter"; src: url("fonts/inter-latin.woff2") format("woff2"); font-weight: 100 900; font-display: swap; unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/jetbrains-mono-cyrillic-ext.woff2") format("woff2"); font-weight: 100 800; font-display: swap; unicode-range: U+0460-052F,U+1C80-1C8A,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/jetbrains-mono-cyrillic.woff2") format("woff2"); font-weight: 100 800; font-display: swap; unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/jetbrains-mono-greek.woff2") format("woff2"); font-weight: 100 800; font-display: swap; unicode-range: U+0370-0377,U+037A-037F,U+0384-038A,U+038C,U+038E-03A1,U+03A3-03FF; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/jetbrains-mono-vietnamese.woff2") format("woff2"); font-weight: 100 800; font-display: swap; unicode-range: U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/jetbrains-mono-latin-ext.woff2") format("woff2"); font-weight: 100 800; font-display: swap; unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/jetbrains-mono-latin.woff2") format("woff2"); font-weight: 100 800; font-display: swap; unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+
+/* ───────────────────────── Tokens: non-color ───────────────────────── */
+:root {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-features: "cv11", "ss01";
+
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px; --sp-12: 48px;
+
+  --h-topbar: 40px;      /* pane headers */
+  --h-tree-row: 24px;
+  --h-tab: 40px;        /* same as pane headers: the tab bar is the center pane's header */
+  --h-cell-head: 32px;
+  --h-grid-head: 32px;
+  --h-grid-row: 28px;
+  --h-control: 28px;     /* buttons, inputs */
+  --h-control-sm: 24px;  /* icon buttons, inline actions */
+
+  --w-left: 256px;
+  --w-right: 320px;
+
+  --r-sm: 4px; --r-md: 6px; --r-lg: 8px; --r-pill: 999px;
+  --bw: 1px;
+
+  --dur-fast: 100ms; --dur-base: 160ms; --dur-slow: 240ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ───────────────────────── Tokens: dark (default) ───────────────────────── */
+[data-theme="dark"] {
+  --surface-sunken:  #181817;
+  --surface-base:    #1e1e1d;
+  --surface-raised:  #242423;
+  --surface-overlay: #2b2b2a;
+  --surface-grid-header: #2b2b2a;  /* opaque: sticky header rows scroll over content */
+  --surface-banner: #242423;
+  --fill-hover:      rgba(255, 255, 255, 0.05);
+  --fill-selected:   rgba(255, 255, 255, 0.09);
+  --fill-pressed:    rgba(255, 255, 255, 0.13);
+
+  --border-subtle:  #2a2a29;
+  --border-default: #353533;
+  --border-strong:  #4b4b48;
+
+  --text-primary:   #e6e4df;
+  --text-secondary: #b4b1ab;
+  --text-tertiary:  #96938d;
+  --text-disabled:  #5f5d59;
+  --text-on-accent: #ffffff;
+
+  --accent:             #7d7cf0;
+  --accent-hover:       #6765dd;
+  --accent-strong:      #5b59d6;
+  --accent-fill:        rgba(125, 124, 240, 0.16);
+  --accent-fill-strong: rgba(125, 124, 240, 0.26);
+
+  --error:   #f07a71;  --error-fill:   rgba(240, 122, 113, 0.10); --error-border:   rgba(240, 122, 113, 0.38);
+  --warning: #e0a94f;  --warning-fill: rgba(224, 169, 79, 0.10);  --warning-border: rgba(224, 169, 79, 0.38);
+  --success: #6dc287;  --success-fill: rgba(109, 194, 135, 0.10); --success-border: rgba(109, 194, 135, 0.38);
+  --info:    #63b9c6;  --info-fill:    rgba(99, 185, 198, 0.10);  --info-border:    rgba(99, 185, 198, 0.38);
+
+  --syn-keyword:  #93b4ea;
+  --syn-function: #dcc48f;
+  --syn-string:   #a8d09e;
+  --syn-number:   #e8a780;
+  --syn-type:     #8ac5cd;
+  --syn-operator: #b4b1ab;
+  --syn-comment:  #96938d;
+
+  --viz-1: #5b8ff0; --viz-2: #e3a640; --viz-3: #4cb5a3; --viz-4: #e27a92;
+  --viz-5: #a28ce6; --viz-6: #96c160; --viz-7: #e08b55; --viz-8: #70b4de;
+
+  --shadow-overlay: 0 8px 24px -6px rgba(0, 0, 0, 0.55);
+  --scrim: rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
+}
+
+/* ───────────────────────── Tokens: light ───────────────────────── */
+[data-theme="light"] {
+  --surface-sunken:  #f3f2ef;
+  --surface-base:    #fafaf8;
+  --surface-raised:  #ffffff;
+  --surface-overlay: #ffffff;
+  --surface-grid-header: #f3f2ef;
+  --surface-banner: #f3f2ef;
+  --fill-hover:      rgba(0, 0, 0, 0.045);
+  --fill-selected:   rgba(0, 0, 0, 0.08);
+  --fill-pressed:    rgba(0, 0, 0, 0.11);
+
+  --border-subtle:  #ebe9e5;
+  --border-default: #dcd9d3;
+  --border-strong:  #bcb8b0;
+
+  --text-primary:   #1c1b19;
+  --text-secondary: #55524c;
+  --text-tertiary:  #6c6963;
+  --text-disabled:  #a9a59e;
+  --text-on-accent: #ffffff;
+
+  --accent:             #4f4cc9;
+  --accent-hover:       #403db0;
+  --accent-strong:      #4f4cc9;
+  --accent-fill:        rgba(79, 76, 201, 0.10);
+  --accent-fill-strong: rgba(79, 76, 201, 0.17);
+
+  --error:   #c0392f;  --error-fill:   rgba(192, 57, 47, 0.07);  --error-border:   rgba(192, 57, 47, 0.32);
+  --warning: #8c5d00;  --warning-fill: rgba(176, 118, 0, 0.09);  --warning-border: rgba(176, 118, 0, 0.36);
+  --success: #2a7942;  --success-fill: rgba(42, 121, 66, 0.07);  --success-border: rgba(42, 121, 66, 0.32);
+  --info:    #157385;  --info-fill:    rgba(21, 115, 133, 0.07); --info-border:    rgba(21, 115, 133, 0.32);
+
+  --syn-keyword:  #2a5fb5;
+  --syn-function: #865e00;
+  --syn-string:   #3a7630;
+  --syn-number:   #ad501c;
+  --syn-type:     #1d717d;
+  --syn-operator: #55524c;
+  --syn-comment:  #6c6963;
+
+  --viz-1: #2c62c9; --viz-2: #b87500; --viz-3: #13806f; --viz-4: #c2456a;
+  --viz-5: #6e55c7; --viz-6: #5a8a1f; --viz-7: #c25e1f; --viz-8: #2a83b5;
+
+  --shadow-overlay: 0 8px 24px -6px rgba(30, 28, 24, 0.16);
+  --scrim: rgba(28, 27, 25, 0.20);
+  color-scheme: light;
+}
+
+/* ───────────────────────── Base ───────────────────────── */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--surface-base); color: var(--text-primary);
+  font: 400 13px/20px var(--font-sans);
+  -webkit-font-smoothing: antialiased; font-feature-settings: var(--font-features);
+  overflow: hidden;
+}
+.mono { font-family: var(--font-mono); font-feature-settings: "calt" 0; }
+.num, .tnum { font-variant-numeric: tabular-nums; }
+.dim { color: var(--text-tertiary); }
+.sec { color: var(--text-secondary); }
+button { font: inherit; color: inherit; }
+.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.i-12 { width: 12px; height: 12px; stroke-width: 1.75; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Screen switching (mock-only) */
+.screen { display: none; height: 100vh; }
+body[data-screen="workspace"]   #app,
+body[data-screen="inspector"]   #app,
+body[data-screen="diagnostics"] #app,
+body[data-screen="conflict"]    #app,
+body[data-screen="quickopen"]   #app { display: grid; }
+body[data-screen="scratchpad"]  #scratch { display: grid; }
+body[data-screen="components"]  #sheet { display: block; }
+body:not([data-screen="inspector"])   .only-inspector   { display: none !important; }
+body:not([data-screen="diagnostics"]) .only-diagnostics { display: none !important; }
+body[data-screen="diagnostics"]       .not-diagnostics  { display: none !important; }
+body:not([data-screen="conflict"])    .only-conflict    { display: none !important; }
+body:not([data-screen="quickopen"])   .only-quickopen   { display: none !important; }
+body[data-screen="quickopen"] .run.is-hover .run-tip { display: none; }
+body[data-screen="conflict"]          .not-conflict     { display: none !important; }
+body[data-screen="inspector"]         .not-inspector    { display: none !important; }
+
+/* ───────────────────────── Layout ───────────────────────── */
+.workspace { grid-template-columns: var(--w-left) minmax(0, 1fr); }
+body[data-screen="inspector"] .workspace { grid-template-columns: var(--w-left) minmax(0, 1fr) var(--w-right); }
+.pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.pane-left  { background: var(--surface-sunken); border-right: var(--bw) solid var(--border-default); }
+.pane-right { background: var(--surface-sunken); border-left: var(--bw) solid var(--border-default); }
+.pane-center { background: var(--surface-base); }
+.pane-head {
+  height: var(--h-topbar); flex: none; display: flex; align-items: center; gap: var(--sp-1);
+  padding: 0 var(--sp-2) 0 var(--sp-3); border-bottom: var(--bw) solid var(--border-subtle);
+}
+.pane-title { font-weight: 600; font-size: 13px; flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pane-title .i { color: var(--text-tertiary); }
+.scroll { overflow: auto; min-height: 0; flex: 1; }
+
+/* ───────────────────────── Controls ───────────────────────── */
+.btn {
+  height: var(--h-control); padding: 0 var(--sp-3); display: inline-flex; align-items: center; gap: var(--sp-2);
+  border-radius: var(--r-sm); border: var(--bw) solid transparent; background: none; cursor: default;
+  font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--text-primary);
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.btn .i { color: currentColor; }
+.btn-primary { background: var(--accent-strong); color: var(--text-on-accent); }
+.btn-primary:hover, .btn-primary.is-hover { background: var(--accent-hover); }
+.btn-primary.is-active { background: var(--accent-strong); filter: brightness(0.86); }
+.btn-secondary { background: var(--surface-raised); border-color: var(--border-default); }
+.btn-secondary:hover, .btn-secondary.is-hover { background: var(--surface-overlay); border-color: var(--border-strong); }
+.btn-secondary.is-active { background: var(--fill-pressed); border-color: var(--border-strong); }
+.btn-ghost { color: var(--text-secondary); }
+.btn-ghost:hover, .btn-ghost.is-hover { background: var(--fill-hover); color: var(--text-primary); }
+.btn-ghost.is-active { background: var(--fill-pressed); color: var(--text-primary); }
+.btn-danger-text { color: var(--error); }
+.btn.is-focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.btn:disabled, .btn.is-disabled { color: var(--text-disabled); background: transparent; border-color: var(--border-subtle); }
+.btn-primary:disabled, .btn-primary.is-disabled { background: var(--fill-selected); border-color: transparent; color: var(--text-disabled); }
+.btn-ghost:disabled, .btn-ghost.is-disabled { border-color: transparent; }
+.btn-sm { height: var(--h-control-sm); padding: 0 var(--sp-2); font-size: 12px; gap: 6px; }
+.ibtn {
+  width: var(--h-control-sm); height: var(--h-control-sm); display: inline-grid; place-items: center; flex: none;
+  border: 0; border-radius: var(--r-sm); background: none; color: var(--text-tertiary); padding: 0;
+}
+.ibtn:hover, .ibtn.is-hover { background: var(--fill-hover); color: var(--text-primary); }
+.ibtn.is-active, .ibtn[aria-pressed="true"] { background: var(--fill-selected); color: var(--text-primary); }
+.ibtn.is-focus { outline: 2px solid var(--accent); outline-offset: 0; }
+.ibtn:disabled, .ibtn.is-disabled { color: var(--text-disabled); background: none; }
+.ibtn-md { width: var(--h-control); height: var(--h-control); }
+
+.kbd {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px;
+  font: 500 11px/16px var(--font-sans); color: var(--text-secondary);
+  border: var(--bw) solid var(--border-default); border-bottom-width: 2px; border-radius: var(--r-sm); background: var(--surface-raised);
+}
+.kbd-group { display: inline-flex; gap: 2px; }
+.hint { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-tertiary); white-space: nowrap; }
+.btn-primary .kbd { background: transparent; color: var(--text-on-accent); border-color: rgba(255,255,255,0.4); }
+
+.input {
+  height: var(--h-control); display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-2);
+  background: var(--surface-base); border: var(--bw) solid var(--border-default); border-radius: var(--r-sm);
+  color: var(--text-primary); font-size: 13px;
+}
+.input .i { color: var(--text-tertiary); }
+.input .ph { color: var(--text-tertiary); flex: 1; white-space: nowrap; overflow: hidden; }
+.input .val { flex: 1; white-space: nowrap; overflow: hidden; }
+.input.is-hover { border-color: var(--border-strong); }
+.input.is-focus { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.input.is-disabled { background: transparent; border-color: var(--border-subtle); }
+.input.is-disabled .ph, .input.is-disabled .i { color: var(--text-disabled); }
+.caret { display: inline-block; width: 1px; height: 16px; background: var(--text-primary); margin-left: 1px; vertical-align: -3px; }
+
+.pill {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: var(--r-sm);
+  font: 500 11px/16px var(--font-sans); color: var(--text-secondary); background: var(--fill-selected); white-space: nowrap;
+}
+.pill-warning { color: var(--warning); background: var(--warning-fill); }
+.pill-error { color: var(--error); background: var(--error-fill); }
+.pill-accent { color: var(--text-primary); background: var(--accent-fill-strong); }
+.null { font-family: var(--font-mono); font-style: italic; font-size: 11px; color: var(--text-tertiary); padding: 1px 4px; border-radius: 3px; background: var(--fill-hover); }
+.glyph { font: 500 11px/16px var(--font-mono); color: var(--text-tertiary); min-width: 16px; display: inline-block; text-align: center; }
+.ext { font: 500 10px/16px var(--font-sans); letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-tertiary); }
+.label-caps { font: 600 11px/16px var(--font-sans); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-tertiary); }
+
+.seg { display: inline-flex; border: var(--bw) solid var(--border-default); border-radius: var(--r-sm); padding: 1px; gap: 1px; background: var(--surface-base); }
+.seg button { height: 20px; padding: 0 8px; border: 0; border-radius: 3px; background: none; font-size: 12px; color: var(--text-tertiary); display: inline-flex; align-items: center; gap: 4px; }
+.seg button[aria-pressed="true"] { background: var(--fill-selected); color: var(--text-primary); }
+
+/* ───────────────────────── File tree ───────────────────────── */
+.filter { padding: var(--sp-2) var(--sp-2) var(--sp-1); }
+.tree { padding: var(--sp-1) 0 var(--sp-2); }
+.row {
+  position: relative; height: var(--h-tree-row); display: flex; align-items: center; gap: 6px;
+  padding: 0 var(--sp-2) 0 calc(var(--sp-2) + var(--depth, 0) * 12px); margin: 0 var(--sp-1); border-radius: var(--r-sm);
+  color: var(--text-primary); white-space: nowrap; font-size: 13px;
+}
+.row .chev { width: 12px; height: 12px; color: var(--text-tertiary); flex: none; }
+.row .chev-sp { width: 12px; flex: none; }
+.row .i { color: var(--text-tertiary); }
+.row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.row .ext { flex: none; }
+.row:hover, .row.is-hover { background: var(--fill-hover); }
+.row.is-selected { background: var(--fill-selected); }
+/* On a selected fill, dim text steps up one level so it keeps 4.5:1 (see DESIGN.md §2.3). */
+.row.is-selected .ext, .prof.is-selected .glyph, .prof.is-selected .np, .menu .mi.is-hover .sc, .qo-row.is-sel .path, .compl .ci.is-sel .d { color: var(--text-secondary); }
+.row.is-focused { box-shadow: inset 0 0 0 1px var(--accent); }
+.row.is-active .name { font-weight: 500; }
+.row.is-active::before { content: ""; position: absolute; left: -4px; top: 4px; bottom: 4px; width: 2px; border-radius: 1px; background: var(--accent); }
+.row.is-other { color: var(--text-tertiary); }
+.row.is-other .i { color: var(--text-disabled); }
+.row .guide { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border-subtle); }
+.tree-section { margin-top: var(--sp-3); padding: 0 var(--sp-3); height: var(--h-tree-row); display: flex; align-items: center; justify-content: space-between; }
+.pane-foot { flex: none; height: 32px; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-3); border-top: var(--bw) solid var(--border-subtle); font-size: 12px; color: var(--text-tertiary); }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); flex: none; }
+
+/* ───────────────────────── Center header ───────────────────────── */
+.crumbs { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; white-space: nowrap; font-size: 13px; }
+.crumbs .seg-c { color: var(--text-tertiary); }
+.crumbs .sep { color: var(--text-disabled); }
+.crumbs .cur { color: var(--text-primary); font-weight: 500; }
+.save { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-tertiary); margin-left: var(--sp-3); }
+.save.paused { color: var(--warning); }
+.spin { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } * { transition: none !important; } }
+.head-actions { display: flex; align-items: center; gap: var(--sp-1); }
+.vr { width: 1px; height: 16px; background: var(--border-default); margin: 0 var(--sp-1); }
+
+/* ───────────────────────── Notebook ───────────────────────── */
+.canvas { padding: var(--sp-6) var(--sp-8) var(--sp-12) var(--sp-4); }
+.canvas-inner { max-width: 1120px; margin: 0 auto; }
+.cell { position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr); margin-bottom: var(--sp-4); }
+.gutter { display: flex; flex-direction: column; align-items: center; padding-top: 4px; gap: 2px; opacity: 0; }
+.cell.is-hovered .gutter, .cell.is-focused .gutter { opacity: 1; }
+.gutter .ibtn { width: 20px; height: 24px; }
+.cell-body { position: relative; min-width: 0; border: var(--bw) solid var(--border-subtle); border-radius: var(--r-md); background: var(--surface-raised); }
+.cell.is-hovered .cell-body { border-color: var(--border-default); }
+.cell.is-focused .cell-body { border-color: var(--border-strong); }
+.cell.is-focused .cell-body::before { content: ""; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 2px; background: var(--accent); border-radius: var(--r-md) 0 0 var(--r-md); }
+.cell.is-error .cell-body { border-color: var(--error-border); }
+.cell-md .cell-body { border-color: transparent; background: transparent; }
+.cell-md.is-hovered .cell-body { border-color: var(--border-subtle); }
+.cell-head { height: var(--h-cell-head); display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-2) 0 6px; }
+.run {
+  width: 24px; height: 24px; display: grid; place-items: center; border-radius: var(--r-sm); border: var(--bw) solid transparent;
+  background: none; color: var(--text-tertiary); padding: 0;
+}
+.run { position: relative; }
+/* Every button shows its shortcut in a tooltip on hover (~400ms) or keyboard focus; header buttons open it below. */
+.has-tip { position: relative; }
+.has-tip .tip-pop { position: absolute; top: calc(100% + 6px); z-index: 60; display: none; font-weight: 400; white-space: nowrap; }
+.has-tip .tip-pop.tip-r { right: 0; }
+.has-tip .tip-pop.tip-l { left: 0; }
+.has-tip:hover .tip-pop, .has-tip:focus-visible .tip-pop, .has-tip.is-hover .tip-pop { display: inline-flex; }
+.run .i { width: 14px; height: 14px; }
+/* Shortcut lives in the Run button's tooltip (no keycap hint in the cell corner). Shown after ~400ms hover, or on keyboard focus. */
+.run .run-tip { position: absolute; left: -5px; bottom: calc(100% + 6px); z-index: 5; display: none; font-weight: 400; white-space: nowrap; }
+.run:hover .run-tip, .run.is-hover .run-tip, .run:focus-visible .run-tip { display: inline-flex; }
+.cell.is-focused .run, .cell.is-hovered .run, .run.is-hover { color: var(--text-primary); border-color: var(--border-default); }
+.cell.is-focused .run { color: var(--accent); border-color: var(--accent); background: var(--accent-fill); }
+.run.is-running { color: var(--accent); border-color: var(--accent); background: var(--accent-fill); }
+.status { font: 400 12px/16px var(--font-mono); color: var(--text-tertiary); display: flex; align-items: center; gap: 6px; white-space: nowrap; min-width: 0; overflow: hidden; }
+.status .ok { color: var(--success); }
+.status b { font-weight: 400; color: var(--text-secondary); }
+.status .err { color: var(--error); }
+.cell-head .sp { flex: 1; }
+.toolbar { display: flex; align-items: center; gap: 2px; opacity: 0; }
+.cell.is-hovered .toolbar, .cell.is-focused .toolbar { opacity: 1; }
+.cell-md .toolbar { position: absolute; top: -12px; right: 8px; background: var(--surface-overlay); border: var(--bw) solid var(--border-default); border-radius: var(--r-md); padding: 2px; box-shadow: var(--shadow-overlay); z-index: 2; }
+.kind { font: 500 11px/16px var(--font-sans); color: var(--text-tertiary); padding: 0 4px; }
+
+.editor { font: 400 13px/20px var(--font-mono); padding: 2px 0 var(--sp-3); font-feature-settings: "calt" 0; }
+.ln { display: flex; white-space: pre; }
+.ln .no { width: 40px; flex: none; text-align: right; padding-right: var(--sp-4); color: var(--text-disabled); font-variant-numeric: tabular-nums; user-select: none; }
+.ln.cur .no { color: var(--text-secondary); }
+.ln .code { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.k { color: var(--syn-keyword); } .f { color: var(--syn-function); } .s { color: var(--syn-string); }
+.n { color: var(--syn-number); } .o { color: var(--syn-operator); } .c { color: var(--syn-comment); font-style: italic; } .ty { color: var(--syn-type); }
+.squig { text-decoration: underline wavy var(--error); text-decoration-thickness: 1px; text-underline-offset: 3px; text-decoration-skip-ink: none; }
+.squig-warn { text-decoration-color: var(--warning); }
+.ph-code { color: var(--text-disabled); }
+
+/* Markdown prose */
+.prose { padding: var(--sp-2) var(--sp-4) var(--sp-2) var(--sp-4); max-width: 760px; color: var(--text-primary); font-size: 14px; line-height: 24px; }
+.prose h1 { font-size: 22px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 var(--sp-2); }
+.prose h2 { font-size: 16px; line-height: 24px; font-weight: 600; margin: var(--sp-4) 0 var(--sp-1); }
+.prose p { margin: 0 0 var(--sp-2); color: var(--text-secondary); }
+.prose ul { margin: 0; padding-left: 20px; color: var(--text-secondary); }
+.prose code { font: 12px/16px var(--font-mono); background: var(--fill-selected); color: var(--text-primary); padding: 2px 5px; border-radius: var(--r-sm); }
+.prose a { color: var(--text-primary); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+
+/* Output */
+.output { border-top: var(--bw) solid var(--border-subtle); }
+.out-bar { height: 32px; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-2) 0 var(--sp-3); }
+.grid-wrap { overflow: auto; max-height: 320px; border-top: var(--bw) solid var(--border-subtle); }
+table.grid { border-collapse: separate; border-spacing: 0; font: 400 12px/16px var(--font-mono); font-variant-numeric: tabular-nums; table-layout: fixed; width: 100%; min-width: 1056px; }
+.grid th, .grid td { height: var(--h-grid-row); padding: 0 var(--sp-2); border-right: var(--bw) solid var(--border-subtle); border-bottom: var(--bw) solid var(--border-subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.grid th { position: sticky; top: 0; z-index: 1; height: var(--h-grid-head); background: var(--surface-grid-header); font: 500 12px/16px var(--font-sans); color: var(--text-primary); }
+.grid th .hd { display: flex; align-items: center; gap: 6px; }
+.grid th .hd .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.grid th .nullmark { font: 400 11px/16px var(--font-mono); color: var(--text-tertiary); }
+.grid th.is-selected { box-shadow: inset 0 -2px 0 var(--accent); }
+.grid .rn { text-align: right; color: var(--text-disabled); background: var(--surface-raised); position: sticky; left: 0; z-index: 1; }
+.grid th.rn { z-index: 2; background: var(--surface-grid-header); }
+.grid td.r { text-align: right; }
+.grid tr:hover td, .grid tr.is-hover td { background: var(--fill-hover); }
+.grid td.is-cell-selected { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-fill); }
+.grid tr:last-child td { border-bottom: 0; }
+.out-foot { height: 32px; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-2) 0 var(--sp-3); border-top: var(--bw) solid var(--border-subtle); font-size: 12px; color: var(--text-tertiary); }
+.out-foot .sp { flex: 1; }
+
+.chart { padding: var(--sp-3) var(--sp-4) var(--sp-4); }
+.chart-title { font-size: 13px; font-weight: 500; margin-bottom: var(--sp-1); }
+.legend { display: flex; gap: var(--sp-4); font-size: 12px; color: var(--text-secondary); margin-bottom: var(--sp-2); flex-wrap: wrap; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 10px; height: 2px; border-radius: 1px; display: inline-block; }
+.chart svg { width: 100%; height: auto; display: block; }
+.chart svg text { font: 400 11px var(--font-mono); fill: var(--text-tertiary); }
+
+/* Insert divider */
+.insert { display: grid; grid-template-columns: 28px 1fr; margin: calc(-1 * var(--sp-2)) 0 var(--sp-4); }
+.insert-line { position: relative; height: 24px; display: flex; align-items: center; justify-content: center; gap: var(--sp-2); }
+.insert-line::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--border-default); }
+.insert-line .btn { position: relative; background: var(--surface-base); border-color: var(--border-default); color: var(--text-secondary); }
+.insert-line.is-hover::before { background: var(--accent); }
+
+/* Diagnostics */
+.diag { margin: 0 var(--sp-3) var(--sp-3); border: var(--bw) solid var(--border-default); border-radius: var(--r-md); background: var(--surface-sunken); overflow: hidden; }
+.diag-msg { display: flex; align-items: baseline; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3) 0; font-size: 13px; }
+.diag-msg .sev { font: 600 12px/20px var(--font-mono); color: var(--error); }
+.diag-msg .sev.warn { color: var(--warning); }
+.diag-msg .txt { font-weight: 500; flex: 1; }
+.diag-msg code, .diag code { font: 12px var(--font-mono); background: var(--fill-selected); padding: 1px 4px; border-radius: 3px; }
+.diag-loc { font: 400 12px/20px var(--font-mono); color: var(--text-tertiary); }
+.diag-src { font: 400 12px/20px var(--font-mono); padding: var(--sp-2) var(--sp-3); white-space: pre; overflow-x: auto; color: var(--text-primary); }
+.diag-src .g { color: var(--text-disabled); }
+.diag-src .mark { color: var(--error); }
+.diag-src .help { color: var(--text-secondary); }
+.diag-src .help b { color: var(--info); font-weight: 600; }
+.diag-src .note b { color: var(--text-secondary); font-weight: 600; }
+.diag-actions { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-top: var(--bw) solid var(--border-subtle); }
+.diag-actions .sp { flex: 1; }
+.diff-del { color: var(--error); text-decoration: line-through; text-decoration-color: var(--error-border); }
+.diff-add { color: var(--success); }
+.blocked { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); font-size: 13px; color: var(--text-secondary); border-top: var(--bw) solid var(--border-subtle); }
+.blocked .i { color: var(--error); }
+.link { color: var(--text-primary); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; display: inline-flex; align-items: center; gap: 4px; }
+
+/* Overlays (tooltip, hover card, menus) */
+.overlay { background: var(--surface-overlay); border: var(--bw) solid var(--border-default); border-radius: var(--r-lg); box-shadow: var(--shadow-overlay); }
+.tip { position: absolute; z-index: 5; width: 420px; font-size: 13px; }
+.tip-body { padding: var(--sp-2) var(--sp-3); }
+.tip-body .code { color: var(--text-tertiary); font: 12px var(--font-mono); margin-left: 6px; }
+.tip-actions { border-top: var(--bw) solid var(--border-subtle); padding: var(--sp-1) var(--sp-2); display: flex; gap: var(--sp-1); }
+.tooltip { display: inline-flex; align-items: center; gap: var(--sp-2); padding: 4px 8px; font-size: 12px; line-height: 16px; border-radius: var(--r-sm); background: var(--surface-overlay); border: var(--bw) solid var(--border-default); box-shadow: var(--shadow-overlay); color: var(--text-primary); }
+
+/* Banner */
+/* Banners: neutral grey surface and border; severity shows only as a 3px left edge and the icon color. */
+.banner { position: relative; overflow: hidden; display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-4); border: var(--bw) solid var(--border-default); border-radius: var(--r-md); font-size: 13px; background: var(--surface-banner); }
+.banner::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--sev, transparent); }
+.banner > .i { flex: none; color: var(--sev, var(--text-tertiary)); }
+.banner .b-txt { flex: 1; min-width: 0; }
+.banner .b-txt strong { font-weight: 600; }
+.banner .b-txt span { color: var(--text-secondary); }
+.banner-warning { --sev: var(--warning); } .banner-error { --sev: var(--error); } .banner-info { --sev: var(--info); } .banner-success { --sev: var(--success); }
+.banner-strip { margin: 0 0 var(--sp-4) 28px; }
+
+/* Inspector / profiler */
+.insp-head { padding: var(--sp-3) var(--sp-3) var(--sp-2); display: flex; flex-direction: column; gap: var(--sp-2); border-bottom: var(--bw) solid var(--border-subtle); }
+.insp-meta { display: flex; align-items: center; gap: var(--sp-2); font-size: 12px; color: var(--text-tertiary); }
+.insp-meta b { color: var(--text-primary); font-weight: 600; font-size: 13px; font-variant-numeric: tabular-nums; }
+.insp-meta .sp { flex: 1; }
+.insp-ctrl { display: flex; gap: var(--sp-2); }
+.insp-ctrl .input { flex: 1; }
+.select { height: var(--h-control); display: inline-flex; align-items: center; gap: 6px; padding: 0 6px 0 var(--sp-2); border: var(--bw) solid var(--border-default); border-radius: var(--r-sm); font-size: 12px; color: var(--text-secondary); background: var(--surface-base); white-space: nowrap; }
+.prof-cols { display: grid; grid-template-columns: 20px minmax(0, 1fr) 52px 44px 64px; gap: 0 var(--sp-2); padding: 0 var(--sp-3); height: 28px; align-items: center; font: 500 11px/16px var(--font-sans); color: var(--text-tertiary); border-bottom: var(--bw) solid var(--border-subtle); }
+.prof-cols .r { text-align: right; }
+.prof { display: grid; grid-template-columns: 20px minmax(0, 1fr) 52px 44px 64px; gap: 0 var(--sp-2); align-items: center; min-height: 36px; padding: 0 var(--sp-3); border-bottom: var(--bw) solid var(--border-subtle); font-size: 12px; }
+.prof:hover, .prof.is-hover { background: var(--fill-hover); }
+.prof.is-selected { background: var(--fill-selected); }
+.prof .nm { font: 500 12px/16px var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prof .r { text-align: right; font: 400 12px/16px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.prof .np { justify-self: end; font: 400 11px/16px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-tertiary); }
+.prof .np.has { color: var(--warning); }
+.prof svg { width: 64px; height: 20px; display: block; }
+.prof .dist-label { font: 400 11px/16px var(--font-sans); color: var(--text-tertiary); white-space: nowrap; }
+.spark rect { fill: var(--text-tertiary); opacity: 0.75; }
+.spark rect.hi { fill: var(--accent); opacity: 1; }
+.prof-detail { grid-column: 2 / -1; padding: var(--sp-1) 0 var(--sp-3); display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 2px var(--sp-3); font: 400 12px/20px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.prof-detail .k2 { color: var(--text-tertiary); font-family: var(--font-sans); }
+.topv { grid-column: 2 / -1; padding: 0 0 var(--sp-3); display: flex; flex-direction: column; gap: 4px; }
+.topv div { display: grid; grid-template-columns: minmax(0, 1fr) 72px 40px; gap: var(--sp-2); align-items: center; font: 400 12px/16px var(--font-mono); color: var(--text-secondary); }
+.topv .bar { height: 4px; border-radius: 2px; background: var(--fill-selected); position: relative; overflow: hidden; }
+.topv .bar i { position: absolute; inset: 0 auto 0 0; background: var(--text-tertiary); border-radius: 2px; }
+.topv .r { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Scratchpad quick preview */
+.qp { margin-left: 28px; border: var(--bw) solid var(--border-subtle); border-radius: var(--r-md); }
+.qp-head { height: 36px; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-2) 0 var(--sp-3); border-bottom: var(--bw) solid var(--border-subtle); }
+.qp-head .sp { flex: 1; }
+.qp-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) 72px 72px auto; gap: var(--sp-3); align-items: center; height: 36px; padding: 0 var(--sp-2) 0 var(--sp-3); border-bottom: var(--bw) solid var(--border-subtle); font-size: 13px; }
+.qp-row:last-child { border-bottom: 0; }
+.qp-row .i { color: var(--text-tertiary); }
+.qp-row .p { font: 400 12px/16px var(--font-mono); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qp-row .sz { font: 400 12px/16px var(--font-mono); color: var(--text-tertiary); text-align: right; font-variant-numeric: tabular-nums; }
+.qp-row.is-hover { background: var(--fill-hover); }
+
+/* Toast */
+.toast { display: inline-flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3); font-size: 13px; border-radius: var(--r-md); }
+.toast .i.ok { color: var(--success); }
+
+/* ───────────────────────── Component sheet ───────────────────────── */
+#sheet { overflow: auto; height: 100vh; background: var(--surface-base); }
+.sheet-inner { max-width: 1200px; margin: 0 auto; padding: var(--sp-8) var(--sp-8) 96px; }
+.sheet-inner > h1 { font-size: 22px; line-height: 28px; font-weight: 600; margin: 0 0 var(--sp-1); }
+.sheet-inner > p { margin: 0 0 var(--sp-8); color: var(--text-secondary); }
+.sec-title { display: flex; align-items: baseline; gap: var(--sp-3); margin: var(--sp-8) 0 var(--sp-3); padding-bottom: var(--sp-2); border-bottom: var(--bw) solid var(--border-subtle); }
+.sec-title h2 { font-size: 15px; line-height: 20px; font-weight: 600; margin: 0; }
+.sec-title .dim { font-size: 12px; }
+.proposal { font: 500 11px/16px var(--font-sans); color: var(--text-tertiary); border: var(--bw) dashed var(--border-strong); border-radius: var(--r-sm); padding: 0 6px; }
+.specimen { display: grid; gap: var(--sp-4); }
+.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.card { border: var(--bw) solid var(--border-subtle); border-radius: var(--r-md); padding: var(--sp-4); background: var(--surface-base); min-width: 0; }
+.card-sunken { background: var(--surface-sunken); }
+.card > .label-caps { display: block; margin-bottom: var(--sp-3); }
+.state-grid { display: grid; grid-template-columns: 88px repeat(5, auto); gap: var(--sp-3) var(--sp-4); align-items: center; justify-content: start; }
+.state-grid .hdr { font-size: 11px; color: var(--text-tertiary); }
+.stack { display: flex; flex-direction: column; gap: var(--sp-2); }
+.hstack { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
+.typescale { display: grid; grid-template-columns: 140px 1fr 200px; gap: var(--sp-3) var(--sp-4); align-items: baseline; }
+.typescale .meta { font: 12px var(--font-mono); color: var(--text-tertiary); }
+.swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--sp-2); }
+.sw { border: var(--bw) solid var(--border-subtle); border-radius: var(--r-md); overflow: hidden; background: var(--surface-base); }
+.sw .chip { height: 40px; border-bottom: var(--bw) solid var(--border-subtle); display: grid; place-items: center; font-weight: 600; }
+.sw .meta { padding: 6px var(--sp-2); font: 11px/16px var(--font-mono); }
+.sw .meta .nm2 { color: var(--text-primary); }
+.sw .meta .hx { color: var(--text-tertiary); }
+.sw-group { margin: var(--sp-4) 0 var(--sp-2); }
+.tabs { display: flex; height: var(--h-tab); border-bottom: var(--bw) solid var(--border-default); background: var(--surface-sunken); }
+.tab { position: relative; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-2) 0 var(--sp-3); font-size: 13px; color: var(--text-tertiary); border-right: var(--bw) solid var(--border-subtle); white-space: nowrap; }
+.tab .i { color: currentColor; }
+.tab .x { visibility: hidden; }
+.tab .hintp { font-size: 12px; color: var(--text-tertiary); }
+.tab.is-active { background: var(--surface-base); color: var(--text-primary); margin-bottom: -1px; }
+.tab.is-active::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--accent); }
+.tab.is-active .x, .tab.is-hover .x { visibility: visible; }
+.tab.is-hover { color: var(--text-secondary); background: var(--fill-hover); }
+.tab .dirty { width: 8px; height: 8px; border-radius: 50%; background: var(--text-secondary); }
+.tab .tname { overflow: hidden; text-overflow: ellipsis; min-width: 40px; flex-shrink: 1; }
+.hdr-tabs .tab .hintp { min-width: 0; overflow: hidden; flex-shrink: 100; }
+.tab .tslot { width: 20px; height: 20px; display: grid; place-items: center; flex: none; }
+.tab .tslot .ibtn { width: 20px; height: 20px; }
+.tab .tslot .warn { color: var(--warning); }
+/* Center header: open-file tabs (M4 v1, D-069). Save state lives in each tab's trailing slot. */
+.pane-center > .pane-head { background: var(--surface-sunken); padding-left: var(--sp-2); }
+.hdr-tabs { display: flex; align-self: stretch; flex: 1; min-width: 0; margin: 0 0 -1px 4px; border-left: var(--bw) solid var(--border-subtle); }
+.hdr-tabs { overflow: hidden; }
+.hdr-tabs .tab { flex: 0 1 auto; min-width: 120px; max-width: 260px; }
+.hdr-tabs .tab.is-active { margin-bottom: 0; flex-shrink: 0; }
+.hdr-tabs .tab-new { align-self: center; margin-left: var(--sp-1); flex: none; }
+.dialog { width: 460px; max-width: 100%; }
+.dialog-head { padding: var(--sp-4) var(--sp-4) var(--sp-1); font: 600 15px/20px var(--font-sans); }
+.dialog-body { padding: var(--sp-1) var(--sp-4) var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3); color: var(--text-secondary); font-size: 13px; }
+.dialog-body .field { display: flex; flex-direction: column; gap: 6px; }
+.dialog-body .field label { font: 500 12px/16px var(--font-sans); color: var(--text-secondary); }
+.dialog-body .input .val { font-family: var(--font-mono); font-size: 12px; }
+.dialog-note { display: flex; gap: var(--sp-2); align-items: flex-start; font-size: 12px; line-height: 18px; color: var(--text-secondary); }
+.dialog-note .i { color: var(--warning); margin-top: 1px; }
+.dialog-list { margin: 0; padding: var(--sp-2) var(--sp-3); list-style: none; background: var(--surface-sunken); border: var(--bw) solid var(--border-subtle); border-radius: var(--r-sm); font: 12px/20px var(--font-mono); color: var(--text-primary); }
+.dialog-foot { display: flex; justify-content: flex-end; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border-top: var(--bw) solid var(--border-subtle); }
+.dialog-foot .sp { flex: 1; }
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-2); padding: var(--sp-8) var(--sp-4); }
+.empty .ico { width: 40px; height: 40px; display: grid; place-items: center; border: var(--bw) solid var(--border-default); border-radius: var(--r-lg); color: var(--text-tertiary); margin-bottom: var(--sp-1); }
+.empty h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.empty p { margin: 0 0 var(--sp-2); color: var(--text-secondary); max-width: 320px; }
+.menu { width: 260px; padding: var(--sp-1); }
+.menu .mi { height: 28px; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-2); border-radius: var(--r-sm); font-size: 13px; }
+.menu .mi .i { color: var(--text-tertiary); }
+.menu .mi .sc { margin-left: auto; font-size: 12px; color: var(--text-tertiary); }
+.menu .mi.is-hover { background: var(--fill-selected); }
+.menu .mi.danger, .menu .mi.danger .i { color: var(--error); }
+.menu .sepr { height: 1px; background: var(--border-subtle); margin: var(--sp-1) calc(-1 * var(--sp-1)); }
+.qo { width: 100%; max-width: 520px; }
+/* Quick Open (M4-05): modal over a flat scrim, anchored near the top so results grow downward. */
+.scrim { position: fixed; inset: 0; background: var(--scrim); z-index: 50; }
+.qo-modal { position: fixed; z-index: 51; top: 88px; left: 50%; transform: translateX(-50%); width: 640px; max-width: none; overflow: hidden; }
+.qo-modal .qo-foot { gap: var(--sp-3); }
+.qo-modal .qo-row { height: 32px; }
+.qo-count { margin-left: auto; font: 12px/16px var(--font-mono); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.qo-row .nm3 { color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.qo-row .nm3 b { color: var(--text-primary); font-weight: 600; }
+.qo-row .tag { font: 500 11px/16px var(--font-sans); color: var(--text-tertiary); margin-left: 6px; }
+.qo-row .path { flex: none; }
+.qo-row.is-sel .nm3 { color: var(--text-primary); }
+.qo-group { padding: var(--sp-2) var(--sp-3) var(--sp-1) calc(var(--sp-3) + var(--sp-1)); }
+.qo-foot .sp { flex: 1; }
+.qo-foot code { font: 12px/16px var(--font-mono); color: var(--text-secondary); }
+.qo-empty { padding: var(--sp-6) var(--sp-4); text-align: center; color: var(--text-secondary); font-size: 13px; }
+.qo-empty b { color: var(--text-primary); font-weight: 600; }
+.qo-input { height: 44px; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-3); border-bottom: var(--bw) solid var(--border-subtle); font-size: 15px; }
+.qo-row { height: 32px; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-3); margin: 0 var(--sp-1); border-radius: var(--r-sm); font-size: 13px; }
+.qo-row b { font-weight: 600; }
+.qo-row .path { margin-left: auto; font: 12px var(--font-mono); color: var(--text-tertiary); }
+.qo-row.is-sel { background: var(--fill-selected); }
+.qo-foot { display: flex; gap: var(--sp-4); padding: var(--sp-2) var(--sp-3); border-top: var(--bw) solid var(--border-subtle); margin-top: var(--sp-1); }
+.compl { width: 380px; padding: var(--sp-1); font-family: var(--font-mono); font-size: 12px; }
+.compl .ci { height: 24px; display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-2); border-radius: var(--r-sm); }
+.compl .ci .glyph { width: 20px; }
+.compl .ci b { font-weight: 700; color: var(--text-primary); }
+.compl .ci .d { margin-left: auto; font-family: var(--font-sans); color: var(--text-tertiary); }
+.compl .ci.is-sel { background: var(--fill-selected); }
+.hovercard { width: 420px; }
+.hovercard .decl { padding: var(--sp-2) var(--sp-3); font: 12px/20px var(--font-mono); border-bottom: var(--bw) solid var(--border-subtle); }
+.hovercard .doc { padding: var(--sp-2) var(--sp-3); font-size: 13px; color: var(--text-secondary); }
+.hovercard .doc code { font: 12px var(--font-mono); background: var(--fill-selected); color: var(--text-primary); padding: 1px 4px; border-radius: 3px; }
+
+/* ───────────────────────── Mock switcher (not part of the design) ───────────────────────── */
+.mockbar {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: 12px; z-index: 100;
+  display: flex; align-items: center; gap: 2px; padding: 4px; font: 500 12px/16px var(--font-sans);
+  background: var(--surface-overlay); border: 1px dashed var(--border-strong); border-radius: 8px; box-shadow: var(--shadow-overlay);
+}
+.mockbar .tag { padding: 0 8px; color: var(--text-tertiary); letter-spacing: 0.06em; font-size: 10px; }
+.mockbar button { height: 24px; padding: 0 8px; border: 0; border-radius: 4px; background: none; color: var(--text-secondary); }
+.mockbar button[aria-pressed="true"] { background: var(--fill-selected); color: var(--text-primary); }
+body.clean .mockbar { display: none; }
+</style>
+</head>
+<body data-screen="workspace">
+
+<!-- ═══════════════════════════════ Icon sprite (Lucide, ISC) ═══════════════════════════════ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-chev-d" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+    <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></symbol>
+    <symbol id="i-file-code" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/></symbol>
+    <symbol id="i-notebook" viewBox="0 0 24 24"><path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><rect width="16" height="20" x="4" y="2" rx="2"/><path d="M16 2v20"/></symbol>
+    <symbol id="i-table" viewBox="0 0 24 24"><path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/></symbol>
+    <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L7.5 3.64A1 1 0 0 0 6 4.5Z"/></symbol>
+    <symbol id="i-play-all" viewBox="0 0 24 24"><path d="M4 5v14l9-7Z"/><path d="M13 5v14l9-7Z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect width="14" height="14" x="5" y="5" rx="2"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+    <symbol id="i-panel-r" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></symbol>
+    <symbol id="i-panel-l" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/><path d="m15 5 4 4"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+    <symbol id="i-err" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+    <symbol id="i-ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="m19 9-5 5-4-4-3 3"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></symbol>
+    <symbol id="i-arrow-r" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+    <symbol id="i-arrow-d" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
+    <symbol id="i-file-plus" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 18v-6"/></symbol>
+    <symbol id="i-collapse" viewBox="0 0 24 24"><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 24 24"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
+  </defs>
+</svg>
+
+<!-- ═══════════════════════════════ Screens a / b / c / e: workspace ═══════════════════════════════ -->
+<div id="app" class="screen workspace">
+
+  <!-- Left pane -->
+  <aside class="pane pane-left">
+    <div class="pane-head">
+      <div class="pane-title"><svg class="i"><use href="#i-folder"/></svg>acme-analytics</div>
+      <button class="ibtn" title="New notebook"><svg class="i"><use href="#i-file-plus"/></svg></button>
+      <button class="ibtn" title="Show hidden files"><svg class="i"><use href="#i-eye"/></svg></button>
+      <button class="ibtn" title="Collapse all"><svg class="i"><use href="#i-collapse"/></svg></button>
+    </div>
+    <div class="filter">
+      <div class="input"><svg class="i"><use href="#i-search"/></svg><span class="ph">Filter files</span><span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">P</span></span></div>
+    </div>
+    <div class="scroll">
+      <div class="tree">
+        <div class="row"><svg class="i chev"><use href="#i-chev-d"/></svg><svg class="i"><use href="#i-folder-open"/></svg><span class="name">data</span></div>
+        <div class="row" style="--depth:1"><span class="guide" style="left:14px"></span><svg class="i chev"><use href="#i-chev-d"/></svg><svg class="i"><use href="#i-folder-open"/></svg><span class="name">raw</span></div>
+        <div class="row" style="--depth:2"><span class="guide" style="left:14px"></span><span class="guide" style="left:26px"></span><svg class="i chev"><use href="#i-chev-d"/></svg><svg class="i"><use href="#i-folder-open"/></svg><span class="name">2026-q3</span></div>
+        <div class="row" style="--depth:3" title="events_2026-09-30_export_from_segment_full.ndjson"><span class="guide" style="left:14px"></span><span class="guide" style="left:26px"></span><span class="guide" style="left:38px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">events_2026-09-30_export_from_segment_full</span><span class="ext">ndjson</span></div>
+        <div class="row" style="--depth:3"><span class="guide" style="left:14px"></span><span class="guide" style="left:26px"></span><span class="guide" style="left:38px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">refunds_sept</span><span class="ext">jsonl</span></div>
+        <div class="row" style="--depth:1"><span class="guide" style="left:14px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">customers</span><span class="ext">csv</span></div>
+        <div class="row" style="--depth:1"><span class="guide" style="left:14px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">orders</span><span class="ext">parquet</span></div>
+        <div class="row" style="--depth:1"><span class="guide" style="left:14px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">régions_ventes_2026</span><span class="ext">csv</span></div>
+        <div class="row" style="--depth:1"><span class="guide" style="left:14px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">targets_FY27</span><span class="ext">xlsx</span></div>
+        <div class="row"><svg class="i chev"><use href="#i-chev-d"/></svg><svg class="i"><use href="#i-folder-open"/></svg><span class="name">notebooks</span></div>
+        <div class="row" style="--depth:1"><span class="guide" style="left:14px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-notebook"/></svg><span class="name">churn-cohorts</span><span class="ext">dsnb</span></div>
+        <div class="row is-selected is-active" style="--depth:1"><span class="guide" style="left:14px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-notebook"/></svg><span class="name">sales</span><span class="ext">dsnb</span></div>
+        <div class="row is-hover" style="--depth:1"><span class="guide" style="left:14px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-file-code"/></svg><span class="name">adhoc_revenue_checks</span><span class="ext">ds</span></div>
+        <div class="row"><svg class="i chev"><use href="#i-chev-r"/></svg><svg class="i"><use href="#i-folder"/></svg><span class="name">scripts</span></div>
+        <div class="row"><span class="chev-sp"></span><svg class="i"><use href="#i-file-code"/></svg><span class="name">top_customers</span><span class="ext">ds</span></div>
+        <div class="row is-other"><span class="chev-sp"></span><svg class="i"><use href="#i-file"/></svg><span class="name">README.md</span></div>
+        <div class="row is-other"><span class="chev-sp"></span><svg class="i"><use href="#i-file"/></svg><span class="name">dashboard-q3.png</span></div>
+
+        <div class="tree-section"><span class="label-caps">Attached tables</span></div>
+        <div class="row"><span class="chev-sp"></span><svg class="i"><use href="#i-db"/></svg><span class="name">live_events</span><span class="ext">table</span></div>
+      </div>
+    </div>
+    <div class="pane-foot"><span class="dot"></span><span>Connected</span><span style="margin-left:auto" class="mono">127.0.0.1:4317</span></div>
+  </aside>
+
+  <!-- Center pane -->
+  <main class="pane pane-center">
+    <div class="pane-head">
+      <button class="ibtn has-tip" aria-label="Toggle files"><svg class="i"><use href="#i-panel-l"/></svg><span class="tooltip tip-pop tip-l" role="tooltip">Toggle files <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">B</span></span></span></button>
+      <div class="hdr-tabs" role="tablist" aria-label="Open files">
+        <div class="tab is-active" role="tab" aria-selected="true" title="notebooks/sales.dsnb"><svg class="i"><use href="#i-notebook"/></svg><span class="tname">sales.dsnb</span><span class="tslot"><span class="not-inspector not-conflict"><button class="ibtn x" aria-label="Close"><svg class="i i-12"><use href="#i-x"/></svg></button></span><svg class="i i-12 spin only-inspector" aria-label="Saving"><use href="#i-loader"/></svg><svg class="i i-12 warn only-conflict" aria-label="Changed on disk"><use href="#i-warn"/></svg></span></div>
+        <div class="tab" role="tab" title="notebooks/adhoc_revenue_checks.ds"><svg class="i"><use href="#i-file-code"/></svg><span class="tname">adhoc_revenue_checks.ds</span><span class="tslot"><button class="ibtn x" aria-label="Close"><svg class="i i-12"><use href="#i-x"/></svg></button></span></div>
+        <div class="tab" role="tab" title="notebooks/archive/sales.dsnb"><svg class="i"><use href="#i-notebook"/></svg><span class="tname">sales.dsnb</span><span class="hintp">…/archive</span><span class="tslot"><button class="ibtn x" aria-label="Close"><svg class="i i-12"><use href="#i-x"/></svg></button></span></div>
+        <div class="tab" role="tab" title="Scratchpad (unsaved)"><svg class="i"><use href="#i-notebook"/></svg><span class="tname">Scratchpad</span><span class="tslot"><span class="dirty" aria-label="Unsaved"></span></span></div>
+        <button class="ibtn tab-new" title="New Scratchpad (Alt+N)"><svg class="i"><use href="#i-plus"/></svg></button>
+      </div>
+      <div class="head-actions">
+        <button class="btn btn-ghost btn-sm has-tip"><svg class="i i-12"><use href="#i-play-all"/></svg>Run all<span class="tooltip tip-pop tip-r" role="tooltip">Run all <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">↵</span></span></span></button>
+        <span class="vr"></span>
+        <button class="ibtn not-inspector has-tip" aria-label="Toggle inspector"><svg class="i"><use href="#i-panel-r"/></svg><span class="tooltip tip-pop tip-r" role="tooltip">Toggle inspector <span class="kbd-group"><span class="kbd">⇧</span><span class="kbd">⌘</span><span class="kbd">B</span></span></span></button>
+        <button class="ibtn only-inspector has-tip" aria-pressed="true" aria-label="Toggle inspector"><svg class="i"><use href="#i-panel-r"/></svg><span class="tooltip tip-pop tip-r" role="tooltip">Toggle inspector <span class="kbd-group"><span class="kbd">⇧</span><span class="kbd">⌘</span><span class="kbd">B</span></span></span></button>
+      </div>
+    </div>
+
+    <div class="scroll" id="nb-scroll">
+      <div class="canvas"><div class="canvas-inner">
+
+        <!-- e: conflict banner -->
+        <div class="banner banner-warning banner-strip only-conflict">
+          <svg class="i"><use href="#i-warn"/></svg>
+          <div class="b-txt"><strong>sales.dsnb changed on disk.</strong> <span>It was edited outside DataScript at 14:32. Auto-save is paused, so neither version has been overwritten.</span></div>
+          <button class="btn btn-secondary btn-sm"><svg class="i i-12"><use href="#i-refresh"/></svg>Reload from disk</button>
+          <button class="btn btn-secondary btn-sm btn-danger-text">Overwrite disk</button>
+        </div>
+
+        <!-- Cell 1: Markdown (rendered) -->
+        <div class="cell cell-md is-hovered">
+          <div class="gutter"><button class="ibtn"><svg class="i"><use href="#i-grip"/></svg></button></div>
+          <div class="cell-body">
+            <div class="toolbar"><button class="ibtn"><svg class="i"><use href="#i-pencil"/></svg></button><button class="ibtn"><svg class="i"><use href="#i-more"/></svg></button></div>
+            <div class="prose">
+              <h1>Monthly revenue by region</h1>
+              <p>Revenue from completed orders since January 2026, joined to the customer master so we can split by segment. Cancelled and zero-value orders are excluded. Source extracts live in <code>data/</code> and are refreshed nightly.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Cell 2: let-only -->
+        <div class="cell">
+          <div class="gutter"><button class="ibtn"><svg class="i"><use href="#i-grip"/></svg></button></div>
+          <div class="cell-body">
+            <div class="cell-head">
+              <button class="run" aria-label="Run cell"><svg class="i"><use href="#i-play"/></svg><span class="tooltip run-tip" role="tooltip">Run cell <span class="kbd">⌘↵</span></span></button>
+              <span class="status"><svg class="i i-12 ok"><use href="#i-check"/></svg>validated · 3 bindings · 4ms</span>
+              <span class="sp"></span>
+              <div class="toolbar"><button class="ibtn"><svg class="i"><use href="#i-more"/></svg></button></div>
+            </div>
+            <div class="editor">
+              <div class="ln"><span class="no">1</span><span class="code"><span class="k">let</span> orders <span class="o">=</span> <span class="k">from</span> <span class="s">'../data/orders.parquet'</span></span></div>
+              <div class="ln"><span class="no">2</span><span class="code"><span class="o">|</span> <span class="k">where</span> status <span class="o">!=</span> <span class="s">'cancelled'</span> <span class="k">and</span> amount <span class="o">&gt;</span> <span class="n">0</span>;</span></div>
+              <div class="ln"><span class="no">3</span><span class="code"><span class="k">let</span> customers <span class="o">=</span> <span class="k">from</span> <span class="s">'../data/customers.csv'</span>;</span></div>
+              <div class="ln"><span class="no">4</span><span class="code"><span class="k">let</span> since <span class="o">=</span> <span class="f">datetime</span>(<span class="n">2026-01-01</span>);  <span class="c">// fiscal year start</span></span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Cell 3: query + grid (statically hovered/focused) -->
+        <div class="cell is-focused not-diagnostics">
+          <div class="gutter"><button class="ibtn is-hover"><svg class="i"><use href="#i-grip"/></svg></button></div>
+          <div class="cell-body">
+            <div class="cell-head">
+              <button class="run is-hover" aria-label="Run cell"><svg class="i"><use href="#i-play"/></svg><span class="tooltip run-tip" role="tooltip">Run cell <span class="kbd">⌘↵</span></span></button>
+              <span class="status"><b>4,589 rows</b>·<span>105ms</span>·<span>3 sources</span></span>
+              <span class="sp"></span>
+              <div class="toolbar">
+                <button class="ibtn" title="Expand"><svg class="i"><use href="#i-expand"/></svg></button>
+                <button class="ibtn is-hover" title="More"><svg class="i"><use href="#i-more"/></svg></button>
+              </div>
+            </div>
+            <div class="editor">
+              <div class="ln"><span class="no">1</span><span class="code"><span class="k">from</span> orders</span></div>
+              <div class="ln"><span class="no">2</span><span class="code"><span class="o">|</span> <span class="k">where</span> timestamp <span class="o">&gt;=</span> since <span class="k">and</span> amount <span class="o">&gt;</span> <span class="n">100</span></span></div>
+              <div class="ln"><span class="no">3</span><span class="code"><span class="o">|</span> <span class="k">join</span> kind <span class="o">=</span> inner customers <span class="k">on</span> customerId</span></div>
+              <div class="ln cur"><span class="no">4</span><span class="code"><span class="o">|</span> <span class="k">lookup</span> <span class="s">'../data/régions_ventes_2026.csv'</span> <span class="k">on</span> region</span></div>
+              <div class="ln"><span class="no">5</span><span class="code"><span class="o">|</span> <span class="k">summarize</span> revenue <span class="o">=</span> <span class="f">sum</span>(amount), orders <span class="o">=</span> <span class="f">count</span>(), avg_order <span class="o">=</span> <span class="f">avg</span>(amount),</span></div>
+              <div class="ln"><span class="no">6</span><span class="code">    top_product <span class="o">=</span> <span class="f">arg_max</span>(amount, product), return_rate <span class="o">=</span> <span class="f">avg</span>(returned)</span></div>
+              <div class="ln"><span class="no">7</span><span class="code">    <span class="k">by</span> region, segment, month <span class="o">=</span> <span class="f">startofmonth</span>(timestamp)</span></div>
+              <div class="ln"><span class="no">8</span><span class="code"><span class="o">|</span> <span class="k">sort</span> <span class="k">by</span> revenue <span class="k">desc</span></span></div>
+            </div>
+            <div class="output">
+              <div class="grid-wrap">
+                <table class="grid">
+                  <colgroup><col style="width:48px"><col style="width:152px"><col style="width:112px"><col style="width:112px"><col style="width:136px"><col style="width:80px"><col style="width:104px"><col style="width:200px"><col style="width:112px"></colgroup>
+                  <thead><tr>
+                    <th class="rn"></th>
+                    <th><div class="hd"><span class="glyph">T</span><span class="nm">region</span><span class="nullmark">∅</span></div></th>
+                    <th><div class="hd"><span class="glyph">T</span><span class="nm">segment</span></div></th>
+                    <th><div class="hd"><span class="glyph">dt</span><span class="nm">month</span></div></th>
+                    <th class="is-selected"><div class="hd"><span class="glyph">#</span><span class="nm">revenue</span><svg class="i i-12 dim"><use href="#i-arrow-d"/></svg></div></th>
+                    <th><div class="hd"><span class="glyph">#</span><span class="nm">orders</span></div></th>
+                    <th><div class="hd"><span class="glyph">#</span><span class="nm">avg_order</span></div></th>
+                    <th><div class="hd"><span class="glyph">T</span><span class="nm">top_product</span><span class="nullmark">∅</span></div></th>
+                    <th><div class="hd"><span class="glyph">#</span><span class="nm">return_rate</span><span class="nullmark">∅</span></div></th>
+                  </tr></thead>
+                  <tbody>
+                    <tr><td class="rn">1</td><td>EMEA</td><td>Enterprise</td><td>2026-09-01</td><td class="r">1,284,903.50</td><td class="r">412</td><td class="r">3,118.70</td><td>Atlas Pro 14"</td><td class="r">0.021</td></tr>
+                    <tr><td class="rn">2</td><td>North America</td><td>Enterprise</td><td>2026-09-01</td><td class="r">1,190,447.25</td><td class="r">388</td><td class="r">3,068.16</td><td>Atlas Pro 14"</td><td class="r">0.018</td></tr>
+                    <tr><td class="rn">3</td><td>APAC</td><td>Mid-market</td><td>2026-09-01</td><td class="r">806,215.00</td><td class="r">1,021</td><td class="r">789.63</td><td>Nimbus Dock</td><td class="r"><span class="null">NULL</span></td></tr>
+                    <tr class="is-hover"><td class="rn">4</td><td>North America</td><td>SMB</td><td>2026-08-01</td><td class="r">744,092.80</td><td class="r">2,377</td><td class="r">313.04</td><td>Nimbus Dock</td><td class="r">0.034</td></tr>
+                    <tr><td class="rn">5</td><td>EMEA</td><td>Mid-market</td><td>2026-08-01</td><td class="r">698,330.10</td><td class="r">904</td><td class="r">772.49</td><td>Relay Hub 2</td><td class="r">0.027</td></tr>
+                    <tr><td class="rn">6</td><td>LATAM</td><td>Enterprise</td><td>2026-09-01</td><td class="r">512,880.00</td><td class="r">141</td><td class="r">3,637.45</td><td>Atlas Pro 14"</td><td class="r"><span class="null">NULL</span></td></tr>
+                    <tr><td class="rn">7</td><td>APAC</td><td>Enterprise</td><td>2026-07-01</td><td class="r">498,105.75</td><td class="r">152</td><td class="r">3,276.99</td><td>Atlas Pro 16"</td><td class="r">0.015</td></tr>
+                    <tr><td class="rn">8</td><td>Australia &amp; New Zealand</td><td>SMB</td><td>2026-08-01</td><td class="r">301,774.40</td><td class="r">1,188</td><td class="r">254.02</td><td>Pocket Mesh Router — Gen 3 (EU plug)</td><td class="r">0.041</td></tr>
+                    <tr><td class="rn">9</td><td>EMEA</td><td>SMB</td><td>2026-07-01</td><td class="r">288,019.95</td><td class="r">1,402</td><td class="r">205.43</td><td>Relay Hub 2</td><td class="r">0.029</td></tr>
+                    <tr><td class="rn">10</td><td><span class="null">NULL</span></td><td>SMB</td><td>2026-09-01</td><td class="r">12,408.00</td><td class="r">77</td><td class="r">161.14</td><td><span class="null">NULL</span></td><td class="r"><span class="null">NULL</span></td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="out-foot">
+                <span class="tnum">4,589 rows · 9 columns</span>
+                <span class="sp"></span>
+                <button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-chart"/></svg>Visualize</button>
+                <button class="ibtn" title="Copy"><svg class="i"><use href="#i-copy"/></svg></button>
+                <button class="ibtn" title="Export"><svg class="i"><use href="#i-download"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Cell 3 (diagnostics variant) -->
+        <div class="cell is-focused is-error only-diagnostics">
+          <div class="gutter"><button class="ibtn"><svg class="i"><use href="#i-grip"/></svg></button></div>
+          <div class="cell-body">
+            <div class="cell-head">
+              <button class="run" aria-label="Run cell"><svg class="i"><use href="#i-play"/></svg><span class="tooltip run-tip" role="tooltip">Run cell <span class="kbd">⌘↵</span></span></button>
+              <span class="status"><svg class="i i-12 err"><use href="#i-err"/></svg><span class="err">1 error</span>· not run</span>
+              <span class="sp"></span>
+              <div class="toolbar">
+                <button class="ibtn" title="Expand"><svg class="i"><use href="#i-expand"/></svg></button>
+                <button class="ibtn" title="More"><svg class="i"><use href="#i-more"/></svg></button>
+              </div>
+            </div>
+            <div class="editor" style="position:relative">
+              <div class="ln"><span class="no">1</span><span class="code"><span class="k">let</span> regional <span class="o">=</span> <span class="k">from</span> orders</span></div>
+              <div class="ln"><span class="no">2</span><span class="code"><span class="o">|</span> <span class="k">where</span> timestamp <span class="o">&gt;=</span> since</span></div>
+              <div class="ln cur"><span class="no">3</span><span class="code"><span class="o">|</span> <span class="k">summarize</span> revenue <span class="o">=</span> <span class="f">sum</span>(<span class="squig">amout</span>), orders <span class="o">=</span> <span class="f">count</span>() <span class="k">by</span> region, month <span class="o">=</span> <span class="f">startofmonth</span>(timestamp);</span></div>
+              <div class="ln"><span class="no">4</span><span class="code"><span class="k">from</span> regional <span class="o">|</span> <span class="k">sort</span> <span class="k">by</span> revenue <span class="k">desc</span></span></div>
+            </div>
+            <div class="diag">
+              <div class="diag-msg"><span class="sev">error[DS1001]</span><span class="txt">unknown column <code>amout</code></span><span class="diag-loc">cell 3 · 3:27</span></div>
+<div class="diag-src"><span class="g">  │</span>
+<span class="g">3 │</span> | summarize revenue = sum(amout), orders = count() by region, …
+<span class="g">  │</span>                           <span class="mark">^^^^^ no column named `amout` here</span>
+<span class="g">  │</span>
+<span class="g">  =</span> <span class="help"><b>help:</b> a column with a similar name exists: `amount`</span>
+<span class="g">  =</span> <span class="note"><b>note:</b> <span class="dim">columns available here: orderId, customerId, amount, status, timestamp, region, product</span></span></div>
+              <div class="diag-actions">
+                <button class="btn btn-secondary btn-sm"><svg class="i i-12"><use href="#i-check"/></svg>Apply fix</button>
+                <span class="mono" style="font-size:12px"><span class="diff-del">amout</span> <span class="dim">→</span> <span class="diff-add">amount</span></span>
+                <span class="sp"></span>
+                <button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-copy"/></svg>Copy</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Cell 4: render timechart -->
+        <div class="cell">
+          <div class="gutter"><button class="ibtn"><svg class="i"><use href="#i-grip"/></svg></button></div>
+          <div class="cell-body">
+            <div class="cell-head">
+              <button class="run" aria-label="Run cell"><svg class="i"><use href="#i-play"/></svg><span class="tooltip run-tip" role="tooltip">Run cell <span class="kbd">⌘↵</span></span></button>
+              <span class="status not-diagnostics"><b>36 rows</b>·<span>61ms</span>·<span>1 source</span></span>
+              <span class="pill pill-warning not-diagnostics" title="An upstream let changed since this ran">Stale</span>
+              <span class="status only-diagnostics">blocked</span>
+              <span class="sp"></span>
+              <div class="seg not-diagnostics"><button aria-pressed="true"><svg class="i i-12"><use href="#i-chart"/></svg>Chart</button><button><svg class="i i-12"><use href="#i-table"/></svg>Table</button></div>
+            </div>
+            <div class="editor">
+              <div class="ln"><span class="no">1</span><span class="code"><span class="k">from</span> orders</span></div>
+              <div class="ln"><span class="no">2</span><span class="code"><span class="o">|</span> <span class="k">summarize</span> revenue <span class="o">=</span> <span class="f">sum</span>(amount) <span class="k">by</span> month <span class="o">=</span> <span class="f">startofmonth</span>(timestamp), region</span></div>
+              <div class="ln"><span class="no">3</span><span class="code"><span class="o">|</span> <span class="k">render</span> timechart <span class="k">with</span> (title <span class="o">=</span> <span class="s">"Revenue by region"</span>)</span></div>
+            </div>
+            <div class="blocked only-diagnostics">
+              <svg class="i"><use href="#i-err"/></svg>
+              <span><span class="mono dim">DS1085</span>&nbsp; Not run: <code class="mono">let regional</code> above has errors.</span>
+              <a class="link" href="#">Go to cell 3<svg class="i i-12"><use href="#i-arrow-r"/></svg></a>
+            </div>
+            <div class="output not-diagnostics">
+              <div class="chart">
+                <div class="chart-title">Revenue by region</div>
+                <div class="legend">
+                  <span><i style="background:var(--viz-1)"></i>North America</span>
+                  <span><i style="background:var(--viz-2)"></i>EMEA</span>
+                  <span><i style="background:var(--viz-3)"></i>APAC</span>
+                  <span><i style="background:var(--viz-4)"></i>LATAM</span>
+                </div>
+                <svg viewBox="0 0 800 220" role="img" aria-label="Line chart of monthly revenue by region">
+                  <g stroke="var(--border-subtle)" stroke-width="1">
+                    <line x1="56" x2="780" y1="20" y2="20"/><line x1="56" x2="780" y1="64" y2="64"/><line x1="56" x2="780" y1="108" y2="108"/><line x1="56" x2="780" y1="152" y2="152"/>
+                  </g>
+                  <line x1="56" x2="780" y1="196" y2="196" stroke="var(--border-strong)"/>
+                  <g text-anchor="end"><text x="48" y="24">1.4M</text><text x="48" y="68">1.05M</text><text x="48" y="112">700K</text><text x="48" y="156">350K</text><text x="48" y="200">0</text></g>
+                  <g text-anchor="middle"><text x="56" y="214">Jan</text><text x="146" y="214">Feb</text><text x="236" y="214">Mar</text><text x="326" y="214">Apr</text><text x="416" y="214">May</text><text x="506" y="214">Jun</text><text x="596" y="214">Jul</text><text x="686" y="214">Aug</text><text x="776" y="214">Sep</text></g>
+                  <g fill="none" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round">
+                    <polyline stroke="var(--viz-1)" points="56,92.9 146,87.9 236,82.2 326,85.4 416,75.3 506,69.0 596,62.7 686,55.2 776,46.4"/>
+                    <polyline stroke="var(--viz-2)" points="56,100.5 146,96.7 236,90.4 326,82.9 416,79.1 506,71.5 596,65.3 686,47.7 776,34.6"/>
+                    <polyline stroke="var(--viz-3)" points="56,143.2 146,139.4 236,136.9 326,130.6 416,125.6 506,119.3 596,114.3 686,105.5 776,94.7"/>
+                    <polyline stroke="var(--viz-4)" points="56,169.6 146,167.1 236,163.3 326,164.6 416,158.3 506,153.3 596,147.0 686,139.4 776,131.5"/>
+                  </g>
+                </svg>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Insert divider (end of notebook) -->
+        <div class="insert"><span></span><div class="insert-line"><button class="btn btn-sm"><svg class="i i-12"><use href="#i-plus"/></svg>DataScript</button><button class="btn btn-sm"><svg class="i i-12"><use href="#i-plus"/></svg>Markdown</button></div></div>
+
+      </div></div>
+    </div>
+  </main>
+
+  <!-- Right pane: inspector (screen b) -->
+  <aside class="pane pane-right only-inspector">
+    <div class="pane-head">
+      <div class="pane-title">Result profile <span class="dim" style="font-weight:400">· cell 3</span></div>
+      <button class="ibtn" title="Copy schema"><svg class="i"><use href="#i-copy"/></svg></button>
+      <button class="ibtn" title="Close (⇧⌘B)"><svg class="i"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="insp-head">
+      <div class="insp-meta"><b>4,589</b> rows <span class="dim">·</span> <b>9</b> columns</div>
+      <div class="insp-ctrl">
+        <div class="input"><svg class="i"><use href="#i-search"/></svg><span class="ph">Filter columns</span></div>
+        <div class="select"><svg class="i i-12"><use href="#i-sort"/></svg>Default<svg class="i i-12"><use href="#i-chev-d"/></svg></div>
+      </div>
+    </div>
+    <div class="prof-cols"><span></span><span>Column</span><span class="r">Distinct</span><span class="r">Null</span><span>Distribution</span></div>
+    <div class="scroll">
+      <div class="prof"><span class="glyph">T</span><span class="nm">region</span><span class="r">7</span><span class="np has">0.4%</span>
+        <svg class="spark" viewBox="0 0 64 20"><rect x="0" y="4" width="18" height="12" rx="1"/><rect x="19" y="4" width="15" height="12" rx="1" style="opacity:.6"/><rect x="35" y="4" width="12" height="12" rx="1" style="opacity:.45"/><rect x="48" y="4" width="9" height="12" rx="1" style="opacity:.3"/><rect x="58" y="4" width="6" height="12" rx="1" style="opacity:.2"/></svg></div>
+      <div class="prof"><span class="glyph">T</span><span class="nm">segment</span><span class="r">3</span><span class="np">0%</span>
+        <svg class="spark" viewBox="0 0 64 20"><rect x="0" y="4" width="30" height="12" rx="1"/><rect x="31" y="4" width="20" height="12" rx="1" style="opacity:.55"/><rect x="52" y="4" width="12" height="12" rx="1" style="opacity:.3"/></svg></div>
+      <div class="prof"><span class="glyph">dt</span><span class="nm">month</span><span class="r">9</span><span class="np">0%</span>
+        <svg class="spark" viewBox="0 0 64 20"><rect x="0" y="9" width="6" height="11"/><rect x="7" y="8" width="6" height="12"/><rect x="14" y="8" width="6" height="12"/><rect x="21" y="7" width="6" height="13"/><rect x="28" y="6" width="6" height="14"/><rect x="35" y="5" width="6" height="15"/><rect x="42" y="4" width="6" height="16"/><rect x="49" y="3" width="6" height="17"/><rect x="56" y="1" width="6" height="19"/></svg></div>
+      <div class="prof is-selected"><span class="glyph">#</span><span class="nm">revenue</span><span class="r">4,512</span><span class="np">0%</span>
+        <svg class="spark" viewBox="0 0 64 20"><rect class="hi" x="0" y="2" width="4" height="18"/><rect class="hi" x="5" y="6" width="4" height="14"/><rect class="hi" x="10" y="9" width="4" height="11"/><rect class="hi" x="15" y="11" width="4" height="9"/><rect class="hi" x="20" y="13" width="4" height="7"/><rect class="hi" x="25" y="14" width="4" height="6"/><rect class="hi" x="30" y="15" width="4" height="5"/><rect class="hi" x="35" y="16" width="4" height="4"/><rect class="hi" x="40" y="17" width="4" height="3"/><rect class="hi" x="45" y="17" width="4" height="3"/><rect class="hi" x="50" y="18" width="4" height="2"/><rect class="hi" x="55" y="18" width="4" height="2"/><rect class="hi" x="60" y="19" width="4" height="1"/></svg>
+        <div class="prof-detail">
+          <span class="k2">min</span><span>1,204.00</span><span class="k2">max</span><span>1,284,903.50</span>
+          <span class="k2">mean</span><span>84,117.62</span><span class="k2">p50</span><span>41,880.10</span>
+          <span class="k2">sum</span><span>386.0M</span><span class="k2">σ</span><span>121,406.33</span>
+        </div>
+      </div>
+      <div class="prof"><span class="glyph">#</span><span class="nm">orders</span><span class="r">1,877</span><span class="np">0%</span>
+        <svg class="spark" viewBox="0 0 64 20"><rect x="0" y="5" width="4" height="15"/><rect x="5" y="2" width="4" height="18"/><rect x="10" y="6" width="4" height="14"/><rect x="15" y="9" width="4" height="11"/><rect x="20" y="11" width="4" height="9"/><rect x="25" y="13" width="4" height="7"/><rect x="30" y="14" width="4" height="6"/><rect x="35" y="15" width="4" height="5"/><rect x="40" y="16" width="4" height="4"/><rect x="45" y="17" width="4" height="3"/><rect x="50" y="18" width="4" height="2"/><rect x="55" y="18" width="4" height="2"/><rect x="60" y="19" width="4" height="1"/></svg></div>
+      <div class="prof"><span class="glyph">#</span><span class="nm">avg_order</span><span class="r">4,401</span><span class="np">0%</span>
+        <svg class="spark" viewBox="0 0 64 20"><rect x="0" y="12" width="4" height="8"/><rect x="5" y="4" width="4" height="16"/><rect x="10" y="7" width="4" height="13"/><rect x="15" y="12" width="4" height="8"/><rect x="20" y="15" width="4" height="5"/><rect x="25" y="16" width="4" height="4"/><rect x="30" y="14" width="4" height="6"/><rect x="35" y="11" width="4" height="9"/><rect x="40" y="9" width="4" height="11"/><rect x="45" y="12" width="4" height="8"/><rect x="50" y="16" width="4" height="4"/><rect x="55" y="18" width="4" height="2"/><rect x="60" y="19" width="4" height="1"/></svg></div>
+      <div class="prof is-hover"><span class="glyph">T</span><span class="nm">top_product</span><span class="r">23</span><span class="np has">1.2%</span>
+        <svg class="spark" viewBox="0 0 64 20"><rect x="0" y="4" width="22" height="12" rx="1"/><rect x="23" y="4" width="14" height="12" rx="1" style="opacity:.6"/><rect x="38" y="4" width="10" height="12" rx="1" style="opacity:.45"/><rect x="49" y="4" width="15" height="12" rx="1" style="opacity:.2"/></svg>
+        <div class="topv">
+          <div><span>Atlas Pro 14"</span><span class="bar"><i style="width:34%"></i></span><span class="r">34%</span></div>
+          <div><span>Nimbus Dock</span><span class="bar"><i style="width:22%"></i></span><span class="r">22%</span></div>
+          <div><span>Relay Hub 2</span><span class="bar"><i style="width:15%"></i></span><span class="r">15%</span></div>
+          <div><span class="dim">20 others</span><span class="bar"><i style="width:28%"></i></span><span class="r">28%</span></div>
+        </div>
+      </div>
+      <div class="prof"><span class="glyph">#</span><span class="nm">return_rate</span><span class="r">212</span><span class="np has">11.8%</span>
+        <svg class="spark" viewBox="0 0 64 20"><rect x="0" y="14" width="4" height="6"/><rect x="5" y="8" width="4" height="12"/><rect x="10" y="3" width="4" height="17"/><rect x="15" y="2" width="4" height="18"/><rect x="20" y="5" width="4" height="15"/><rect x="25" y="9" width="4" height="11"/><rect x="30" y="12" width="4" height="8"/><rect x="35" y="15" width="4" height="5"/><rect x="40" y="17" width="4" height="3"/><rect x="45" y="18" width="4" height="2"/><rect x="50" y="19" width="4" height="1"/><rect x="55" y="19" width="4" height="1"/><rect x="60" y="19" width="4" height="1"/></svg></div>
+    </div>
+    <div class="pane-foot"><span>Computed over all 4,589 loaded rows</span></div>
+  </aside>
+  <!-- Screen g: Quick Open (⌘P), M4-05 -->
+  <div class="scrim only-quickopen"></div>
+  <div class="qo qo-modal overlay only-quickopen" role="dialog" aria-label="Quick Open">
+    <div class="qo-input"><svg class="i dim"><use href="#i-search"/></svg><span>ord<span class="caret"></span></span><span class="qo-count">6 of 214</span></div>
+    <div style="padding:4px 0">
+      <div class="qo-row is-sel"><svg class="i dim"><use href="#i-table"/></svg><span class="nm3"><b>ord</b>ers.parquet</span><span class="path">data/</span></div>
+      <div class="qo-row"><svg class="i dim"><use href="#i-table"/></svg><span class="nm3"><b>ord</b>er_lines.csv</span><span class="path">data/raw/2026-q3/</span></div>
+      <div class="qo-row"><svg class="i dim"><use href="#i-table"/></svg><span class="nm3"><b>ord</b>ers_2025_archive.parquet</span><span class="path">data/archive/</span></div>
+      <div class="qo-row"><svg class="i dim"><use href="#i-notebook"/></svg><span class="nm3">rec<b>ord</b>s-audit.dsnb</span><span class="path">notebooks/archive/</span></div>
+      <div class="qo-row"><svg class="i dim"><use href="#i-file-code"/></svg><span class="nm3">cohort_retention_by_<b>ord</b>er_month.ds</span><span class="path">scripts/</span></div>
+      <div class="qo-row"><svg class="i dim"><use href="#i-table"/></svg><span class="nm3">vend<b>or</b>_<b>d</b>im.csv</span><span class="path">data/</span></div>
+    </div>
+    <div class="qo-foot">
+      <span class="hint"><span class="kbd">↑↓</span>navigate</span>
+      <span class="hint"><span class="kbd">↵</span>show schema</span>
+      <span class="hint"><span class="kbd">⇧↵</span>insert <code>from '../data/orders.parquet'</code></span>
+      <span class="sp"></span>
+      <span class="hint"><span class="kbd">⎋</span>close</span>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════ Screen d: Launch Scratchpad ═══════════════════════════════ -->
+<div id="scratch" class="screen workspace">
+  <aside class="pane pane-left">
+    <div class="pane-head">
+      <div class="pane-title"><svg class="i"><use href="#i-folder"/></svg>q3-exports</div>
+      <button class="ibtn" title="New notebook"><svg class="i"><use href="#i-file-plus"/></svg></button>
+      <button class="ibtn" title="Show hidden files"><svg class="i"><use href="#i-eye"/></svg></button>
+      <button class="ibtn" title="Collapse all"><svg class="i"><use href="#i-collapse"/></svg></button>
+    </div>
+    <div class="filter"><div class="input"><svg class="i"><use href="#i-search"/></svg><span class="ph">Filter files</span><span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">P</span></span></div></div>
+    <div class="scroll">
+      <div class="tree">
+        <div class="row"><svg class="i chev"><use href="#i-chev-d"/></svg><svg class="i"><use href="#i-folder-open"/></svg><span class="name">by-country</span></div>
+        <div class="row" style="--depth:1"><span class="guide" style="left:14px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">ventes_françaises_2026</span><span class="ext">csv</span></div>
+        <div class="row" style="--depth:1"><span class="guide" style="left:14px"></span><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">売上_東京</span><span class="ext">csv</span></div>
+        <div class="row"><svg class="i chev"><use href="#i-chev-r"/></svg><svg class="i"><use href="#i-folder"/></svg><span class="name">archive</span></div>
+        <div class="row"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">customers</span><span class="ext">csv</span></div>
+        <div class="row"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">orders_2026-09</span><span class="ext">parquet</span></div>
+        <div class="row"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">refunds</span><span class="ext">jsonl</span></div>
+        <div class="row is-hover" title="shopify_orders_export_2026-07-01_to_2026-09-30.csv"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">shopify_orders_export_2026-07-01_to_2026-09-30</span><span class="ext">csv</span></div>
+        <div class="row"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">support_tickets</span><span class="ext">tsv</span></div>
+        <div class="row is-other"><span class="chev-sp"></span><svg class="i"><use href="#i-file"/></svg><span class="name">board-pack-q3.pdf</span></div>
+        <div class="row is-other"><span class="chev-sp"></span><svg class="i"><use href="#i-file"/></svg><span class="name">README.txt</span></div>
+      </div>
+    </div>
+    <div class="pane-foot"><span class="dot"></span><span>Connected</span><span style="margin-left:auto" class="mono">127.0.0.1:4317</span></div>
+  </aside>
+  <main class="pane pane-center">
+    <div class="pane-head">
+      <button class="ibtn has-tip" aria-label="Toggle files"><svg class="i"><use href="#i-panel-l"/></svg><span class="tooltip tip-pop tip-l" role="tooltip">Toggle files <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">B</span></span></span></button>
+      <div class="hdr-tabs" role="tablist" aria-label="Open files">
+        <div class="tab is-active" role="tab" aria-selected="true" title="Scratchpad (unsaved)"><svg class="i"><use href="#i-notebook"/></svg><span class="tname">Scratchpad</span><span class="tslot"><span class="dirty" aria-label="Unsaved"></span></span></div>
+        <button class="ibtn tab-new" title="New Scratchpad (Alt+N)"><svg class="i"><use href="#i-plus"/></svg></button>
+      </div>
+      <div class="head-actions">
+        <button class="btn btn-ghost btn-sm has-tip"><svg class="i i-12"><use href="#i-save"/></svg>Save…<span class="tooltip tip-pop tip-r" role="tooltip">Save <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">S</span></span></span></button>
+        <span class="vr"></span>
+        <button class="ibtn has-tip" aria-label="Toggle inspector"><svg class="i"><use href="#i-panel-r"/></svg><span class="tooltip tip-pop tip-r" role="tooltip">Toggle inspector <span class="kbd-group"><span class="kbd">⇧</span><span class="kbd">⌘</span><span class="kbd">B</span></span></span></button>
+      </div>
+    </div>
+    <div class="scroll">
+      <div class="canvas"><div class="canvas-inner">
+        <div class="cell is-focused">
+          <div class="gutter"><button class="ibtn"><svg class="i"><use href="#i-grip"/></svg></button></div>
+          <div class="cell-body">
+            <div class="cell-head">
+              <button class="run" aria-label="Run cell"><svg class="i"><use href="#i-play"/></svg><span class="tooltip run-tip" role="tooltip">Run cell <span class="kbd">⌘↵</span></span></button>
+              <span class="status">not run</span>
+              <span class="sp"></span>
+              <div class="toolbar"><span class="kind">DataScript</span><button class="ibtn"><svg class="i"><use href="#i-more"/></svg></button></div>
+            </div>
+            <div class="editor">
+              <div class="ln cur"><span class="no">1</span><span class="code"><span class="caret" style="margin:0 1px 0 0"></span><span class="ph-code">from 'customers.csv' | take 100</span></span></div>
+              <div class="ln"><span class="no"></span><span class="code"> </span></div>
+            </div>
+            <div class="out-foot" style="gap:16px">
+              <span class="hint"><span class="kbd">⌘↵</span>Run</span>
+              <span class="hint"><span class="kbd">⇧↵</span>Run and add cell</span>
+              <span class="hint"><span class="kbd">⎋</span>Command mode</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="qp">
+          <div class="qp-head"><span class="label-caps">Data files in q3-exports</span><span class="dim" style="font-size:12px">· Preview runs <span class="mono">from '…' | take 100</span></span><span class="sp"></span><button class="ibtn" title="Dismiss"><svg class="i"><use href="#i-x"/></svg></button></div>
+          <div class="qp-row"><svg class="i"><use href="#i-table"/></svg><span class="p">customers.csv</span><span class="ext" style="text-align:right">csv</span><span class="sz">1.2 MB</span><button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-eye"/></svg>Preview</button></div>
+          <div class="qp-row is-hover"><svg class="i"><use href="#i-table"/></svg><span class="p">shopify_orders_export_2026-07-01_to_2026-09-30.csv</span><span class="ext" style="text-align:right">csv</span><span class="sz">48.6 MB</span><button class="btn btn-secondary btn-sm"><svg class="i i-12"><use href="#i-eye"/></svg>Preview</button></div>
+          <div class="qp-row"><svg class="i"><use href="#i-table"/></svg><span class="p">orders_2026-09.parquet</span><span class="ext" style="text-align:right">parquet</span><span class="sz">212 MB</span><button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-eye"/></svg>Preview</button></div>
+          <div class="qp-row"><svg class="i"><use href="#i-table"/></svg><span class="p">by-country/ventes_françaises_2026.csv</span><span class="ext" style="text-align:right">csv</span><span class="sz">3.4 MB</span><button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-eye"/></svg>Preview</button></div>
+          <div class="qp-row"><svg class="i"><use href="#i-table"/></svg><span class="p">by-country/売上_東京.csv</span><span class="ext" style="text-align:right">csv</span><span class="sz">910 KB</span><button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-eye"/></svg>Preview</button></div>
+          <div class="qp-row"><svg class="i"><use href="#i-table"/></svg><span class="p">refunds.jsonl</span><span class="ext" style="text-align:right">jsonl</span><span class="sz">6.1 MB</span><button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-eye"/></svg>Preview</button></div>
+          <div class="qp-row"><svg class="i"><use href="#i-table"/></svg><span class="p">support_tickets.tsv</span><span class="ext" style="text-align:right">tsv</span><span class="sz">18.0 MB</span><button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-eye"/></svg>Preview</button></div>
+        </div>
+      </div></div>
+    </div>
+  </main>
+</div>
+
+<!-- ═══════════════════════════════ Screen f: Component sheet ═══════════════════════════════ -->
+<div id="sheet" class="screen">
+<div class="sheet-inner">
+  <h1>DataScript UI — components</h1>
+  <p>Every state is rendered statically. Items marked <span class="proposal">later · M4-xx</span> are designed for consistency but are not on the v1 main screens.</p>
+
+  <!-- Buttons -->
+  <div class="sec-title"><h2>Buttons</h2><span class="dim">28px · 13/500 · radius 4 · icon buttons 24px</span></div>
+  <div class="card">
+    <div class="state-grid">
+      <span></span><span class="hdr">Default</span><span class="hdr">Hover</span><span class="hdr">Focus</span><span class="hdr">Active</span><span class="hdr">Disabled</span>
+      <span class="hdr">Primary<br>dialogs only</span>
+      <button class="btn btn-primary"><svg class="i i-12"><use href="#i-play"/></svg>Run</button>
+      <button class="btn btn-primary is-hover"><svg class="i i-12"><use href="#i-play"/></svg>Run</button>
+      <button class="btn btn-primary is-focus"><svg class="i i-12"><use href="#i-play"/></svg>Run</button>
+      <button class="btn btn-primary is-active"><svg class="i i-12"><use href="#i-play"/></svg>Run</button>
+      <button class="btn btn-primary" disabled><svg class="i i-12"><use href="#i-play"/></svg>Run</button>
+      <span class="hdr">Secondary</span>
+      <button class="btn btn-secondary">Reload from disk</button>
+      <button class="btn btn-secondary is-hover">Reload from disk</button>
+      <button class="btn btn-secondary is-focus">Reload from disk</button>
+      <button class="btn btn-secondary is-active">Reload from disk</button>
+      <button class="btn btn-secondary" disabled>Reload from disk</button>
+      <span class="hdr">Ghost</span>
+      <button class="btn btn-ghost"><svg class="i i-12"><use href="#i-play-all"/></svg>Run all</button>
+      <button class="btn btn-ghost is-hover"><svg class="i i-12"><use href="#i-play-all"/></svg>Run all</button>
+      <button class="btn btn-ghost is-focus"><svg class="i i-12"><use href="#i-play-all"/></svg>Run all</button>
+      <button class="btn btn-ghost is-active"><svg class="i i-12"><use href="#i-play-all"/></svg>Run all</button>
+      <button class="btn btn-ghost" disabled><svg class="i i-12"><use href="#i-play-all"/></svg>Run all</button>
+      <span class="hdr">Icon</span>
+      <span><button class="ibtn"><svg class="i"><use href="#i-copy"/></svg></button></span>
+      <span><button class="ibtn is-hover"><svg class="i"><use href="#i-copy"/></svg></button></span>
+      <span><button class="ibtn is-focus"><svg class="i"><use href="#i-copy"/></svg></button></span>
+      <span><button class="ibtn is-active"><svg class="i"><use href="#i-copy"/></svg></button></span>
+      <span><button class="ibtn" disabled><svg class="i"><use href="#i-copy"/></svg></button></span>
+      <span class="hdr">Cell run</span>
+      <span class="cell" style="display:inline-block;margin:0"><button class="run"><svg class="i"><use href="#i-play"/></svg></button></span>
+      <span class="cell is-hovered" style="display:inline-block;margin:0"><button class="run"><svg class="i"><use href="#i-play"/></svg></button></span>
+      <span class="cell is-focused" style="display:inline-block;margin:0"><button class="run"><svg class="i"><use href="#i-play"/></svg></button></span>
+      <span><button class="run is-running"><svg class="i"><use href="#i-stop"/></svg></button></span>
+      <span class="dim" style="font-size:12px">idle · hover · focused · running</span>
+    </div>
+    <div class="hstack" style="margin-top:16px">
+      <span class="hdr dim" style="width:88px;font-size:11px">Sizes</span>
+      <button class="btn btn-secondary">Default 28</button>
+      <button class="btn btn-secondary btn-sm">Small 24</button>
+      <button class="btn btn-secondary btn-sm btn-danger-text">Overwrite disk</button>
+      <div class="seg"><button aria-pressed="true"><svg class="i i-12"><use href="#i-chart"/></svg>Chart</button><button><svg class="i i-12"><use href="#i-table"/></svg>Table</button></div>
+    </div>
+  </div>
+
+  <!-- Keycaps, pills, badges -->
+  <div class="sec-title"><h2>Keycaps, pills &amp; data badges</h2></div>
+  <div class="specimen cols-3">
+    <div class="card"><span class="label-caps">Keycap hints</span>
+      <div class="stack">
+        <span class="hint"><span class="kbd">⌘↵</span>Run cell</span>
+        <span class="hint"><span class="kbd">⇧↵</span>Run and advance</span>
+        <span class="hint"><span class="kbd">⎋</span>Command mode</span>
+        <span class="hint"><span class="kbd-group"><span class="kbd">⇧</span><span class="kbd">⌘</span><span class="kbd">B</span></span>Toggle inspector</span>
+        <span class="hint"><span class="kbd-group"><span class="kbd">Ctrl</span><span class="kbd">↵</span></span>Run cell (Windows / Linux)</span>
+      </div>
+    </div>
+    <div class="card"><span class="label-caps">Pills &amp; status</span>
+      <div class="stack">
+        <div class="hstack"><span class="pill pill-warning">Stale</span><span class="pill">Unsaved</span><span class="pill pill-error">2 errors</span><span class="pill pill-accent">Running</span></div>
+        <div class="hstack"><span class="save"><svg class="i i-12"><use href="#i-check"/></svg>Saved</span><span class="save"><svg class="i i-12 spin"><use href="#i-loader"/></svg>Saving…</span><span class="save paused"><svg class="i i-12"><use href="#i-pause"/></svg>Auto-save paused</span></div>
+        <div class="status"><b>4,589 rows</b>·<span>105ms</span>·<span>3 sources</span></div>
+        <div class="status"><svg class="i i-12 ok"><use href="#i-check"/></svg>validated · 3 bindings · 4ms</div>
+      </div>
+    </div>
+    <div class="card"><span class="label-caps">Type glyphs &amp; NULL</span>
+      <div class="stack mono" style="font-size:12px">
+        <div class="hstack" style="gap:16px"><span><span class="glyph">T</span> string</span><span><span class="glyph">#</span> long · real · decimal</span></div>
+        <div class="hstack" style="gap:16px"><span><span class="glyph">dt</span> datetime</span><span><span class="glyph">ts</span> timespan</span><span><span class="glyph">b</span> bool</span></div>
+        <div class="hstack" style="gap:16px"><span><span class="glyph">id</span> guid</span><span><span class="glyph">{}</span> dynamic</span></div>
+        <div class="hstack"><span class="null">NULL</span><span class="dim">· italic, dim, subtle pill</span></div>
+        <div class="hstack"><span class="ext">parquet</span><span class="ext">csv</span><span class="ext">dsnb</span><span class="dim" style="font-family:var(--font-sans)">· extension labels</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tree rows / inputs -->
+  <div class="sec-title"><h2>Tree rows &amp; inputs</h2><span class="dim">rows 24px · indent 12px · filter 28px</span></div>
+  <div class="specimen cols-2">
+    <div class="card card-sunken" style="padding:8px 4px">
+      <div class="row"><span class="chev-sp"></span><svg class="i"><use href="#i-notebook"/></svg><span class="name">churn-cohorts</span><span class="ext">dsnb</span><span class="dim" style="font-size:11px;width:64px;text-align:right">default</span></div>
+      <div class="row is-hover"><span class="chev-sp"></span><svg class="i"><use href="#i-file-code"/></svg><span class="name">adhoc_revenue_checks</span><span class="ext">ds</span><span class="dim" style="font-size:11px;width:64px;text-align:right">hover</span></div>
+      <div class="row is-selected is-active"><span class="chev-sp"></span><svg class="i"><use href="#i-notebook"/></svg><span class="name">sales</span><span class="ext">dsnb</span><span class="dim" style="font-size:11px;width:64px;text-align:right">selected</span></div>
+      <div class="row is-focused"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">orders</span><span class="ext">parquet</span><span class="dim" style="font-size:11px;width:64px;text-align:right">focused</span></div>
+      <div class="row is-other"><span class="chev-sp"></span><svg class="i"><use href="#i-file"/></svg><span class="name">README.md</span><span class="dim" style="font-size:11px;width:64px;text-align:right">other</span></div>
+      <div class="row" style="width:240px" title="events_2026-09-30_export_from_segment_full.ndjson"><span class="chev-sp"></span><svg class="i"><use href="#i-table"/></svg><span class="name">events_2026-09-30_export_from_segment_full</span><span class="ext">ndjson</span></div>
+      <div class="dim" style="font-size:12px;padding:4px 12px 0">↑ long names are cut at the end (like VS Code and Obsidian); the extension label stays visible and hovering shows the full name.</div>
+    </div>
+    <div class="card">
+      <div class="stack">
+        <div class="hstack" style="gap:12px"><span class="dim" style="width:64px;font-size:11px">Default</span><div class="input" style="flex:1"><svg class="i"><use href="#i-search"/></svg><span class="ph">Filter files</span></div></div>
+        <div class="hstack" style="gap:12px"><span class="dim" style="width:64px;font-size:11px">Hover</span><div class="input is-hover" style="flex:1"><svg class="i"><use href="#i-search"/></svg><span class="ph">Filter files</span></div></div>
+        <div class="hstack" style="gap:12px"><span class="dim" style="width:64px;font-size:11px">Focus</span><div class="input is-focus" style="flex:1"><svg class="i"><use href="#i-search"/></svg><span class="val">orders<span class="caret"></span></span><button class="ibtn" style="width:20px;height:20px"><svg class="i i-12"><use href="#i-x"/></svg></button></div></div>
+        <div class="hstack" style="gap:12px"><span class="dim" style="width:64px;font-size:11px">Disabled</span><div class="input is-disabled" style="flex:1"><svg class="i"><use href="#i-search"/></svg><span class="ph">Filter files</span></div></div>
+        <div class="hstack" style="gap:12px"><span class="dim" style="width:64px;font-size:11px">Select</span><div class="select"><svg class="i i-12"><use href="#i-sort"/></svg>Null %<svg class="i i-12"><use href="#i-chev-d"/></svg></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tabs, tooltip, toast, empty -->
+  <div class="sec-title"><h2>Tabs, tooltip, toast, empty state</h2><span class="proposal">tabs: later · M4-17</span></div>
+  <div class="specimen cols-2">
+    <div class="card" style="padding:0;overflow:hidden">
+      <div class="tabs">
+        <div class="tab is-active"><svg class="i"><use href="#i-notebook"/></svg>sales.dsnb<button class="ibtn x" style="width:20px;height:20px"><svg class="i i-12"><use href="#i-x"/></svg></button></div>
+        <div class="tab is-hover"><svg class="i"><use href="#i-file-code"/></svg>adhoc_revenue_checks.ds<button class="ibtn x" style="width:20px;height:20px"><svg class="i i-12"><use href="#i-x"/></svg></button></div>
+        <div class="tab"><svg class="i"><use href="#i-notebook"/></svg>sales.dsnb <span class="hintp">…/archive</span><span class="dirty" style="margin:0 6px"></span></div>
+        <div class="tab"><svg class="i"><use href="#i-notebook"/></svg>Scratchpad</div>
+      </div>
+      <div style="padding:12px 16px" class="dim">active · hover · same-name with path hint + unsaved dot · default</div>
+    </div>
+    <div class="card">
+      <div class="stack" style="gap:16px">
+        <div class="hstack" style="padding-top:32px;gap:24px"><span class="cell is-focused" style="display:inline-block;margin:0"><button class="run is-hover" aria-label="Run cell"><svg class="i"><use href="#i-play"/></svg><span class="tooltip run-tip" role="tooltip">Run cell <span class="kbd">⌘↵</span></span></button></span><span class="dim" style="font-size:12px">Run button on hover / keyboard focus: the only place the run shortcut is shown in a cell</span></div>
+        <div class="hstack" style="gap:24px;padding-bottom:36px;align-items:flex-start"><button class="btn btn-ghost btn-sm has-tip is-hover" style="background:var(--fill-hover);color:var(--text-primary)"><svg class="i i-12"><use href="#i-play-all"/></svg>Run all<span class="tooltip tip-pop tip-l" role="tooltip">Run all <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">↵</span></span></span></button><button class="btn btn-ghost btn-sm has-tip is-hover" style="background:var(--fill-hover);color:var(--text-primary);margin-left:80px"><svg class="i i-12"><use href="#i-save"/></svg>Save…<span class="tooltip tip-pop tip-l" role="tooltip">Save <span class="kbd-group"><span class="kbd">⌘</span><span class="kbd">S</span></span></span></button><span class="dim" style="font-size:12px;margin-left:40px">Header buttons: tooltip opens below</span></div>
+        <div class="hstack"><span class="tooltip">Toggle inspector <span class="kbd-group"><span class="kbd">⇧</span><span class="kbd">⌘</span><span class="kbd">B</span></span></span><span class="tooltip">Copy schema</span></div>
+        <div class="toast overlay"><svg class="i ok"><use href="#i-ok"/></svg><span>Exported <span class="mono">revenue_by_region.csv</span> · 4,589 rows</span><button class="btn btn-ghost btn-sm">Show</button><button class="ibtn"><svg class="i"><use href="#i-x"/></svg></button></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="empty">
+        <div class="ico"><svg class="i"><use href="#i-table"/></svg></div>
+        <h3>No results yet</h3>
+        <p>Run the cell to see its output here. Results stay until you run it again.</p>
+        <span class="hint"><span class="kbd">⌘↵</span>Run cell</span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="empty">
+        <div class="ico"><svg class="i"><use href="#i-search"/></svg></div>
+        <h3>No files match “ordres”</h3>
+        <p>Hidden files are not searched. Clear the filter or show hidden files.</p>
+        <button class="btn btn-secondary btn-sm">Clear filter</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Profiler rows -->
+  <div class="sec-title"><h2>Profiler rows</h2><span class="dim">one 36px row per column · number/date → histogram · text → stacked share bar, ranked list on expand · edge cases → a word instead of a chart</span></div>
+  <div class="specimen" style="grid-template-columns: 320px minmax(0,1fr); align-items:start">
+    <div class="card card-sunken" style="padding:0;overflow:hidden">
+      <div class="prof-cols"><span></span><span>Column</span><span class="r">Distinct</span><span class="r">Null</span><span>Distribution</span></div>
+      <div class="prof"><span class="glyph">#</span><span class="nm">revenue</span><span class="r">4,512</span><span class="np">0%</span>
+        <svg class="spark" viewBox="0 0 64 20"><rect x="0" y="2" width="4" height="18"/><rect x="5" y="6" width="4" height="14"/><rect x="10" y="9" width="4" height="11"/><rect x="15" y="11" width="4" height="9"/><rect x="20" y="13" width="4" height="7"/><rect x="25" y="14" width="4" height="6"/><rect x="30" y="15" width="4" height="5"/><rect x="35" y="16" width="4" height="4"/><rect x="40" y="17" width="4" height="3"/><rect x="45" y="17" width="4" height="3"/><rect x="50" y="18" width="4" height="2"/><rect x="55" y="18" width="4" height="2"/><rect x="60" y="19" width="4" height="1"/></svg></div>
+      <div class="prof"><span class="glyph">T</span><span class="nm">region</span><span class="r">7</span><span class="np has">0.4%</span>
+        <svg class="spark" viewBox="0 0 64 20"><rect x="0" y="4" width="18" height="12" rx="1"/><rect x="19" y="4" width="15" height="12" rx="1" style="opacity:.6"/><rect x="35" y="4" width="12" height="12" rx="1" style="opacity:.45"/><rect x="48" y="4" width="9" height="12" rx="1" style="opacity:.3"/><rect x="58" y="4" width="6" height="12" rx="1" style="opacity:.2"/></svg></div>
+      <div class="prof"><span class="glyph">T</span><span class="nm">customer_email</span><span class="r">4,571</span><span class="np has">0.2%</span><span class="dist-label" title="Distinct values are at least 95% of non-null rows">≈ unique</span></div>
+      <div class="prof"><span class="glyph">T</span><span class="nm">currency</span><span class="r">1</span><span class="np">0%</span><span class="dist-label mono">all "EUR"</span></div>
+      <div class="prof"><span class="glyph">T</span><span class="nm">coupon_code</span><span class="r">0</span><span class="np has">100%</span><span class="dist-label">all NULL</span></div>
+    </div>
+    <div class="stack" style="font-size:13px;color:var(--text-secondary);gap:6px;padding-top:4px">
+      <div><b style="color:var(--text-primary);font-weight:600">Histogram</b>: number, date and timespan columns. Up to 13 bins, neutral grey; indigo only on the selected column.</div>
+      <div><b style="color:var(--text-primary);font-weight:600">Stacked share bar</b>: text and bool columns. One segment per top value, fading from strongest to weakest; the rest stays faint. Expanding the row shows the ranked top values with shares and an "N others" line.</div>
+      <div><b style="color:var(--text-primary);font-weight:600">≈ unique</b>: distinct values ≥ 95% of non-null rows (IDs, emails), where a bar would be a flat strip.</div>
+      <div><b style="color:var(--text-primary);font-weight:600">all "value"</b>: exactly one distinct value. <b style="color:var(--text-primary);font-weight:600">all NULL</b>: no values at all.</div>
+    </div>
+  </div>
+
+  <!-- Banners -->
+  <div class="sec-title"><h2>Banners</h2><span class="dim">grey fill · neutral border · 3px severity edge · colored icon</span></div>
+  <div class="stack" style="gap:8px">
+    <div class="banner banner-warning"><svg class="i"><use href="#i-warn"/></svg><div class="b-txt"><strong>sales.dsnb changed on disk.</strong> <span>Auto-save is paused, so neither version has been overwritten.</span></div><button class="btn btn-secondary btn-sm"><svg class="i i-12"><use href="#i-refresh"/></svg>Reload from disk</button><button class="btn btn-secondary btn-sm btn-danger-text">Overwrite disk</button></div>
+    <div class="banner banner-error"><svg class="i"><use href="#i-err"/></svg><div class="b-txt"><strong>Lost connection to ds ui.</strong> <span>Edits are kept in this tab. Restart <span class="mono">ds ui</span> and this page reconnects.</span></div><button class="btn btn-secondary btn-sm">Retry now</button></div>
+    <div class="banner banner-info"><svg class="i"><use href="#i-info"/></svg><div class="b-txt"><strong>Showing the first 10,000 of 2,410,337 rows.</strong> <span>Sorting and the profiler use these rows. Export writes all rows.</span></div><button class="btn btn-ghost btn-sm"><svg class="i i-12"><use href="#i-download"/></svg>Export all</button></div>
+    <div class="banner banner-success"><svg class="i"><use href="#i-ok"/></svg><div class="b-txt"><strong>Saved to notebooks/q3-review.dsnb.</strong> <span>Relative paths now resolve from <span class="mono">notebooks/</span>.</span></div><button class="ibtn"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div class="banner"><svg class="i dim"><use href="#i-chart"/></svg><div class="b-txt"><strong>Too many series to chart (812).</strong> <span>Charts draw at most 500 series. Summarize further, or view the table.</span></div><button class="btn btn-secondary btn-sm"><svg class="i i-12"><use href="#i-table"/></svg>Show table</button></div>
+  </div>
+
+  <!-- Dialogs -->
+  <div class="sec-title"><h2>Dialogs</h2><span class="dim">the only place a primary button appears · one per dialog, on the action ↵ triggers · never on a destructive confirm</span><span class="proposal">delete: later · M4-16</span></div>
+  <div class="specimen cols-2" style="align-items:start">
+    <div class="dialog overlay" role="dialog" aria-label="Save Scratchpad">
+      <div class="dialog-head">Save Scratchpad</div>
+      <div class="dialog-body">
+        <div class="field"><label>File name</label><div class="input is-focus"><span class="val">q3-review<span class="caret"></span>.dsnb</span></div></div>
+        <div class="field"><label>Folder</label><div class="select" style="justify-content:space-between;font-size:13px;color:var(--text-primary)"><span class="mono" style="font-size:12px">notebooks/</span><svg class="i i-12"><use href="#i-chev-d"/></svg></div></div>
+        <div class="dialog-note"><svg class="i i-12"><use href="#i-warn"/></svg><span>Paths in this Scratchpad are relative to the workspace root, so <span class="mono">'orders_2026-09.parquet'</span> would need to become <span class="mono">'../orders_2026-09.parquet'</span>. Save to the root to keep them working.</span></div>
+      </div>
+      <div class="dialog-foot"><button class="btn btn-ghost btn-sm">Save to root instead</button><span class="sp"></span><button class="btn btn-secondary btn-sm">Cancel</button><button class="btn btn-primary btn-sm">Save <span class="kbd">↵</span></button></div>
+    </div>
+    <div class="dialog overlay" role="alertdialog" aria-label="Delete folder">
+      <div class="dialog-head">Delete folder notebooks/archive?</div>
+      <div class="dialog-body">
+        <span>These 3 files will be deleted from disk. This can't be undone from DataScript.</span>
+        <ul class="dialog-list"><li>notebooks/archive/sales.dsnb</li><li>notebooks/archive/records-audit.dsnb</li><li>notebooks/archive/q2_checks.ds</li></ul>
+      </div>
+      <div class="dialog-foot"><button class="btn btn-secondary btn-sm is-focus">Cancel <span class="kbd">↵</span></button><button class="btn btn-secondary btn-sm btn-danger-text"><svg class="i i-12"><use href="#i-trash"/></svg>Delete folder</button></div>
+    </div>
+  </div>
+
+  <!-- Overlays (later) -->
+  <div class="sec-title"><h2>Overlays</h2><span class="proposal">quick open: later · M4-05 (full screen: g)</span><span class="proposal">completion / hover: later · M4-04, M4-15</span></div>
+  <div class="specimen" style="grid-template-columns: 260px minmax(0,1fr) minmax(0,1fr); align-items:start">
+    <div class="menu overlay">
+      <div class="mi"><svg class="i"><use href="#i-play"/></svg>Run cell<span class="sc kbd-group"><span class="kbd">⌘↵</span></span></div>
+      <div class="mi is-hover"><svg class="i"><use href="#i-play-all"/></svg>Run and advance<span class="sc kbd-group"><span class="kbd">⇧↵</span></span></div>
+      <div class="sepr"></div>
+      <div class="mi"><svg class="i"><use href="#i-copy"/></svg>Copy query</div>
+      <div class="mi"><svg class="i"><use href="#i-plus"/></svg>Duplicate cell</div>
+      <div class="sepr"></div>
+      <div class="mi danger"><svg class="i"><use href="#i-trash"/></svg>Delete cell<span class="sc">⌘⌫</span></div>
+    </div>
+    <div class="stack" style="gap:16px">
+    <div class="qo overlay">
+      <div class="qo-input"><svg class="i dim"><use href="#i-search"/></svg><span class="dim">Go to file<span class="caret" style="margin-left:0"></span></span></div>
+      <div class="label-caps qo-group">Recent</div>
+      <div style="padding:0 0 4px">
+        <div class="qo-row is-sel"><svg class="i dim"><use href="#i-file-code"/></svg><span class="nm3">adhoc_revenue_checks.ds</span><span class="path">notebooks/</span></div>
+        <div class="qo-row"><svg class="i dim"><use href="#i-notebook"/></svg><span class="nm3">churn-cohorts.dsnb</span><span class="path">notebooks/</span></div>
+        <div class="qo-row"><svg class="i dim"><use href="#i-table"/></svg><span class="nm3">orders.parquet</span><span class="path">data/</span></div>
+        <div class="qo-row"><svg class="i dim"><use href="#i-notebook"/></svg><span class="nm3">sales.dsnb<span class="tag">open</span></span><span class="path">notebooks/</span></div>
+      </div>
+      <div class="qo-foot"><span class="hint"><span class="kbd">↑↓</span>navigate</span><span class="hint"><span class="kbd">↵</span>open</span><span class="sp"></span><span class="hint"><span class="kbd">⎋</span>close</span></div>
+    </div>
+    <div class="qo overlay">
+      <div class="qo-input"><svg class="i dim"><use href="#i-search"/></svg><span>ordrs_2027<span class="caret"></span></span><span class="qo-count">0 of 214</span></div>
+      <div class="qo-empty">No files match <b>ordrs_2027</b>.<br><span class="dim">Hidden files are not searched.</span></div>
+    </div>
+    </div>
+    <div class="stack" style="gap:16px">
+      <div class="overlay" style="width:380px;font-size:13px">
+        <div class="tip-body">Unknown column <code class="mono" style="font-size:12px">amout</code><span class="code">DS1001</span></div>
+        <div class="tip-actions"><button class="btn btn-ghost btn-sm">Change to <span class="mono">amount</span></button><button class="btn btn-ghost btn-sm">Quick fix… <span class="kbd">⌘.</span></button></div>
+      </div>
+      <div class="compl overlay">
+        <div class="ci is-sel"><span class="glyph">#</span><span><b>am</b>ount</span><span class="d">real · orders</span></div>
+        <div class="ci"><span class="glyph">ƒ</span><span><b>a</b>rg_<b>m</b>ax</span><span class="d">aggregate</span></div>
+        <div class="ci"><span class="glyph">T</span><span>p<b>a</b>y<b>m</b>ent_method</span><span class="d">string · orders</span></div>
+      </div>
+      <div class="hovercard overlay">
+        <div class="decl"><span class="f">sum</span>(<span class="o">x</span>: <span class="ty">real</span>) → <span class="ty">real</span></div>
+        <div class="doc">Adds up <code>x</code> over each group. <code>NULL</code> values are skipped; an all-null group gives <code>NULL</code>.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Type scale -->
+  <div class="sec-title"><h2>Type scale</h2><span class="dim">Inter (UI, prose) · JetBrains Mono (code, data) · OFL-1.1</span></div>
+  <div class="card typescale">
+    <span class="meta">heading-1</span><span style="font:600 22px/28px var(--font-sans);letter-spacing:-0.01em">Monthly revenue by region</span><span class="meta">22 / 28 · 600 · −0.01em</span>
+    <span class="meta">heading-2</span><span style="font:600 16px/24px var(--font-sans)">Cohort retention</span><span class="meta">16 / 24 · 600</span>
+    <span class="meta">heading-3 / pane</span><span style="font:600 13px/20px var(--font-sans)">Result profile</span><span class="meta">13 / 20 · 600</span>
+    <span class="meta">prose</span><span style="font:400 14px/24px var(--font-sans);color:var(--text-secondary)">Cancelled and zero-value orders are excluded.</span><span class="meta">14 / 24 · 400</span>
+    <span class="meta">ui</span><span style="font:400 13px/20px var(--font-sans)">Reload from disk · Filter files</span><span class="meta">13 / 20 · 400–500</span>
+    <span class="meta">ui-small</span><span style="font:400 12px/16px var(--font-sans);color:var(--text-secondary)">Showing the first 10,000 rows</span><span class="meta">12 / 16 · 400</span>
+    <span class="meta">label-caps</span><span class="label-caps">Attached tables</span><span class="meta">11 / 16 · 600 · +0.06em</span>
+    <span class="meta">code</span><span class="mono" style="font-size:13px;line-height:20px"><span class="k">from</span> orders <span class="o">|</span> <span class="k">where</span> amount <span class="o">&gt;</span> <span class="n">100</span></span><span class="meta">mono 13 / 20 · 400</span>
+    <span class="meta">data</span><span class="mono tnum" style="font-size:12px;line-height:16px">1,284,903.50 · 0.021 · 2026-09-01</span><span class="meta">mono 12 / 16 · tnum</span>
+    <span class="meta">meta</span><span class="mono" style="font-size:12px;line-height:16px;color:var(--text-tertiary)">4,589 rows · 105ms · 3 sources</span><span class="meta">mono 12 / 16 · tertiary</span>
+    <span class="meta">scripts · sans</span><span style="font:400 14px/24px var(--font-sans)">Łódź · Brno–Žabovřesky · Москва · Αθήνα · Hà Nội · 東京</span><span class="meta">Latin Ext · Cyrillic · Greek · Vietnamese · CJK → system</span>
+    <span class="meta">scripts · mono</span><span class="mono" style="font-size:13px;line-height:20px">región = 'Łódź' | city == 'Москва' | 'Αθήνα' | 'Hà Nội'</span><span class="meta">loaded per subset via unicode-range</span>
+    <span class="meta">micro</span><span style="font:500 11px/16px var(--font-sans);color:var(--text-tertiary)">Distinct · Null · Distribution</span><span class="meta">11 / 16 · 500</span>
+  </div>
+
+  <!-- Syntax -->
+  <div class="sec-title"><h2>Syntax</h2><span class="dim">low saturation; keywords never use the accent hue</span></div>
+  <div class="card editor" style="padding:12px 0">
+    <div class="ln"><span class="no">1</span><span class="code"><span class="c">// top customers by month</span></span></div>
+    <div class="ln"><span class="no">2</span><span class="code"><span class="k">let</span> threshold <span class="o">=</span> <span class="n">100</span>;</span></div>
+    <div class="ln"><span class="no">3</span><span class="code"><span class="k">from</span> <span class="s">'data/orders.parquet'</span> <span class="o">|</span> <span class="k">where</span> amount <span class="o">&gt;</span> threshold <span class="k">and</span> <span class="f">isnotnull</span>(region)</span></div>
+    <div class="ln"><span class="no">4</span><span class="code"><span class="o">|</span> <span class="k">extend</span> total <span class="o">=</span> <span class="f">toreal</span>(price) <span class="o">*</span> <span class="n">1.2</span>, d <span class="o">=</span> <span class="f">totimespan</span>(<span class="s">'1.02:00:00'</span>) <span class="c">// :<span class="ty">timespan</span></span></span></div>
+    <div class="ln"><span class="no">5</span><span class="code"><span class="o">|</span> <span class="k">summarize</span> revenue <span class="o">=</span> <span class="f">sum</span>(<span class="squig">amout</span>) <span class="k">by</span> region <span class="o">|</span> <span class="k">take</span> <span class="squig squig-warn">10</span></span></div>
+  </div>
+
+  <!-- Swatches -->
+  <div class="sec-title"><h2>Color tokens</h2><span class="dim">live values for the current theme · text tokens show contrast on --surface-base</span></div>
+  <div id="swatches"></div>
+</div>
+</div>
+
+<!-- ═══════════════════════════════ Mock switcher ═══════════════════════════════ -->
+<nav class="mockbar" aria-label="Mock screens">
+  <span class="tag">MOCK</span>
+  <button data-s="workspace">a · Workspace</button>
+  <button data-s="inspector">b · Inspector</button>
+  <button data-s="diagnostics">c · Diagnostics</button>
+  <button data-s="scratchpad">d · Scratchpad</button>
+  <button data-s="conflict">e · Conflict</button>
+  <button data-s="components">f · Components</button>
+  <button data-s="quickopen">g · Quick open</button>
+  <span style="width:1px;height:16px;background:var(--border-default);margin:0 4px"></span>
+  <button id="theme" title="Toggle theme (T)"><svg class="i i-12" style="vertical-align:-2px"><use href="#i-moon"/></svg> <span>Dark</span></button>
+</nav>
+
+<script>
+(function () {
+  const TOKENS = {
+    Surfaces: ["surface-sunken", "surface-base", "surface-raised", "surface-overlay", "surface-grid-header", "surface-banner", "fill-hover", "fill-selected", "fill-pressed"],
+    Borders: ["border-subtle", "border-default", "border-strong"],
+    Text: ["text-primary", "text-secondary", "text-tertiary", "text-disabled", "text-on-accent"],
+    Accent: ["accent", "accent-hover", "accent-strong", "accent-fill", "accent-fill-strong"],
+    Status: ["error", "error-fill", "error-border", "warning", "warning-fill", "warning-border", "success", "success-fill", "success-border", "info", "info-fill", "info-border"],
+    Syntax: ["syn-keyword", "syn-function", "syn-string", "syn-number", "syn-type", "syn-operator", "syn-comment"],
+    "Data viz (categorical)": ["viz-1", "viz-2", "viz-3", "viz-4", "viz-5", "viz-6", "viz-7", "viz-8"],
+  };
+  const textLike = /^(text-|syn-|error$|warning$|success$|info$|accent$)/;
+  const parse = (c) => { const m = c.match(/[\d.]+/g).map(Number); return { r: m[0], g: m[1], b: m[2], a: m[3] ?? 1 }; };
+  const lum = ({ r, g, b }) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const hex = (c) => { const p = parse(c); const h = "#" + [p.r, p.g, p.b].map((v) => v.toString(16).padStart(2, "0")).join(""); return p.a < 1 ? `${h} / ${Math.round(p.a * 100)}%` : h; };
+
+  function renderSwatches() {
+    const root = document.getElementById("swatches");
+    const probe = document.createElement("div"); document.body.appendChild(probe);
+    const resolve = (name) => { probe.style.color = `var(--${name})`; return getComputedStyle(probe).color; };
+    const base = parse(resolve("surface-base"));
+    let html = "";
+    for (const [group, names] of Object.entries(TOKENS)) {
+      html += `<div class="label-caps sw-group">${group}</div><div class="swatches">`;
+      for (const n of names) {
+        const c = resolve(n);
+        const isText = textLike.test(n);
+        const bg = n === "text-on-accent" ? "var(--accent-strong)" : "var(--surface-base)";
+        const ref = n === "text-on-accent" ? parse(resolve("accent-strong")) : base;
+        const chip = isText ? `<div class="chip" style="color:var(--${n});background:${bg}">Aa ${ratio(parse(c), ref).toFixed(1)}</div>` : `<div class="chip" style="background:var(--${n})"></div>`;
+        html += `<div class="sw">${chip}<div class="meta"><div class="nm2">--${n}</div><div class="hx">${hex(c)}</div></div></div>`;
+      }
+      html += "</div>";
+    }
+    probe.remove();
+    root.innerHTML = html;
+  }
+
+  const state = { screen: "workspace", theme: "dark", clean: false };
+  function readHash() {
+    const p = new URLSearchParams(location.hash.slice(1));
+    state.screen = p.get("screen") || state.screen;
+    state.theme = p.get("theme") || state.theme;
+    state.clean = p.has("clean");
+    state.scroll = Number(p.get("scroll") || 0);
+  }
+  function apply() {
+    document.body.dataset.screen = state.screen;
+    document.documentElement.dataset.theme = state.theme;
+    document.body.classList.toggle("clean", state.clean);
+    document.querySelectorAll(".mockbar [data-s]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.s === state.screen)));
+    const t = document.getElementById("theme");
+    t.querySelector("use").setAttribute("href", state.theme === "dark" ? "#i-moon" : "#i-sun");
+    t.querySelector("span").textContent = state.theme === "dark" ? "Dark" : "Light";
+    renderSwatches();
+    if (state.scroll) requestAnimationFrame(() => { const el = document.getElementById(state.screen === "components" ? "sheet" : "nb-scroll"); if (el) el.scrollTop = state.scroll; });
+  }
+  function push() { history.replaceState(null, "", `#screen=${state.screen}&theme=${state.theme}${state.clean ? "&clean" : ""}`); apply(); }
+  document.querySelectorAll(".mockbar [data-s]").forEach((b) => b.addEventListener("click", () => { state.screen = b.dataset.s; push(); }));
+  document.getElementById("theme").addEventListener("click", () => { state.theme = state.theme === "dark" ? "light" : "dark"; push(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "t") { state.theme = state.theme === "dark" ? "light" : "dark"; push(); }
+    if (e.key === "h") { state.clean = !state.clean; push(); }
+    const i = "1234567".indexOf(e.key); if (i >= 0) { state.screen = ["workspace", "inspector", "diagnostics", "scratchpad", "conflict", "components", "quickopen"][i]; push(); }
+  });
+  window.addEventListener("hashchange", () => { readHash(); apply(); });
+  readHash(); apply();
+})();
+</script>
+</body>
+</html>

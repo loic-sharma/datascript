@@ -55,6 +55,7 @@ and truncation-aware sorting + **Sort in query** (D-066; export is M4-14,
       collapsed when long, with a Vitest test. (If M2-03 lands after this task, M2-03 does it.)
 - [ ] (from M4-02) The Scratchpad quick-preview strip's **Preview** action only inserts `from '<relpath>' | take 100` in M4-02; make it also run the cell immediately (WEB_UI.md §2).
 - [ ] (from M4-02) Add the UI for changing the per-workspace `row_limit` preference (persisted with `Runtime.updatePrefs`, WEB_UI.md §3 "Result size limits") next to where truncated results are shown.
+- [ ] (from M4-22) Tabs land in M4-02 (D-069). Keep each tab's cell outputs alive when switching tabs, with a Playwright test: run a cell in one notebook, switch to another tab and back, and the output is still there.
 - [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
 
 ## Follow-ups

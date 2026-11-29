@@ -14,11 +14,11 @@ task turns them into exact values, gets them approved by a human, and builds the
 M4-02.
 
 The task has a hard gate in the middle: **no React components are written until the user has
-approved the mock and `docs/DESIGN.md`.** Steps 1–2 touch no code in `web/`, so the user may
+approved the mock and `docs/design/DESIGN.md`.** Steps 1–2 touch no code in `web/`, so the user may
 assign them before M4-21 is done; steps 3–4 need M4-21's scaffold.
 
 ## Scope
-1. **Design direction (`docs/DESIGN.md`)**: propose exact values, not adjectives:
+1. **Design direction (`docs/design/DESIGN.md`)**: propose exact values, not adjectives:
    - colors as hex values for every surface, border, text and accent level, in both dark and
      light themes, named after the semantic CSS custom properties in WEB_UI.md §6 (`--surface-*`,
      `--border-*`, `--text-*`, `--accent-*`), plus colors for diagnostics (error, warning, info)
@@ -29,16 +29,16 @@ assign them before M4-21 is done; steps 3–4 need M4-21's scaffold.
      row heights (tree rows, grid rows, toolbar), corner radii, border widths, the focus ring, and
      animation durations and easing;
    - one icon set with a fixed size and stroke (for example Lucide at 16px and 1.5px stroke), and
-     one headless component library for menus, dialogs and tooltips (for example Radix), so later
+     one headless component library for menus, dialogs and tooltips (Radix Primitives, D-070), so later
      tasks don't each pick their own;
    - for each inspiration in WEB_UI.md §1 (DuckDB UI, Obsidian, VS Code, ADX, Claude Code), one
      line on what we take from it. If `docs/design/refs/` has reference screenshots, use them.
-2. **Static mock for approval**: a single self-contained HTML file (`docs/design/mock.html`, no
+2. **Static mock for approval**: a single self-contained HTML file (`docs/design/mock/index.html`, no
    build step) showing the three-pane workspace from WEB_UI.md §4 with realistic content: a nested
    file tree with long names, a notebook with a Markdown cell, a DataScript cell, a diagnostic
    card, a timing line and a placeholder result grid; the Scratchpad empty state; and the
    "changed on disk" banner. Show it in both themes at 1280px and 1440px widths. **Stop here and
-   ask the user to review the mock and `docs/DESIGN.md`.** Iterate until they approve, then record
+   ask the user to review the mock and `docs/design/DESIGN.md`.** Iterate until they approve, then record
    the chosen fonts, icon set and component library in DECISIONS.md.
 3. **Tokens & theming in `web/`**: CSS custom properties for both themes, wired into the Tailwind
    config so components use semantic names (`bg-surface-1`, `text-muted`) instead of Tailwind's
@@ -69,16 +69,17 @@ meet this checklist; their task files point here.
   (WEB_UI.md §1).
 
 ## Acceptance criteria
-- [ ] `docs/DESIGN.md` and `docs/design/mock.html` exist, and the user has approved both (say so,
+- [x] `docs/design/DESIGN.md` and `docs/design/mock/index.html` exist, and the user has approved both (say so,
       with the date, in this file when marking the task done). Fonts, icon set and component
-      library are recorded in DECISIONS.md.
+      library are recorded in DECISIONS.md. *Approved by the user on 2026-11-28; recorded as
+      D-070 (Inter + JetBrains Mono, Lucide, Radix Primitives).*
 - [ ] The gallery shows every component above in every state, in both themes.
 - [ ] Playwright visual-regression baselines for the gallery in dark and light, using M4-21's
       harness.
 - [ ] Screenshots of the gallery and of the mock, in both themes at 1280px and 1440px, are attached
       to the PR description.
 - [ ] Design review: someone other than the agent that built it (the user, or a fresh agent
-      session given only `docs/DESIGN.md`, the checklist and the screenshots) reviews the
+      session given only `docs/design/DESIGN.md`, the checklist and the screenshots) reviews the
       screenshots against the design checklist, and every finding is fixed or written under
       "Follow-ups".
 - [ ] No CSP violations: fonts and icons load from `'self'`.
