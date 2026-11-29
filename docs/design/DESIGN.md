@@ -434,18 +434,17 @@ tables. Type glyphs in grid headers and the profiler are text, not icons: `T # d
 | 2026-11-28 | **Profiler text columns: compact share bar, ranked list on expand**, plus word labels for ≈ unique / single value / all NULL | Ranked list always shown; top value as text | Every column stays one 36px row, so 9+ columns fit the pane. The bar still shows at a glance whether one value dominates |
 | 2026-11-28 | **Header buttons show shortcuts in tooltips** (`Run all ⌘⇧↵`, `Save ⌘S`); Save… loses its inline keycaps | Inline keycaps in both buttons | The same rule as the Run button everywhere: the header stays word-only, and shortcuts appear where the pointer or focus already is |
 | 2026-11-28 | **Long file names are cut at the end**, with the full name on hover and the extension label always visible | Middle truncation with a fixed tail; middle truncation keeping whole last words | Matches VS Code and Obsidian, and is the simplest to build. Dated exports that differ only at the end look alike until hovered |
+| 2026-11-28 | **Light theme stays warm**: canvas `#fafaf8`, sidebars `#f3f2ef`, warm grey borders and text | Neutral greys with a white `#ffffff` canvas | Light and dark read as one product, since dark is warm charcoal too, and there are no large pure-white areas to glare. The difference is subtle either way |
 
-The side-by-side comparisons used for these decisions (accent, fonts, cell fill, Markdown hover) are kept in
+The side-by-side comparisons used for these decisions (accent, fonts, cell fill, Markdown hover, light-theme warmth) are kept in
 [mock/screenshots/decide/](mock/screenshots/decide/).
 
 ## 9. Open questions
 
-1. **Light-theme warmth.** Light surfaces are warm off-white (`#fafaf8`). Neutral white
-   (`#ffffff` canvas) would be crisper but colder than the dark theme. Keep warm?
-2. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
+1. **Quick Open on a data file.** Mocked: `↵` shows its schema, and `⇧↵` inserts `from '<rel>'`.
    Alternatives: `↵` inserts a preview cell (`from '<rel>' | take 100`), or data files are left out
    of Quick Open so it only opens notebooks and scripts. Which should it be?
-3. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
+2. **Breadcrumb or tabs in the center header.** Tabs show every open file and its save state at a
    glance, but drop the folder path (it moves to a tooltip) and need overflow handling. Adopt tabs
    when M4-17 lands, ship them in v1 instead of the breadcrumb, or keep the breadcrumb and add tabs
    as a separate row?
