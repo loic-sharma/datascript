@@ -11,6 +11,7 @@ use rust_embed::RustEmbed;
 
 use crate::AppState;
 use crate::auth;
+use crate::prefs::Theme;
 
 /// Strict Content-Security-Policy sent on SPA HTML responses (WEB_UI.md §6).
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data: blob:; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'";
@@ -18,7 +19,7 @@ pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' da
 /// Fallback HTML served when `web/dist/index.html` has not been built yet (for example on a fresh
 /// clone built with `cargo build` before running `npm run build` in `web/`).
 const FALLBACK_INDEX_HTML: &str = r#"<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -38,13 +39,15 @@ const FALLBACK_INDEX_HTML: &str = r#"<!DOCTYPE html>
 #[allow_missing = true]
 struct Assets;
 
-/// Serves the embedded SPA `index.html` with strict CSP and security headers, falling back to a
-/// built-in placeholder when `web/dist/` has not been built yet.
-pub(crate) fn serve_index() -> Response {
-    let body = match Assets::get("index.html") {
-        Some(file) => file.data.into_owned(),
-        None => FALLBACK_INDEX_HTML.as_bytes().to_vec(),
+/// Serves the embedded SPA `index.html` with strict CSP, security headers, and the workspace's
+/// saved theme preference stamped onto `<html>` so first paint never flashes the wrong theme.
+/// Falls back to a built-in placeholder when `web/dist/` has not been built yet.
+pub(crate) fn serve_index(theme: Theme) -> Response {
+    let raw = match Assets::get("index.html") {
+        Some(file) => String::from_utf8_lossy(&file.data).into_owned(),
+        None => FALLBACK_INDEX_HTML.to_string(),
     };
+    let body = inject_theme_attrs(&raw, theme).into_bytes();
     let mut resp = (StatusCode::OK, body).into_response();
     let headers = resp.headers_mut();
     headers.insert(
@@ -64,6 +67,147 @@ pub(crate) fn serve_index() -> Response {
     resp
 }
 
+/// Loads the workspace's theme preference on a blocking worker thread and serves `index.html`.
+pub(crate) async fn serve_index_for_state(state: &Arc<AppState>) -> Response {
+    let state = Arc::clone(state);
+    let theme = tokio::task::spawn_blocking(move || state.prefs.load().theme)
+        .await
+        .unwrap_or_default();
+    serve_index(theme)
+}
+
+/// Stamps `data-theme` and `data-theme-pref` onto the `<html>` start tag of `index.html`.
+///
+/// For `Theme::System`, `data-theme` defaults to `"dark"` and `data-theme-pref="system"` lets
+/// `/theme-init.js` resolve `prefers-color-scheme` synchronously before first paint.
+fn inject_theme_attrs(html: &str, theme: Theme) -> String {
+    let (resolved, pref) = match theme {
+        Theme::Dark => ("dark", "dark"),
+        Theme::Light => ("light", "light"),
+        Theme::System => ("dark", "system"),
+    };
+    let Some(open_start) = find_html_open_tag(html) else {
+        return html.to_string();
+    };
+    let after_name = open_start + 5; // past `<html`
+    let Some(close_offset) = find_tag_end(&html[after_name..]) else {
+        return html.to_string();
+    };
+    let tag_inner = &html[after_name..after_name + close_offset];
+    let preserved = extract_preserved_attrs(tag_inner);
+
+    let mut out = String::with_capacity(html.len() + 48);
+    out.push_str(&html[..open_start]);
+    out.push_str("<html");
+    for attr in preserved {
+        out.push(' ');
+        out.push_str(attr);
+    }
+    out.push_str(&format!(
+        r#" data-theme="{resolved}" data-theme-pref="{pref}">"#
+    ));
+    out.push_str(&html[after_name + close_offset + 1..]);
+    out
+}
+
+/// Finds the byte offset of an `<html` start tag (case-insensitive) followed by a tag boundary.
+fn find_html_open_tag(html: &str) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    while i + 5 <= bytes.len() {
+        if bytes[i] == b'<'
+            && bytes[i + 1..i + 5].eq_ignore_ascii_case(b"html")
+            && (i + 5 == bytes.len()
+                || matches!(bytes[i + 5], b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r'))
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Finds the byte offset of the closing `>` of a start tag, ignoring `>` inside quoted values.
+fn find_tag_end(rest: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (idx, b) in rest.bytes().enumerate() {
+        match quote {
+            Some(q) => {
+                if b == q {
+                    quote = None;
+                }
+            }
+            None => match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'>' => return Some(idx),
+                _ => {}
+            },
+        }
+    }
+    None
+}
+
+/// Parses HTML attributes from inside `<html ...>`, returning exact source slices for every
+/// attribute except `data-theme` and `data-theme-pref` (with or without values).
+fn extract_preserved_attrs(tag_inner: &str) -> Vec<&str> {
+    let bytes = tag_inner.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut kept = Vec::new();
+
+    while i < len {
+        while i < len && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let attr_start = i;
+        while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' {
+            i += 1;
+        }
+        let name = &tag_inner[attr_start..i];
+        let mut attr_end = i;
+
+        // Check for optional `= value` (with optional whitespace around `=`).
+        let mut j = i;
+        while j < len && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j < len && bytes[j] == b'=' {
+            j += 1;
+            while j < len && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < len && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                let q = bytes[j];
+                j += 1;
+                while j < len && bytes[j] != q {
+                    j += 1;
+                }
+                if j < len {
+                    j += 1; // closing quote
+                }
+            } else {
+                while j < len && !bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+            }
+            attr_end = j;
+            i = j;
+        }
+
+        if !name.is_empty()
+            && !name.eq_ignore_ascii_case("data-theme")
+            && !name.eq_ignore_ascii_case("data-theme-pref")
+        {
+            kept.push(&tag_inner[attr_start..attr_end]);
+        }
+    }
+
+    kept
+}
+
 /// Serves embedded static assets (JS, CSS, SVG, fonts, WASM) for authenticated sessions.
 pub(crate) async fn asset_handler(
     State(state): State<Arc<AppState>>,
@@ -81,7 +225,7 @@ pub(crate) async fn asset_handler(
         return StatusCode::NOT_FOUND.into_response();
     }
     if path.eq_ignore_ascii_case("index.html") {
-        return serve_index();
+        return serve_index_for_state(&state).await;
     }
     match Assets::get(&path) {
         Some(file) => {
@@ -201,26 +345,76 @@ mod tests {
         assert!(percent_decode_utf8("bad%FF").is_none());
     }
 
+    #[tokio::test]
+    async fn serve_index_returns_html_with_strict_csp_and_injected_theme() {
+        for (theme, expected_attr) in [
+            (Theme::Dark, r#"data-theme="dark" data-theme-pref="dark""#),
+            (
+                Theme::Light,
+                r#"data-theme="light" data-theme-pref="light""#,
+            ),
+            (
+                Theme::System,
+                r#"data-theme="dark" data-theme-pref="system""#,
+            ),
+        ] {
+            let resp = serve_index(theme);
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(
+                resp.headers().get(CONTENT_TYPE).unwrap(),
+                "text/html; charset=utf-8"
+            );
+            assert_eq!(
+                resp.headers().get("content-security-policy").unwrap(),
+                CONTENT_SECURITY_POLICY
+            );
+            assert_eq!(resp.headers().get(CACHE_CONTROL).unwrap(), "no-store");
+            assert_eq!(
+                resp.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
+            assert_eq!(
+                resp.headers().get("x-content-type-options").unwrap(),
+                "nosniff"
+            );
+            let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let html = String::from_utf8(body.to_vec()).unwrap();
+            assert!(
+                html.contains(expected_attr),
+                "expected `{expected_attr}` in served index HTML: {html}"
+            );
+        }
+    }
+
     #[test]
-    fn serve_index_always_returns_html_with_strict_csp() {
-        let resp = serve_index();
-        assert_eq!(resp.status(), StatusCode::OK);
+    fn inject_theme_attrs_handles_quoted_values_and_valueless_attributes() {
+        // Quoted `>` inside an attribute must not truncate the tag.
+        let quoted_gt = r#"<!DOCTYPE html><html lang="en" title="x>y"><body></body></html>"#;
         assert_eq!(
-            resp.headers().get(CONTENT_TYPE).unwrap(),
-            "text/html; charset=utf-8"
+            inject_theme_attrs(quoted_gt, Theme::Light),
+            r#"<!DOCTYPE html><html lang="en" title="x>y" data-theme="light" data-theme-pref="light"><body></body></html>"#
         );
+
+        // Repeated spaces inside a quoted attribute value must be preserved verbatim.
+        let quoted_spaces = r#"<html lang="en" data-note="a   b"></html>"#;
         assert_eq!(
-            resp.headers().get("content-security-policy").unwrap(),
-            CONTENT_SECURITY_POLICY
+            inject_theme_attrs(quoted_spaces, Theme::Dark),
+            r#"<html lang="en" data-note="a   b" data-theme="dark" data-theme-pref="dark"></html>"#
         );
-        assert_eq!(resp.headers().get(CACHE_CONTROL).unwrap(), "no-store");
+
+        // Valueless and whitespace-spaced `data-theme` / `data-theme-pref` attributes are stripped.
+        let valueless = r#"<html data-theme lang="en" DATA-THEME-PREF = 'dark' dir="ltr"></html>"#;
         assert_eq!(
-            resp.headers().get("referrer-policy").unwrap(),
-            "no-referrer"
+            inject_theme_attrs(valueless, Theme::Light),
+            r#"<html lang="en" dir="ltr" data-theme="light" data-theme-pref="light"></html>"#
         );
+
+        let bare = "<html><body></body></html>";
         assert_eq!(
-            resp.headers().get("x-content-type-options").unwrap(),
-            "nosniff"
+            inject_theme_attrs(bare, Theme::System),
+            r#"<html data-theme="dark" data-theme-pref="system"><body></body></html>"#
         );
     }
 }

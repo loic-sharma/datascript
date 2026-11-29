@@ -1,8 +1,8 @@
 # DataScript UI design system
 
-Status: **approved by the user on 2026-11-28** (D-070). Nothing here is implemented yet; M4-22
-steps 3–4 build the tokens and components in `web/`. The static mock that shows every
-value in use is [mock/index.html](mock/index.html); screenshots are in
+Status: **approved by the user on 2026-11-28** (D-070); tokens, self-hosted fonts, zero-flash
+theming, base components, and dev-only `/__gallery` are implemented in `web/` (M4-22). The static
+mock that shows every value in use is [mock/index.html](mock/index.html); screenshots are in
 [mock/screenshots/](mock/screenshots/). Where this file and [WEB_UI.md](../WEB_UI.md) disagree,
 WEB_UI.md wins. Reference images and what to take from them are in [refs/README.md](refs/README.md).
 

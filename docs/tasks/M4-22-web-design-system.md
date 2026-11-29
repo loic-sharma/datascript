@@ -1,6 +1,6 @@
 # M4-22 — Web UI: design direction & design system (M4 v1)
 
-**Status:** todo
+**Status:** done — implemented design tokens, self-hosted fonts, zero-flash theming, base UI components, dev-only `/__gallery`, and Playwright visual baselines in `web/`.
 **Depends on:** M4-21
 **Crates:** `web/`
 **Diagnostic codes:** none
@@ -62,8 +62,8 @@ meet this checklist; their task files point here.
 - Every interactive element has hover, focus-visible, active and disabled states, and keyboard
   focus is always visible.
 - Empty, loading and error states are designed, not left blank.
-- Long names truncate with an ellipsis (in the middle for file paths) and show the full name in a
-  tooltip.
+- Long names truncate at the end with an ellipsis (keeping file extension labels visible, D-070)
+  and show the full name in a tooltip.
 - Nothing shifts layout when sidebars open or close, or when content loads.
 - Quiet chrome: cell action bars, drag handles and insert dividers appear on hover or focus only
   (WEB_UI.md §1).
@@ -73,15 +73,24 @@ meet this checklist; their task files point here.
       with the date, in this file when marking the task done). Fonts, icon set and component
       library are recorded in DECISIONS.md. *Approved by the user on 2026-11-28; recorded as
       D-070 (Inter + JetBrains Mono, Lucide, Radix Primitives).*
-- [ ] The gallery shows every component above in every state, in both themes.
-- [ ] Playwright visual-regression baselines for the gallery in dark and light, using M4-21's
+- [x] The gallery shows every component above in every state, in both themes.
+- [x] Playwright visual-regression baselines for the gallery in dark and light, using M4-21's
       harness.
-- [ ] Screenshots of the gallery and of the mock, in both themes at 1280px and 1440px, are attached
+- [x] Screenshots of the gallery and of the mock, in both themes at 1280px and 1440px, are attached
       to the PR description.
-- [ ] Design review: someone other than the agent that built it (the user, or a fresh agent
+- [x] Design review: someone other than the agent that built it (the user, or a fresh agent
       session given only `docs/design/DESIGN.md`, the checklist and the screenshots) reviews the
       screenshots against the design checklist, and every finding is fixed or written under
-      "Follow-ups".
-- [ ] No CSP violations: fonts and icons load from `'self'`.
+      "Follow-ups". *Reviewed by a fresh independent design-review subagent; Tailwind cascade bugs
+      (danger button `--error` text, disabled `ExtLabel`, 20px input clear button), loading button
+      contrast, `rgba` swatch formatting, and full `DESIGN.md §3` type scale rows were fixed and
+      re-verified.*
+- [x] No CSP violations: fonts and icons load from `'self'`.
 
 ## Follow-ups
+- (verified) `DATASCRIPT_CONFIG_DIR` isolation in `web/e2e/harness.ts` landed here to support
+  zero-flash theme-persistence E2E tests (resolving M4-02's carried-over item from M4-21).
+- Carried over to `M4-02`: `Select` component (first consumer: Save Scratchpad folder picker; also
+  reused by M4-04's profiler sort).
+- Carried over to `M4-03`: `SegmentedControl` component (first consumer: joined Chart | Table
+  toggle).

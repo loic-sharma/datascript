@@ -87,3 +87,20 @@ upgrades pass the server's `Origin` check.
 Playwright E2E tests use `DS_BIN` if set, otherwise `../target/debug/ds` (building
 `datascript-cli` automatically if missing). Set `DS_SKIP_WEB_BUILD=1` to skip rebuilding `web/`
 during Playwright `globalSetup`.
+
+## Visual-regression baselines
+
+Canonical Playwright visual baselines (`web/e2e/__snapshots__/**/*-linux.png`) match CI's
+`ubuntu-latest` Chromium renderer with tight tolerances (`maxDiffPixelRatio: 0.005`). On macOS and
+Windows, `npm run test:e2e` runs every functional, CSP, theme, and accessibility test and skips
+Linux-only visual assertions (pass `DS_VISUAL_TESTS=1` to run them locally).
+
+To regenerate the canonical Linux baselines on any branch without local Docker:
+
+```bash
+gh workflow run update-web-snapshots.yml --ref <branch>
+gh run watch
+gh run download <run-id> -n web-snapshots -D web/e2e/__snapshots__
+```
+
+Inspect the downloaded PNGs, then commit and push them to your branch.

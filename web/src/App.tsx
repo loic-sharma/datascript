@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
+import { Badge, Banner, FileIcon } from "./components/ui/index.ts";
 import {
   ServerRuntime,
   isRuntimeError,
   type WorkspaceInfo,
 } from "./runtime/index.ts";
+import { useTheme } from "./theme/index.ts";
 
 type LoadState =
   | { status: "loading" }
@@ -13,6 +15,7 @@ type LoadState =
 const runtime = new ServerRuntime();
 
 export function App() {
+  const { setTheme } = useTheme();
   const [state, setState] = useState<LoadState>({ status: "loading" });
 
   useEffect(() => {
@@ -21,6 +24,7 @@ export function App() {
       .getInfo()
       .then((info) => {
         if (active) {
+          setTheme(info.prefs.theme);
           setState({ status: "ready", info });
         }
       })
@@ -41,31 +45,55 @@ export function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [setTheme]);
 
   return (
-    <main className="p-6 font-sans">
-      <h1 className="text-xl font-semibold">DataScript UI</h1>
-      {state.status === "loading" && (
-        <p data-testid="session-status">Connecting to workspace…</p>
-      )}
-      {state.status === "ready" && (
-        <div data-testid="session-status" data-status="ready">
-          <p>
-            Connected to workspace:{" "}
-            <strong data-testid="workspace-root">{state.info.rootName}</strong>
+    <main className="min-h-full bg-surface-base text-text-primary p-6 font-sans">
+      <div className="max-w-xl flex flex-col gap-3">
+        <div className="flex items-center gap-2">
+          <FileIcon kind="notebook" className="text-text-tertiary" />
+          <h1 className="m-0 text-[16px] font-semibold leading-6 text-text-primary">
+            DataScript UI
+          </h1>
+        </div>
+        {state.status === "loading" && (
+          <p
+            data-testid="session-status"
+            className="m-0 text-[13px] text-text-secondary"
+          >
+            Connecting to workspace…
           </p>
-        </div>
-      )}
-      {state.status === "error" && (
-        <div
-          data-testid="session-status"
-          data-status="error"
-          data-error-kind={state.kind}
-        >
-          <p>Failed to connect: {state.message}</p>
-        </div>
-      )}
+        )}
+        {state.status === "ready" && (
+          <div
+            data-testid="session-status"
+            data-status="ready"
+            className="flex items-center gap-2 text-[13px] text-text-secondary"
+          >
+            <span>Connected to workspace:</span>
+            <strong
+              data-testid="workspace-root"
+              className="font-mono text-[12px] font-medium text-text-primary"
+            >
+              {state.info.rootName}
+            </strong>
+            <Badge variant="success">Ready</Badge>
+          </div>
+        )}
+        {state.status === "error" && (
+          <div
+            data-testid="session-status"
+            data-status="error"
+            data-error-kind={state.kind}
+          >
+            <Banner
+              severity="error"
+              title="Failed to connect."
+              description={state.message}
+            />
+          </div>
+        )}
+      </div>
     </main>
   );
 }

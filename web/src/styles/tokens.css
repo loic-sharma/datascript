@@ -1,0 +1,174 @@
+/* DataScript UI design tokens (docs/design/DESIGN.md, D-070).
+   Single source of truth for both dark (default) and light themes. */
+
+:root {
+  /* Typography */
+  --ds-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --ds-font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ds-font-features: "cv11", "ss01";
+
+  /* 4px spacing grid */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+  --sp-12: 48px;
+
+  /* Fixed sizes */
+  --h-topbar: 40px;
+  --h-tree-row: 24px;
+  --h-tab: 40px;
+  --h-cell-head: 32px;
+  --h-grid-head: 32px;
+  --h-grid-row: 28px;
+  --h-control: 28px;
+  --h-control-sm: 24px;
+  --w-left: 256px;
+  --w-right: 320px;
+
+  /* Radii & borders */
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 8px;
+  --r-pill: 999px;
+  --bw: 1px;
+
+  /* Motion */
+  --dur-fast: 100ms;
+  --dur-base: 160ms;
+  --dur-slow: 240ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Dark theme (default) */
+:root,
+[data-theme="dark"] {
+  --surface-sunken: #181817;
+  --surface-base: #1e1e1d;
+  --surface-raised: #242423;
+  --surface-overlay: #2b2b2a;
+  --surface-grid-header: #2b2b2a;
+  --surface-banner: #242423;
+
+  --fill-hover: rgba(255, 255, 255, 0.05);
+  --fill-selected: rgba(255, 255, 255, 0.09);
+  --fill-pressed: rgba(255, 255, 255, 0.13);
+
+  --border-subtle: #2a2a29;
+  --border-default: #353533;
+  --border-strong: #4b4b48;
+
+  --text-primary: #e6e4df;
+  --text-secondary: #b4b1ab;
+  --text-tertiary: #96938d;
+  --text-disabled: #5f5d59;
+  --text-on-accent: #ffffff;
+
+  --accent: #7d7cf0;
+  --accent-hover: #6765dd;
+  --accent-strong: #5b59d6;
+  --accent-fill: rgba(125, 124, 240, 0.16);
+  --accent-fill-strong: rgba(125, 124, 240, 0.26);
+
+  --error: #f07a71;
+  --error-fill: rgba(240, 122, 113, 0.1);
+  --error-border: rgba(240, 122, 113, 0.38);
+  --warning: #e0a94f;
+  --warning-fill: rgba(224, 169, 79, 0.1);
+  --warning-border: rgba(224, 169, 79, 0.38);
+  --success: #6dc287;
+  --success-fill: rgba(109, 194, 135, 0.1);
+  --success-border: rgba(109, 194, 135, 0.38);
+  --info: #63b9c6;
+  --info-fill: rgba(99, 185, 198, 0.1);
+  --info-border: rgba(99, 185, 198, 0.38);
+
+  --syn-keyword: #93b4ea;
+  --syn-function: #dcc48f;
+  --syn-string: #a8d09e;
+  --syn-number: #e8a780;
+  --syn-type: #8ac5cd;
+  --syn-operator: #b4b1ab;
+  --syn-comment: #96938d;
+
+  --viz-1: #5b8ff0;
+  --viz-2: #e3a640;
+  --viz-3: #4cb5a3;
+  --viz-4: #e27a92;
+  --viz-5: #a28ce6;
+  --viz-6: #96c160;
+  --viz-7: #e08b55;
+  --viz-8: #70b4de;
+
+  --shadow-overlay: 0 8px 24px -6px rgba(0, 0, 0, 0.55);
+  --scrim: rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
+}
+
+/* Light theme */
+[data-theme="light"] {
+  --surface-sunken: #f3f2ef;
+  --surface-base: #fafaf8;
+  --surface-raised: #ffffff;
+  --surface-overlay: #ffffff;
+  --surface-grid-header: #f3f2ef;
+  --surface-banner: #f3f2ef;
+
+  --fill-hover: rgba(0, 0, 0, 0.045);
+  --fill-selected: rgba(0, 0, 0, 0.08);
+  --fill-pressed: rgba(0, 0, 0, 0.11);
+
+  --border-subtle: #ebe9e5;
+  --border-default: #dcd9d3;
+  --border-strong: #bcb8b0;
+
+  --text-primary: #1c1b19;
+  --text-secondary: #55524c;
+  --text-tertiary: #6c6963;
+  --text-disabled: #a9a59e;
+  --text-on-accent: #ffffff;
+
+  --accent: #4f4cc9;
+  --accent-hover: #403db0;
+  --accent-strong: #4f4cc9;
+  --accent-fill: rgba(79, 76, 201, 0.1);
+  --accent-fill-strong: rgba(79, 76, 201, 0.17);
+
+  --error: #c0392f;
+  --error-fill: rgba(192, 57, 47, 0.07);
+  --error-border: rgba(192, 57, 47, 0.32);
+  --warning: #8c5d00;
+  --warning-fill: rgba(176, 118, 0, 0.09);
+  --warning-border: rgba(176, 118, 0, 0.36);
+  --success: #2a7942;
+  --success-fill: rgba(42, 121, 66, 0.07);
+  --success-border: rgba(42, 121, 66, 0.32);
+  --info: #157385;
+  --info-fill: rgba(21, 115, 133, 0.07);
+  --info-border: rgba(21, 115, 133, 0.32);
+
+  --syn-keyword: #2a5fb5;
+  --syn-function: #865e00;
+  --syn-string: #3a7630;
+  --syn-number: #ad501c;
+  --syn-type: #1d717d;
+  --syn-operator: #55524c;
+  --syn-comment: #6c6963;
+
+  --viz-1: #2c62c9;
+  --viz-2: #b87500;
+  --viz-3: #13806f;
+  --viz-4: #c2456a;
+  --viz-5: #6e55c7;
+  --viz-6: #5a8a1f;
+  --viz-7: #c25e1f;
+  --viz-8: #2a83b5;
+
+  --shadow-overlay: 0 8px 24px -6px rgba(30, 28, 24, 0.16);
+  --scrim: rgba(28, 27, 25, 0.2);
+  color-scheme: light;
+}

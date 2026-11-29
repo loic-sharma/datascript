@@ -133,6 +133,9 @@ fn ui(args: UiArgs, color: ColorChoice) -> ExitCode {
     let mut config = datascript_server::ServerConfig::new(root);
     config.port = requested_port;
     config.host_tables = host_tables;
+    if let Some(dir) = std::env::var_os("DATASCRIPT_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        config.config_dir = Some(PathBuf::from(dir));
+    }
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
