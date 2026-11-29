@@ -755,14 +755,69 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
         page.getByTestId("open-tab").filter({ hasText: "raced-save.dsnb" }),
       ).toHaveAttribute("data-save-status", "saved");
 
-      // 3. `beforeunload` prevents silent unload while debounced edits are pending, and allows
-      // clean unload once saved.
+      // 3. `beforeunload` prevents silent unload while debounced edits are pending or a Scratchpad
+      // has content, allows clean unload for saved tabs and pristine Scratchpads, and closing a
+      // non-empty Scratchpad prompts before discarding.
       const savedBeforeUnloadPrevented = await page.evaluate(() => {
         const ev = new Event("beforeunload", { cancelable: true });
         window.dispatchEvent(ev);
         return ev.defaultPrevented;
       });
       expect(savedBeforeUnloadPrevented).toBe(false);
+
+      // Closing the only saved tab opens a single pristine Scratchpad, which does not block
+      // `beforeunload` and is replaced silently when opening a file from the tree.
+      await page.getByRole("button", { name: "Close raced-save.dsnb" }).click();
+      const scratchTab = page
+        .getByTestId("open-tab")
+        .filter({ hasText: "Scratchpad" });
+      await expect(scratchTab).toHaveCount(1);
+      const pristineScratchUnloadPrevented = await page.evaluate(() => {
+        const ev = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      expect(pristineScratchUnloadPrevented).toBe(false);
+
+      await page.getByTestId("tree-row-conflict.dsnb").click();
+      await expect(page.getByTestId("confirm-discard-dialog")).toBeHidden();
+      await expect(scratchTab).toHaveCount(0);
+
+      // A Scratchpad with content blocks `beforeunload` and asks before discarding on close.
+      await page.getByTestId("new-scratchpad-button").click();
+      await expect(scratchTab).toHaveCount(1);
+      const freshScratchEditor = page
+        .getByTestId("notebook-cell")
+        .first()
+        .locator(".cm-content");
+      await freshScratchEditor.click();
+      await page.keyboard.type("from 'orders.csv'");
+
+      const dirtyScratchUnloadPrevented = await page.evaluate(() => {
+        const ev = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      expect(dirtyScratchUnloadPrevented).toBe(true);
+
+      await page.getByRole("button", { name: "Close Scratchpad" }).click();
+      const scratchDiscardDialog = page.getByTestId("confirm-discard-dialog");
+      await expect(scratchDiscardDialog).toBeVisible();
+      await expect(scratchDiscardDialog).toContainText("never been saved");
+      await expect(page.getByTestId("confirm-discard-cancel")).toBeFocused();
+
+      // Cancel keeps the Scratchpad tab and its text intact.
+      await page.getByTestId("confirm-discard-cancel").click();
+      await expect(scratchDiscardDialog).toBeHidden();
+      await expect(scratchTab).toHaveCount(1);
+      await expect(freshScratchEditor).toContainText("from 'orders.csv'");
+
+      // Discard & close removes the Scratchpad tab.
+      await page.getByRole("button", { name: "Close Scratchpad" }).click();
+      await expect(scratchDiscardDialog).toBeVisible();
+      await page.getByTestId("confirm-discard-confirm").click();
+      await expect(scratchDiscardDialog).toBeHidden();
+      await expect(scratchTab).toHaveCount(0);
 
       await page.getByTestId("tree-row-conflict.dsnb").click();
       const conflictEditor = page

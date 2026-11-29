@@ -420,8 +420,8 @@ export function SaveScratchpadDialog({
 export interface ConfirmDiscardTabDialogProps {
   /** Tab title pending confirmation, or `null` when closed. */
   tabTitle: string | null;
-  /** Whether the tab is in `conflict` (`409`) or terminal save `error` state. */
-  reason: "conflict" | "error";
+  /** Whether the tab is in `conflict` (`409`), terminal save `error`, or `unsaved` Scratchpad state. */
+  reason: "conflict" | "error" | "unsaved";
   onCancel: () => void;
   onConfirmDiscard: () => void;
 }
@@ -462,7 +462,9 @@ export function ConfirmDiscardTabDialog({
           <DialogDescription>
             {reason === "conflict"
               ? `${tabTitle} changed on disk and auto-save is paused. Closing this tab will discard your unsaved local edits.`
-              : `Recent changes to ${tabTitle} could not be saved to disk. Closing this tab will discard your unsaved local edits.`}
+              : reason === "unsaved"
+                ? `${tabTitle} has never been saved to disk. Closing this tab will discard its contents.`
+                : `Recent changes to ${tabTitle} could not be saved to disk. Closing this tab will discard your unsaved local edits.`}
           </DialogDescription>
         </DialogBody>
         <DialogFooter>

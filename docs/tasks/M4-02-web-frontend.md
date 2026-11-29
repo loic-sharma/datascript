@@ -84,3 +84,6 @@ rather than styling one-off.
       (also reused by M4-04's profiler sort).
 
 ## Follow-ups
+- Split `web/src/workspace/WorkspaceShell.tsx` into focused hooks (`useWorkspaceTree`, `useOpenTabs`/`useSaveQueues`, `useConflictResolution`, `useGlobalShortcuts`) — tracked in [M4-24](M4-24-web-shell-hooks-refactor.md).
+- Parallelize directory tree scans (`scanWorkspaceTree` / `scanFoldersForPicker`) with bounded concurrency or a depth-limited server listing endpoint — carried over to [M4-16](M4-16-web-file-management.md).
+- Pass `keepalive: true` (with a 64 KB body-size fallback) on `writeFile` flushes triggered from `pagehide` so unload saves are not cancelled — carried over to [M4-09](M4-09-web-results-grid.md).

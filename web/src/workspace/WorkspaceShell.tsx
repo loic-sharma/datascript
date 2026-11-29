@@ -228,7 +228,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const [pendingDiscardTab, setPendingDiscardTab] = useState<{
     readonly id: string;
     readonly title: string;
-    readonly reason: "conflict" | "error";
+    readonly reason: "conflict" | "error" | "unsaved";
   } | null>(null);
   const pendingDiscardTabRef = useRef(pendingDiscardTab);
   pendingDiscardTabRef.current = pendingDiscardTab;
@@ -273,6 +273,14 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           if (state.status !== "conflict" && state.status !== "error") {
             void entry.queue.flush();
           }
+        }
+      }
+      for (const tab of tabsRef.current) {
+        if (
+          (tab.path === null && !isPristineScratchpad(tab)) ||
+          tab.autoSaveInitError
+        ) {
+          anyUnsaved = true;
         }
       }
       return anyUnsaved;
@@ -890,6 +898,15 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       if (!closing) {
         return;
       }
+      if (closing.path === null && !isPristineScratchpad(closing)) {
+        setPendingDiscardTab({
+          id: closing.id,
+          title: closing.title,
+          reason: "unsaved",
+        });
+        return;
+      }
+
       const queueEntry = saveQueuesRef.current.get(tabId);
       const state = queueEntry?.queue.getState();
 
@@ -1640,6 +1657,22 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // Match strictly Cmd on macOS (preserving Emacs-style Ctrl+B in CodeMirror) and Ctrl elsewhere.
+      const mac = isMacPlatform();
+      const mod = mac
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+      if (!mod || event.altKey) {
+        return;
+      }
+
+      const isSaveShortcut =
+        matchesShortcutLetter(event, "s", "KeyS") && !event.shiftKey;
+      if (isSaveShortcut) {
+        // Always suppress the browser's native "Save Page As" dialog, even while connecting.
+        event.preventDefault();
+      }
+
       if (connectionRef.current.status !== "ready") {
         return;
       }
@@ -1649,14 +1682,6 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         saveScratchpadOpenRef.current ||
         pendingDiscardTabRef.current !== null
       ) {
-        return;
-      }
-      // Match strictly Cmd on macOS (preserving Emacs-style Ctrl+B in CodeMirror) and Ctrl elsewhere.
-      const mac = isMacPlatform();
-      const mod = mac
-        ? event.metaKey && !event.ctrlKey
-        : event.ctrlKey && !event.metaKey;
-      if (!mod || event.altKey) {
         return;
       }
 
@@ -1672,8 +1697,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         return;
       }
 
-      if (matchesShortcutLetter(event, "s", "KeyS") && !event.shiftKey) {
-        event.preventDefault();
+      if (isSaveShortcut) {
         const tab = tabsRef.current.find(
           (t) => t.id === activeTabIdRef.current,
         );
