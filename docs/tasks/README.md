@@ -114,6 +114,9 @@ Two shared files are touched by many tasks:
 | [M2-34](M2-34-json-read-diagnostics.md) | Accurate `DS3008` diagnostics for JSON/NDJSON errors | M2-33 | todo |
 | [M2-35](M2-35-dynamic-functions.md) | `dynamic` functions (`parse_json`, `split`, `make_list`, …) | M2-03 | todo |
 | [M2-36](M2-36-mv-expand.md) | `mv-expand` operator | M2-03 | todo |
+| [M2-37](M2-37-snake-case-generated-names.md) | snake_case generated column names (`column1`, `count`, `column_name`) | M1-13 | todo |
+| [M2-38](M2-38-snake-case-fixtures-examples.md) | snake_case test fixture columns and examples | M1-13 | todo |
+| [M2-39](M2-39-snake-case-docs-editor-web.md) | snake_case in docs, catalog examples, editor and web content | M2-37, M2-38 | todo |
 
 ## M3 — Editor experience
 
@@ -248,6 +251,16 @@ hook split carried over from M4-24) and M4-32 (DataScript highlighting and whole
 checking with diagnostic cards and **Apply fix**, widened to `.ds` files and Scratchpads with
 stale-revision guards). They run in order M4-15 → M4-32 → M4-09. M4-27
 needs only M4-15 (and M4-26), not M4-32.
+
+M2-37…M2-39 move DataScript to snake_case names (planned 2026-11-29): generated column names
+(M2-37, ≠ KQL), the test fixture columns and examples (M2-38), then docs, catalog examples,
+editor and web content (M2-39, after both). M2-37 and M2-38 can run in parallel, but both
+re-bless `.dstest` files and many cases use both a generated name and a fixture column; whichever
+lands second rebases and re-runs `DS_BLESS=1`. M2-38 rewrites roughly 280 files that name
+`orderId` or `customerId`, so any open branch that adds golden cases over the fixtures must apply
+the same rename when it rebases; prefer landing M2-38 between other test-heavy tasks. M2-37 and
+M2-38 can run alongside M4 web work (they touch no `web/` code); M2-39 edits
+`web/e2e/workspace.spec.ts`, so run it one at a time with M4 tasks that edit that spec.
 
 M2-29, M2-31, M2-32 and M3-10 can run in parallel: they touch `datascript-datafusion`/
 `datascript-engine` tests; `datascript-cli`; `datascript-compiler`/`datascript-diagnostics` (and
