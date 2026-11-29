@@ -32,7 +32,7 @@ import { useFileCreation } from "./useFileCreation.ts";
 import { useGlobalShortcuts } from "./useGlobalShortcuts.ts";
 import {
   EMPTY_TAB_CHECK_STATE,
-  computeCheckSignature,
+  canApplySuggestionForTab,
   useLiveCheck,
 } from "./useLiveCheck.ts";
 import { useOpenTabs } from "./useOpenTabs.ts";
@@ -186,11 +186,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         return;
       }
       const tabCheck = checkByTabIdRef.current[tabId];
-      if (
-        !tabCheck ||
-        tabCheck.checkedSignature === null ||
-        tabCheck.checkedSignature !== computeCheckSignature(tab)
-      ) {
+      if (!canApplySuggestionForTab(tab, tabCheck)) {
         return;
       }
 

@@ -1,6 +1,12 @@
 import type { EditorState } from "@codemirror/state";
 import { Check, Pencil } from "lucide-react";
-import { useRef, type MouseEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import {
   CodeMirrorEditor,
   type CodeMirrorHandle,
@@ -81,11 +87,25 @@ export function MarkdownEditable({
   editorClassName,
 }: MarkdownEditableProps) {
   const renderShortcut = formatShortcutKeys("↵", { mod: true });
-  // Auto-focus CodeMirror whenever this component transitions from rendered view -> edit mode,
-  // so standalone consumers (such as M4-27 `.md` tabs) work with zero external focus plumbing.
-  const prevEditingRef = useRef(editing);
-  const enteredEditMode = editing && !prevEditingRef.current;
-  prevEditingRef.current = editing;
+  // Track edit-mode transitions inside `useEffect` (StrictMode-safe) and focus CodeMirror
+  // via its handle so standalone consumers (such as M4-27 `.md` tabs) need zero extra plumbing.
+  const editorHandleRef = useRef<CodeMirrorHandle | null>(null);
+  const wasEditingRef = useRef(editing);
+
+  const handleRegister = useCallback(
+    (id: string, handle: CodeMirrorHandle | null) => {
+      editorHandleRef.current = handle;
+      registerHandle?.(id, handle);
+    },
+    [registerHandle],
+  );
+
+  useEffect(() => {
+    if (editing && !readOnly && !wasEditingRef.current) {
+      editorHandleRef.current?.focus();
+    }
+    wasEditingRef.current = editing && !readOnly;
+  }, [editing, readOnly]);
 
   const handleViewClick = (e: MouseEvent<HTMLDivElement>) => {
     if (readOnly) {
@@ -151,7 +171,6 @@ export function MarkdownEditable({
           ariaLabel={ariaLabel}
           language="markdown"
           placeholder={placeholder}
-          autoFocus={enteredEditMode}
           onDocChange={(nextText) => onChange(nextText)}
           onFocus={onFocus}
           onModEnter={() => {
@@ -173,7 +192,7 @@ export function MarkdownEditable({
             onEscapeToView?.();
             return true;
           }}
-          registerHandle={registerHandle}
+          registerHandle={handleRegister}
           className={editorClassName}
         />
       </div>

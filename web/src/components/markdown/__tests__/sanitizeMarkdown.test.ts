@@ -7,23 +7,24 @@ import {
 } from "../sanitizeMarkdown.ts";
 
 describe("isAllowedMarkdownImageSrc", () => {
-  it("allows inline data:image/ and blob: URIs only", () => {
+  it("allows raster data:image/ and blob: URIs only", () => {
     expect(
       isAllowedMarkdownImageSrc(
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
       ),
     ).toBe(true);
     expect(
-      isAllowedMarkdownImageSrc(
-        "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'/>",
-      ),
+      isAllowedMarkdownImageSrc("data:image/jpeg;base64,/9j/4AAQSkZJRg=="),
+    ).toBe(true);
+    expect(
+      isAllowedMarkdownImageSrc("data:image/webp;base64,UklGRh4AAABXRUJQ"),
     ).toBe(true);
     expect(
       isAllowedMarkdownImageSrc("blob:http://127.0.0.1:4317/abcdef-1234"),
     ).toBe(true);
   });
 
-  it("blocks external http(s), protocol-relative, relative workspace paths, and non-image data URIs", () => {
+  it("blocks external http(s), protocol-relative, relative workspace paths, SVG, and non-image data URIs", () => {
     expect(isAllowedMarkdownImageSrc("https://evil.example/pixel.png")).toBe(
       false,
     );
@@ -38,6 +39,14 @@ describe("isAllowedMarkdownImageSrc", () => {
     expect(isAllowedMarkdownImageSrc("../data/secret.png")).toBe(false);
     expect(isAllowedMarkdownImageSrc("images/logo.png")).toBe(false);
     expect(isAllowedMarkdownImageSrc("/etc/passwd")).toBe(false);
+    expect(
+      isAllowedMarkdownImageSrc("data:image/svg+xml;base64,PHN2Zy8+"),
+    ).toBe(false);
+    expect(
+      isAllowedMarkdownImageSrc(
+        "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'/>",
+      ),
+    ).toBe(false);
     expect(
       isAllowedMarkdownImageSrc("data:text/html,<script>alert(1)</script>"),
     ).toBe(false);
@@ -107,7 +116,7 @@ describe("renderSanitizedMarkdown", () => {
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
-  it("blocks remote http(s) images and relative workspace images while keeping data: and blob: images", () => {
+  it("blocks remote http(s), relative workspace, and data:image/svg+xml images while keeping data:image/png and blob: images", () => {
     const pngData =
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     const blobUrl = "blob:http://127.0.0.1:4317/test-blob";
@@ -118,6 +127,8 @@ describe("renderSanitizedMarkdown", () => {
       "![relative-parent](../assets/chart.png)",
       "![relative-bare](images/photo.jpg)",
       "![root-rel](/static/logo.png)",
+      "![svg-base64](data:image/svg+xml;base64,PHN2Zy8+)",
+      '<img src="data:image/svg+xml;utf8,<svg xmlns=&quot;http://www.w3.org/2000/svg&quot;/>" />',
       '<img src="https://evil.example/raw.png" srcset="https://evil.example/2x.png 2x" />',
       '<img src="relative-raw.png" />',
       `<img src="${pngData}" srcset="https://evil.example/sneaky-2x.png 2x" />`,
@@ -133,6 +144,7 @@ describe("renderSanitizedMarkdown", () => {
     expect(imgs[0]?.getAttribute("src")).toBe(pngData);
     expect(imgs[0]?.hasAttribute("srcset")).toBe(false);
     expect(imgs[1]?.getAttribute("src")).toBe(blobUrl);
+    expect(html).not.toContain("svg+xml");
     expect(html).not.toContain("tracker.example");
     expect(html).not.toContain("evil.example");
     expect(html).not.toContain("local.png");

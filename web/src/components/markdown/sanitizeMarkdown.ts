@@ -71,15 +71,18 @@ const gfmMarked = new Marked({
   breaks: false,
 });
 
-const DATA_IMAGE_SRC_RE = /^data:image\/[a-z0-9.+-]+(?:;[^,]*)?,/i;
+// Allowlist raster `data:image/*` types only (explicitly blocking `data:image/svg+xml` and
+// non-image `data:` URIs per M4-15 / WEB_UI.md §4.2).
+const DATA_IMAGE_SRC_RE =
+  /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp)(?:;[^,]*)?,/i;
 const BLOB_SRC_RE = /^blob:/i;
 const SAFE_HREF_RE = /^(?:https?:|mailto:|#)/i;
 const EXTERNAL_HREF_RE = /^https?:/i;
-// Extends DOMPurify's default `IS_ALLOWED_URI` with `blob:` and `data:image/` while preserving
-// non-URI attribute values (such as `type="checkbox"` or `alt="chart"`). Per-element allowlists
-// for `<img src>` and `<a href>` are strictly enforced in `afterSanitizeAttributes` below.
+// Extends DOMPurify's default `IS_ALLOWED_URI` with `blob:` and raster `data:image/*` while
+// preserving non-URI attribute values (such as `type="checkbox"` or `alt="chart"`). Per-element
+// allowlists for `<img src>` and `<a href>` are strictly enforced in `afterSanitizeAttributes`.
 const DOMPURIFY_URI_RE =
-  /^(?:(?:https?|mailto|blob):|data:image\/[a-z0-9.+-]+(?:;[^,]*)?,|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i;
+  /^(?:(?:https?|mailto|blob):|data:image\/(?:png|jpe?g|gif|webp|avif|bmp)(?:;[^,]*)?,|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i;
 // Strip ASCII control characters and whitespace before scheme checks so obfuscated payloads
 // like `java\tscript:` or ` https://` cannot bypass prefix matching.
 const CONTROL_OR_SPACE_RE = /[\u0000-\u0020\u007f]+/g;

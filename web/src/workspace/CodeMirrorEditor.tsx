@@ -355,22 +355,30 @@ export function CodeMirrorEditor({
       }),
     ];
 
-    const customKeymap = Prec.high(
-      keymap.of([
-        {
-          key: "Mod-Enter",
-          run: () => onModEnterRef.current?.() ?? false,
-        },
-        {
-          key: "Shift-Enter",
-          run: () => onShiftEnterRef.current?.() ?? false,
-        },
-        {
-          key: "Escape",
-          run: () => onEscapeRef.current?.() ?? false,
-        },
-      ]),
-    );
+    const customKeymap = [
+      Prec.high(
+        keymap.of([
+          {
+            key: "Mod-Enter",
+            run: () => onModEnterRef.current?.() ?? false,
+          },
+          {
+            key: "Shift-Enter",
+            run: () => onShiftEnterRef.current?.() ?? false,
+          },
+        ]),
+      ),
+      // Low precedence so CodeMirror's own Escape handlers (closing hover tooltips, completion
+      // popups, or lint panels) run first before exiting the editor.
+      Prec.low(
+        keymap.of([
+          {
+            key: "Escape",
+            run: () => onEscapeRef.current?.() ?? false,
+          },
+        ]),
+      ),
+    ];
 
     // Attach live listeners + current language/placeholder/aria/keymaps without touching undo history.
     view.dispatch({
@@ -511,7 +519,9 @@ export function CodeMirrorEditor({
     });
   }, [language, placeholder, ariaLabel]);
 
-  // Push live diagnostic squiggles into `@codemirror/lint` whenever diagnostics or editor instance change.
+  // Push live diagnostic squiggles into `@codemirror/lint` whenever diagnostics, editor instance,
+  // or quick-fix availability change.
+  const hasApplySuggestion = onApplySuggestion !== undefined;
   useEffect(() => {
     const view = viewRef.current;
     if (!view) {
@@ -522,11 +532,13 @@ export function CodeMirrorEditor({
         ? toCodeMirrorDiagnostics(
             diagnostics,
             view.state.doc.length,
-            (suggestion) => onApplySuggestionRef.current?.(suggestion),
+            hasApplySuggestion
+              ? (suggestion) => onApplySuggestionRef.current?.(suggestion)
+              : undefined,
           )
         : [];
     view.dispatch(setDiagnostics(view.state, cmDiagnostics));
-  }, [diagnostics, editorId, stateCache]);
+  }, [diagnostics, editorId, stateCache, hasApplySuggestion]);
 
   return (
     <div

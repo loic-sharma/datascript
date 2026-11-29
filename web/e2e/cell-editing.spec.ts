@@ -95,14 +95,18 @@ test.describe("M4-15 cell editing, Markdown, reordering & live checking (real ds
       await expect(cell2.locator(".cm-content")).toContainText("sum(amount)");
       await expect(cell2.getByTestId("diagnostic-card")).toHaveCount(0);
 
-      // Undo (`Mod+Z`) reverts the applied fix cleanly, and re-applying fixes it again.
+      // Undo (`Mod+Z`) reverts the applied fix cleanly, and keyboard-activating Apply fix fixes it again.
       await page.keyboard.press(`${EDITOR_MOD_KEY}+z`);
       await expect(cell2.locator(".cm-content")).toContainText("sum(amout)");
       await expect(cell2.getByTestId("diagnostic-card")).toHaveCount(1);
-      await cell2.getByTestId("apply-fix-button").click();
+      const applyFixBtn = cell2.getByTestId("apply-fix-button");
+      await expect(applyFixBtn).toBeEnabled();
+      await applyFixBtn.focus();
+      await expect(applyFixBtn).toBeFocused();
+      await page.keyboard.press("Enter");
       await expect(cell2.getByTestId("diagnostic-card")).toHaveCount(0);
 
-      // 2. DS1003 cross-cell jump link in cell 3 jumps focus to cell 1 (the earlier `let orders`).
+      // 2. DS1003 cross-cell jump link in cell 3 is keyboard-reachable (Enter) and jumps focus to cell 1.
       const cell3Card = cell3.getByTestId("diagnostic-card").first();
       await expect(cell3Card).toBeVisible();
       await expect(cell3Card).toHaveAttribute("data-diagnostic-code", "DS1003");
@@ -110,7 +114,9 @@ test.describe("M4-15 cell editing, Markdown, reordering & live checking (real ds
       await expect(jumpLink).toContainText("Go to cell 2");
       await expect(jumpLink).toHaveAttribute("data-target-cell-index", "1");
 
-      await jumpLink.click();
+      await jumpLink.focus();
+      await expect(jumpLink).toBeFocused();
+      await page.keyboard.press("Enter");
       await expect(cell1).toHaveAttribute("data-focused", "true");
       await expect(cell1.locator(".cm-content")).toBeFocused();
 
@@ -339,17 +345,94 @@ test.describe("M4-15 cell editing, Markdown, reordering & live checking (real ds
       await expect(cells).toHaveCount(3);
       await expect(cells.nth(0)).toHaveAttribute("data-cell-kind", "datascript");
 
-      // 7. Cell kind switch converts the new empty DataScript cell to Markdown while preserving typed text.
+      // 7. Cell kind switch round-trip: Markdown -> DataScript -> Markdown preserves text cleanly.
       await cells.nth(0).locator(".cm-content").click();
       await page.keyboard.type("# Switched cell");
       await cells.nth(0).getByTestId("cell-kind-switch").click();
       await expect(cells.nth(0)).toHaveAttribute("data-cell-kind", "markdown");
       await expect(cells.nth(0)).toHaveAttribute("data-cell-editing", "true");
-      await cells.nth(0).getByTestId("markdown-render-button").click();
-      await expect(cells.nth(0).getByTestId("markdown-rendered").locator("h1")).toHaveText(
-        "Switched cell",
+      await expect(cells.nth(0).locator(".cm-content")).toContainText(
+        "# Switched cell",
       );
 
+      // Switch Markdown -> DataScript and back -> Markdown, keeping exact text.
+      await cells.nth(0).getByTestId("cell-kind-switch").click();
+      await expect(cells.nth(0)).toHaveAttribute("data-cell-kind", "datascript");
+      await expect(cells.nth(0).locator(".cm-content")).toContainText(
+        "# Switched cell",
+      );
+      await cells.nth(0).getByTestId("cell-kind-switch").click();
+      await expect(cells.nth(0)).toHaveAttribute("data-cell-kind", "markdown");
+      await expect(cells.nth(0)).toHaveAttribute("data-cell-editing", "true");
+      await cells.nth(0).getByTestId("markdown-render-button").click();
+      await expect(
+        cells.nth(0).getByTestId("markdown-rendered").locator("h1"),
+      ).toHaveText("Switched cell");
+
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test(".ds script tab renders live diagnostics and unattached diagnostics with header count", async ({
+    page,
+  }) => {
+    const instance = await startDsUi({
+      rootName: "script-diags",
+      files: {
+        "orders.csv": SAMPLE_ORDERS_CSV,
+        "report.ds": "from 'orders.csv' | summarize sum(amout)\n",
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+
+      // Intercept `/api/check` to append an unattached diagnostic alongside real server diagnostics.
+      await page.route("**/api/check", async (route) => {
+        const resp = await route.fetch();
+        const json = (await resp.json()) as Record<string, unknown>;
+        json.unattachedDiagnostics = [
+          {
+            code: "DS9001",
+            severity: "warning",
+            message: "synthetic unattached script warning",
+            cellIndex: null,
+            primary: null,
+            secondary: [],
+            help: [],
+            notes: [],
+          },
+        ];
+        await route.fulfill({
+          status: resp.status(),
+          headers: resp.headers(),
+          contentType: "application/json",
+          body: JSON.stringify(json),
+        });
+      });
+
+      await page.getByTestId("tree-row-report.ds").click();
+      const scriptCard = page.getByTestId("script-editor-card");
+      await expect(scriptCard).toBeVisible();
+
+      const cards = scriptCard.getByTestId("diagnostic-card");
+      await expect(cards).toHaveCount(2);
+      await expect(cards.nth(0)).toHaveAttribute("data-diagnostic-code", "DS1001");
+      await expect(cards.nth(1)).toHaveAttribute("data-diagnostic-code", "DS9001");
+      await expect(cards.nth(1)).toContainText(
+        "synthetic unattached script warning",
+      );
+
+      // Header diagnostic summary counts both the attached error and the unattached warning.
+      const summary = scriptCard.getByTestId("cell-diagnostic-summary");
+      await expect(summary).toContainText("1 error");
+      await expect(summary).toContainText("1 warning");
+
+      await page.unroute("**/api/check");
       expect(await monitor.getViolations()).toEqual([]);
       expect(monitor.pageErrors).toEqual([]);
     } finally {

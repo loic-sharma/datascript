@@ -40,8 +40,8 @@ export interface DiagnosticCardProps {
   diagnostic: CellDiagnostic;
   /** Current text of the cell (or script) this diagnostic belongs to. */
   cellText: string;
-  /** 0-based index of this cell in the notebook (`0` for `.ds` scripts). */
-  cellIndex: number;
+  /** 0-based index of this cell in the notebook (`0` for `.ds` scripts, `null` for unattached diagnostics). */
+  cellIndex: number | null;
   /** Whether to prefix locations with `cell N ·` (true for notebooks, false for `.ds` scripts). */
   isNotebook?: boolean;
   /** Whether diagnostics match the latest document snapshot (disables Apply fix while stale). */
@@ -97,9 +97,10 @@ export function DiagnosticCard({
   const blankGutter = " ".repeat(gutterWidth);
 
   const primaryFix = getPrimaryMachineApplicableFix(diagnostic);
-  const diffPreview = primaryFix
-    ? computeSuggestionPreview(cellText, cellIndex, primaryFix.suggestion)
-    : null;
+  const diffPreview =
+    primaryFix && cellIndex !== null
+      ? computeSuggestionPreview(cellText, cellIndex, primaryFix.suggestion)
+      : null;
 
   const locationText = diagnostic.primary
     ? isNotebook
@@ -113,7 +114,7 @@ export function DiagnosticCard({
     const formatted = formatPlainDiagnostic(
       diagnostic,
       cellText,
-      isNotebook ? `cell ${cellIndex + 1}` : undefined,
+      isNotebook && cellIndex !== null ? `cell ${cellIndex + 1}` : undefined,
     );
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(formatted).then(

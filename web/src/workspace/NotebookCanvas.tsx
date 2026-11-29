@@ -59,7 +59,7 @@ import { formatBytes, formatDataFileSnippet } from "./paths.ts";
 import type { OpenTab } from "./types.ts";
 import {
   EMPTY_TAB_CHECK_STATE,
-  computeCheckSignature,
+  canApplySuggestionForTab,
   type TabCheckState,
 } from "./useLiveCheck.ts";
 
@@ -512,14 +512,12 @@ export function NotebookCanvas({
     ? formatDataFileSnippet(null, firstDataFile, { preview: true })
     : "from 'orders.csv' | take 100";
 
-  const scriptDiagCounts = countDiagnosticsBySeverity(
-    checkState.scriptDiagnostics,
-  );
-  const canApplyFix =
-    !tab.loading &&
-    !tab.loadError &&
-    checkState.checkedSignature !== null &&
-    checkState.checkedSignature === computeCheckSignature(tab);
+  const allScriptDiagnostics = [
+    ...checkState.scriptDiagnostics,
+    ...checkState.unattachedDiagnostics,
+  ];
+  const scriptDiagCounts = countDiagnosticsBySeverity(allScriptDiagnostics);
+  const canApplyFix = canApplySuggestionForTab(tab, checkState);
 
   return (
     <div
@@ -684,9 +682,7 @@ export function NotebookCanvas({
                 <span className="font-sans text-[11px] font-medium leading-4 text-text-tertiary">
                   DataScript script
                 </span>
-                <DiagnosticStatusSummary
-                  diagnostics={checkState.scriptDiagnostics}
-                />
+                <DiagnosticStatusSummary diagnostics={allScriptDiagnostics} />
               </div>
               <CodeMirrorEditor
                 editorId={tab.scriptEditorId}
@@ -705,7 +701,7 @@ export function NotebookCanvas({
                 registerHandle={onRegisterEditorHandle}
                 className="min-h-[240px]"
               />
-              {checkState.scriptDiagnostics.length > 0 && (
+              {allScriptDiagnostics.length > 0 && (
                 <div
                   data-testid="script-diagnostics"
                   className="px-3 pb-3 space-y-2"
@@ -716,6 +712,20 @@ export function NotebookCanvas({
                       diagnostic={diag}
                       cellText={tab.scriptText}
                       cellIndex={0}
+                      isNotebook={false}
+                      canApplyFix={canApplyFix}
+                      onApplyFix={(suggestion) =>
+                        onApplyFix(tab.id, suggestion)
+                      }
+                      onJumpToSpan={(span) => onJumpToSpan(tab.id, span)}
+                    />
+                  ))}
+                  {checkState.unattachedDiagnostics.map((diag, idx) => (
+                    <DiagnosticCard
+                      key={`${diag.code}-unattached-${idx}`}
+                      diagnostic={diag}
+                      cellText=""
+                      cellIndex={null}
                       isNotebook={false}
                       canApplyFix={canApplyFix}
                       onApplyFix={(suggestion) =>
@@ -1225,7 +1235,7 @@ export function NotebookCanvas({
                           key={`${diag.code}-unattached-${idx}`}
                           diagnostic={diag}
                           cellText=""
-                          cellIndex={0}
+                          cellIndex={null}
                           isNotebook
                           canApplyFix={canApplyFix}
                           onApplyFix={(suggestion) =>
