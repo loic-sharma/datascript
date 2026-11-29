@@ -53,7 +53,9 @@ export function getTabSaveStatus(tab: OpenTab): TabSaveStatus {
   }
   const state = tab.saveState;
   if (!state) {
-    return "saved";
+    // A tab that finished loading with a disk path but has no save queue attached cannot
+    // auto-save; never report it as "saved".
+    return tab.loading ? "saved" : "error";
   }
   switch (state.status) {
     case "pending":

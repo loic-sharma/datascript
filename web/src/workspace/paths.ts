@@ -104,6 +104,25 @@ export function quoteDataScriptString(value: string): string {
 }
 
 /**
+ * Returns true if the cursor offset inside `docText` is right after a clause keyword that accepts
+ * a bare table name (`from `, `join `, `lookup `, `union `), excluding file reader calls like
+ * `read_csv(` where a host table name is invalid.
+ */
+export function isHostTablePosition(
+  docText: string,
+  cursorOffset: number,
+): boolean {
+  const clamped = Math.max(0, Math.min(cursorOffset, docText.length));
+  const prefix = docText.slice(0, clamped);
+  return (
+    /(?:^|[\s;(=])from\s+$/.test(prefix) ||
+    /(?:^|[\s|])(?:join|lookup|union)\s+(?:kind\s*=\s*[A-Za-z_][A-Za-z0-9_]*\s+)?$/.test(
+      prefix,
+    )
+  );
+}
+
+/**
  * Returns true if the cursor offset inside `docText` is already right after a keyword or reader
  * opening paren that expects a quoted source path (`from `, `join `, `lookup `, `union `, `read_*(`).
  */
@@ -111,10 +130,7 @@ export function isTablePosition(docText: string, cursorOffset: number): boolean 
   const clamped = Math.max(0, Math.min(cursorOffset, docText.length));
   const prefix = docText.slice(0, clamped);
   return (
-    /(?:^|[\s;(=])from\s+$/.test(prefix) ||
-    /(?:^|[\s|])(?:join|lookup|union)\s+(?:kind\s*=\s*[A-Za-z_][A-Za-z0-9_]*\s+)?$/.test(
-      prefix,
-    ) ||
+    isHostTablePosition(docText, cursorOffset) ||
     /\bread_[A-Za-z0-9_]+\s*\(\s*$/.test(prefix)
   );
 }
@@ -392,7 +408,8 @@ export interface NormalizedFilePathError {
 
 /**
  * Validates a user-entered notebook/script file name and joins it with the chosen workspace
- * directory. Automatically appends `.dsnb` when no extension is provided.
+ * directory. Appends `.dsnb` unless the name already ends in `.dsnb` (or `.ds` when `allowScript`
+ * is true), so dotted names like `sales.q3` become `sales.q3.dsnb`.
  */
 export function normalizeNewWorkspaceFilePath(
   folder: string,
@@ -409,32 +426,19 @@ export function normalizeNewWorkspaceFilePath(
       error: "File name cannot contain slashes; pick a folder below instead.",
     };
   }
-  if (trimmed === "." || trimmed === ".." || trimmed.startsWith("..")) {
+  if (
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.startsWith("..") ||
+    trimmed.endsWith(".")
+  ) {
     return { ok: false, error: "Enter a valid file name." };
   }
 
-  let fileName = trimmed;
-  if (!fileName.includes(".")) {
-    fileName = `${fileName}.dsnb`;
-  }
-
-  const lower = fileName.toLowerCase();
-  const isNotebook = lower.endsWith(".dsnb");
-  const isScript = lower.endsWith(".ds");
-
-  if (options.allowScript) {
-    if (!isNotebook && !isScript) {
-      return {
-        ok: false,
-        error: "File name must end with .dsnb or .ds.",
-      };
-    }
-  } else if (!isNotebook) {
-    return {
-      ok: false,
-      error: "Notebook file name must end with .dsnb.",
-    };
-  }
+  const lower = trimmed.toLowerCase();
+  const hasAcceptedExt =
+    lower.endsWith(".dsnb") || (Boolean(options.allowScript) && lower.endsWith(".ds"));
+  const fileName = hasAcceptedExt ? trimmed : `${trimmed}.dsnb`;
 
   const stem = fileName.slice(0, fileName.lastIndexOf("."));
   if (stem.trim().length === 0) {

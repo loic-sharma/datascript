@@ -7,6 +7,7 @@ import {
   extractRelativeSourcePaths,
   formatBytes,
   formatDataFileSnippet,
+  isHostTablePosition,
   isTablePosition,
   normalizeNewWorkspaceFilePath,
   normalizeWorkspaceDir,
@@ -94,6 +95,11 @@ describe("notebook-relative path calculation", () => {
     expect(isTablePosition("from orders | lookup ", 21)).toBe(true);
     expect(isTablePosition("from orders | join kind = left ", 31)).toBe(true);
     expect(isTablePosition("from read_csv(", 14)).toBe(true);
+    expect(isHostTablePosition("from read_csv(", 14)).toBe(false);
+    expect(isHostTablePosition("from ", 5)).toBe(true);
+    expect(isHostTablePosition("from orders | join kind = inner ", 32)).toBe(
+      true,
+    );
     expect(isTablePosition("from orders | where ", 20)).toBe(false);
     expect(isTablePosition("", 0)).toBe(false);
 
@@ -210,6 +216,11 @@ describe("tab disambiguation & file path validation helpers", () => {
       path: "q3-review.dsnb",
       fileName: "q3-review.dsnb",
     });
+    expect(normalizeNewWorkspaceFilePath(".", "sales.q3")).toEqual({
+      ok: true,
+      path: "sales.q3.dsnb",
+      fileName: "sales.q3.dsnb",
+    });
     expect(
       normalizeNewWorkspaceFilePath("notebooks/", "q3-review.dsnb"),
     ).toEqual({
@@ -218,7 +229,7 @@ describe("tab disambiguation & file path validation helpers", () => {
       fileName: "q3-review.dsnb",
     });
     expect(normalizeNewWorkspaceFilePath(".", "a/b.dsnb").ok).toBe(false);
-    expect(normalizeNewWorkspaceFilePath(".", "bad.csv").ok).toBe(false);
+    expect(normalizeNewWorkspaceFilePath(".", "sales.").ok).toBe(false);
     expect(normalizeNewWorkspaceFilePath(".", "").ok).toBe(false);
     expect(normalizeNewWorkspaceFilePath(".", ".dsnb").ok).toBe(false);
     expect(
@@ -227,6 +238,11 @@ describe("tab disambiguation & file path validation helpers", () => {
       ok: true,
       path: "query.ds",
       fileName: "query.ds",
+    });
+    expect(normalizeNewWorkspaceFilePath(".", "query.ds")).toEqual({
+      ok: true,
+      path: "query.ds.dsnb",
+      fileName: "query.ds.dsnb",
     });
   });
 
@@ -255,7 +271,23 @@ describe("tab disambiguation & file path validation helpers", () => {
     };
 
     expect(getTabSaveStatus({ ...baseTab, path: null })).toBe("unsaved");
-    expect(getTabSaveStatus(baseTab)).toBe("saved");
+    // A non-loading tab with a disk path but no attached save queue must report "error", not "saved".
+    expect(getTabSaveStatus(baseTab)).toBe("error");
+    expect(getTabSaveStatus({ ...baseTab, loading: true })).toBe("saved");
+    expect(
+      getTabSaveStatus({
+        ...baseTab,
+        saveState: {
+          path: "sales.dsnb",
+          status: "idle",
+          version: "v1",
+          hasUnsavedChanges: false,
+          unsavedDoc: null,
+          error: null,
+          retryAttempt: 0,
+        },
+      }),
+    ).toBe("saved");
     expect(
       getTabSaveStatus({
         ...baseTab,

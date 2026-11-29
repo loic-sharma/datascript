@@ -39,6 +39,7 @@ import {
   basenamePosix,
   dirnamePosix,
   formatDataFileSnippet,
+  isHostTablePosition,
   isTablePosition,
 } from "./paths.ts";
 import type { EditableCell, OpenTab, SelectedSource } from "./types.ts";
@@ -104,6 +105,22 @@ function cellsEqual(a: readonly Cell[], b: readonly Cell[]): boolean {
     }
   }
   return true;
+}
+
+/**
+ * Matches a modifier+letter shortcut by logical key (`event.key`) on Latin keyboard layouts
+ * (QWERTY, Dvorak, Colemak, AZERTY, etc.), falling back to physical `event.code` only when
+ * `event.key` is not an ASCII letter (e.g. non-Latin keyboard layouts).
+ */
+function matchesShortcutLetter(
+  event: KeyboardEvent,
+  letter: string,
+  fallbackCode: string,
+): boolean {
+  if (/^[a-z]$/i.test(event.key)) {
+    return event.key.toLowerCase() === letter;
+  }
+  return event.code === fallbackCode;
 }
 
 interface ToastMessage {
@@ -179,8 +196,14 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const saveQueuesRef = useRef<
     Map<string, { queue: FileSaveQueue; unsubscribe: () => void }>
   >(new Map());
-  // In-flight flush promises for recently closed tabs so reopening waits for disk flush.
-  const drainingByPathRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  // Track tabs currently flushing before close to ignore duplicate Close clicks.
+  const closingTabIdsRef = useRef<Set<string>>(new Set());
+  // Track directories loaded by `loadDirectory` during the current `treeScanGenRef` so an
+  // atomic `scanWorkspaceTree` commit never clobbers a folder expanded mid-scan.
+  const scanGenExtraDirsRef = useRef<{
+    gen: number;
+    entries: Record<string, readonly FileEntry[]>;
+  }>({ gen: 0, entries: {} });
   // Shared CodeMirror EditorState cache (preserves undo/redo history across tab switches)
   const editorStateCacheRef = useRef<Map<string, EditorState>>(new Map());
   // Shared scrollTop cache (preserves scroll position across tab switches)
@@ -311,31 +334,14 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   }, []);
 
   const disposeTabResources = useCallback(
-    (tab: OpenTab, options: { flushPending?: boolean } = {}) => {
+    (tab: OpenTab) => {
       const queueEntry = saveQueuesRef.current.get(tab.id);
       if (queueEntry) {
         queueEntry.unsubscribe();
         saveQueuesRef.current.delete(tab.id);
-
-        const state = queueEntry.queue.getState();
-        if (
-          options.flushPending &&
-          tab.path !== null &&
-          state.hasUnsavedChanges &&
-          state.status !== "conflict"
-        ) {
-          const filePath = tab.path;
-          const drain = queueEntry.queue.flush().finally(() => {
-            queueEntry.queue.dispose();
-            if (drainingByPathRef.current.get(filePath) === drain) {
-              drainingByPathRef.current.delete(filePath);
-            }
-          });
-          drainingByPathRef.current.set(filePath, drain);
-        } else {
-          queueEntry.queue.dispose();
-        }
+        queueEntry.queue.dispose();
       }
+      closingTabIdsRef.current.delete(tab.id);
       for (const cell of tab.cells) {
         editorStateCacheRef.current.delete(cell.id);
       }
@@ -384,10 +390,16 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const scanWorkspaceTree = useCallback(
     async (includeHidden: boolean) => {
       const scanGen = ++treeScanGenRef.current;
+      scanGenExtraDirsRef.current = { gen: scanGen, entries: {} };
+      const isInitialLoad = entriesByDirRef.current[""] === undefined;
+      const markedLoading = ["", ...expandedDirsRef.current];
+
       setTreeError(null);
       setLoadingDirs((prev) => {
         const next = new Set(prev);
-        next.add("");
+        for (const dir of markedLoading) {
+          next.add(dir);
+        }
         return next;
       });
 
@@ -399,7 +411,11 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         const scannedMap: Record<string, readonly FileEntry[]> = {
           "": rootEntries,
         };
-        setEntriesByDir({ "": rootEntries });
+        // On first load, paint the root immediately; on refreshes (e.g. toggling hidden files),
+        // keep existing expanded folders visible (with loading spinners) until the scan finishes.
+        if (isInitialLoad) {
+          setEntriesByDir({ "": rootEntries });
+        }
 
         // Background breadth-first scan (bounded) so Scratchpad quick-preview, folder dropdowns,
         // and live filename filter see nested workspace entries immediately.
@@ -462,8 +478,13 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         if (scanGen !== treeScanGenRef.current) {
           return;
         }
-        // Merge so any directory loaded concurrently by `loadDirectory` is preserved.
-        setEntriesByDir((prev) => ({ ...scannedMap, ...prev }));
+        // Atomically replace stale pre-toggle entries while preserving any directory explicitly
+        // loaded during this scan generation.
+        const extra =
+          scanGenExtraDirsRef.current.gen === scanGen
+            ? scanGenExtraDirsRef.current.entries
+            : {};
+        setEntriesByDir({ ...scannedMap, ...extra });
       } catch (err: unknown) {
         if (scanGen !== treeScanGenRef.current) {
           return;
@@ -473,7 +494,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         if (scanGen === treeScanGenRef.current) {
           setLoadingDirs((prev) => {
             const next = new Set(prev);
-            next.delete("");
+            for (const dir of markedLoading) {
+              next.delete(dir);
+            }
             return next;
           });
         }
@@ -494,6 +517,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         const entries = await runtime.listFiles(dirPath, { includeHidden });
         if (scanGen !== treeScanGenRef.current) {
           return;
+        }
+        if (scanGenExtraDirsRef.current.gen === scanGen) {
+          scanGenExtraDirsRef.current.entries[dirPath] = entries;
         }
         setEntriesByDir((prev) => ({ ...prev, [dirPath]: entries }));
       } catch (err: unknown) {
@@ -633,12 +659,6 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       );
 
       try {
-        // Wait for any in-flight auto-save flush from a recently closed tab for this path.
-        const draining = drainingByPathRef.current.get(filePath);
-        if (draining) {
-          await draining;
-        }
-
         const doc = await runtime.readFile(filePath);
         // Ignore if the tab was closed while loading.
         if (!tabsRef.current.some((t) => t.id === tabId)) {
@@ -758,14 +778,14 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   }, [updateTabs]);
 
   const closeTabImmediately = useCallback(
-    (tabId: string, options: { flushPending: boolean }) => {
+    (tabId: string) => {
       const current = tabsRef.current;
       const idx = current.findIndex((t) => t.id === tabId);
       if (idx === -1) {
         return;
       }
       const closing = current[idx]!;
-      disposeTabResources(closing, options);
+      disposeTabResources(closing);
 
       const remaining = current.filter((t) => t.id !== tabId);
       if (remaining.length === 0) {
@@ -785,28 +805,61 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   );
 
   const handleCloseTab = useCallback(
-    (tabId: string) => {
+    async (tabId: string) => {
       const closing = tabsRef.current.find((t) => t.id === tabId);
       if (!closing) {
         return;
       }
       const queueEntry = saveQueuesRef.current.get(tabId);
       const state = queueEntry?.queue.getState();
-      if (
-        state &&
-        state.hasUnsavedChanges &&
-        (state.status === "conflict" || state.status === "error")
-      ) {
-        setPendingDiscardTab({
-          id: closing.id,
-          title: closing.title,
-          reason: state.status,
-        });
-        return;
+
+      if (state && state.hasUnsavedChanges) {
+        if (state.status === "conflict" || state.status === "error") {
+          setPendingDiscardTab({
+            id: closing.id,
+            title: closing.title,
+            reason: state.status,
+          });
+          return;
+        }
+
+        // Keep the tab open until the pending auto-save flushes cleanly so a 409 conflict or
+        // save failure never silently drops local edits.
+        if (closingTabIdsRef.current.has(tabId)) {
+          return;
+        }
+        closingTabIdsRef.current.add(tabId);
+        try {
+          const result = await queueEntry!.queue.flush();
+          if (!tabsRef.current.some((t) => t.id === tabId)) {
+            return;
+          }
+          if (result.ok) {
+            closeTabImmediately(tabId);
+            return;
+          }
+
+          // Flush failed (e.g. 409 conflict or save error): keep the tab open and surface it.
+          setActiveTabId(tabId);
+          scrollTopCacheRef.current.set(tabId, 0);
+          if (canvasScrollRef.current) {
+            canvasScrollRef.current.scrollTop = 0;
+          }
+          showToast(
+            result.status === "conflict"
+              ? `Could not close ${closing.title}: file changed on disk.`
+              : `Could not close ${closing.title}: ${result.error.message}`,
+            "error",
+          );
+          return;
+        } finally {
+          closingTabIdsRef.current.delete(tabId);
+        }
       }
-      closeTabImmediately(tabId, { flushPending: true });
+
+      closeTabImmediately(tabId);
     },
-    [closeTabImmediately],
+    [closeTabImmediately, showToast],
   );
 
   // ---------------------------------------------------------------------------
@@ -1192,7 +1245,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleInsertHostTable = useCallback(
     (tableName: string) => {
       insertSnippetIntoActiveEditor((_docPath, docText, offset) =>
-        isTablePosition(docText, offset) ? tableName : `from ${tableName}`,
+        isHostTablePosition(docText, offset) ? tableName : `from ${tableName}`,
       );
     },
     [insertSnippetIntoActiveEditor],
@@ -1341,6 +1394,11 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         cells: sentCells,
       });
 
+      // Resolve the initial disk version BEFORE mutating the tab to a saved notebook so a failed
+      // follow-up read never leaves a tab with a path and no attached save queue.
+      const initialVersion =
+        created.version ?? (await runtime.readFile(created.path)).version;
+
       await expandAndRefreshParentChain(created.path);
 
       // Guard in case the tab was somehow closed before completion.
@@ -1362,16 +1420,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         ),
       );
 
-      let queue: FileSaveQueue;
-      if (created.version) {
-        queue = attachSaveQueue(targetTabId, created.path, created.version);
-      } else {
-        const fresh = await runtime.readFile(created.path);
-        if (!tabsRef.current.some((t) => t.id === targetTabId)) {
-          return;
-        }
-        queue = attachSaveQueue(targetTabId, created.path, fresh.version);
-      }
+      const queue = attachSaveQueue(targetTabId, created.path, initialVersion);
 
       // Reconcile any edits made while `createFile` / directory refresh was in flight.
       const latestTab = tabsRef.current.find((t) => t.id === targetTabId);
@@ -1430,19 +1479,19 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         return;
       }
 
-      if (event.code === "KeyB" && !event.shiftKey) {
+      if (matchesShortcutLetter(event, "b", "KeyB") && !event.shiftKey) {
         event.preventDefault();
         setLeftOpen((v) => !v);
         return;
       }
 
-      if (event.code === "KeyB" && event.shiftKey) {
+      if (matchesShortcutLetter(event, "b", "KeyB") && event.shiftKey) {
         event.preventDefault();
         setRightOpen((v) => !v);
         return;
       }
 
-      if (event.code === "KeyS" && !event.shiftKey) {
+      if (matchesShortcutLetter(event, "s", "KeyS") && !event.shiftKey) {
         event.preventDefault();
         if (
           newNotebookOpenRef.current ||
@@ -1582,7 +1631,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           rightOpen={rightOpen}
           resolvedTheme={resolvedTheme}
           onSelectTab={setActiveTabId}
-          onCloseTab={handleCloseTab}
+          onCloseTab={(id) => void handleCloseTab(id)}
           onNewScratchpad={handleNewScratchpad}
           onSaveScratchpad={() => setSaveScratchpadOpen(true)}
           onToggleLeft={() => setLeftOpen((v) => !v)}
@@ -1659,7 +1708,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           const target = pendingDiscardTab;
           setPendingDiscardTab(null);
           if (target) {
-            closeTabImmediately(target.id, { flushPending: false });
+            closeTabImmediately(target.id);
           }
         }}
       />

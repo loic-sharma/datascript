@@ -392,7 +392,9 @@ export function FileTreePane({
                   className="group/row"
                   onClick={() => {
                     if (entry.kind === "directory") {
-                      onToggleDir(entry.path);
+                      if (!isFiltering) {
+                        onToggleDir(entry.path);
+                      }
                     } else if (isEditable) {
                       onOpenFile(entry);
                     } else if (isData) {
@@ -413,13 +415,16 @@ export function FileTreePane({
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
                       if (entry.kind === "directory") {
-                        onToggleDir(entry.path);
+                        if (!isFiltering) {
+                          onToggleDir(entry.path);
+                        }
                       } else if (isEditable) {
                         onOpenFile(entry);
                       } else if (isData) {
                         onInsertDataFile(entry);
                       }
                     } else if (
+                      !isFiltering &&
                       e.key === "ArrowRight" &&
                       entry.kind === "directory" &&
                       !expanded
@@ -427,6 +432,7 @@ export function FileTreePane({
                       e.preventDefault();
                       onToggleDir(entry.path);
                     } else if (
+                      !isFiltering &&
                       e.key === "ArrowLeft" &&
                       entry.kind === "directory" &&
                       expanded

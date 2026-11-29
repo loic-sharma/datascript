@@ -792,6 +792,139 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       await instance.stop();
     }
   });
+
+  test("closing a tab whose pending flush hits 409 keeps the tab open, non-QWERTY shortcuts work, failed Scratchpad version fetch stays unsaved, and filter clicks ignore folder toggles", async ({
+    page,
+  }) => {
+    const instance = await startDsUi({
+      rootName: "close-and-layout",
+      files: {
+        "data/orders.csv": SAMPLE_ORDERS_CSV,
+        "report.dsnb": "```ds\nfrom 'data/orders.csv' | take 1\n```\n",
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+
+      // 1. Clicking a folder while filename filter is active does not change its expanded state.
+      await expect(page.getByTestId("tree-row-data/orders.csv")).toBeHidden();
+      await page.getByTestId("file-filter-input").fill("orders");
+      await expect(page.getByTestId("tree-row-data/orders.csv")).toBeVisible();
+      await page.getByTestId("tree-row-data").click();
+      await page.getByRole("button", { name: "Clear file filter" }).click();
+      await expect(page.getByTestId("tree-row-data/orders.csv")).toBeHidden();
+
+      // 2. Non-QWERTY shortcut (logical `b` on a different physical `code`) toggles left pane.
+      await page.evaluate(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "b",
+            code: "KeyX",
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      await expect(page.getByTestId("left-pane")).toBeHidden();
+      await page.evaluate(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "b",
+            code: "KeyX",
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      await expect(page.getByTestId("left-pane")).toBeVisible();
+
+      // 3. Save Scratchpad stays unsaved (never falsely "saved" with no queue) if version fetch fails.
+      await page.route("**/api/file**", async (route) => {
+        const req = route.request();
+        if (req.method() === "POST") {
+          const resp = await route.fetch();
+          const json = (await resp.json()) as Record<string, unknown>;
+          delete json.version;
+          await route.fulfill({
+            status: resp.status(),
+            headers: resp.headers(),
+            contentType: "application/json",
+            body: JSON.stringify(json),
+          });
+          return;
+        }
+        if (req.method() === "GET" && req.url().includes("broken.q1.dsnb")) {
+          await route.fulfill({
+            status: 500,
+            contentType: "application/json",
+            body: JSON.stringify({ error: "simulated read failure" }),
+          });
+          return;
+        }
+        await route.continue();
+      });
+
+      await page.getByTestId("save-scratchpad-button").click();
+      // Also exercises dotted name without `.dsnb` -> becomes `broken.q1.dsnb`.
+      await page.getByTestId("save-scratchpad-name-input").fill("broken.q1");
+      await page.getByTestId("save-scratchpad-submit").click();
+      await expect(page.getByTestId("save-scratchpad-dialog")).toBeVisible();
+      await expect(
+        page.getByTestId("save-scratchpad-dialog").getByRole("alert"),
+      ).toContainText("simulated read failure");
+      await page.keyboard.press("Escape");
+      await page.unroute("**/api/file**");
+
+      // Scratchpad tab was NOT half-converted to a saved tab without a queue.
+      await expect(page.getByTestId("open-tab").first()).toContainText(
+        "Scratchpad",
+      );
+      await expect(page.getByTestId("open-tab").first()).toHaveAttribute(
+        "data-save-status",
+        "unsaved",
+      );
+
+      // 4. Closing a tab within the 500ms debounce when disk changed externally hits 409 and
+      // keeps the tab open with the conflict banner and preserved local edits.
+      await page.getByTestId("tree-row-report.dsnb").click();
+      const reportEditor = page
+        .getByTestId("notebook-cell")
+        .first()
+        .locator(".cm-content");
+      await expect(reportEditor).toContainText("from 'data/orders.csv'");
+
+      await reportEditor.click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" // keep-me-on-close");
+
+      // Externally modify on disk BEFORE closing within the 500ms debounce window.
+      fs.writeFileSync(
+        path.join(instance.workspaceDir, "report.dsnb"),
+        "```ds\nfrom 'data/orders.csv' | take 999\n```\n",
+        "utf8",
+      );
+
+      await page.getByRole("button", { name: "Close report.dsnb" }).click();
+
+      // Tab must remain open with conflict banner and local edit intact.
+      const reportTab = page
+        .getByTestId("open-tab")
+        .filter({ hasText: "report.dsnb" });
+      await expect(reportTab).toBeVisible();
+      await expect(reportTab).toHaveAttribute("data-save-status", "conflict");
+      await expect(page.getByTestId("conflict-banner")).toBeVisible();
+      await expect(reportEditor).toContainText("// keep-me-on-close");
+
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
 });
 
 test.describe("M4-02 visual-regression baselines (both themes @ 1280 & 1440)", () => {
