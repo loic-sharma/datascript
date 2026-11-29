@@ -11,6 +11,7 @@ use rust_embed::RustEmbed;
 
 use crate::AppState;
 use crate::auth;
+use crate::prefs::Theme;
 
 /// Strict Content-Security-Policy sent on SPA HTML responses (WEB_UI.md §6).
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data: blob:; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'";
@@ -18,7 +19,7 @@ pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' da
 /// Fallback HTML served when `web/dist/index.html` has not been built yet (for example on a fresh
 /// clone built with `cargo build` before running `npm run build` in `web/`).
 const FALLBACK_INDEX_HTML: &str = r#"<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -38,13 +39,15 @@ const FALLBACK_INDEX_HTML: &str = r#"<!DOCTYPE html>
 #[allow_missing = true]
 struct Assets;
 
-/// Serves the embedded SPA `index.html` with strict CSP and security headers, falling back to a
-/// built-in placeholder when `web/dist/` has not been built yet.
-pub(crate) fn serve_index() -> Response {
-    let body = match Assets::get("index.html") {
-        Some(file) => file.data.into_owned(),
-        None => FALLBACK_INDEX_HTML.as_bytes().to_vec(),
+/// Serves the embedded SPA `index.html` with strict CSP, security headers, and the workspace's
+/// saved theme preference stamped onto `<html>` so first paint never flashes the wrong theme.
+/// Falls back to a built-in placeholder when `web/dist/` has not been built yet.
+pub(crate) fn serve_index(theme: Theme) -> Response {
+    let raw = match Assets::get("index.html") {
+        Some(file) => String::from_utf8_lossy(&file.data).into_owned(),
+        None => FALLBACK_INDEX_HTML.to_string(),
     };
+    let body = inject_theme_attrs(&raw, theme).into_bytes();
     let mut resp = (StatusCode::OK, body).into_response();
     let headers = resp.headers_mut();
     headers.insert(
@@ -64,6 +67,45 @@ pub(crate) fn serve_index() -> Response {
     resp
 }
 
+/// Stamps `data-theme` and `data-theme-pref` onto the `<html>` start tag of `index.html`.
+///
+/// For `Theme::System`, `data-theme` defaults to `"dark"` and `data-theme-pref="system"` lets
+/// `/theme-init.js` resolve `prefers-color-scheme` synchronously before first paint.
+fn inject_theme_attrs(html: &str, theme: Theme) -> String {
+    let (resolved, pref) = match theme {
+        Theme::Dark => ("dark", "dark"),
+        Theme::Light => ("light", "light"),
+        Theme::System => ("dark", "system"),
+    };
+    let Some(open_start) = html.find("<html") else {
+        return html.to_string();
+    };
+    let rest = &html[open_start..];
+    let Some(close_rel) = rest.find('>') else {
+        return html.to_string();
+    };
+    let tag_inner = &rest[5..close_rel];
+    // Strip any existing `data-theme` / `data-theme-pref` attributes while preserving others
+    // (such as `lang="en"`), regardless of attribute order.
+    let preserved: Vec<&str> = tag_inner
+        .split_whitespace()
+        .filter(|attr| !attr.starts_with("data-theme=") && !attr.starts_with("data-theme-pref="))
+        .collect();
+    let mut new_tag = String::from("<html");
+    for attr in preserved {
+        new_tag.push(' ');
+        new_tag.push_str(attr);
+    }
+    new_tag.push_str(&format!(
+        r#" data-theme="{resolved}" data-theme-pref="{pref}">"#
+    ));
+    let mut out = String::with_capacity(html.len() + 32);
+    out.push_str(&html[..open_start]);
+    out.push_str(&new_tag);
+    out.push_str(&rest[close_rel + 1..]);
+    out
+}
+
 /// Serves embedded static assets (JS, CSS, SVG, fonts, WASM) for authenticated sessions.
 pub(crate) async fn asset_handler(
     State(state): State<Arc<AppState>>,
@@ -81,7 +123,7 @@ pub(crate) async fn asset_handler(
         return StatusCode::NOT_FOUND.into_response();
     }
     if path.eq_ignore_ascii_case("index.html") {
-        return serve_index();
+        return serve_index(state.prefs.load().theme);
     }
     match Assets::get(&path) {
         Some(file) => {
@@ -201,26 +243,61 @@ mod tests {
         assert!(percent_decode_utf8("bad%FF").is_none());
     }
 
+    #[tokio::test]
+    async fn serve_index_returns_html_with_strict_csp_and_injected_theme() {
+        for (theme, expected_attr) in [
+            (Theme::Dark, r#"data-theme="dark" data-theme-pref="dark""#),
+            (
+                Theme::Light,
+                r#"data-theme="light" data-theme-pref="light""#,
+            ),
+            (
+                Theme::System,
+                r#"data-theme="dark" data-theme-pref="system""#,
+            ),
+        ] {
+            let resp = serve_index(theme);
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(
+                resp.headers().get(CONTENT_TYPE).unwrap(),
+                "text/html; charset=utf-8"
+            );
+            assert_eq!(
+                resp.headers().get("content-security-policy").unwrap(),
+                CONTENT_SECURITY_POLICY
+            );
+            assert_eq!(resp.headers().get(CACHE_CONTROL).unwrap(), "no-store");
+            assert_eq!(
+                resp.headers().get("referrer-policy").unwrap(),
+                "no-referrer"
+            );
+            assert_eq!(
+                resp.headers().get("x-content-type-options").unwrap(),
+                "nosniff"
+            );
+            let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let html = String::from_utf8(body.to_vec()).unwrap();
+            assert!(
+                html.contains(expected_attr),
+                "expected `{expected_attr}` in served index HTML: {html}"
+            );
+        }
+    }
+
     #[test]
-    fn serve_index_always_returns_html_with_strict_csp() {
-        let resp = serve_index();
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(
-            resp.headers().get(CONTENT_TYPE).unwrap(),
-            "text/html; charset=utf-8"
+    fn inject_theme_attrs_handles_arbitrary_attribute_order() {
+        let html = "<!DOCTYPE html>\n<html data-theme=\"dark\" lang=\"en\" dir=\"ltr\">\n</html>";
+        assert!(
+            inject_theme_attrs(html, Theme::Light).contains(
+                r#"<html lang="en" dir="ltr" data-theme="light" data-theme-pref="light">"#
+            )
         );
+        let bare = "<html><body></body></html>";
         assert_eq!(
-            resp.headers().get("content-security-policy").unwrap(),
-            CONTENT_SECURITY_POLICY
-        );
-        assert_eq!(resp.headers().get(CACHE_CONTROL).unwrap(), "no-store");
-        assert_eq!(
-            resp.headers().get("referrer-policy").unwrap(),
-            "no-referrer"
-        );
-        assert_eq!(
-            resp.headers().get("x-content-type-options").unwrap(),
-            "nosniff"
+            inject_theme_attrs(bare, Theme::System),
+            r#"<html data-theme="dark" data-theme-pref="system"><body></body></html>"#
         );
     }
 }

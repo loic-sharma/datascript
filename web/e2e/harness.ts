@@ -1,7 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   test as base,
   expect,
@@ -9,6 +11,9 @@ import {
   type Response,
 } from "@playwright/test";
 import { resolveDsBinary } from "./global-setup.ts";
+
+const E2E_DIR = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.resolve(E2E_DIR, "..");
 
 /**
  * Exact `Content-Security-Policy` header emitted by `crates/datascript-server/src/assets.rs`.
@@ -23,6 +28,8 @@ export interface StartDsUiOptions {
   files?: Record<string, string>;
   /** Optional host table mappings passed as `--table name=path`. */
   tables?: Record<string, string>;
+  /** Optional override for `DATASCRIPT_CONFIG_DIR` (defaults to an isolated temp dir per instance). */
+  configDir?: string;
   /** Startup timeout in milliseconds. Defaults to 15,000 ms. */
   startupTimeoutMs?: number;
 }
@@ -36,7 +43,18 @@ export interface DsUiInstance {
   readonly port: number;
   /** Path to the temporary workspace root directory. */
   readonly workspaceDir: string;
+  /** Path to the isolated preferences directory (`DATASCRIPT_CONFIG_DIR`). */
+  readonly configDir: string;
   /** Stops the `ds ui` server process and deletes its temporary workspace directory. */
+  stop(): Promise<void>;
+}
+
+export interface ViteDevInstance {
+  /** Dev server origin (`http://127.0.0.1:<port>`). */
+  readonly origin: string;
+  /** Bound localhost TCP port. */
+  readonly port: number;
+  /** Stops the Vite dev server process. */
   stop(): Promise<void>;
 }
 
@@ -119,8 +137,15 @@ export async function startDsUi(
     }
   }
 
+  const configDir = options.configDir ?? path.join(tempRoot, "config");
+  fs.mkdirSync(configDir, { recursive: true });
+
   const child = spawn(dsBin, args, {
     stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      DATASCRIPT_CONFIG_DIR: configDir,
+    },
   });
   trackChild(child);
 
@@ -146,6 +171,7 @@ export async function startDsUi(
     origin,
     port,
     workspaceDir,
+    configDir,
     async stop() {
       if (stopped) {
         return;
@@ -355,6 +381,131 @@ export async function signIn(
     );
   }
   return response;
+}
+
+function allocateFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        server.close();
+        reject(new Error("Failed to allocate ephemeral TCP port"));
+        return;
+      }
+      const { port } = addr;
+      server.close((err) => {
+        if (err) {
+          reject(err);
+        } else {
+          resolve(port);
+        }
+      });
+    });
+  });
+}
+
+/**
+ * Starts a Vite dev server on an ephemeral `127.0.0.1` port (proxying `/api` to `dsUiOrigin`
+ * when given) for testing dev-only routes such as `/__gallery`.
+ */
+export async function startViteDev(
+  dsUiOrigin = "http://127.0.0.1:7777",
+  startupTimeoutMs = 15_000,
+): Promise<ViteDevInstance> {
+  const isWin = process.platform === "win32";
+  const viteBin = path.join(
+    WEB_DIR,
+    "node_modules",
+    ".bin",
+    isWin ? "vite.cmd" : "vite",
+  );
+
+  const maxAttempts = 3;
+  let lastError: Error | undefined;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const port = await allocateFreePort();
+    const origin = `http://127.0.0.1:${port}`;
+    let stderrBuf = "";
+    let stdoutBuf = "";
+
+    const child = spawn(viteBin, [], {
+      cwd: WEB_DIR,
+      stdio: ["ignore", "pipe", "pipe"],
+      shell: isWin,
+      env: {
+        ...process.env,
+        VITE_PORT: String(port),
+        DS_UI_URL: dsUiOrigin,
+      },
+    });
+    trackChild(child);
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdoutBuf += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderrBuf += chunk.toString("utf8");
+    });
+
+    const deadline = Date.now() + startupTimeoutMs;
+    let ready = false;
+    let portConflict = false;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        if (
+          stderrBuf.includes("EADDRINUSE") ||
+          stderrBuf.includes("is already in use")
+        ) {
+          portConflict = true;
+          break;
+        }
+        throw new Error(
+          `Vite dev server exited prematurely (code=${child.exitCode}, signal=${child.signalCode})\n--- stdout ---\n${stdoutBuf}\n--- stderr ---\n${stderrBuf}`,
+        );
+      }
+      try {
+        const res = await fetch(`${origin}/__gallery`, {
+          signal: AbortSignal.timeout(2_000),
+        });
+        if (res.ok) {
+          ready = true;
+          break;
+        }
+      } catch {
+        // Server not accepting connections yet.
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    if (ready) {
+      let stopped = false;
+      return {
+        origin,
+        port,
+        async stop() {
+          if (stopped) {
+            return;
+          }
+          stopped = true;
+          await stopChild(child);
+        },
+      };
+    }
+
+    await stopChild(child);
+    lastError = new Error(
+      `Failed to start Vite dev server on ${origin} (attempt ${attempt}/${maxAttempts})\n--- stdout ---\n${stdoutBuf}\n--- stderr ---\n${stderrBuf}`,
+    );
+    if (!portConflict) {
+      throw lastError;
+    }
+  }
+
+  throw lastError ?? new Error("Failed to start Vite dev server");
 }
 
 export interface DsUiFixtures {

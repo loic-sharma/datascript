@@ -73,8 +73,8 @@ rather than styling one-off.
       finding is fixed or written under "Follow-ups".
 
 ## Carried over
-- [ ] (from M4-21) Isolate `ui-prefs.json` in `web/e2e/harness.ts` (e.g. via a config-dir flag or
+- [x] (from M4-21) Isolate `ui-prefs.json` in `web/e2e/harness.ts` (e.g. via a config-dir flag or
       env var on `ds ui`) when adding theme-persistence E2E tests so tests do not touch the
-      developer's real config directory.
+      developer's real config directory. *(Done in M4-22 via `DATASCRIPT_CONFIG_DIR`.)*
 
 ## Follow-ups

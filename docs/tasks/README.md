@@ -141,7 +141,7 @@ Two shared files are touched by many tasks:
 | [M4-20](M4-20-workspace-files-api.md) | Local server (`ds ui`): workspace files API (list, read, create, atomic save) | M4-01, M4-13 | done |
 | [M4-10](M4-10-server-streaming.md) | Local server (`ds ui`): WS streaming runs & row-limit helper | M4-01, M4-20 | done |
 | [M4-21](M4-21-web-scaffold-runtime.md) | Web UI: scaffold, `Runtime` & save queue (v1) | M4-01, M4-20, M2-13 | done |
-| [M4-22](M4-22-web-design-system.md) | Web UI: design direction & design system (v1) | M4-21 | todo |
+| [M4-22](M4-22-web-design-system.md) | Web UI: design direction & design system (v1) | M4-21 | done |
 | [M4-02](M4-02-web-frontend.md) | Web UI: workspace shell & auto-save (v1) | M4-21, M4-22 | todo |
 | [M4-15](M4-15-web-cell-editing.md) | Web UI: cell editing & live checking (v1) | M4-02 | todo |
 | [M4-09](M4-09-web-results-grid.md) | Web UI: cell execution, virtualized Arrow grid & multi-result tabs | M4-15, M4-10 | todo |
