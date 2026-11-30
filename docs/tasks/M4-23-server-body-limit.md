@@ -1,6 +1,6 @@
 # M4-23 — Local server: align JSON body limit with `MAX_EDITABLE_FILE_BYTES`
 
-**Status:** done — Raised `DefaultBodyLimit` to `MAX_DOCUMENT_JSON_BODY_BYTES` (20 MiB) on `/api/file` (`POST`/`PUT`) and `/api/check` (`POST`) while keeping axum's 2 MiB default on `PATCH /api/prefs`, added `ApiJson` extractor to return JSON `ApiError` on `413` and other JSON rejections, enforced `MAX_EDITABLE_FILE_BYTES` on `POST`/`PUT /api/file` writes, updated `WEB_UI_WIRE.md`, and added >2 MiB round-trip (`.dsnb`, `.ds`, `.txt`, `.md`) and `413` integration tests.
+**Status:** todo
 **Depends on:** M4-20
 **Crates:** `datascript-server`
 **Diagnostic codes:** none
@@ -25,11 +25,11 @@ can be opened can also be checked and saved.
   above the configured cap returns `413` with an `ApiError` JSON body.
 
 ## Acceptance criteria
-- [x] A >2 MiB `.dsnb` file (within `MAX_EDITABLE_FILE_BYTES`) succeeds on `GET /api/file`,
+- [ ] A >2 MiB `.dsnb` file (within `MAX_EDITABLE_FILE_BYTES`) succeeds on `GET /api/file`,
       `POST /api/check`, and `PUT /api/file`.
-- [x] A payload exceeding the configured cap returns `413 Payload Too Large` with a JSON `ApiError`.
+- [ ] A payload exceeding the configured cap returns `413 Payload Too Large` with a JSON `ApiError`.
 
 ## Carried over
-- [x] (from M4-25 planning, 2026-11-29) If M4-25 has landed, the raised body limit also covers `PUT /api/file` for text and Markdown files, with a >2 MiB `.txt` round-trip test. (If M4-25 lands after this task, M4-25 checks it.)
+- [ ] (from M4-25 planning, 2026-11-29) If M4-25 has landed, the raised body limit also covers `PUT /api/file` for text and Markdown files, with a >2 MiB `.txt` round-trip test. (If M4-25 lands after this task, M4-25 checks it.)
 
 ## Follow-ups

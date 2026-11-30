@@ -34,7 +34,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::AppState;
-use crate::api::{ApiError, ApiJson};
+use crate::api::ApiError;
 use crate::path_guard::{
     self, DataScriptFileKind, FileEntryKind, PathError, ReadOnlyReason, WorkspaceFileKind,
     classify_entry_kind, classify_entry_kind_by_name, create_new_file_nofollow, is_dataless_file,
@@ -67,9 +67,9 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// Maximum editable file size read or written by `/api/file` (16 MiB, covering `.dsnb`, `.ds`,
-/// and text/Markdown files). Larger files are rejected with `413 Payload Too Large` so a huge file
-/// cannot exhaust server memory.
+/// Maximum editable file size read by `/api/file` (16 MiB, covering `.dsnb`, `.ds`, and text/
+/// Markdown files). Larger files are rejected with `413 Payload Too Large` so a huge file cannot
+/// exhaust server memory.
 pub const MAX_EDITABLE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// One entry in a workspace directory listing (`GET /api/files`) or file creation response
@@ -669,14 +669,11 @@ pub(crate) async fn get_file(
 /// `POST /api/file`
 pub(crate) async fn post_file(
     State(state): State<Arc<AppState>>,
-    ApiJson(req): ApiJson<CreateFileRequest>,
+    Json(req): Json<CreateFileRequest>,
 ) -> Result<(StatusCode, Json<FileEntry>), Response> {
     let editable =
         parse_creatable_file_path(&state.root, &req.path).map_err(PathError::into_response)?;
     let initial_text = validate_create_content(editable.kind, req.cells, req.text)?;
-    if initial_text.len() as u64 > MAX_EDITABLE_FILE_BYTES {
-        return Err(file_too_large_response(&editable.path.rel_posix));
-    }
 
     let path_lock = state.files.lock_for(&editable.path.rel_posix);
     let guard = path_lock.lock_owned().await;
@@ -738,7 +735,7 @@ pub(crate) async fn post_file(
 /// `PUT /api/file`
 pub(crate) async fn put_file(
     State(state): State<Arc<AppState>>,
-    ApiJson(req): ApiJson<WriteFileRequest>,
+    Json(req): Json<WriteFileRequest>,
 ) -> Result<Json<WriteResult>, Response> {
     let target =
         parse_accessible_file_path(&state.root, &req.path).map_err(PathError::into_response)?;
@@ -819,9 +816,6 @@ pub(crate) async fn put_file(
             return Ok(WriteResult {
                 version: disk_version,
             });
-        }
-        if new_text.len() as u64 > MAX_EDITABLE_FILE_BYTES {
-            return Err(file_too_large_response(&canonical.rel_posix));
         }
 
         let new_version = write_file_atomic(
@@ -1040,17 +1034,6 @@ fn normalize_lf(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-fn file_too_large_response(rel_posix: &str) -> Response {
-    (
-        StatusCode::PAYLOAD_TOO_LARGE,
-        Json(ApiError::new(format!(
-            "file `{rel_posix}` exceeds the {} MiB editable file size limit",
-            MAX_EDITABLE_FILE_BYTES / (1024 * 1024)
-        ))),
-    )
-        .into_response()
-}
-
 /// Reads `file` up to [`MAX_EDITABLE_FILE_BYTES`] and decodes it as UTF-8, returning `413` for
 /// oversized files and `422` for non-UTF-8 content (and, when `reject_nul` is `true`, for files
 /// containing NUL bytes).
@@ -1061,14 +1044,28 @@ fn read_bounded_utf8(
     reject_nul: bool,
 ) -> Result<String, Response> {
     if meta.len() > MAX_EDITABLE_FILE_BYTES {
-        return Err(file_too_large_response(rel_posix));
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(ApiError::new(format!(
+                "file `{rel_posix}` exceeds the {} MiB editable file size limit",
+                MAX_EDITABLE_FILE_BYTES / (1024 * 1024)
+            ))),
+        )
+            .into_response());
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_EDITABLE_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| PathError::Io(e).into_response())?;
     if bytes.len() as u64 > MAX_EDITABLE_FILE_BYTES {
-        return Err(file_too_large_response(rel_posix));
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(ApiError::new(format!(
+                "file `{rel_posix}` exceeds the {} MiB editable file size limit",
+                MAX_EDITABLE_FILE_BYTES / (1024 * 1024)
+            ))),
+        )
+            .into_response());
     }
     if reject_nul && bytes.contains(&0) {
         return Err((

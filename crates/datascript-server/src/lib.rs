@@ -23,8 +23,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
-use axum::handler::Handler;
 use axum::middleware;
 use axum::routing::{get, patch, post};
 use datascript_engine::Session;
@@ -32,8 +30,8 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 
 pub use api::{
-    ApiError, CellCheckResult, CheckRequest, CheckResponse, MAX_DOCUMENT_JSON_BODY_BYTES,
-    SchemaColumn, SchemaKind, SchemaResponse,
+    ApiError, CellCheckResult, CheckRequest, CheckResponse, SchemaColumn, SchemaKind,
+    SchemaResponse,
 };
 pub use assets::CONTENT_SECURITY_POLICY;
 pub use files::{
@@ -211,21 +209,14 @@ impl BoundServer {
         let api_routes = Router::new()
             .route("/info", get(api::get_info))
             .route("/prefs", patch(api::patch_prefs))
-            .route(
-                "/check",
-                post(api::post_check).layer(DefaultBodyLimit::max(MAX_DOCUMENT_JSON_BODY_BYTES)),
-            )
+            .route("/check", post(api::post_check))
             .route("/schema", get(api::get_schema))
             .route("/files", get(files::get_files))
             .route(
                 "/file",
                 get(files::get_file)
-                    .post(
-                        files::post_file.layer(DefaultBodyLimit::max(MAX_DOCUMENT_JSON_BODY_BYTES)),
-                    )
-                    .put(
-                        files::put_file.layer(DefaultBodyLimit::max(MAX_DOCUMENT_JSON_BODY_BYTES)),
-                    ),
+                    .post(files::post_file)
+                    .put(files::put_file),
             )
             .route("/ws", get(ws::ws_handler))
             .fallback(api::api_not_found)

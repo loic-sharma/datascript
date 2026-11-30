@@ -35,7 +35,7 @@ libc.workspace = true
 async-trait.workspace = true
 datascript-datafusion = { path = "../datascript-datafusion" }
 reqwest.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite.workspace = true
 
 [lints]
