@@ -347,7 +347,7 @@ async fn streaming_batches_render_spec_shared_now_micros_and_per_result_source_c
         Cell::markdown("# Revenue"),
         Cell::datascript("let orders = from '../data/orders.csv';"),
         Cell::datascript(
-            "from orders | summarize total = sum(amount) by customer_id | sort by customer_id asc | extend ranAt = now() | render barchart with (title = \"By Customer\", xcolumn = customer_id, ycolumns = total);\n\
+            "from orders | summarize total = sum(amount) by customer_id | sort by customer_id asc | extend ran_at = now() | render barchart with (title = \"By Customer\", xcolumn = customer_id, ycolumns = total);\n\
              from orders | join kind=inner '../data/customers.csv' on customer_id | project order_id, name, amount | sort by order_id asc | take 2;\n\
              from orders | getschema",
         ),
@@ -463,7 +463,7 @@ async fn streaming_batches_render_spec_shared_now_micros_and_per_result_source_c
     let stmt0_rows: usize = stmt0_batches.iter().map(RecordBatch::num_rows).sum();
     assert_eq!(stmt0_rows, 3);
     let ts_col = stmt0_batches[0]
-        .column_by_name("ranAt")
+        .column_by_name("ran_at")
         .unwrap()
         .as_any()
         .downcast_ref::<arrow_array::TimestampMicrosecondArray>()

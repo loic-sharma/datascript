@@ -96,7 +96,7 @@ names; M2-39 updates docs, editor and web content.
 - [x] Every renamed typo case still produces the diagnostic and suggestion its comment
       describes.
 - [x] `cargo run -p datascript-cli -- run examples/top_customers.ds` works.
-- [x] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
+- [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
       crates, and the VS Code E2E and grammar tests pass. (The grammar tests and `typecheck` pass. The
       E2E suite could not run in the cloud session: the VS Code download host was blocked. That
       check is handed to M2-39, which also has to pass the VS Code tests.)
@@ -104,10 +104,11 @@ names; M2-39 updates docs, editor and web content.
 ## Carried over
 
 ## Follow-ups
-- Notes (no owner needed): the only camelCase spelling of a fixture column left on purpose is
-  `did_you_mean("CustomerID", …)` in `crates/datascript-diagnostics/src/suggest.rs`, which
-  tests case-insensitive matching (`git grep -w` doesn't match it). No did-you-mean suggestion
-  changed after the typo renames (`custmer_id`, `cust_id`, `ordr_id`). Two docs blocks that tests
-  read with `include_str!` had to change here: the DS1001 sample at the top of
-  `docs/DIAGNOSTICS.md` and the two sample cases plus the fixture list in `docs/TESTING.md`.
+- Notes (no owner needed): `did_you_mean("Customer_ID", …)` in
+  `crates/datascript-diagnostics/src/suggest.rs` keeps a mixed-case input on purpose (it tests
+  case-insensitive matching, distance 0 to `customer_id`). No did-you-mean suggestion changed
+  after the typo renames (`custmer_id`, `cust_id`, `ordr_id`). The DS1001 sample at the top of
+  `docs/DIAGNOSTICS.md` and the `mode: check` sample in `docs/TESTING.md` had to change here,
+  because tests read them with `include_str!`. TESTING.md's `mode: run` sample (copied by hand in
+  `datascript-engine`'s `table.rs` test) and its fixture list changed too, to stay consistent.
 - The VS Code E2E suite and the docs/web remainder are handed to M2-39 under "Carried over".

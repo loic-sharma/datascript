@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn case_insensitive_match_wins() {
-        let s = did_you_mean("CustomerID", COLUMNS);
+        let s = did_you_mean("Customer_ID", COLUMNS);
         assert_eq!(s.single(), Some("customer_id"));
         let s = did_you_mean("summarise", ["summarize", "Summarise"]);
         assert_eq!(s.single(), Some("Summarise"));
