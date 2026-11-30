@@ -303,7 +303,7 @@ describe('in a trusted workspace', () => {
         ...(command.arguments ?? []),
       )) as RunRecord;
       assert.equal(record.outcome, 'ok');
-      assert.equal(record.output, 'order_id\nlong\n-------\n      2\n');
+      assert.equal(record.output, 'order_id\nlong\n--------\n       2\n');
       assert.match(record.terminalText, /^\x1b\[1m▶ statement\.ds \(statement 2\)/);
       assert.match(record.terminalText, /Done in \d+\.\d\d s\./);
       assert.deepEqual(api.lastRun(), record);
@@ -369,7 +369,7 @@ describe('in a trusted workspace', () => {
         )) as RunRecord;
         assert.equal(line2.outcome, 'ok');
         assert.equal(line2.statement, 2);
-        assert.equal(line2.output, 'order_id\nlong\n-------\n      2\n');
+        assert.equal(line2.output, 'order_id\nlong\n--------\n       2\n');
         assert.deepEqual(infos, []);
 
         // Cursor on line 3 of the multi-line query runs the same query.
@@ -379,7 +379,7 @@ describe('in a trusted workspace', () => {
         )) as RunRecord;
         assert.equal(line3.outcome, 'ok');
         assert.equal(line3.statement, 2);
-        assert.equal(line3.output, 'order_id\nlong\n-------\n      2\n');
+        assert.equal(line3.output, 'order_id\nlong\n--------\n       2\n');
         assert.deepEqual(infos, []);
       });
     });
