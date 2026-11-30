@@ -10,10 +10,13 @@ import {
 } from "../components/ui/index.ts";
 import {
   isRuntimeError,
+  type CellSuggestion,
+  type CellUtf16Span,
   type Runtime,
   type WorkspaceInfo,
 } from "../runtime/index.ts";
 import { useTheme } from "../theme/index.ts";
+import { applyTextRangeEdits } from "./diagnosticMapping.ts";
 import {
   ConfirmDiscardTabDialog,
   NewNotebookDialog,
@@ -25,8 +28,15 @@ import { NotebookCanvas } from "./NotebookCanvas.tsx";
 import { TabBar } from "./TabBar.tsx";
 import type { SelectedSource } from "./types.ts";
 import { useConflictResolution } from "./useConflictResolution.ts";
+import { useFileCreation } from "./useFileCreation.ts";
 import { useGlobalShortcuts } from "./useGlobalShortcuts.ts";
+import {
+  EMPTY_TAB_CHECK_STATE,
+  canApplySuggestionForTab,
+  useLiveCheck,
+} from "./useLiveCheck.ts";
 import { useOpenTabs } from "./useOpenTabs.ts";
+import { useSnippetInsertion } from "./useSnippetInsertion.ts";
 import { useWorkspaceTree } from "./useWorkspaceTree.ts";
 
 const DEFAULT_LEFT_WIDTH = 256;
@@ -107,13 +117,37 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     [],
   );
 
-  // Domain hooks: workspace tree, open tabs & save queues, 409 conflict resolution
+  // Domain hooks: workspace tree, open tabs & save queues, snippet insertion,
+  // file creation, and 409 conflict resolution
   const tree = useWorkspaceTree({ runtime, showToast });
 
   const tabsState = useOpenTabs({
     runtime,
     showToast,
+  });
+
+  const snippets = useSnippetInsertion({
+    tabsRef: tabsState.tabsRef,
+    activeTabIdRef: tabsState.activeTabIdRef,
+    editorHandlesRef: tabsState.editorHandlesRef,
+    updateTabs: tabsState.updateTabs,
+    saveQueues: tabsState.saveQueues,
+    requestEditorFocus: tabsState.requestEditorFocus,
+    handleCellChange: tabsState.handleCellChange,
+  });
+
+  const fileCreation = useFileCreation({
+    runtime,
+    tabsRef: tabsState.tabsRef,
+    activeTabIdRef: tabsState.activeTabIdRef,
+    updateTabs: tabsState.updateTabs,
+    activateTab: tabsState.activateTab,
+    disposeTabResources: tabsState.disposeTabResources,
     expandAndRefreshParentChain: tree.expandAndRefreshParentChain,
+    saveQueues: tabsState.saveQueues,
+    fetchIntoTab: tabsState.fetchIntoTab,
+    requestEditorFocus: tabsState.requestEditorFocus,
+    showToast,
   });
 
   const conflict = useConflictResolution({
@@ -124,6 +158,135 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     editorStateCacheRef: tabsState.editorStateCacheRef,
     showToast,
   });
+
+  const liveCheck = useLiveCheck({
+    runtime,
+    tabs: tabsState.tabs,
+    activeTabId: tabsState.activeTabId,
+  });
+
+  const {
+    tabsRef,
+    editorHandlesRef,
+    editorStateCacheRef,
+    handleScriptChange,
+    handleFocusCell,
+    handleCellChange,
+    handleSetCellEditing,
+  } = tabsState;
+  const checkByTabIdRef = useRef(liveCheck.checkByTabId);
+  checkByTabIdRef.current = liveCheck.checkByTabId;
+
+  // One-click Apply fix from diagnostic cards or inline squiggle hover tooltips.
+  // Rejects stale suggestions whose diagnostics predate the current document signature.
+  const handleApplyFix = useCallback(
+    (tabId: string, suggestion: CellSuggestion) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab || suggestion.edits.length === 0) {
+        return;
+      }
+      const tabCheck = checkByTabIdRef.current[tabId];
+      if (!canApplySuggestionForTab(tab, tabCheck)) {
+        return;
+      }
+
+      if (tab.kind === "script") {
+        const edits = suggestion.edits.map((e) => ({
+          from: e.span.start,
+          to: e.span.end,
+          insert: e.replacement,
+        }));
+        const handle = editorHandlesRef.current.get(tab.scriptEditorId);
+        if (handle) {
+          handle.applyEdits(edits);
+        } else {
+          editorStateCacheRef.current.delete(tab.scriptEditorId);
+          handleScriptChange(tabId, applyTextRangeEdits(tab.scriptText, edits));
+        }
+        return;
+      }
+
+      const editsByCellIndex = new Map<
+        number,
+        Array<{ from: number; to: number; insert: string }>
+      >();
+      for (const edit of suggestion.edits) {
+        const list = editsByCellIndex.get(edit.span.cellIndex) ?? [];
+        list.push({
+          from: edit.span.start,
+          to: edit.span.end,
+          insert: edit.replacement,
+        });
+        editsByCellIndex.set(edit.span.cellIndex, list);
+      }
+
+      for (const [cellIndex, edits] of editsByCellIndex) {
+        const cell = tab.cells[cellIndex];
+        if (!cell || cell.kind !== "datascript") {
+          continue;
+        }
+        handleFocusCell(tabId, cell.id);
+        const handle = editorHandlesRef.current.get(cell.id);
+        if (handle) {
+          handle.applyEdits(edits);
+        } else {
+          editorStateCacheRef.current.delete(cell.id);
+          handleCellChange(tabId, cell.id, applyTextRangeEdits(cell.text, edits));
+        }
+      }
+    },
+    [
+      tabsRef,
+      editorHandlesRef,
+      editorStateCacheRef,
+      handleScriptChange,
+      handleFocusCell,
+      handleCellChange,
+    ],
+  );
+
+  // Cross-cell / intra-cell jump link from secondary diagnostic labels (e.g. DS1003, DS1085).
+  // Rejects stale jumps whose cell indices predate a reorder or edit.
+  const handleJumpToSpan = useCallback(
+    (tabId: string, span: CellUtf16Span) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) {
+        return;
+      }
+      if (!canApplySuggestionForTab(tab, checkByTabIdRef.current[tabId])) {
+        return;
+      }
+
+      if (tab.kind === "script") {
+        editorHandlesRef.current
+          .get(tab.scriptEditorId)
+          ?.selectRange(span.start, span.end);
+        return;
+      }
+
+      const targetCell = tab.cells[span.cellIndex];
+      if (!targetCell) {
+        return;
+      }
+      handleFocusCell(tabId, targetCell.id);
+      if (targetCell.kind === "markdown" && !targetCell.editing) {
+        handleSetCellEditing(tabId, targetCell.id, true);
+      }
+
+      const selectTarget = () => {
+        const handle = editorHandlesRef.current.get(targetCell.id);
+        if (handle) {
+          handle.selectRange(span.start, span.end);
+        }
+      };
+      if (editorHandlesRef.current.has(targetCell.id)) {
+        selectTarget();
+      } else {
+        requestAnimationFrame(selectTarget);
+      }
+    },
+    [tabsRef, editorHandlesRef, handleFocusCell, handleSetCellEditing],
+  );
 
   // Initial workspace connection
   const { scanWorkspaceTree, scanFoldersForPicker, treeScanTruncated } = tree;
@@ -291,8 +454,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             onRetryLoad={() => void tree.scanWorkspaceTree()}
             onOpenFile={tabsState.handleOpenFile}
             onSelectSource={setSelectedSource}
-            onInsertDataFile={tabsState.handleInsertDataFile}
-            onInsertHostTable={tabsState.handleInsertHostTable}
+            onInsertDataFile={snippets.handleInsertDataFile}
+            onInsertHostTable={snippets.handleInsertHostTable}
           />
           <Splitter
             aria-label="Resize files sidebar"
@@ -326,6 +489,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           tab={activeTab}
           rootName={info.rootName}
           workspaceDataFiles={tree.workspaceDataFiles}
+          checkState={
+            liveCheck.checkByTabId[activeTab.id] ?? EMPTY_TAB_CHECK_STATE
+          }
           editorStateCache={tabsState.editorStateCacheRef.current}
           scrollTopCache={tabsState.scrollTopCacheRef.current}
           scrollContainerRef={tabsState.canvasScrollRef}
@@ -338,12 +504,18 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onFocusCell={tabsState.handleFocusCell}
           onAddCell={tabsState.handleAddCell}
           onDeleteCell={tabsState.handleDeleteCell}
-          onPreviewDataFile={tabsState.handlePreviewDataFile}
+          onMoveCell={tabsState.handleMoveCell}
+          onConvertCellKind={tabsState.handleConvertCellKind}
+          onSetCellEditing={tabsState.handleSetCellEditing}
+          onApplyFix={handleApplyFix}
+          onJumpToSpan={handleJumpToSpan}
+          onPreviewDataFile={snippets.handlePreviewDataFile}
           onDismissQuickPreview={tabsState.handleDismissQuickPreview}
           onReloadFromDisk={(id) => void conflict.handleReloadFromDisk(id)}
           onOverwriteDisk={(id) => void conflict.handleOverwriteDisk(id)}
           onRetrySave={(id) => void conflict.handleRetrySave(id)}
           onRetryLoad={tabsState.handleRetryLoad}
+          onRetryCheck={liveCheck.triggerImmediateCheck}
         />
       </main>
 
@@ -364,7 +536,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             selectedSource={selectedSource}
             activeFilePath={activeTab.path}
             onClose={() => setRightOpen(false)}
-            onInsertSelectedSource={tabsState.handleInsertSelectedSource}
+            onInsertSelectedSource={snippets.handleInsertSelectedSource}
           />
         </>
       )}
@@ -375,7 +547,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         onOpenChange={setNewNotebookOpen}
         folders={tree.workspaceFolders}
         foldersTruncated={tree.treeScanTruncated}
-        onCreate={tabsState.handleCreateNotebook}
+        onCreate={fileCreation.handleCreateNotebook}
       />
 
       <SaveScratchpadDialog
@@ -384,7 +556,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         folders={tree.workspaceFolders}
         foldersTruncated={tree.treeScanTruncated}
         cells={activeTab.cells}
-        onSave={tabsState.handleSaveScratchpad}
+        onSave={fileCreation.handleSaveScratchpad}
       />
 
       <ConfirmDiscardTabDialog

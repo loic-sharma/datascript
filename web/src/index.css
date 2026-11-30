@@ -170,6 +170,188 @@
   outline: none;
 }
 
+/* Markdown prose typography (DESIGN.md §3, mock/index.html).
+   Shared by notebook Markdown cells (M4-15) and `.md` file tabs (M4-27). */
+.ds-prose {
+  max-width: 760px;
+  color: var(--text-primary);
+  font-family: var(--ds-font-sans);
+  font-size: 14px;
+  line-height: 24px;
+  word-wrap: break-word;
+}
+
+.ds-prose > :first-child {
+  margin-top: 0;
+}
+
+.ds-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.ds-prose h1 {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  margin: 0 0 8px;
+}
+
+.ds-prose h2 {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 16px 0 4px;
+}
+
+.ds-prose h3,
+.ds-prose h4,
+.ds-prose h5,
+.ds-prose h6 {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 12px 0 4px;
+}
+
+.ds-prose p {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+}
+
+.ds-prose ul,
+.ds-prose ol {
+  margin: 0 0 8px;
+  padding-left: 20px;
+  color: var(--text-secondary);
+}
+
+.ds-prose ul {
+  list-style-type: disc;
+}
+
+.ds-prose ol {
+  list-style-type: decimal;
+}
+
+.ds-prose li {
+  margin: 2px 0;
+}
+
+.ds-prose li > input[type="checkbox"] {
+  margin-right: 6px;
+  accent-color: var(--accent);
+  vertical-align: middle;
+}
+
+.ds-prose strong,
+.ds-prose b {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ds-prose code {
+  font-family: var(--ds-font-mono);
+  font-feature-settings: "calt" 0;
+  font-size: 12px;
+  line-height: 16px;
+  background-color: var(--fill-selected);
+  color: var(--text-primary);
+  padding: 2px 5px;
+  border-radius: var(--r-sm);
+}
+
+.ds-prose pre {
+  margin: 8px 0;
+  padding: 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--surface-sunken);
+  overflow-x: auto;
+  font-family: var(--ds-font-mono);
+  font-feature-settings: "calt" 0;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+
+.ds-prose pre code {
+  padding: 0;
+  background-color: transparent;
+  border-radius: 0;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.ds-prose a {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+}
+
+.ds-prose a:hover {
+  text-decoration-color: var(--text-primary);
+}
+
+.ds-prose blockquote {
+  margin: 8px 0;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.ds-prose hr {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 16px 0;
+}
+
+.ds-prose table {
+  border-collapse: collapse;
+  margin: 8px 0;
+  font-size: 13px;
+  line-height: 20px;
+  width: auto;
+  max-width: 100%;
+  border: 1px solid var(--border-subtle);
+}
+
+:where(.ds-prose th, .ds-prose td) {
+  padding: 4px 12px;
+  border: 1px solid var(--border-subtle);
+  text-align: left;
+}
+
+.ds-prose th[align="right"],
+.ds-prose td[align="right"] {
+  text-align: right;
+}
+
+.ds-prose th[align="center"],
+.ds-prose td[align="center"] {
+  text-align: center;
+}
+
+.ds-prose th {
+  background-color: var(--surface-grid-header);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.ds-prose td {
+  color: var(--text-secondary);
+}
+
+.ds-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--r-sm);
+}
+
 /* Spinner animation (disabled under prefers-reduced-motion, DESIGN.md §4) */
 @keyframes ds-spin {
   to {

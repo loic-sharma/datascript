@@ -1,6 +1,6 @@
 # M4-32 — Web UI: DataScript syntax highlighting & live notebook checking (M4 v1)
 
-**Status:** todo
+**Status:** done — CodeMirror 6 DataScript highlighting (`--syn-*` tokens, D-026), debounced whole-notebook & script live checking (`POST /api/check`) with stale-revision guards, inline squiggles, and keyboard-accessible diagnostic cards with Apply fix and cross-cell jump links (landed with M4-15 in PR #58).
 **Depends on:** M4-15
 **Crates:** `web/`
 **Diagnostic codes:** none
@@ -29,16 +29,19 @@ Scratchpads, and added the stale-revision guards for check responses and **Apply
   `TextEdit`s to modified text; a stale fix is disabled until the next check result arrives.
 
 ## Acceptance criteria
-- [ ] Vitest unit tests for mapping grouped diagnostics onto cells, for discarding stale check
+- [x] Vitest unit tests for mapping grouped diagnostics onto cells, for discarding stale check
       responses, and for refusing a stale **Apply fix**.
-- [ ] Vitest unit test that highlighting tokenizes keywords (including hyphenated operator names),
+- [x] Vitest unit test that highlighting tokenizes keywords (including hyphenated operator names),
       strings, numbers, comments and operators as the TextMate grammar does.
-- [ ] Playwright test against a real `ds ui`: cross-cell live diagnostics (editing a `let` in cell 1
+- [x] Playwright test against a real `ds ui`: cross-cell live diagnostics (editing a `let` in cell 1
       updates cell 3), an Apply fix, and a `DS1003` jump link.
-- [ ] Keyboard accessibility of diagnostic cards (Apply fix and jump links reachable and usable from
+- [x] Keyboard accessibility of diagnostic cards (Apply fix and jump links reachable and usable from
       the keyboard).
 
 ## Carried over
-- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR (a diagnostics screen matching `#screen=diagnostics` in `docs/design/mock/index.html`, and updated `shell-workspace-*`, `shell-conflict-*` and `shell-scratchpad-*` Linux baselines for highlighting and any squiggles). Copied when M4-15 was split.
+- [x] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR (a diagnostics screen matching `#screen=diagnostics` in `docs/design/mock/index.html`, and updated `shell-workspace-*`, `shell-conflict-*` and `shell-scratchpad-*` Linux baselines for highlighting and any squiggles). Copied when M4-15 was split.
 
 ## Follow-ups
+- Handed to [M4-09](M4-09-web-results-grid.md): avoid re-dispatching stale raw offsets on tab remount when `/api/check` has failed by tracking the last pushed `diagnostics` array per editor instance.
+- Handed to [M4-09](M4-09-web-results-grid.md): keep focus on the originating cell when a multi-cell **Apply fix** edits several cells.
+- Informational: landed together with [M4-15](M4-15-web-cell-editing.md) in PR #58; all PR review items (debouncing after failed/slow initial checks, rendering `.ds` unattached diagnostics, ignoring Markdown prose edits in check signatures, hiding hover-tooltip Apply fix when stale via `@codemirror/lint` `tooltipFilter` without disturbing mapped squiggle ranges, gating stale jump links on freshness, anchoring card snippets/previews to checked text snapshots, omitting `cell N ·` when copying script diagnostics, and omitting cell-diff previews on unattached cards) were resolved inline.

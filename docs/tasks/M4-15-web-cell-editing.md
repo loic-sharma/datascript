@@ -1,6 +1,6 @@
 # M4-15 — Web UI: Markdown cells, cell reordering & cell-kind switching (M4 v1)
 
-**Status:** todo
+**Status:** done — Standalone Markdown viewer/editor (GFM + DOMPurify blocking remote/relative/SVG images), pointer drag-and-drop cell reordering with lossless saves, cell-kind switching, keyboard-accessible cells/dividers, and `useSnippetInsertion`/`useFileCreation` hook extraction (landed with M4-32 in PR #58).
 **Depends on:** M4-02, M4-24
 **Crates:** `web/`
 **Diagnostic codes:** none
@@ -41,18 +41,21 @@ split again (2026-11-29): DataScript highlighting and live checking moved to
   keyboard (focus order, visible focus, `Enter`/`Space` to activate, accessible names).
 
 ## Acceptance criteria
-- [ ] Vitest unit tests (DOM environment) for Markdown sanitization: remote `http(s)://` images and
+- [x] Vitest unit tests (DOM environment) for Markdown sanitization: remote `http(s)://` images and
       relative image paths blocked, `data:image/svg+xml` blocked, `data:image/png` and `blob:`
       allowed, scripts and event handlers stripped.
-- [ ] The existing Node-environment unit tests still run without a DOM environment.
-- [ ] Playwright test against a real `ds ui`: drag reorder followed by a save that keeps untouched
+- [x] The existing Node-environment unit tests still run without a DOM environment.
+- [x] Playwright test against a real `ds ui`: drag reorder followed by a save that keeps untouched
       cells byte-identical, Markdown edit/render with `Esc` (plus pencil → check), and switching a
       cell from Markdown to DataScript and back keeping its text.
-- [ ] Keyboard accessibility of cells and insert dividers, covered by a Playwright test.
+- [x] Keyboard accessibility of cells and insert dividers, covered by a Playwright test.
 
 ## Carried over
-- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR (update the `shell-workspace-*` and `shell-conflict-*` Linux baselines, which both show the Markdown cell).
-- [ ] (from M4-27 planning, 2026-11-29) Build the Markdown renderer (GFM + DOMPurify) and the pencil/check edit-view toggle as a component that doesn't depend on the notebook canvas, so M4-27's `.md` file tabs can reuse it unchanged.
-- [ ] (from M4-24) Split snippet insertion (`insertSnippetIntoActiveEditor`, `handleInsertDataFile`, `handleInsertHostTable`, `handleInsertSelectedSource`, `handlePreviewDataFile`) into `useSnippetInsertion.ts` and notebook creation / Scratchpad saving (`handleCreateNotebook`, `handleSaveScratchpad`) into `useFileCreation.ts` so `useOpenTabs.ts` stays focused as M4-15/M4-32/M4-09/M4-16/M4-05 add tab and cell features.
+- [x] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR (update the `shell-workspace-*` and `shell-conflict-*` Linux baselines, which both show the Markdown cell).
+- [x] (from M4-27 planning, 2026-11-29) Build the Markdown renderer (GFM + DOMPurify) and the pencil/check edit-view toggle as a component that doesn't depend on the notebook canvas, so M4-27's `.md` file tabs can reuse it unchanged.
+- [x] (from M4-24) Split snippet insertion (`insertSnippetIntoActiveEditor`, `handleInsertDataFile`, `handleInsertHostTable`, `handleInsertSelectedSource`, `handlePreviewDataFile`) into `useSnippetInsertion.ts` and notebook creation / Scratchpad saving (`handleCreateNotebook`, `handleSaveScratchpad`) into `useFileCreation.ts` so `useOpenTabs.ts` stays focused as M4-15/M4-32/M4-09/M4-16/M4-05 add tab and cell features.
 
 ## Follow-ups
+- Handed to [M4-05](M4-05-web-shortcuts-polish.md): keep Command Mode keyboard reordering (`Shift+Up`/`Shift+Down`, `Shift+K`/`Shift+J`) consistent with the drag handle's `ArrowUp`/`ArrowDown` and the overflow menu's Move cell up/down & Convert to … items, routing all through `onMoveCell`/`handleMoveCell`.
+- Handed to [M4-05](M4-05-web-shortcuts-polish.md): add edge auto-scrolling (`requestAnimationFrame`) during pointer drag-and-drop in long notebooks.
+- Informational: landed together with [M4-32](M4-32-web-live-checking.md) in PR #58; all review findings (SVG `data:` image blocking, StrictMode-safe `MarkdownEditable` auto-focus, `Esc` precedence, and kind-switch round-trip E2E coverage) were resolved inline.

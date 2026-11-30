@@ -3,12 +3,16 @@ import type { Cell } from "../../runtime/index.ts";
 import {
   applyAddCell,
   applyCellChange,
+  applyConvertCellKind,
   applyDeleteCell,
+  applyMoveCell,
+  applySetCellEditing,
   cellsEqual,
   createScratchpadTab,
   findSnippetTargetCell,
   isPristineScratchpad,
   removeTabOnClose,
+  resolveDragMove,
 } from "../tabHelpers.ts";
 import type { OpenTab } from "../types.ts";
 
@@ -159,5 +163,73 @@ describe("tabHelpers", () => {
       activeCellId: "m1",
     });
     expect(findSnippetTargetCell(mdOnly)).toBeUndefined();
+  });
+
+  it("reorders cells, converts cell kinds preserving text, and toggles Markdown editing state", () => {
+    const initial = [
+      { id: "c1", kind: "markdown" as const, text: "# Title" },
+      { id: "c2", kind: "datascript" as const, text: "let x = 1;" },
+      { id: "c3", kind: "datascript" as const, text: "from 'a.csv'" },
+    ];
+
+    expect(applyMoveCell(initial, 0, 0)).toBeNull();
+    expect(applyMoveCell(initial, -1, 1)).toBeNull();
+    expect(applyMoveCell(initial, 0, 5)).toBeNull();
+
+    const moved = applyMoveCell(initial, 2, 0);
+    expect(moved?.map((c) => c.id)).toEqual(["c3", "c1", "c2"]);
+
+    // Adding a new Markdown cell starts in edit mode; inserting at afterIndex = -1 prepends.
+    const { nextCells: prepended, newCell: newMd } = applyAddCell(
+      initial,
+      "markdown",
+      -1,
+    );
+    expect(prepended[0]?.id).toBe(newMd.id);
+    expect(newMd.editing).toBe(true);
+
+    // Converting DataScript -> Markdown preserves text and opens edit mode.
+    const converted = applyConvertCellKind(initial, "c2", "markdown");
+    expect(converted?.[1]).toEqual({
+      id: "c2",
+      kind: "markdown",
+      text: "let x = 1;",
+      editing: true,
+    });
+    expect(applyConvertCellKind(initial, "c2", "datascript")).toBeNull();
+
+    // Toggling editing state affects only Markdown cells.
+    const toggled = applySetCellEditing(converted!, "c2", false);
+    expect(toggled[1]?.editing).toBe(false);
+    const unchangedDs = applySetCellEditing(initial, "c2", true);
+    expect(unchangedDs[1]?.editing).toBeUndefined();
+  });
+
+  it("resolves pointer drag commits by cellId even if the cell list mutates mid-drag", () => {
+    const cells = [
+      { id: "c1", kind: "markdown" as const, text: "# A" },
+      { id: "c2", kind: "datascript" as const, text: "let x = 1;" },
+      { id: "c3", kind: "datascript" as const, text: "from 'a.csv'" },
+    ];
+
+    // Normal drag of c3 (index 2) to slot 0 moves index 2 -> 0.
+    expect(resolveDragMove(cells, "c3", 0)).toEqual({
+      fromIndex: 2,
+      toIndex: 0,
+    });
+    // Dropping on adjacent slots (2 or 3) is a no-op.
+    expect(resolveDragMove(cells, "c3", 2)).toBeNull();
+    expect(resolveDragMove(cells, "c3", 3)).toBeNull();
+
+    // If c1 was removed mid-drag, c3 is now at index 1 — dropping at slot 0 moves index 1 -> 0 (not stale index 2).
+    const afterDeleteAbove = cells.slice(1);
+    expect(resolveDragMove(afterDeleteAbove, "c3", 0)).toEqual({
+      fromIndex: 1,
+      toIndex: 0,
+    });
+
+    // If the dragged cell itself was removed mid-drag, abort cleanly with null.
+    const afterDeleteDragged = cells.slice(0, 2);
+    expect(resolveDragMove(afterDeleteDragged, "c3", 0)).toBeNull();
   });
 });

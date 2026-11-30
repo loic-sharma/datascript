@@ -11,7 +11,8 @@ import {
   type PendingDiscardTab,
 } from "../tabHelpers.ts";
 import type { OpenTab } from "../types.ts";
-import { convertScratchpadToFile, requestTabClose } from "../useOpenTabs.ts";
+import { convertScratchpadToFile } from "../useFileCreation.ts";
+import { requestTabClose } from "../useOpenTabs.ts";
 
 function makeDeferred<T>() {
   let resolve!: (value: T) => void;
