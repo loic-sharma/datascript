@@ -122,7 +122,7 @@ mod tests {
         assert_eq!(dist("héllo", "hello"), 1); // characters, not bytes
     }
 
-    const COLUMNS: [&str; 4] = ["orderId", "customerId", "amount", "timestamp"];
+    const COLUMNS: [&str; 4] = ["order_id", "customer_id", "amount", "timestamp"];
 
     #[test]
     fn single_clear_winner() {
@@ -132,8 +132,8 @@ mod tests {
 
     #[test]
     fn case_insensitive_match_wins() {
-        let s = did_you_mean("CustomerID", COLUMNS);
-        assert_eq!(s.single(), Some("customerId"));
+        let s = did_you_mean("Customer_ID", COLUMNS);
+        assert_eq!(s.single(), Some("customer_id"));
         let s = did_you_mean("summarise", ["summarize", "Summarise"]);
         assert_eq!(s.single(), Some("Summarise"));
     }

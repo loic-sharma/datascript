@@ -2,26 +2,26 @@
 # column in the left column's place (D-019): the left value, the right one for `rightouter`,
 # `coalesce` for `fullouter`.
 mode: explain
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime); 'customers.csv'(customerId: string, name: string, region: string)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime); 'customers.csv'(customer_id: string, name: string, region: string)
 ---- query
-from 'orders.csv' | join 'customers.csv' on customerId;
-from 'orders.csv' | join kind = rightouter 'customers.csv' on customerId;
-from 'orders.csv' | join kind = fullouter 'customers.csv' on customerId
+from 'orders.csv' | join 'customers.csv' on customer_id;
+from 'orders.csv' | join kind = rightouter 'customers.csv' on customer_id;
+from 'orders.csv' | join kind = fullouter 'customers.csv' on customer_id
 ---- expected
-Project: orderId, customerId, amount, qty, timestamp, name, region
-  Join: inner on customerId == customerId1
-    Scan: 'orders.csv' (orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
-    Project: customerId1 = customerId, name, region
-      Scan: 'customers.csv' (customerId: string, name: string, region: string)
+Project: order_id, customer_id, amount, qty, timestamp, name, region
+  Join: inner on customer_id == customer_id1
+    Scan: 'orders.csv' (order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
+    Project: customer_id1 = customer_id, name, region
+      Scan: 'customers.csv' (customer_id: string, name: string, region: string)
 
-Project: orderId, customerId = customerId1, amount, qty, timestamp, name, region
-  Join: rightouter on customerId == customerId1
-    Scan: 'orders.csv' (orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
-    Project: customerId1 = customerId, name, region
-      Scan: 'customers.csv' (customerId: string, name: string, region: string)
+Project: order_id, customer_id = customer_id1, amount, qty, timestamp, name, region
+  Join: rightouter on customer_id == customer_id1
+    Scan: 'orders.csv' (order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
+    Project: customer_id1 = customer_id, name, region
+      Scan: 'customers.csv' (customer_id: string, name: string, region: string)
 
-Project: orderId, customerId = coalesce(customerId, customerId1), amount, qty, timestamp, name, region
-  Join: fullouter on customerId == customerId1
-    Scan: 'orders.csv' (orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
-    Project: customerId1 = customerId, name, region
-      Scan: 'customers.csv' (customerId: string, name: string, region: string)
+Project: order_id, customer_id = coalesce(customer_id, customer_id1), amount, qty, timestamp, name, region
+  Join: fullouter on customer_id == customer_id1
+    Scan: 'orders.csv' (order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
+    Project: customer_id1 = customer_id, name, region
+      Scan: 'customers.csv' (customer_id: string, name: string, region: string)

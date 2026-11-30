@@ -49,12 +49,12 @@ fn lets_are_kept_across_inputs() {
 fn several_queries_in_one_input_get_headers_with_input_lines() {
     // A line ending in `;` submits, so the second query is on the first line or the input
     // runs on until a blank line.
-    repl("let o = 'orders.csv';\nfrom o | take 1 | project orderId; from o\n| count\n\n")
+    repl("let o = 'orders.csv';\nfrom o | take 1 | project order_id; from o\n| count\n\n")
         .success()
-        .stdout(contains("== query 1 (line 1) ==\norderId\n"))
+        .stdout(contains("== query 1 (line 1) ==\norder_id\n"))
         .stdout(contains("== query 2 (line 1) ==\nCount\n"));
     // Each line ending in `;` is its own input, with one result and no header.
-    repl("from 'orders.csv' | take 1 | project orderId;\nfrom 'orders.csv' | count;\n")
+    repl("from 'orders.csv' | take 1 | project order_id;\nfrom 'orders.csv' | count;\n")
         .success()
         .stdout(contains("== query").not());
 }
@@ -69,7 +69,7 @@ fn an_error_points_at_the_input_it_is_in() {
 
 #[test]
 fn a_failed_input_saves_nothing_but_later_inputs_still_run() {
-    repl("let a = nope;\nlet b = 1;\nfrom 'orders.csv' | where amount > b | take 1 | project orderId;\nlet c = a;\n")
+    repl("let a = nope;\nlet b = 1;\nfrom 'orders.csv' | where amount > b | take 1 | project order_id;\nlet c = a;\n")
         .code(1)
         .stdout(contains("o-0001"))
         .stderr(contains("--> <repl:1>:1:9"))
@@ -97,17 +97,17 @@ fn two_lets_of_one_name_in_one_input_are_ds1003() {
 fn schema_prints_columns_and_types() {
     repl(".schema 'orders.csv'\n")
         .success()
-        .stdout(contains("column     | type\n"))
-        .stdout(contains("amount     | real\n"))
-        .stdout(contains("timestamp  | datetime\n"));
+        .stdout(contains("column      | type\n"))
+        .stdout(contains("amount      | real\n"))
+        .stdout(contains("timestamp   | datetime\n"));
 }
 
 #[test]
 fn schema_of_a_tabular_let() {
-    repl("let small = from 'orders.csv' | project orderId;\n.schema small\n")
+    repl("let small = from 'orders.csv' | project order_id;\n.schema small\n")
         .success()
         .stdout(contains(
-            "column  | type\n--------+-------\norderId | string\n",
+            "column   | type\n---------+-------\norder_id | string\n",
         ));
 }
 
@@ -154,22 +154,22 @@ fn format_csv_prints_every_result_under_its_header() {
     repl(
         ".format csv\n\
          from 'orders.csv' | take 1\n\
-         | project orderId; from 'orders.csv'\n\
+         | project order_id; from 'orders.csv'\n\
          | take 1 | project amount;\n\
          .format\n",
     )
     .success()
     .stdout(
-        "== query 1 (line 1) ==\norderId\no-0001\n\n\
+        "== query 1 (line 1) ==\norder_id\no-0001\n\n\
          == query 2 (line 2) ==\namount\n183.5\nthe output format is `csv`\n",
     );
 }
 
 #[test]
 fn format_json() {
-    repl(".format json\nfrom 'orders.csv' | take 1 | project orderId;\n")
+    repl(".format json\nfrom 'orders.csv' | take 1 | project order_id;\n")
         .success()
-        .stdout(contains(r#""rows":[{"orderId":"o-0001"}]"#));
+        .stdout(contains(r#""rows":[{"order_id":"o-0001"}]"#));
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn unknown_meta_command_gets_did_you_mean() {
 fn max_rows_cuts_tables_and_the_footer_names_the_command() {
     repl(
         ".max-rows 2\n\
-         from 'orders.csv' | project orderId;\n\
+         from 'orders.csv' | project order_id;\n\
          .max-rows 0\n\
          from 'orders.csv' | count;\n",
     )
@@ -251,8 +251,8 @@ fn incomplete_input_at_a_blank_line_gets_the_parser_diagnostic() {
 #[test]
 fn charts_give_one_ds5001_per_input() {
     repl(
-        "from 'orders.csv' | project customerId, amount | render barchart;\n\
-         from 'orders.csv' | project customerId, amount | render piechart;\n",
+        "from 'orders.csv' | project customer_id, amount | render barchart;\n\
+         from 'orders.csv' | project customer_id, amount | render piechart;\n",
     )
     .success()
     .stderr(contains("info[DS5001]").count(2));
@@ -282,7 +282,7 @@ fn diagnostics_are_plain_even_with_color_always() {
 #[test]
 fn startup_max_rows_flag_sets_initial_limit() {
     ds().args(["--max-rows", "2"])
-        .write_stdin("from 'orders.csv' | project orderId;\n.max-rows\n")
+        .write_stdin("from 'orders.csv' | project order_id;\n.max-rows\n")
         .assert()
         .success()
         .stdout(
@@ -304,7 +304,7 @@ fn runtime_error_points_at_its_input_and_keeps_session() {
     repl(
         "let a = 10;\n\
          let b = 20; from 'orders.csv' | take 1 | extend z = 1 / (tolong(amount) - tolong(amount));\n\
-         from 'orders.csv' | take 1 | project orderId, total = a + b;\n",
+         from 'orders.csv' | take 1 | project order_id, total = a + b;\n",
     )
     .code(1)
     .stderr(
@@ -313,10 +313,10 @@ fn runtime_error_points_at_its_input_and_keeps_session() {
             .and(contains("<repl:3>").not()),
     )
     .stdout(
-        "orderId | total\n\
-         string  | long\n\
-         --------+------\n\
-         o-0001  |    30\n",
+        "order_id | total\n\
+         string   | long\n\
+         ---------+------\n\
+         o-0001   |    30\n",
     );
 }
 
@@ -434,7 +434,7 @@ fn duplicate_table_flags_last_wins_in_tables_schema_and_queries() {
                  o    | host table | customers.csv\n",
             )
             .and(contains("orders.csv").not())
-            .and(contains("name       | string\n"))
+            .and(contains("name        | string\n"))
             .and(contains("Ana Silva")),
         )
         .stderr("");
@@ -443,8 +443,8 @@ fn duplicate_table_flags_last_wins_in_tables_schema_and_queries() {
 #[test]
 fn warning_on_saved_let_is_reported_once() {
     repl(
-        "let sorted = from 'orders.csv' | sort by orderId;\n\
-         from sorted | take 1 | project orderId;\n\
+        "let sorted = from 'orders.csv' | sort by order_id;\n\
+         from sorted | take 1 | project order_id;\n\
          from sorted | count;\n",
     )
     .success()
@@ -465,9 +465,9 @@ fn schema_on_host_table_and_arrow_only_column() {
         .assert()
         .success()
         .stdout(
-            contains("column     | type\n")
-                .and(contains("orderId    | string\n"))
-                .and(contains("amount     | real\n")),
+            contains("column      | type\n")
+                .and(contains("order_id    | string\n"))
+                .and(contains("amount      | real\n")),
         )
         .stderr("");
 
@@ -482,17 +482,17 @@ fn format_switches_to_table_handles_csv_mid_stream_error_and_rejects_unsupported
     // Switching from `csv` back to `table`.
     repl(
         ".format csv\n\
-         from 'orders.csv' | take 1 | project orderId;\n\
+         from 'orders.csv' | take 1 | project order_id;\n\
          .format table\n\
-         from 'orders.csv' | take 1 | project orderId;\n",
+         from 'orders.csv' | take 1 | project order_id;\n",
     )
     .success()
     .stdout(
-        "orderId\n\
+        "order_id\n\
          o-0001\n\
-         orderId\n\
+         order_id\n\
          string\n\
-         -------\n\
+         --------\n\
          o-0001\n",
     )
     .stderr("");
@@ -542,7 +542,7 @@ fn failed_let_redefinition_rolls_back_and_plural_removal_lists_dependents() {
         "let x = 10;\n\
          let y = x + 5;\n\
          let x = nope;\n\
-         from 'orders.csv' | take 1 | project orderId, v = y;\n",
+         from 'orders.csv' | take 1 | project order_id, v = y;\n",
     )
     .code(1)
     .stdout(contains("o-0001").and(contains("15")))
@@ -575,7 +575,7 @@ fn describe_meta_command_summarizes_sources_and_reports_errors() {
             "column_name | column_type | count | null_percentage",
         ))
         .stdout(contains(
-            "orderId     | string      |    50 |             0.0",
+            "order_id    | string      |    50 |             0.0",
         ))
         .stdout(contains(
             "amount      | real        |    49 |             2.0",
@@ -584,11 +584,11 @@ fn describe_meta_command_summarizes_sources_and_reports_errors() {
 
     // `.describe` on a saved tabular let and a host table.
     ds().args(["--table", "orders=orders.csv"])
-        .write_stdin("let small = from orders | project orderId, amount;\n.describe small\n.describe orders\n")
+        .write_stdin("let small = from orders | project order_id, amount;\n.describe small\n.describe orders\n")
         .assert()
         .success()
-        .stdout(contains("orderId"))
-        .stdout(contains("customerId"))
+        .stdout(contains("order_id"))
+        .stdout(contains("customer_id"))
         .stderr("");
 
     // `.describe` honors `.format csv`.

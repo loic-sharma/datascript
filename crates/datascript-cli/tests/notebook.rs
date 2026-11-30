@@ -59,8 +59,8 @@ Let's inspect the filtered orders.
 
 ~~~datascript
 from big
-| summarize n = count() by customerId
-| sort by n desc, customerId asc
+| summarize n = count() by customer_id
+| sort by n desc, customer_id asc
 | take 3
 ~~~
 ",
@@ -166,7 +166,7 @@ fn check_notebook_deny_warnings_and_mixed_with_ds_script() {
 # Sort without direction
 
 ```ds
-from 'orders.csv' | sort by orderId | take 1
+from 'orders.csv' | sort by order_id | take 1
 ```
 ",
     );
@@ -489,7 +489,7 @@ fn example_sales_analysis_notebook_checks_runs_and_explains() {
         .stderr("")
         .stdout(
             contains("== query 1")
-                .and(contains("c-042      | Hana Sato"))
+                .and(contains("c-042       | Hana Sato"))
                 .and(contains("== query 2"))
                 .and(contains("JP      |      7 | 1250.5")),
         );
@@ -501,7 +501,7 @@ fn example_sales_analysis_notebook_checks_runs_and_explains() {
         .success()
         .stderr("")
         .stdout(contains(
-            "customerId,name,orders,revenue\nc-042,Hana Sato,7,1250.5\n",
+            "customer_id,name,orders,revenue\nc-042,Hana Sato,7,1250.5\n",
         ));
 
     ds().current_dir(std::env::temp_dir())

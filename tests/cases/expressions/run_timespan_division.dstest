@@ -4,7 +4,7 @@
 mode: run
 ---- query
 from '../../data/orders.csv'
-| where orderId == 'o-0001'
+| where order_id == 'o-0001'
 | project div_long = 5us / 2,
     div_real = 5us / 2.0,
     div_real_neg = -5us / 2.0,

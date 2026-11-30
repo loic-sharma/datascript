@@ -1,21 +1,21 @@
 # Operators applied to the wrong types say where each type came from.
 mode: check
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, small: int, timestamp: datetime, wait: timespan, shipped: bool)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, small: int, timestamp: datetime, wait: timespan, shipped: bool)
 ---- query
 let label = "big";
-from 'orders.csv' | where orderId + 1 > 0;
+from 'orders.csv' | where order_id + 1 > 0;
 from 'orders.csv' | where qty * label > 0;
 from 'orders.csv' | where qty and shipped
 ---- expected
 error[DS2003]: cannot add `string` and `long`
   --> query:2:27
   |
-2 | from 'orders.csv' | where orderId + 1 > 0;
-  |                           ^^^^^^^   - this is `long`
+2 | from 'orders.csv' | where order_id + 1 > 0;
+  |                           ^^^^^^^^   - this is `long`
   |                           |
-  |                           this is `string` (column `orderId` was read from orders.csv)
+  |                           this is `string` (column `order_id` was read from orders.csv)
   |
-  = help: if `orderId` holds numbers, convert it first: `toreal(orderId) + 1`
+  = help: if `order_id` holds numbers, convert it first: `toreal(order_id) + 1`
 
 error[DS2003]: cannot multiply `long` by `string`
   --> query:3:33

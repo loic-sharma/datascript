@@ -1,9 +1,9 @@
 # Walking skeleton (M1-15): the logical plan of the skeleton query, from the real CSV schema.
 mode: explain
 ---- query
-from '../../data/orders.csv' | where amount > 100 | project orderId, amount | take 5
+from '../../data/orders.csv' | where amount > 100 | project order_id, amount | take 5
 ---- expected
 Limit: 5
-  Project: orderId, amount
+  Project: order_id, amount
     Filter: amount > 100.0
-      Scan: '../../data/orders.csv' (orderId: string, customerId: string, amount: real, timestamp: datetime)
+      Scan: '../../data/orders.csv' (order_id: string, customer_id: string, amount: real, timestamp: datetime)

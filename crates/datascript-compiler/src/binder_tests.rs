@@ -17,8 +17,8 @@ struct Orders;
 
 fn orders_schema() -> SchemaRef {
     Arc::new(Schema::new(vec![
-        Field::new("orderId", DataType::Utf8, true),
-        Field::new("customerId", DataType::Utf8, true),
+        Field::new("order_id", DataType::Utf8, true),
+        Field::new("customer_id", DataType::Utf8, true),
         Field::new("amount", DataType::Float64, true),
         Field::new(
             "timestamp",
@@ -41,7 +41,7 @@ impl SchemaProvider for Orders {
 #[test]
 fn ds1001_renders_as_documented() {
     let text =
-        "from 'orders.csv'\n| where amount > 0\n| summarize revenue = sum(amout) by customerId\n";
+        "from 'orders.csv'\n| where amount > 0\n| summarize revenue = sum(amout) by customer_id\n";
     let mut sources = SourceMap::new();
     let file = sources.add("top_customers.ds", text);
     let analysis = check(
@@ -68,7 +68,7 @@ fn ds1001_renders_as_documented() {
 
 #[test]
 fn stage_schemas_follow_each_stage() {
-    let text = "from 'orders.csv' | where amount > 1 | project orderId, amount | take 2";
+    let text = "from 'orders.csv' | where amount > 1 | project order_id, amount | take 2";
     let analysis = check(
         &SourceFile::new("q", text),
         FileId(0),
@@ -90,7 +90,7 @@ fn stage_schemas_follow_each_stage() {
         [
             ("'orders.csv'", 4),
             ("where amount > 1", 4),
-            ("project orderId, amount", 2),
+            ("project order_id, amount", 2),
             ("take 2", 2),
         ]
     );
@@ -148,7 +148,7 @@ fn lets_are_typed_and_inlined() {
     let program = crate::program_of(analysis, FileId(0)).expect("plans");
     assert_eq!(
         program.explain(),
-        "Filter: amount > (cast(1 + 2, real) * 1.5)\n  Scan: 'orders.csv' (orderId: string, customerId: string, amount: real, timestamp: datetime)\n"
+        "Filter: amount > (cast(1 + 2, real) * 1.5)\n  Scan: 'orders.csv' (order_id: string, customer_id: string, amount: real, timestamp: datetime)\n"
     );
 }
 
@@ -305,7 +305,7 @@ fn ds2103_fix_silences_the_warning() {
         assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
         analysis.diagnostics
     };
-    let text = "from 'orders.csv' | sort by amount, orderId desc, customerId nulls last\n";
+    let text = "from 'orders.csv' | sort by amount, order_id desc, customer_id nulls last\n";
     let diagnostics = codes_of(text);
     let [warning] = diagnostics.as_slice() else {
         panic!("expected one warning: {diagnostics:?}");
@@ -318,7 +318,7 @@ fn ds2103_fix_silences_the_warning() {
     }
     assert_eq!(
         fixed,
-        "from 'orders.csv' | sort by amount asc, orderId desc, customerId asc nulls last\n"
+        "from 'orders.csv' | sort by amount asc, order_id desc, customer_id asc nulls last\n"
     );
     assert_eq!(codes_of(&fixed), Vec::new());
 }

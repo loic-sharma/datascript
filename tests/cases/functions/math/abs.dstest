@@ -2,7 +2,7 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| where orderId == 'o-0001'
+| where order_id == 'o-0001'
 | project a = abs(-5), b = abs(toint(-3)), c = abs(-2.5), d = abs(-90m)
 ---- expected
 a    | b    | c    | d

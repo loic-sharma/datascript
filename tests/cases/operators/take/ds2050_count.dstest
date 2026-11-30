@@ -1,7 +1,7 @@
 # The row count of `take`, `limit` and `top` must be a constant whole number of 0 or more (DS2050).
 # Each mistake is reported on its own.
 mode: check
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 let n = 2.5;
 from 'orders.csv' | take amount;

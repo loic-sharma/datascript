@@ -1,7 +1,7 @@
 # Common mistakes with the datetime functions: a string or number where a datetime or timespan is
 # needed, arguments in the wrong order, and wrong argument counts.
 mode: check
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 from 'orders.csv'
 | project
@@ -12,12 +12,12 @@ from 'orders.csv'
     e = startofweek(qty),
     f = startofmonth(),
     g = startofyear(amount),
-    h = endofday(customerId),
+    h = endofday(customer_id),
     i = endofweek(),
     j = endofmonth(qty),
     k = endofyear(1d),
     l = datetime_part(timestamp, 'year'),
-    m = dayofweek(customerId),
+    m = dayofweek(customer_id),
     n = format_datetime('yyyy', timestamp),
     o = datetime_diff('day', timestamp)
 ---- expected
@@ -83,10 +83,10 @@ error[DS2006]: argument `date` of `startofyear` must be `datetime`, found `real`
 error[DS2006]: argument `date` of `endofday` must be `datetime`, found `string`
    --> query:10:18
    |
-10 |     h = endofday(customerId),
-   |                  ^^^^^^^^^^ this is `string` (column `customerId` was read from orders.csv)
+10 |     h = endofday(customer_id),
+   |                  ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
    |
-   = help: convert it first if that is what you meant: `todatetime(customerId)`
+   = help: convert it first if that is what you meant: `todatetime(customer_id)`
    = note: signature: `endofday(date: datetime[, offset: integer]) -> datetime`
 
 error[DS2002]: `endofweek` takes 1 or 2 arguments, found 0
@@ -125,10 +125,10 @@ error[DS2006]: argument `part` of `datetime_part` must be `string`, found `datet
 error[DS2006]: argument `date` of `dayofweek` must be `datetime`, found `string`
    --> query:15:19
    |
-15 |     m = dayofweek(customerId),
-   |                   ^^^^^^^^^^ this is `string` (column `customerId` was read from orders.csv)
+15 |     m = dayofweek(customer_id),
+   |                   ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
    |
-   = help: convert it first if that is what you meant: `todatetime(customerId)`
+   = help: convert it first if that is what you meant: `todatetime(customer_id)`
    = note: signature: `dayofweek(date: datetime) -> timespan`
 
 error[DS2006]: argument `date` of `format_datetime` must be `datetime`, found `string`

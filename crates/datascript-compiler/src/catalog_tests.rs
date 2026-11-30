@@ -575,7 +575,7 @@ fn arg_type_error_points_at_the_argument() {
             swap_with: None,
         }
     );
-    let args = operands(&["orderId"]);
+    let args = operands(&["order_id"]);
     let d = e.diagnostic(def("strlen"), call(&args));
     assert_eq!(d.code, codes::DS2006);
     assert_eq!(
@@ -587,7 +587,7 @@ fn arg_type_error_points_at_the_argument() {
     assert_eq!(primary.message, "this is `long`");
     assert_eq!(
         d.help[0].message,
-        "convert it first if that is what you meant: `tostring(orderId)`"
+        "convert it first if that is what you meant: `tostring(order_id)`"
     );
     assert_eq!(d.notes, ["signature: `strlen(source: string) -> long`"]);
 }

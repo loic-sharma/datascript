@@ -1,10 +1,10 @@
 # `summarize` with no aggregates returns the distinct keys.
 mode: check
 show: schema
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
-from 'orders.csv' | summarize by customerId, day = bin(timestamp, 1d)
+from 'orders.csv' | summarize by customer_id, day = bin(timestamp, 1d)
 ---- expected
 query 1 columns:
-  customerId: string
+  customer_id: string
   day: datetime

@@ -32,16 +32,16 @@ A single file with header lines, then sections introduced by `----` lines:
 mode: run
 ---- query
 from '../../data/orders.csv'
-| summarize revenue = sum(amount) by customerId
+| summarize revenue = sum(amount) by customer_id
 | sort by revenue desc
 | take 3
 ---- expected
-customerId | revenue
-string     | real
------------+--------
-c-042      | 1250.5
-c-007      |  980.0
-c-113      |  402.25
+customer_id | revenue
+string      | real
+------------+--------
+c-042       | 1250.5
+c-007       |  980.0
+c-113       |  402.25
 ```
 
 ```
@@ -57,7 +57,7 @@ error[DS1001]: unknown column `amout`
   |                                              ^^^^^ no column named `amout` here
   |
   = help: a column with a similar name exists: `amount`
-  = note: columns available at this point: orderId, customerId, amount, timestamp
+  = note: columns available at this point: order_id, customer_id, amount, timestamp
 ```
 
 ### Header keys
@@ -163,8 +163,8 @@ Review every blessed diff. Do not bless error output you have not read.
 Shared datasets live in `tests/data/` and stay small (well under 1 MB in total), are deterministic,
 and are documented in `tests/data/README.md`:
 
-- `orders.csv` / `orders.parquet`: orderId, customerId, amount, timestamp (~50 rows over 6 months)
-- `customers.csv`: customerId, name, country, signupDate
+- `orders.csv` / `orders.parquet`: order_id, customer_id, amount, timestamp (~50 rows over 6 months)
+- `customers.csv`: customer_id, name, country, signup_date
 - `events/2024-0{1,2,3}.ndjson`: for glob and JSON tests
 - `edge/`: empty file, header-only CSV, nulls, unicode, quoted delimiters
 - `reordered/*.csv`: CSV files with the same columns in different header orders, plus one file

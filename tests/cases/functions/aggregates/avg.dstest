@@ -4,7 +4,7 @@ mode: run
 from '../../../data/reordered/*.csv'
 | summarize a = avg(score), b = avg(id), t = avg(id * 1s / 3);
 from '../../../data/orders.csv'
-| where customerId == 'c-011'
+| where customer_id == 'c-011'
 | summarize a = avg(amount), n = count()
 ---- expected
 a    | b    | t

@@ -2,7 +2,7 @@
 # columns.
 mode: check
 show: schema
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, timestamp: datetime)
 ---- query
 from 'orders.csv' | describe;
 from 'orders.csv' | describe | where null_percentage > 0 | project column_name, count

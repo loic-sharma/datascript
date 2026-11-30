@@ -2,7 +2,7 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| summarize customers = dcount(customerId), amounts = dcount(amount), all = count()
+| summarize customers = dcount(customer_id), amounts = dcount(amount), all = count()
 ---- expected
 customers | amounts | all
 long      | long    | long

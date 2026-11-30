@@ -2,9 +2,9 @@
 mode: run
 ---- query
 from '../../data/orders.csv'
-| summarize revenue = sum(amount), orders = count() by customerId
+| summarize revenue = sum(amount), orders = count() by customer_id
 | top 3 by revenue desc
-| project-rename ['customer id'] = customerId, ['total revenue'] = revenue
+| project-rename ['customer id'] = customer_id, ['total revenue'] = revenue
 | render columnchart with (xcolumn = ['customer id'], ycolumns = ['total revenue'])
 ---- expected
 customer id | total revenue | orders

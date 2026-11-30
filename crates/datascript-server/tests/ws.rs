@@ -156,7 +156,7 @@ fn setup_workspace() -> (tempfile::TempDir, PathBuf) {
     std::fs::create_dir_all(root.join("notebooks")).unwrap();
     std::fs::write(
         root.join("data/orders.csv"),
-        "orderId,customerId,amount\n\
+        "order_id,customer_id,amount\n\
          o-1,c-1,120.5\n\
          o-2,c-2,45.0\n\
          o-3,c-1,80.0\n\
@@ -167,7 +167,7 @@ fn setup_workspace() -> (tempfile::TempDir, PathBuf) {
     .unwrap();
     std::fs::write(
         root.join("data/customers.csv"),
-        "customerId,name\nc-1,Ada\nc-2,Grace\nc-3,Linus\n",
+        "customer_id,name\nc-1,Ada\nc-2,Grace\nc-3,Linus\n",
     )
     .unwrap();
     std::fs::write(dir.path().join("outside.csv"), "secret\n1\n").unwrap();
@@ -347,8 +347,8 @@ async fn streaming_batches_render_spec_shared_now_micros_and_per_result_source_c
         Cell::markdown("# Revenue"),
         Cell::datascript("let orders = from '../data/orders.csv';"),
         Cell::datascript(
-            "from orders | summarize total = sum(amount) by customerId | sort by customerId asc | extend ranAt = now() | render barchart with (title = \"By Customer\", xcolumn = customerId, ycolumns = total);\n\
-             from orders | join kind=inner '../data/customers.csv' on customerId | project orderId, name, amount | sort by orderId asc | take 2;\n\
+            "from orders | summarize total = sum(amount) by customer_id | sort by customer_id asc | extend ran_at = now() | render barchart with (title = \"By Customer\", xcolumn = customer_id, ycolumns = total);\n\
+             from orders | join kind=inner '../data/customers.csv' on customer_id | project order_id, name, amount | sort by order_id asc | take 2;\n\
              from orders | getschema",
         ),
     ];
@@ -463,7 +463,7 @@ async fn streaming_batches_render_spec_shared_now_micros_and_per_result_source_c
     let stmt0_rows: usize = stmt0_batches.iter().map(RecordBatch::num_rows).sum();
     assert_eq!(stmt0_rows, 3);
     let ts_col = stmt0_batches[0]
-        .column_by_name("ranAt")
+        .column_by_name("ran_at")
         .unwrap()
         .as_any()
         .downcast_ref::<arrow_array::TimestampMicrosecondArray>()
@@ -806,7 +806,7 @@ async fn ds1085_propagation_statement_vs_cell_mode_bindings_and_ds0004_suppressi
     let cells_mixed_stmts = vec![Cell::datascript(
         "let min_amt = 100.0;\n\
          from 'data/orders.csv' | project nonexistent_col;\n\
-         from 'data/orders.csv' | where amount > min_amt | project orderId | sort by orderId asc",
+         from 'data/orders.csv' | where amount > min_amt | project order_id | sort by order_id asc",
     )];
     // 3a. `mode: "statement", statementIndex: 1` succeeds and emits `statementIndex: 1`.
     send_client(

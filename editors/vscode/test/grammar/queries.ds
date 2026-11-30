@@ -4,8 +4,8 @@
 let threshold = 100;
 let big = from 'orders.csv' | where amount > threshold;
 from big
-| summarize total = sum(amount), n = count() by customerId
-| sort by total desc, customerId asc nulls last
+| summarize total = sum(amount), n = count() by customer_id
+| sort by total desc, customer_id asc nulls last
 | top 10 by total
 | take 5;
 from read_csv('x.txt', delimiter = ';', header = false)

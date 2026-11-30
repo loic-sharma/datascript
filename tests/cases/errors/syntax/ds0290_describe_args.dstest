@@ -3,11 +3,11 @@
 mode: syntax
 ---- query
 from 'orders.csv' | describe amount;
-from 'orders.csv' | describe orderId, amount | where count = 1;
+from 'orders.csv' | describe order_id, amount | where count = 1;
 from 'orders.csv' | describe 'orders.csv';
 from 'orders.csv' | describe read_csv('orders.csv')
 ---- expected
-PROGRAM@0..196
+PROGRAM@0..197
   PIPELINE@0..35
     IDENT@0..4 "from"
     WHITESPACE@4..5 " "
@@ -23,7 +23,7 @@ PROGRAM@0..196
         IDENT@29..35 "amount"
   SEMICOLON@35..36 ";"
   WHITESPACE@36..37 "\n"
-  PIPELINE@37..99
+  PIPELINE@37..100
     IDENT@37..41 "from"
     WHITESPACE@41..42 " "
     LITERAL@42..54
@@ -31,62 +31,62 @@ PROGRAM@0..196
     WHITESPACE@54..55 " "
     PIPE@55..56 "|"
     WHITESPACE@56..57 " "
-    DESCRIBE_OP@57..81
+    DESCRIBE_OP@57..82
       IDENT@57..65 "describe"
       WHITESPACE@65..66 " "
-      ERROR@66..81
-        IDENT@66..73 "orderId"
-        COMMA@73..74 ","
-        WHITESPACE@74..75 " "
-        IDENT@75..81 "amount"
-    WHITESPACE@81..82 " "
-    PIPE@82..83 "|"
-    WHITESPACE@83..84 " "
-    WHERE_OP@84..99
-      IDENT@84..89 "where"
-      WHITESPACE@89..90 " "
-      BIN_EXPR@90..99
-        NAME_REF@90..95
-          IDENT@90..95 "count"
-        WHITESPACE@95..96 " "
-        EQ@96..97 "="
-        WHITESPACE@97..98 " "
-        LITERAL@98..99
-          LONG@98..99 "1"
-  SEMICOLON@99..100 ";"
-  WHITESPACE@100..101 "\n"
-  PIPELINE@101..142
-    IDENT@101..105 "from"
-    WHITESPACE@105..106 " "
-    LITERAL@106..118
-      STRING@106..118 "'orders.csv'"
-    WHITESPACE@118..119 " "
-    PIPE@119..120 "|"
-    WHITESPACE@120..121 " "
-    DESCRIBE_OP@121..142
-      IDENT@121..129 "describe"
-      WHITESPACE@129..130 " "
-      ERROR@130..142
-        STRING@130..142 "'orders.csv'"
-  SEMICOLON@142..143 ";"
-  WHITESPACE@143..144 "\n"
-  PIPELINE@144..195
-    IDENT@144..148 "from"
-    WHITESPACE@148..149 " "
-    LITERAL@149..161
-      STRING@149..161 "'orders.csv'"
-    WHITESPACE@161..162 " "
-    PIPE@162..163 "|"
-    WHITESPACE@163..164 " "
-    DESCRIBE_OP@164..195
-      IDENT@164..172 "describe"
-      WHITESPACE@172..173 " "
-      ERROR@173..195
-        IDENT@173..181 "read_csv"
-        L_PAREN@181..182 "("
-        STRING@182..194 "'orders.csv'"
-        R_PAREN@194..195 ")"
-  WHITESPACE@195..196 "\n"
+      ERROR@66..82
+        IDENT@66..74 "order_id"
+        COMMA@74..75 ","
+        WHITESPACE@75..76 " "
+        IDENT@76..82 "amount"
+    WHITESPACE@82..83 " "
+    PIPE@83..84 "|"
+    WHITESPACE@84..85 " "
+    WHERE_OP@85..100
+      IDENT@85..90 "where"
+      WHITESPACE@90..91 " "
+      BIN_EXPR@91..100
+        NAME_REF@91..96
+          IDENT@91..96 "count"
+        WHITESPACE@96..97 " "
+        EQ@97..98 "="
+        WHITESPACE@98..99 " "
+        LITERAL@99..100
+          LONG@99..100 "1"
+  SEMICOLON@100..101 ";"
+  WHITESPACE@101..102 "\n"
+  PIPELINE@102..143
+    IDENT@102..106 "from"
+    WHITESPACE@106..107 " "
+    LITERAL@107..119
+      STRING@107..119 "'orders.csv'"
+    WHITESPACE@119..120 " "
+    PIPE@120..121 "|"
+    WHITESPACE@121..122 " "
+    DESCRIBE_OP@122..143
+      IDENT@122..130 "describe"
+      WHITESPACE@130..131 " "
+      ERROR@131..143
+        STRING@131..143 "'orders.csv'"
+  SEMICOLON@143..144 ";"
+  WHITESPACE@144..145 "\n"
+  PIPELINE@145..196
+    IDENT@145..149 "from"
+    WHITESPACE@149..150 " "
+    LITERAL@150..162
+      STRING@150..162 "'orders.csv'"
+    WHITESPACE@162..163 " "
+    PIPE@163..164 "|"
+    WHITESPACE@164..165 " "
+    DESCRIBE_OP@165..196
+      IDENT@165..173 "describe"
+      WHITESPACE@173..174 " "
+      ERROR@174..196
+        IDENT@174..182 "read_csv"
+        L_PAREN@182..183 "("
+        STRING@183..195 "'orders.csv'"
+        R_PAREN@195..196 ")"
+  WHITESPACE@196..197 "\n"
 
 error[DS0290]: `describe` takes no arguments
   --> query:1:30
@@ -99,16 +99,16 @@ error[DS0290]: `describe` takes no arguments
 error[DS0290]: `describe` takes no arguments
   --> query:2:30
   |
-2 | from 'orders.csv' | describe orderId, amount | where count = 1;
-  |                              ^^^^^^^^^^^^^^^ not accepted here
+2 | from 'orders.csv' | describe order_id, amount | where count = 1;
+  |                              ^^^^^^^^^^^^^^^^ not accepted here
   |
-  = help: remove `orderId, amount` to summarize every column, or select columns first with `project`: `project orderId, amount | describe`
+  = help: remove `order_id, amount` to summarize every column, or select columns first with `project`: `project order_id, amount | describe`
 
 error[DS0110]: `=` is assignment, not comparison
-  --> query:2:60
+  --> query:2:61
   |
-2 | from 'orders.csv' | describe orderId, amount | where count = 1;
-  |                                                            ^ assignment is not allowed here
+2 | from 'orders.csv' | describe order_id, amount | where count = 1;
+  |                                                             ^ assignment is not allowed here
   |
   = help: use `==` to compare values: `count == 1`
 
@@ -130,7 +130,7 @@ error[DS0290]: `describe` takes no arguments
 
 with the machine-applicable fixes applied:
     from 'orders.csv' | describe amount;
-    from 'orders.csv' | describe orderId, amount | where count == 1;
+    from 'orders.csv' | describe order_id, amount | where count == 1;
     from 'orders.csv' | describe 'orders.csv';
     from 'orders.csv' | describe read_csv('orders.csv')
 which still has errors:
@@ -146,10 +146,10 @@ error[DS0290]: `describe` takes no arguments
 error[DS0290]: `describe` takes no arguments
   --> fixed:2:30
   |
-2 | from 'orders.csv' | describe orderId, amount | where count == 1;
-  |                              ^^^^^^^^^^^^^^^ not accepted here
+2 | from 'orders.csv' | describe order_id, amount | where count == 1;
+  |                              ^^^^^^^^^^^^^^^^ not accepted here
   |
-  = help: remove `orderId, amount` to summarize every column, or select columns first with `project`: `project orderId, amount | describe`
+  = help: remove `order_id, amount` to summarize every column, or select columns first with `project`: `project order_id, amount | describe`
 
 error[DS0290]: `describe` takes no arguments
   --> fixed:3:30

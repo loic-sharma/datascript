@@ -1,19 +1,19 @@
 # Common mistakes with the string functions: arguments in the wrong order or of the wrong type, and
 # wrong argument counts.
 mode: check
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 from 'orders.csv'
 | project
     a = strlen(qty),
     b = tolower(amount),
     c = toupper(),
-    d = trim(customerId),
-    e = substring(customerId),
+    d = trim(customer_id),
+    e = substring(customer_id),
     f = strcat(),
-    g = replace_string(customerId, 'c-'),
+    g = replace_string(customer_id, 'c-'),
     h = indexof(qty, '1'),
-    i = extract('(\\d+)', customerId, 1)
+    i = extract('(\\d+)', customer_id, 1)
 ---- expected
 error[DS2006]: argument `source` of `strlen` must be `string`, found `long`
   --> query:3:16
@@ -44,16 +44,16 @@ error[DS2002]: `toupper` takes 1 argument, found 0
 error[DS2002]: `trim` takes 2 arguments, found 1
   --> query:6:9
   |
-6 |     d = trim(customerId),
-  |         ^^^^^^^^^^^^^^^^ missing `source`
+6 |     d = trim(customer_id),
+  |         ^^^^^^^^^^^^^^^^^ missing `source`
   |
   = note: signature: `trim(regex: string, source: string) -> string`
 
 error[DS2002]: `substring` takes 2 or 3 arguments, found 1
   --> query:7:9
   |
-7 |     e = substring(customerId),
-  |         ^^^^^^^^^^^^^^^^^^^^^ missing `start`
+7 |     e = substring(customer_id),
+  |         ^^^^^^^^^^^^^^^^^^^^^^ missing `start`
   |
   = note: signature: `substring(source: string, start: integer[, length: integer]) -> string`
 
@@ -68,8 +68,8 @@ error[DS2002]: `strcat` takes at least 1 argument, found 0
 error[DS2002]: `replace_string` takes 3 arguments, found 2
   --> query:9:9
   |
-9 |     g = replace_string(customerId, 'c-'),
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `rewrite`
+9 |     g = replace_string(customer_id, 'c-'),
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `rewrite`
   |
   = note: signature: `replace_string(source: string, lookup: string, rewrite: string) -> string`
 
@@ -85,8 +85,8 @@ error[DS2006]: argument `source` of `indexof` must be `string`, found `long`
 error[DS2006]: argument `group` of `extract` must be an integer (`int` or `long`), found `string`
    --> query:11:27
    |
-11 |     i = extract('(\\d+)', customerId, 1)
-   |                           ^^^^^^^^^^ this is `string` (column `customerId` was read from orders.csv)
+11 |     i = extract('(\\d+)', customer_id, 1)
+   |                           ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
    |
-   = help: the arguments may be in the wrong order: `extract('(\\d+)', 1, customerId)`
+   = help: the arguments may be in the wrong order: `extract('(\\d+)', 1, customer_id)`
    = note: signature: `extract(regex: string, group: integer, source: string) -> string`

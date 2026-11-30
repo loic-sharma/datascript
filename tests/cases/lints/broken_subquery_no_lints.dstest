@@ -1,6 +1,6 @@
 # A syntactically broken subquery must not emit lint warnings (DS2102, DS2103) on top of the syntax error.
 mode: check
-schema: orders(orderId: string, customerId: string, amount: real)
+schema: orders(order_id: string, customer_id: string, amount: real)
 ---- query
 from (from orders | where 1 == 1 | sort by amount
 ---- expected

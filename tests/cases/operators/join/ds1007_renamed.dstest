@@ -1,16 +1,16 @@
 # Other colliding columns are renamed `name1`, … with one DS1007 info per join.
 mode: check
 show: schema
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime); 'r.csv'(customerId: string, amount: real, qty: long, qty1: long)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime); 'r.csv'(customer_id: string, amount: real, qty: long, qty1: long)
 ---- query
-from 'orders.csv' | join 'r.csv' on customerId;
-from 'orders.csv' | join (from 'r.csv' | where qty > 1) on customerId;
-from 'orders.csv' | join 'r.csv' on customerId, amount
+from 'orders.csv' | join 'r.csv' on customer_id;
+from 'orders.csv' | join (from 'r.csv' | where qty > 1) on customer_id;
+from 'orders.csv' | join 'r.csv' on customer_id, amount
 ---- expected
 info[DS1007]: `join` renamed 2 columns of the right table: `amount` to `amount1`, `qty` to `qty2`
   --> query:1:26
   |
-1 | from 'orders.csv' | join 'r.csv' on customerId;
+1 | from 'orders.csv' | join 'r.csv' on customer_id;
   |                          ^^^^^^^ this table has columns with the same names as the left side
   |
   = help: to choose the names yourself, rename them on the right: `join (from 'r.csv' | project-rename right_amount = amount, right_qty = qty)`
@@ -19,7 +19,7 @@ info[DS1007]: `join` renamed 2 columns of the right table: `amount` to `amount1`
 info[DS1007]: `join` renamed 2 columns of the right table: `amount` to `amount1`, `qty` to `qty2`
   --> query:2:26
   |
-2 | from 'orders.csv' | join (from 'r.csv' | where qty > 1) on customerId;
+2 | from 'orders.csv' | join (from 'r.csv' | where qty > 1) on customer_id;
   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this table has columns with the same names as the left side
   |
   = help: to choose the names yourself, rename them on the right: `join (from 'r.csv' | where qty > 1 | project-rename right_amount = amount, right_qty = qty)`
@@ -28,15 +28,15 @@ info[DS1007]: `join` renamed 2 columns of the right table: `amount` to `amount1`
 info[DS1007]: `join` renamed column `qty` of the right table to `qty2`
   --> query:3:26
   |
-3 | from 'orders.csv' | join 'r.csv' on customerId, amount
+3 | from 'orders.csv' | join 'r.csv' on customer_id, amount
   |                          ^^^^^^^ this table also has a column `qty`
   |
   = help: to choose the names yourself, rename them on the right: `join (from 'r.csv' | project-rename right_qty = qty)`
   = note: a column named in `on` is not renamed: the two sides make one column (only `$left.a == $right.b` keeps both)
 
 query 1 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
@@ -45,8 +45,8 @@ query 1 columns:
   qty1: long
 
 query 2 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
@@ -55,8 +55,8 @@ query 2 columns:
   qty1: long
 
 query 3 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime

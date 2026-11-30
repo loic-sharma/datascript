@@ -1,11 +1,11 @@
 // The README example. Paths are relative to this file and point at the shared test fixtures.
 let orders = '../tests/data/orders.parquet';
 
-let topCustomers = from orders
-| summarize revenue = sum(amount) by customerId
+let top_customers = from orders
+| summarize revenue = sum(amount) by customer_id
 | top 10 by revenue desc;
 
 from orders
-| join kind = inner topCustomers on customerId
-| summarize revenue = sum(amount) by customerId, month = startofmonth(timestamp)
+| join kind = inner top_customers on customer_id
+| summarize revenue = sum(amount) by customer_id, month = startofmonth(timestamp)
 | render timechart

@@ -1,6 +1,6 @@
 # DS5008: `render` in a tabular `let`.
 mode: check
-schema: t(customerId: string, month: datetime, revenue: real, n: long)
+schema: t(customer_id: string, month: datetime, revenue: real, n: long)
 ---- query
 let s = from t | render table;
 from s

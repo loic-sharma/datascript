@@ -3,7 +3,7 @@ mode: run
 now: 2024-03-15T10:30:00Z
 ---- query
 from '../../../data/orders.csv'
-| where orderId == 'o-0001'
+| where order_id == 'o-0001'
 | project n = now(), plus = now(1h), a = ago(1d), recent = timestamp > ago(365d)
 ---- expected
 n                    | plus                 | a                    | recent

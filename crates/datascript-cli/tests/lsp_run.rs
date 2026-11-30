@@ -14,11 +14,11 @@ use serde_json::{Value, json};
 use tower_lsp_server::ls_types::Uri;
 
 /// A warning, a chart, a table cut by `--max-rows`, and a runtime error at the end.
-const PROGRAM: &str = "from 'orders.csv' | sort by orderId | take 1;\n\
-                       from 'orders.csv' | project customerId, amount | render barchart;\n\
+const PROGRAM: &str = "from 'orders.csv' | sort by order_id | take 1;\n\
+                       from 'orders.csv' | project customer_id, amount | render barchart;\n\
                        from 'big.csv' | extend y = x * 1000000000000000\n";
 
-const ORDERS: &str = "orderId,customerId,amount\n1,c-1,10.5\n2,c-2,20\n3,c-3,7\n";
+const ORDERS: &str = "order_id,customer_id,amount\n1,c-1,10.5\n2,c-2,20\n3,c-3,7\n";
 
 /// How long `ds lsp` may take to exit after `exit`.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(20);

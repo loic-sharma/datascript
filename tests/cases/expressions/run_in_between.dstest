@@ -3,14 +3,14 @@ mode: run
 order: any
 ---- query
 from '../../data/orders.csv'
-| where amount between (100 .. 200) and customerId !in ("c-001") and -amount < -150
+| where amount between (100 .. 200) and customer_id !in ("c-001") and -amount < -150
 | where timestamp >= datetime(2024-01-01)
-| project orderId, amount
+| project order_id, amount
 | take 3
 ---- expected
-orderId | amount
-string  | real
---------+-------
-o-0011  |  185.0
-o-0035  |  156.5
-o-0039  |  167.0
+order_id | amount
+string   | real
+---------+-------
+o-0011   |  185.0
+o-0035   |  156.5
+o-0039   |  167.0

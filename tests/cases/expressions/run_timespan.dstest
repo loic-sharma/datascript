@@ -2,7 +2,7 @@
 mode: run
 ---- query
 from '../../data/orders.csv'
-| where orderId == 'o-0001'
+| where order_id == 'o-0001'
 | project dt_minus_dt = datetime(2024-01-02) - datetime(2024-01-01T12:00:00Z),
     dt_plus_ts = datetime(2024-01-01) + 90m,
     ts_plus_dt = 1d + datetime(2024-01-01),

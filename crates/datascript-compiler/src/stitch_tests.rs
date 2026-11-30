@@ -27,15 +27,15 @@ impl MockSchemas {
         tables.insert(
             "orders.csv".to_string(),
             Arc::new(Schema::new(vec![
-                Field::new("orderId", DataType::Utf8, false),
-                Field::new("customerId", DataType::Utf8, false),
+                Field::new("order_id", DataType::Utf8, false),
+                Field::new("customer_id", DataType::Utf8, false),
                 Field::new("amount", DataType::Float64, false),
             ])),
         );
         tables.insert(
             "customers.csv".to_string(),
             Arc::new(Schema::new(vec![
-                Field::new("customerId", DataType::Utf8, false),
+                Field::new("customer_id", DataType::Utf8, false),
                 Field::new("name", DataType::Utf8, false),
             ])),
         );
@@ -577,7 +577,7 @@ fn ide_stitching_includes_unreferenced_upstream_lets_for_completion() {
 fn utf16_suggestions_and_cell_diagnostics_utf16_map_accurately() {
     // Suggestion edits (`=` -> `==` DS0110 and `sort by amount` -> `asc` DS2103) after emoji + CRLF.
     let cell_text =
-        "let tag = \"é😀\";\r\nfrom 'orders.csv' | where orderId = \"😀\" | sort by amount";
+        "let tag = \"é😀\";\r\nfrom 'orders.csv' | where order_id = \"😀\" | sort by amount";
     let cells = vec![Cell::markdown("# Intro"), Cell::datascript(cell_text)];
     let stitched = StitchedProgram::whole_notebook(&cells);
     let utf16 =
@@ -588,34 +588,34 @@ fn utf16_suggestions_and_cell_diagnostics_utf16_map_accurately() {
     let edit = &ds0110.help[0].suggestion.as_ref().unwrap().edits[0];
     assert_eq!(edit.replacement, "==");
     // Line 1: `let tag = "é😀";\r\n` -> 11 + 1 + 2 + 4 = 18 UTF-16 units.
-    // Line 2: `from 'orders.csv' | where orderId ` -> 34 UTF-16 units; `=` is at 18 + 34 = 52..53.
+    // Line 2: `from 'orders.csv' | where order_id ` -> 35 UTF-16 units; `=` is at 18 + 35 = 53..54.
     assert_eq!(
         edit.span,
         CellUtf16Span {
             cell_index: 1,
-            start: 52,
-            end: 53,
+            start: 53,
+            end: 54,
             line: 2,
-            column: 35,
+            column: 36,
             end_line: 2,
-            end_column: 36,
+            end_column: 37,
         }
     );
 
     let ds2103 = utf16.iter().find(|d| d.code == "DS2103").expect("DS2103");
     let sort_edit = &ds2103.help[0].suggestion.as_ref().unwrap().edits[0];
     assert_eq!(sort_edit.replacement, " asc");
-    // Line 2 length: 34 + `= "` (3) + `😀` (2) + `" | sort by amount` (18) = 57 UTF-16 units.
+    // Line 2 length: 35 + `= "` (3) + `😀` (2) + `" | sort by amount` (18) = 58 UTF-16 units.
     assert_eq!(
         sort_edit.span,
         CellUtf16Span {
             cell_index: 1,
-            start: 18 + 57,
-            end: 18 + 57,
+            start: 18 + 58,
+            end: 18 + 58,
             line: 2,
-            column: 58,
+            column: 59,
             end_line: 2,
-            end_column: 58,
+            end_column: 59,
         }
     );
 
@@ -786,7 +786,7 @@ fn ds1085_primary_span_filters_non_let_positions() {
         // `x` appears as `join` right table before `on` -> points at `x`.
         (
             "let x = 1 + \"bad\";",
-            "from 'orders.csv' | join x on customerId",
+            "from 'orders.csv' | join x on customer_id",
             "x",
         ),
         // `x` only appears as `render` column property -> falls back to full statement.
@@ -907,7 +907,7 @@ fn in_scope_lets_summarizes_scalar_tabular_and_broken_bindings_per_cell() {
         Cell::datascript("let min_amount = 100;\nlet neg = -5;\nlet path = 'orders.csv';"),
         Cell::markdown("Filter orders"),
         Cell::datascript(
-            "let big = from path | where amount > min_amount | project orderId, amount;\n\
+            "let big = from path | where amount > min_amount | project order_id, amount;\n\
              let computed = min_amount + 1;",
         ),
         Cell::datascript(
@@ -977,7 +977,7 @@ fn in_scope_lets_summarizes_scalar_tabular_and_broken_bindings_per_cell() {
             value: None,
             columns: Some(vec![
                 LetColumn {
-                    name: "orderId".into(),
+                    name: "order_id".into(),
                     ty: "string".into(),
                     arrow_type: None,
                 },

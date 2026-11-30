@@ -7,13 +7,13 @@ from '../../../data/orders.csv'
 | summarize n = count(), s = sum(amount), m = max(timestamp);
 from '../../../data/orders.csv'
 | where amount > 1000000
-| summarize n = count() by customerId
+| summarize n = count() by customer_id
 ---- expected
 n    | s    | m
 long | real | datetime
 -----+------+---------
    0 | null | null
 
-customerId | n
-string     | long
------------+-----
+customer_id | n
+string      | long
+------------+-----

@@ -183,7 +183,7 @@ impl RenderSpec {
     }
 
     /// The one-line summary shared by golden tests and `ds explain` (TESTING.md, "Expected
-    /// output rules"): `render: timechart x=month y=[revenue] series=[customerId]`.
+    /// output rules"): `render: timechart x=month y=[revenue] series=[customer_id]`.
     ///
     /// Fields print in a fixed order; `series` is left out when empty, `legend` unless it is
     /// `hidden`, `stacking` unless it is not `default`. Column names print as in the language,
@@ -259,7 +259,7 @@ mod tests {
         RenderSpec {
             x: Some("month".into()),
             y: Some(vec!["revenue".into()]),
-            series: Some(vec!["customerId".into()]),
+            series: Some(vec!["customer_id".into()]),
             legend: Some(Legend::Visible),
             ..RenderSpec::new(ChartKind::Timechart)
         }
@@ -279,7 +279,7 @@ mod tests {
         let json = serde_json::to_string(&spec).unwrap();
         assert_eq!(
             json,
-            r#"{"kind":"timechart","x":"month","y":["revenue"],"series":["customerId"],"title":"Revenue","xtitle":"Month","ytitle":"EUR","legend":"visible","ymin":0,"ymax":1000,"stacking":"default"}"#
+            r#"{"kind":"timechart","x":"month","y":["revenue"],"series":["customer_id"],"title":"Revenue","xtitle":"Month","ytitle":"EUR","legend":"visible","ymin":0,"ymax":1000,"stacking":"default"}"#
         );
         let back: RenderSpec = serde_json::from_str(&json).unwrap();
         assert_eq!(back, spec);
@@ -313,7 +313,7 @@ mod tests {
     fn summary_line() {
         assert_eq!(
             readme_spec().summary(),
-            "render: timechart x=month y=[revenue] series=[customerId]"
+            "render: timechart x=month y=[revenue] series=[customer_id]"
         );
         let spec = RenderSpec {
             x: Some("order id".into()),

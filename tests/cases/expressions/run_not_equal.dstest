@@ -16,8 +16,8 @@ from '../../data/edge/nulls.csv'
 | sort by id asc;
 from '../../data/customers.csv'
 | where country != 'DE'
-| project customerId, country
-| sort by customerId asc
+| project customer_id, country
+| sort by customer_id asc
 ---- expected
 id   | ne_int | ne_real | ne_str_case | ne_str | ne_dt
 long | bool   | bool    | bool        | bool   | bool
@@ -34,16 +34,16 @@ long | real
    1 |   1.5
    4 |   4.5
 
-customerId | country
-string     | string
------------+--------
-c-001      | BR
-c-002      | NG
-c-003      | CN
-c-007      | CZ
-c-011      | IL
-c-019      | MA
-c-023      | DK
-c-042      | JP
-c-056      | BG
-c-200      | JO
+customer_id | country
+string      | string
+------------+--------
+c-001       | BR
+c-002       | NG
+c-003       | CN
+c-007       | CZ
+c-011       | IL
+c-019       | MA
+c-023       | DK
+c-042       | JP
+c-056       | BG
+c-200       | JO

@@ -2,14 +2,14 @@
 # expression that does not compile, an unknown datetime part or format specifier, a percentile
 # outside 0 to 100. A `let` bound to a constant counts; each mistake is reported on its own.
 mode: check
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 let part = 'fortnight';
 from 'orders.csv'
-| where orderId matches regex '(o-'
+| where order_id matches regex '(o-'
 | extend
-    a = trim('[', orderId),
-    b = extract('a{2,1}', 0, orderId),
+    a = trim('[', order_id),
+    b = extract('a{2,1}', 0, order_id),
     c = datetime_part(part, timestamp),
     d = datetime_diff('Weeks', timestamp, timestamp),
     e = format_datetime(timestamp, 'yyyy-QQ'),
@@ -18,17 +18,17 @@ from 'orders.csv'
 | summarize p = percentile(amount, 150), q = percentile(qty, -1), r = percentile(amount, 99.5)
 ---- expected
 error[DS4004]: `(o-` is not a valid regular expression
-  --> query:3:31
+  --> query:3:32
   |
-3 | | where orderId matches regex '(o-'
-  |                               ^^^^^ this pattern does not compile
+3 | | where order_id matches regex '(o-'
+  |                                ^^^^^ this pattern does not compile
   |
   = note: unclosed group (regexes use Rust `regex` syntax)
 
 error[DS4004]: `[` is not a valid regular expression
   --> query:5:14
   |
-5 |     a = trim('[', orderId),
+5 |     a = trim('[', order_id),
   |              ^^^ this pattern does not compile
   |
   = note: unclosed character class (regexes use Rust `regex` syntax)
@@ -36,7 +36,7 @@ error[DS4004]: `[` is not a valid regular expression
 error[DS4004]: `a{2,1}` is not a valid regular expression
   --> query:6:17
   |
-6 |     b = extract('a{2,1}', 0, orderId),
+6 |     b = extract('a{2,1}', 0, order_id),
   |                 ^^^^^^^^ this pattern does not compile
   |
   = note: invalid repetition count range, the start must be <= the end (regexes use Rust `regex` syntax)

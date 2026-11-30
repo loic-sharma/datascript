@@ -1,13 +1,13 @@
 # `distinct *` is a `Distinct`; `distinct` over some columns projects them first.
 mode: explain
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime); 'customers.csv'(customerId: string, name: string, region: string)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime); 'customers.csv'(customer_id: string, name: string, region: string)
 ---- query
 from 'orders.csv' | distinct *;
-from 'orders.csv' | distinct customerId, qty
+from 'orders.csv' | distinct customer_id, qty
 ---- expected
 Distinct
-  Scan: 'orders.csv' (orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+  Scan: 'orders.csv' (order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 
 Distinct
-  Project: customerId, qty
-    Scan: 'orders.csv' (orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+  Project: customer_id, qty
+    Scan: 'orders.csv' (order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)

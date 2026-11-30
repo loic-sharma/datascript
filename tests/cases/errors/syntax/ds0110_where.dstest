@@ -1,10 +1,10 @@
 # `=` in a `where` predicate: DS0110, with a fix to `==`. The tree reads it as a comparison.
 mode: syntax
 ---- query
-from 'orders.csv' | where customerId = "c-001"
+from 'orders.csv' | where customer_id = "c-001"
 ---- expected
-PROGRAM@0..47
-  PIPELINE@0..46
+PROGRAM@0..48
+  PIPELINE@0..47
     IDENT@0..4 "from"
     WHITESPACE@4..5 " "
     LITERAL@5..17
@@ -12,27 +12,27 @@ PROGRAM@0..47
     WHITESPACE@17..18 " "
     PIPE@18..19 "|"
     WHITESPACE@19..20 " "
-    WHERE_OP@20..46
+    WHERE_OP@20..47
       IDENT@20..25 "where"
       WHITESPACE@25..26 " "
-      BIN_EXPR@26..46
-        NAME_REF@26..36
-          IDENT@26..36 "customerId"
-        WHITESPACE@36..37 " "
-        EQ@37..38 "="
-        WHITESPACE@38..39 " "
-        LITERAL@39..46
-          STRING@39..46 "\"c-001\""
-  WHITESPACE@46..47 "\n"
+      BIN_EXPR@26..47
+        NAME_REF@26..37
+          IDENT@26..37 "customer_id"
+        WHITESPACE@37..38 " "
+        EQ@38..39 "="
+        WHITESPACE@39..40 " "
+        LITERAL@40..47
+          STRING@40..47 "\"c-001\""
+  WHITESPACE@47..48 "\n"
 
 error[DS0110]: `=` is assignment, not comparison
-  --> query:1:38
+  --> query:1:39
   |
-1 | from 'orders.csv' | where customerId = "c-001"
-  |                                      ^ assignment is not allowed here
+1 | from 'orders.csv' | where customer_id = "c-001"
+  |                                       ^ assignment is not allowed here
   |
-  = help: use `==` to compare values: `customerId == "c-001"`
+  = help: use `==` to compare values: `customer_id == "c-001"`
 
 with the machine-applicable fixes applied:
-    from 'orders.csv' | where customerId == "c-001"
+    from 'orders.csv' | where customer_id == "c-001"
 which parses without errors

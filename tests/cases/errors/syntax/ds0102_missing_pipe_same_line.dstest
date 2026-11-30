@@ -1,10 +1,10 @@
 # A forgotten `|` between two operators on one line: DS0102, with a fix that inserts it.
 mode: syntax
 ---- query
-from 'orders.csv' | where amount > 10 project customerId, amount
+from 'orders.csv' | where amount > 10 project customer_id, amount
 ---- expected
-PROGRAM@0..65
-  PIPELINE@0..64
+PROGRAM@0..66
+  PIPELINE@0..65
     IDENT@0..4 "from"
     WHITESPACE@4..5 " "
     LITERAL@5..17
@@ -24,27 +24,27 @@ PROGRAM@0..65
         LITERAL@35..37
           LONG@35..37 "10"
     WHITESPACE@37..38 " "
-    PROJECT_OP@38..64
+    PROJECT_OP@38..65
       IDENT@38..45 "project"
       WHITESPACE@45..46 " "
-      NAMED_EXPR@46..56
-        NAME_REF@46..56
-          IDENT@46..56 "customerId"
-      COMMA@56..57 ","
-      WHITESPACE@57..58 " "
-      NAMED_EXPR@58..64
-        NAME_REF@58..64
-          IDENT@58..64 "amount"
-  WHITESPACE@64..65 "\n"
+      NAMED_EXPR@46..57
+        NAME_REF@46..57
+          IDENT@46..57 "customer_id"
+      COMMA@57..58 ","
+      WHITESPACE@58..59 " "
+      NAMED_EXPR@59..65
+        NAME_REF@59..65
+          IDENT@59..65 "amount"
+  WHITESPACE@65..66 "\n"
 
 error[DS0102]: missing `|` before `project`
   --> query:1:39
   |
-1 | from 'orders.csv' | where amount > 10 project customerId, amount
+1 | from 'orders.csv' | where amount > 10 project customer_id, amount
   |                                       ^^^^^^^ `project` starts a new operator
   |
   = help: insert `|` to pipe into `project`: `| project`
 
 with the machine-applicable fixes applied:
-    from 'orders.csv' | where amount > 10 | project customerId, amount
+    from 'orders.csv' | where amount > 10 | project customer_id, amount
 which parses without errors

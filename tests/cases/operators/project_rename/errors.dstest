@@ -1,7 +1,7 @@
 # `project-rename` of an unknown column is DS1001; a new name that another column has is DS1005.
 mode: check
 show: schema
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 from 'orders.csv' | project-rename total = amout;
 from 'orders.csv' | project-rename amount = qty
@@ -13,7 +13,7 @@ error[DS1001]: unknown column `amout`
   |                                            ^^^^^ no column named `amout` here
   |
   = help: a column with a similar name exists: `amount`
-  = note: columns available at this point: orderId, customerId, amount, qty, timestamp
+  = note: columns available at this point: order_id, customer_id, amount, qty, timestamp
 
 error[DS1005]: duplicate column name `amount`
   --> query:2:36
@@ -24,15 +24,15 @@ error[DS1005]: duplicate column name `amount`
   = help: pick a name no other column has, or remove `amount` first with `project-away amount`
 
 query 1 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
 
 query 2 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime

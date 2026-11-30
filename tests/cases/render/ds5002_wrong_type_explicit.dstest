@@ -1,14 +1,14 @@
 # DS5002: an explicit column of the wrong type.
 mode: check
-schema: t(customerId: string, month: datetime, revenue: real, n: long)
+schema: t(customer_id: string, month: datetime, revenue: real, n: long)
 ---- query
 from t
-| render timechart with (xcolumn = customerId)
+| render timechart with (xcolumn = customer_id)
 ---- expected
-error[DS5002]: `timechart` needs a `datetime` column for the x-axis, but `customerId` is a `string`
+error[DS5002]: `timechart` needs a `datetime` column for the x-axis, but `customer_id` is a `string`
   --> query:2:36
   |
-2 | | render timechart with (xcolumn = customerId)
-  |                                    ^^^^^^^^^^ this column is a `string`
+2 | | render timechart with (xcolumn = customer_id)
+  |                                    ^^^^^^^^^^^ this column is a `string`
   |
-  = note: the result's columns: customerId: string, month: datetime, revenue: real, n: long
+  = note: the result's columns: customer_id: string, month: datetime, revenue: real, n: long

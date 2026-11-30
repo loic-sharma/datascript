@@ -2,7 +2,7 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| where orderId == 'o-0001'
+| where order_id == 'o-0001'
 | project a = trim(@'\s+', '  hi there  '), b = trim('-', '--x-y--'), c = trim('ab', 'ababcab'), d = trim(@'\d', '12a34')
 ---- expected
 a        | b      | c      | d

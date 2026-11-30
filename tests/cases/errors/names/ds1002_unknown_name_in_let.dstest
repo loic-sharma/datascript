@@ -1,6 +1,6 @@
 # A `let` value has no columns: an unknown name there is DS1002.
 mode: check
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, small: int, timestamp: datetime, wait: timespan, shipped: bool)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, small: int, timestamp: datetime, wait: timespan, shipped: bool)
 ---- query
 let rate = 2;
 let doubled = amount * rat;

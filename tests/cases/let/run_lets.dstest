@@ -4,11 +4,11 @@ order: any
 ---- query
 let threshold = 200;
 let big = from '../../data/orders.csv' | where amount > threshold;
-from big | project orderId, amount | take 3
+from big | project order_id, amount | take 3
 ---- expected
-orderId | amount
-string  | real
---------+-------
-o-0006  | 251.75
-o-0028  | 245.75
-o-0029  | 205.5
+order_id | amount
+string   | real
+---------+-------
+o-0006   | 251.75
+o-0028   | 245.75
+o-0029   | 205.5

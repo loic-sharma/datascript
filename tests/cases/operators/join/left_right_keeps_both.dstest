@@ -1,24 +1,24 @@
 # `$left.a == $right.b` keeps both columns; the same name on both sides is renamed with DS1007.
 mode: check
 show: schema
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime); 'customers.csv'(customerId: string, name: string, country: string, signupDate: datetime); 'c2.csv'(id: string, name: string)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime); 'customers.csv'(customer_id: string, name: string, country: string, signup_date: datetime); 'c2.csv'(id: string, name: string)
 ---- query
-from 'orders.csv' | join 'c2.csv' on $left.customerId == $right.id;
-from 'orders.csv' | join 'c2.csv' on $right.id == $left.customerId;
-from 'orders.csv' | join 'customers.csv' on $left.customerId == $right.customerId
+from 'orders.csv' | join 'c2.csv' on $left.customer_id == $right.id;
+from 'orders.csv' | join 'c2.csv' on $right.id == $left.customer_id;
+from 'orders.csv' | join 'customers.csv' on $left.customer_id == $right.customer_id
 ---- expected
-info[DS1007]: `join` renamed column `customerId` of the right table to `customerId1`
+info[DS1007]: `join` renamed column `customer_id` of the right table to `customer_id1`
   --> query:3:26
   |
-3 | from 'orders.csv' | join 'customers.csv' on $left.customerId == $right.customerId
-  |                          ^^^^^^^^^^^^^^^ this table also has a column `customerId`
+3 | from 'orders.csv' | join 'customers.csv' on $left.customer_id == $right.customer_id
+  |                          ^^^^^^^^^^^^^^^ this table also has a column `customer_id`
   |
-  = help: to choose the names yourself, rename them on the right: `join (from 'customers.csv' | project-rename right_customerId = customerId)`
+  = help: to choose the names yourself, rename them on the right: `join (from 'customers.csv' | project-rename right_customer_id = customer_id)`
   = note: a column named in `on` is not renamed: the two sides make one column (only `$left.a == $right.b` keeps both)
 
 query 1 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
@@ -26,8 +26,8 @@ query 1 columns:
   name: string
 
 query 2 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
@@ -35,12 +35,12 @@ query 2 columns:
   name: string
 
 query 3 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
-  customerId1: string
+  customer_id1: string
   name: string
   country: string
-  signupDate: datetime
+  signup_date: datetime

@@ -63,7 +63,7 @@ fn project_and_extend_items() {
 
 #[test]
 fn project_away_and_rename() {
-    let ops = ops("from t | project-away x, tmp* | project-rename id = orderId");
+    let ops = ops("from t | project-away x, tmp* | project-rename id = order_id");
     let Operator::ProjectAway(away) = &ops[0] else {
         panic!()
     };
@@ -77,7 +77,7 @@ fn project_away_and_rename() {
     };
     let item = rename.items().next().unwrap();
     assert_eq!(item.new_name().unwrap().text().unwrap(), "id");
-    assert_eq!(item.old_name().unwrap().text().unwrap(), "orderId");
+    assert_eq!(item.old_name().unwrap().text().unwrap(), "order_id");
 }
 
 #[test]

@@ -2,12 +2,12 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| sort by orderId asc
+| sort by order_id asc
 | take 2
 | project-away customer*, amount
 ---- expected
-orderId | timestamp
-string  | datetime
---------+---------------------
-o-0001  | 2023-12-02T08:26:08Z
-o-0002  | 2023-12-07T21:01:50Z
+order_id | timestamp
+string   | datetime
+---------+---------------------
+o-0001   | 2023-12-02T08:26:08Z
+o-0002   | 2023-12-07T21:01:50Z

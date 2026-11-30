@@ -1,14 +1,14 @@
 # Optional trailing commas in `summarize` aggregates and `by` keys, preserving `by = ...`.
 mode: syntax
 ---- query
-from t | summarize sum(amount), by customerId;
-from t | summarize sum(amount) by customerId,;
-from t | summarize total = sum(amount), count(), by customerId, country,;
+from t | summarize sum(amount), by customer_id;
+from t | summarize sum(amount) by customer_id,;
+from t | summarize total = sum(amount), count(), by customer_id, country,;
 from t | summarize sum(amount), by = count();
-from t | summarize sum(amount), by = count(), by customerId,
+from t | summarize sum(amount), by = count(), by customer_id,
 ---- expected
-PROGRAM@0..275
-  PIPELINE@0..45
+PROGRAM@0..279
+  PIPELINE@0..46
     IDENT@0..4 "from"
     WHITESPACE@4..5 " "
     NAME_REF@5..6
@@ -16,7 +16,7 @@ PROGRAM@0..275
     WHITESPACE@6..7 " "
     PIPE@7..8 "|"
     WHITESPACE@8..9 " "
-    SUMMARIZE_OP@9..45
+    SUMMARIZE_OP@9..46
       IDENT@9..18 "summarize"
       WHITESPACE@18..19 " "
       NAMED_EXPR@19..30
@@ -30,171 +30,171 @@ PROGRAM@0..275
             R_PAREN@29..30 ")"
       COMMA@30..31 ","
       WHITESPACE@31..32 " "
-      BY_CLAUSE@32..45
+      BY_CLAUSE@32..46
         IDENT@32..34 "by"
         WHITESPACE@34..35 " "
-        NAMED_EXPR@35..45
-          NAME_REF@35..45
-            IDENT@35..45 "customerId"
-  SEMICOLON@45..46 ";"
-  WHITESPACE@46..47 "\n"
-  PIPELINE@47..92
-    IDENT@47..51 "from"
-    WHITESPACE@51..52 " "
-    NAME_REF@52..53
-      IDENT@52..53 "t"
-    WHITESPACE@53..54 " "
-    PIPE@54..55 "|"
-    WHITESPACE@55..56 " "
-    SUMMARIZE_OP@56..92
-      IDENT@56..65 "summarize"
-      WHITESPACE@65..66 " "
-      NAMED_EXPR@66..77
-        CALL_EXPR@66..77
-          NAME_REF@66..69
-            IDENT@66..69 "sum"
-          ARG_LIST@69..77
-            L_PAREN@69..70 "("
-            NAME_REF@70..76
-              IDENT@70..76 "amount"
-            R_PAREN@76..77 ")"
-      WHITESPACE@77..78 " "
-      BY_CLAUSE@78..92
-        IDENT@78..80 "by"
-        WHITESPACE@80..81 " "
-        NAMED_EXPR@81..91
-          NAME_REF@81..91
-            IDENT@81..91 "customerId"
-        COMMA@91..92 ","
-  SEMICOLON@92..93 ";"
-  WHITESPACE@93..94 "\n"
-  PIPELINE@94..166
-    IDENT@94..98 "from"
-    WHITESPACE@98..99 " "
-    NAME_REF@99..100
-      IDENT@99..100 "t"
+        NAMED_EXPR@35..46
+          NAME_REF@35..46
+            IDENT@35..46 "customer_id"
+  SEMICOLON@46..47 ";"
+  WHITESPACE@47..48 "\n"
+  PIPELINE@48..94
+    IDENT@48..52 "from"
+    WHITESPACE@52..53 " "
+    NAME_REF@53..54
+      IDENT@53..54 "t"
+    WHITESPACE@54..55 " "
+    PIPE@55..56 "|"
+    WHITESPACE@56..57 " "
+    SUMMARIZE_OP@57..94
+      IDENT@57..66 "summarize"
+      WHITESPACE@66..67 " "
+      NAMED_EXPR@67..78
+        CALL_EXPR@67..78
+          NAME_REF@67..70
+            IDENT@67..70 "sum"
+          ARG_LIST@70..78
+            L_PAREN@70..71 "("
+            NAME_REF@71..77
+              IDENT@71..77 "amount"
+            R_PAREN@77..78 ")"
+      WHITESPACE@78..79 " "
+      BY_CLAUSE@79..94
+        IDENT@79..81 "by"
+        WHITESPACE@81..82 " "
+        NAMED_EXPR@82..93
+          NAME_REF@82..93
+            IDENT@82..93 "customer_id"
+        COMMA@93..94 ","
+  SEMICOLON@94..95 ";"
+  WHITESPACE@95..96 "\n"
+  PIPELINE@96..169
+    IDENT@96..100 "from"
     WHITESPACE@100..101 " "
-    PIPE@101..102 "|"
+    NAME_REF@101..102
+      IDENT@101..102 "t"
     WHITESPACE@102..103 " "
-    SUMMARIZE_OP@103..166
-      IDENT@103..112 "summarize"
-      WHITESPACE@112..113 " "
-      NAMED_EXPR@113..132
-        NAME@113..118
-          IDENT@113..118 "total"
-        WHITESPACE@118..119 " "
-        EQ@119..120 "="
+    PIPE@103..104 "|"
+    WHITESPACE@104..105 " "
+    SUMMARIZE_OP@105..169
+      IDENT@105..114 "summarize"
+      WHITESPACE@114..115 " "
+      NAMED_EXPR@115..134
+        NAME@115..120
+          IDENT@115..120 "total"
         WHITESPACE@120..121 " "
-        CALL_EXPR@121..132
-          NAME_REF@121..124
-            IDENT@121..124 "sum"
-          ARG_LIST@124..132
-            L_PAREN@124..125 "("
-            NAME_REF@125..131
-              IDENT@125..131 "amount"
-            R_PAREN@131..132 ")"
-      COMMA@132..133 ","
-      WHITESPACE@133..134 " "
-      NAMED_EXPR@134..141
-        CALL_EXPR@134..141
-          NAME_REF@134..139
-            IDENT@134..139 "count"
-          ARG_LIST@139..141
-            L_PAREN@139..140 "("
-            R_PAREN@140..141 ")"
-      COMMA@141..142 ","
-      WHITESPACE@142..143 " "
-      BY_CLAUSE@143..166
-        IDENT@143..145 "by"
-        WHITESPACE@145..146 " "
-        NAMED_EXPR@146..156
-          NAME_REF@146..156
-            IDENT@146..156 "customerId"
-        COMMA@156..157 ","
-        WHITESPACE@157..158 " "
-        NAMED_EXPR@158..165
-          NAME_REF@158..165
-            IDENT@158..165 "country"
-        COMMA@165..166 ","
-  SEMICOLON@166..167 ";"
-  WHITESPACE@167..168 "\n"
-  PIPELINE@168..212
-    IDENT@168..172 "from"
-    WHITESPACE@172..173 " "
-    NAME_REF@173..174
-      IDENT@173..174 "t"
-    WHITESPACE@174..175 " "
-    PIPE@175..176 "|"
-    WHITESPACE@176..177 " "
-    SUMMARIZE_OP@177..212
-      IDENT@177..186 "summarize"
-      WHITESPACE@186..187 " "
-      NAMED_EXPR@187..198
-        CALL_EXPR@187..198
-          NAME_REF@187..190
-            IDENT@187..190 "sum"
-          ARG_LIST@190..198
-            L_PAREN@190..191 "("
-            NAME_REF@191..197
-              IDENT@191..197 "amount"
-            R_PAREN@197..198 ")"
-      COMMA@198..199 ","
-      WHITESPACE@199..200 " "
-      NAMED_EXPR@200..212
-        NAME@200..202
-          IDENT@200..202 "by"
-        WHITESPACE@202..203 " "
-        EQ@203..204 "="
-        WHITESPACE@204..205 " "
-        CALL_EXPR@205..212
-          NAME_REF@205..210
-            IDENT@205..210 "count"
-          ARG_LIST@210..212
-            L_PAREN@210..211 "("
-            R_PAREN@211..212 ")"
-  SEMICOLON@212..213 ";"
-  WHITESPACE@213..214 "\n"
-  PIPELINE@214..274
-    IDENT@214..218 "from"
-    WHITESPACE@218..219 " "
-    NAME_REF@219..220
-      IDENT@219..220 "t"
-    WHITESPACE@220..221 " "
-    PIPE@221..222 "|"
-    WHITESPACE@222..223 " "
-    SUMMARIZE_OP@223..274
-      IDENT@223..232 "summarize"
-      WHITESPACE@232..233 " "
-      NAMED_EXPR@233..244
-        CALL_EXPR@233..244
-          NAME_REF@233..236
-            IDENT@233..236 "sum"
-          ARG_LIST@236..244
-            L_PAREN@236..237 "("
-            NAME_REF@237..243
-              IDENT@237..243 "amount"
-            R_PAREN@243..244 ")"
-      COMMA@244..245 ","
-      WHITESPACE@245..246 " "
-      NAMED_EXPR@246..258
-        NAME@246..248
-          IDENT@246..248 "by"
-        WHITESPACE@248..249 " "
-        EQ@249..250 "="
-        WHITESPACE@250..251 " "
-        CALL_EXPR@251..258
-          NAME_REF@251..256
-            IDENT@251..256 "count"
-          ARG_LIST@256..258
-            L_PAREN@256..257 "("
-            R_PAREN@257..258 ")"
-      COMMA@258..259 ","
-      WHITESPACE@259..260 " "
-      BY_CLAUSE@260..274
-        IDENT@260..262 "by"
-        WHITESPACE@262..263 " "
-        NAMED_EXPR@263..273
-          NAME_REF@263..273
-            IDENT@263..273 "customerId"
-        COMMA@273..274 ","
-  WHITESPACE@274..275 "\n"
+        EQ@121..122 "="
+        WHITESPACE@122..123 " "
+        CALL_EXPR@123..134
+          NAME_REF@123..126
+            IDENT@123..126 "sum"
+          ARG_LIST@126..134
+            L_PAREN@126..127 "("
+            NAME_REF@127..133
+              IDENT@127..133 "amount"
+            R_PAREN@133..134 ")"
+      COMMA@134..135 ","
+      WHITESPACE@135..136 " "
+      NAMED_EXPR@136..143
+        CALL_EXPR@136..143
+          NAME_REF@136..141
+            IDENT@136..141 "count"
+          ARG_LIST@141..143
+            L_PAREN@141..142 "("
+            R_PAREN@142..143 ")"
+      COMMA@143..144 ","
+      WHITESPACE@144..145 " "
+      BY_CLAUSE@145..169
+        IDENT@145..147 "by"
+        WHITESPACE@147..148 " "
+        NAMED_EXPR@148..159
+          NAME_REF@148..159
+            IDENT@148..159 "customer_id"
+        COMMA@159..160 ","
+        WHITESPACE@160..161 " "
+        NAMED_EXPR@161..168
+          NAME_REF@161..168
+            IDENT@161..168 "country"
+        COMMA@168..169 ","
+  SEMICOLON@169..170 ";"
+  WHITESPACE@170..171 "\n"
+  PIPELINE@171..215
+    IDENT@171..175 "from"
+    WHITESPACE@175..176 " "
+    NAME_REF@176..177
+      IDENT@176..177 "t"
+    WHITESPACE@177..178 " "
+    PIPE@178..179 "|"
+    WHITESPACE@179..180 " "
+    SUMMARIZE_OP@180..215
+      IDENT@180..189 "summarize"
+      WHITESPACE@189..190 " "
+      NAMED_EXPR@190..201
+        CALL_EXPR@190..201
+          NAME_REF@190..193
+            IDENT@190..193 "sum"
+          ARG_LIST@193..201
+            L_PAREN@193..194 "("
+            NAME_REF@194..200
+              IDENT@194..200 "amount"
+            R_PAREN@200..201 ")"
+      COMMA@201..202 ","
+      WHITESPACE@202..203 " "
+      NAMED_EXPR@203..215
+        NAME@203..205
+          IDENT@203..205 "by"
+        WHITESPACE@205..206 " "
+        EQ@206..207 "="
+        WHITESPACE@207..208 " "
+        CALL_EXPR@208..215
+          NAME_REF@208..213
+            IDENT@208..213 "count"
+          ARG_LIST@213..215
+            L_PAREN@213..214 "("
+            R_PAREN@214..215 ")"
+  SEMICOLON@215..216 ";"
+  WHITESPACE@216..217 "\n"
+  PIPELINE@217..278
+    IDENT@217..221 "from"
+    WHITESPACE@221..222 " "
+    NAME_REF@222..223
+      IDENT@222..223 "t"
+    WHITESPACE@223..224 " "
+    PIPE@224..225 "|"
+    WHITESPACE@225..226 " "
+    SUMMARIZE_OP@226..278
+      IDENT@226..235 "summarize"
+      WHITESPACE@235..236 " "
+      NAMED_EXPR@236..247
+        CALL_EXPR@236..247
+          NAME_REF@236..239
+            IDENT@236..239 "sum"
+          ARG_LIST@239..247
+            L_PAREN@239..240 "("
+            NAME_REF@240..246
+              IDENT@240..246 "amount"
+            R_PAREN@246..247 ")"
+      COMMA@247..248 ","
+      WHITESPACE@248..249 " "
+      NAMED_EXPR@249..261
+        NAME@249..251
+          IDENT@249..251 "by"
+        WHITESPACE@251..252 " "
+        EQ@252..253 "="
+        WHITESPACE@253..254 " "
+        CALL_EXPR@254..261
+          NAME_REF@254..259
+            IDENT@254..259 "count"
+          ARG_LIST@259..261
+            L_PAREN@259..260 "("
+            R_PAREN@260..261 ")"
+      COMMA@261..262 ","
+      WHITESPACE@262..263 " "
+      BY_CLAUSE@263..278
+        IDENT@263..265 "by"
+        WHITESPACE@265..266 " "
+        NAMED_EXPR@266..277
+          NAME_REF@266..277
+            IDENT@266..277 "customer_id"
+        COMMA@277..278 ","
+  WHITESPACE@278..279 "\n"

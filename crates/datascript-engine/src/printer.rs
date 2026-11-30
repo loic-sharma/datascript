@@ -399,7 +399,7 @@ async fn write_json(
     Ok(None)
 }
 
-/// `[{"name": "customerId", "type": "string"}, …]`, with the type as the table prints it.
+/// `[{"name": "customer_id", "type": "string"}, …]`, with the type as the table prints it.
 fn columns(schema: &Schema) -> Value {
     schema
         .fields()

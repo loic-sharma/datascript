@@ -1,7 +1,7 @@
 # A generated name skips input columns and names written in the same `extend`.
 mode: check
 show: schema
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime); 'c1.csv'(Column1: long)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime); 'c1.csv'(Column1: long)
 ---- query
 from 'c1.csv' | extend Column1 + 1, Column2 = 0
 ---- expected

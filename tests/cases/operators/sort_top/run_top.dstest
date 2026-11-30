@@ -3,25 +3,25 @@ mode: run
 ---- query
 from '../../../data/orders.csv'
 | top 3 by amount
-| project orderId, amount;
+| project order_id, amount;
 from '../../../data/orders.csv'
-| top 2 by strcat('x', orderId) asc
-| project orderId;
+| top 2 by strcat('x', order_id) asc
+| project order_id;
 from '../../../data/customers.csv'
 | order by name asc
 | take 2
 | project name
 ---- expected
-orderId | amount
-string  | real
---------+-------
-o-0006  | 251.75
-o-0028  | 245.75
-o-0029  | 205.5
+order_id | amount
+string   | real
+---------+-------
+o-0006   | 251.75
+o-0028   | 245.75
+o-0029   | 205.5
 
-orderId
+order_id
 string
--------
+--------
 o-0001
 o-0002
 

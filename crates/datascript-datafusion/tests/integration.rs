@@ -451,12 +451,12 @@ fn a_failing_second_query_clears_the_first_result() {
 #[test]
 fn several_partitions_give_the_same_results_as_one() {
     let text = "\
-        from 'orders.csv' | join kind = leftouter 'customers.csv' on customerId \
-            | project orderId, customerId, name, amount | sort by orderId asc;\n\
-        from 'orders.csv' | summarize revenue = sum(amount), orders = count(), first = min(timestamp) by customerId \
-            | sort by customerId asc;\n\
-        from 'orders.csv' | sort by amount desc, orderId asc | project orderId, amount;\n\
-        from 'orders.csv' | join kind = leftanti 'customers.csv' on customerId | sort by orderId asc";
+        from 'orders.csv' | join kind = leftouter 'customers.csv' on customer_id \
+            | project order_id, customer_id, name, amount | sort by order_id asc;\n\
+        from 'orders.csv' | summarize revenue = sum(amount), orders = count(), first = min(timestamp) by customer_id \
+            | sort by customer_id asc;\n\
+        from 'orders.csv' | sort by amount desc, order_id asc | project order_id, amount;\n\
+        from 'orders.csv' | join kind = leftanti 'customers.csv' on customer_id | sort by order_id asc";
     let ctx = ctx(&fixtures());
     let results = |target_partitions: usize| {
         let session = session_with(DataFusionConfig {
@@ -647,7 +647,7 @@ fn describe_approx_unique_is_deterministic_across_runs_and_partitions() {
     let dcount_out = run(
         &session(),
         "from 'orders.csv' | summarize \
-         o = dcount(orderId), c = dcount(customerId), \
+         o = dcount(order_id), c = dcount(customer_id), \
          a = dcount(amount), t = dcount(timestamp)",
         &fixtures_ctx,
     );

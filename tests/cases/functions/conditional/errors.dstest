@@ -1,18 +1,18 @@
 # Common mistakes with the conditional functions: a condition that is not `bool`, branches of
 # different types, a missing `else` value, and wrong argument counts.
 mode: check
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 from 'orders.csv'
 | project
     a = iff(qty, 1, 0),
     b = iff(amount > 100, 'big', 0),
     c = case(amount > 100, 'big', amount > 10, 'medium'),
-    d = coalesce(amount, customerId),
+    d = coalesce(amount, customer_id),
     e = isnull(),
     f = isnotnull(amount, qty),
     g = isempty(),
-    h = isnotempty(customerId, orderId)
+    h = isnotempty(customer_id, order_id)
 ---- expected
 error[DS2006]: argument `condition` of `iff` must be `bool`, found `long`
   --> query:3:13
@@ -45,12 +45,12 @@ error[DS2002]: `case` takes an odd number of arguments, at least 3, found 4
 error[DS2006]: the 2nd argument of `coalesce` must have the same type as the 1st argument (`real`), found `string`
   --> query:6:26
   |
-6 |     d = coalesce(amount, customerId),
-  |                  ------  ^^^^^^^^^^ this is `string` (column `customerId` was read from orders.csv)
+6 |     d = coalesce(amount, customer_id),
+  |                  ------  ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
   |                  |
   |                  this is `real` (column `amount` was read from orders.csv)
   |
-  = help: convert it first if that is what you meant: `toreal(customerId)`
+  = help: convert it first if that is what you meant: `toreal(customer_id)`
   = note: signature: `coalesce(value: T, value: T, ...) -> T`
 
 error[DS2002]: `isnull` takes 1 argument, found 0
@@ -78,9 +78,9 @@ error[DS2002]: `isempty` takes 1 argument, found 0
   = note: signature: `isempty(value: any) -> bool`
 
 error[DS2002]: `isnotempty` takes 1 argument, found 2
-   --> query:10:32
+   --> query:10:33
    |
-10 |     h = isnotempty(customerId, orderId)
-   |                                ^^^^^^^ this argument is not expected
+10 |     h = isnotempty(customer_id, order_id)
+   |                                 ^^^^^^^^ this argument is not expected
    |
    = note: signature: `isnotempty(value: any) -> bool`

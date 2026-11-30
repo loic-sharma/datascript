@@ -1,10 +1,10 @@
 # join with a kind, a parenthesized right side and a column key.
 mode: syntax
 ---- query
-from t | join kind = leftouter (from u | where x > 1) on customerId
+from t | join kind = leftouter (from u | where x > 1) on customer_id
 ---- expected
-PROGRAM@0..68
-  PIPELINE@0..67
+PROGRAM@0..69
+  PIPELINE@0..68
     IDENT@0..4 "from"
     WHITESPACE@4..5 " "
     NAME_REF@5..6
@@ -12,7 +12,7 @@ PROGRAM@0..68
     WHITESPACE@6..7 " "
     PIPE@7..8 "|"
     WHITESPACE@8..9 " "
-    JOIN_OP@9..67
+    JOIN_OP@9..68
       IDENT@9..13 "join"
       WHITESPACE@13..14 " "
       JOIN_KIND@14..30
@@ -47,6 +47,6 @@ PROGRAM@0..68
       WHITESPACE@53..54 " "
       IDENT@54..56 "on"
       WHITESPACE@56..57 " "
-      NAME_REF@57..67
-        IDENT@57..67 "customerId"
-  WHITESPACE@67..68 "\n"
+      NAME_REF@57..68
+        IDENT@57..68 "customer_id"
+  WHITESPACE@68..69 "\n"

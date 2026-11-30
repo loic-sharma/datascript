@@ -2,15 +2,15 @@
 mode: run
 ---- query
 from '../../data/orders.csv'
-| summarize orders = count(), revenue = sum(amount) by customerId
-| sort by orders asc, customerId asc
+| summarize orders = count(), revenue = sum(amount) by customer_id
+| sort by orders asc, customer_id asc
 | take 3
 | render linechart with (ytitle = "EUR")
 ---- expected
-customerId | orders | revenue
-string     | long   | real
------------+--------+--------
-c-999      |      2 |   75.25
-c-003      |      3 |  142.25
-c-019      |      3 |  300.0
-render: linechart x=orders y=[revenue] series=[customerId] ytitle="EUR"
+customer_id | orders | revenue
+string      | long   | real
+------------+--------+--------
+c-999       |      2 |   75.25
+c-003       |      3 |  142.25
+c-019       |      3 |  300.0
+render: linechart x=orders y=[revenue] series=[customer_id] ytitle="EUR"

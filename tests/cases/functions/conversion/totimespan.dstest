@@ -2,7 +2,7 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| where orderId == 'o-0001'
+| where order_id == 'o-0001'
 | project a = totimespan('1.02:03:04'), b = totimespan('90m'), c = totimespan('-00:00:01.5'), d = totimespan('soon'), e = totimespan(1h), f = totimespan(60)
 ---- expected
 a          | b        | c           | d        | e        | f

@@ -2,7 +2,7 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| where orderId == 'o-0001'
+| where order_id == 'o-0001'
 | project a = toint('2147483647'), b = toint('2147483648'), c = toint(3.99), d = toint(false), e = toint(5000000000)
 ---- expected
 a          | b    | c   | d   | e
