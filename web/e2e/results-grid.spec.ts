@@ -458,6 +458,43 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
       });
       expect(persistedLimit).toBe(100);
 
+      // Edit-then-sort staleness guard: run a 2-statement cell, then prepend a new query so the
+      // output becomes Stale; Sort in query must NOT be offered in footer or column menu, and the
+      // cell must NOT re-run.
+      await cell.locator(".cm-content").click();
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
+      await page.keyboard.type(
+        "from 'large.csv' | take 5;\nfrom 'large.csv' | project id, amount | take 5",
+      );
+      await cell.getByTestId("cell-run-button").click();
+      const subtabs = cell.getByTestId("result-subtab");
+      await expect(subtabs).toHaveCount(2);
+      await subtabs.nth(1).click();
+
+      // Fresh result: client sort shows the Sort in query button and column menu offers Sort in query.
+      await cell.getByTestId("grid-col-sort-amount").click();
+      await expect(cell.getByTestId("sort-in-query-button")).toBeVisible();
+
+      // Prepend a new query at the top of the cell so Result 2's statementIndex is now stale.
+      await cell.locator(".cm-content").click();
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
+      await page.keyboard.type(
+        "from 'large.csv' | take 1;\nfrom 'large.csv' | take 5;\nfrom 'large.csv' | project id, amount | take 5",
+      );
+      await expect(cell.getByTestId("cell-stale-badge")).toBeVisible();
+
+      // Footer Sort in query button is gone and column menu omits Sort in query actions.
+      await expect(cell.getByTestId("sort-in-query-button")).toHaveCount(0);
+      await cell.getByTestId("grid-col-menu-amount").click();
+      await expect(
+        page.getByRole("menuitem", { name: /Sort in query/ }),
+      ).toHaveCount(0);
+      await page.keyboard.press("Escape");
+
+      // Cell remained Stale (did not re-run) and still has 2 subtabs from the old run.
+      await expect(cell.getByTestId("cell-stale-badge")).toBeVisible();
+      await expect(subtabs).toHaveCount(2);
+
       expect(await monitor.getViolations()).toEqual([]);
       expect(monitor.pageErrors).toEqual([]);
     } finally {

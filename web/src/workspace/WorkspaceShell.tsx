@@ -363,6 +363,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
 
   // Sort in query (D-066): rewrites `| sort by <col> asc|desc` before any trailing `| render`
   // or updates an existing `sort` in place, then re-runs over all rows.
+  // Rejects stale results whose source text changed since the run (`expectedCellText`).
   const handleSortInQuery = useCallback(
     (
       tabId: string,
@@ -370,6 +371,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       statementIndex: number,
       columnName: string,
       direction: SortDirection,
+      expectedCellText?: string,
     ) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
       if (!tab) {
@@ -377,21 +379,28 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       }
 
       if (target === "script" || tab.kind === "script") {
+        if (
+          expectedCellText !== undefined &&
+          tab.scriptText !== expectedCellText
+        ) {
+          return;
+        }
         const rewritten = rewriteQueryWithSort(
           tab.scriptText,
           columnName,
           direction,
           statementIndex,
         );
-        if (rewritten.changed) {
-          const handle = editorHandlesRef.current.get(tab.scriptEditorId);
-          if (handle) {
-            handle.replaceDoc(rewritten.nextText);
-          } else {
-            editorStateCacheRef.current.delete(tab.scriptEditorId);
-            editorDiagnosticsCacheRef.current.delete(tab.scriptEditorId);
-            handleScriptChange(tabId, rewritten.nextText);
-          }
+        if (!rewritten.changed) {
+          return;
+        }
+        const handle = editorHandlesRef.current.get(tab.scriptEditorId);
+        if (handle) {
+          handle.replaceDoc(rewritten.nextText);
+        } else {
+          editorStateCacheRef.current.delete(tab.scriptEditorId);
+          editorDiagnosticsCacheRef.current.delete(tab.scriptEditorId);
+          handleScriptChange(tabId, rewritten.nextText);
         }
         void execution.runScript(tabId, {
           mode: "cell",
@@ -404,26 +413,28 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       if (!cell || cell.kind !== "datascript") {
         return;
       }
+      if (expectedCellText !== undefined && cell.text !== expectedCellText) {
+        return;
+      }
       const rewritten = rewriteQueryWithSort(
         cell.text,
         columnName,
         direction,
         statementIndex,
       );
-      const nextCells = rewritten.changed
-        ? tab.cells.map((c) =>
-            c.id === cell.id ? { ...c, text: rewritten.nextText } : c,
-          )
-        : tab.cells;
-      if (rewritten.changed) {
-        const handle = editorHandlesRef.current.get(cell.id);
-        if (handle) {
-          handle.replaceDoc(rewritten.nextText);
-        } else {
-          editorStateCacheRef.current.delete(cell.id);
-          editorDiagnosticsCacheRef.current.delete(cell.id);
-          handleCellChange(tabId, cell.id, rewritten.nextText);
-        }
+      if (!rewritten.changed) {
+        return;
+      }
+      const nextCells = tab.cells.map((c) =>
+        c.id === cell.id ? { ...c, text: rewritten.nextText } : c,
+      );
+      const handle = editorHandlesRef.current.get(cell.id);
+      if (handle) {
+        handle.replaceDoc(rewritten.nextText);
+      } else {
+        editorStateCacheRef.current.delete(cell.id);
+        editorDiagnosticsCacheRef.current.delete(cell.id);
+        handleCellChange(tabId, cell.id, rewritten.nextText);
       }
       void execution.runCell(tabId, cell.id, {
         mode: "cell",

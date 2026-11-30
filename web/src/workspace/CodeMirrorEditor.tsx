@@ -16,7 +16,7 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { minimalSetup } from "codemirror";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { cn } from "../components/ui/cn.ts";
 import { toCodeMirrorDiagnostics } from "../editor/cmDiagnostics.ts";
 import {
@@ -362,11 +362,13 @@ export function CodeMirrorEditor({
   onApplySuggestionRef.current = onApplySuggestion;
   canApplySuggestionRef.current = canApplySuggestion;
 
-  // Keep the shared per-editor quick-fix registry synced with the currently mounted instance.
-  liveQuickFixRegistry.set(editorId, {
-    onApply: onApplySuggestion,
-    canApply: canApplySuggestion,
-  });
+  // Keep the shared per-editor quick-fix registry synced after commit (never mutating during render).
+  useLayoutEffect(() => {
+    liveQuickFixRegistry.set(editorId, {
+      onApply: onApplySuggestion,
+      canApply: canApplySuggestion,
+    });
+  }, [editorId, onApplySuggestion, canApplySuggestion]);
 
   useEffect(() => {
     const parent = hostRef.current;

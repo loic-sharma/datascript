@@ -67,6 +67,40 @@ export function computeCellRunFingerprint(
 }
 
 /**
+ * Computes staleness fingerprints for every cell in `cells` in a single O(N) pass, splitting each
+ * cell at most once. Produces strings identical to `computeCellRunFingerprint(cells, i)` for all
+ * `0 <= i < cells.length`.
+ */
+export function computeAllCellRunFingerprints(
+  cells: readonly Cell[],
+): string[] {
+  const fingerprints: string[] = new Array<string>(cells.length);
+  const upstreamLets: string[] = [];
+
+  for (let idx = 0; idx < cells.length; idx += 1) {
+    const cell = cells[idx]!;
+    if (cell.kind !== "datascript") {
+      fingerprints[idx] = `${upstreamLets.join("\x1e")}\x1d`;
+      continue;
+    }
+    fingerprints[idx] = `${upstreamLets.join("\x1e")}\x1d${cell.text}`;
+
+    const split = splitStatements(cell.text);
+    if (split.unsplit) {
+      upstreamLets.push(`\x00unsplit\x00${cell.text}`);
+    } else {
+      for (const stmt of split.statements) {
+        if (stmt.kind === "let") {
+          upstreamLets.push(stmt.text);
+        }
+      }
+    }
+  }
+
+  return fingerprints;
+}
+
+/**
  * Determines what "Run statement at cursor" (`Cmd/Ctrl+Alt+Enter` / gutter button) executes for
  * `cellText` at UTF-16 `cursorOffset` (WEB_UI.md §3):
  *

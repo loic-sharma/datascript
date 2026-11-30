@@ -73,7 +73,7 @@ import {
 import { countDiagnosticsBySeverity } from "./diagnosticMapping.ts";
 import { formatBytes, formatDataFileSnippet } from "./paths.ts";
 import { formatShortcutKeys } from "./platform.ts";
-import { computeCellRunFingerprint } from "./statementAnalysis.ts";
+import { computeAllCellRunFingerprints } from "./statementAnalysis.ts";
 import { resolveDragMove } from "./tabHelpers.ts";
 import type { OpenTab } from "./types.ts";
 import {
@@ -288,6 +288,7 @@ export interface NotebookCanvasProps {
     statementIndex: number,
     columnName: string,
     direction: SortDirection,
+    expectedCellText?: string,
   ) => void;
   onInspectColumn?: (columnName: string) => void;
   onChangeRowLimit?: (nextLimit: number) => void;
@@ -480,6 +481,10 @@ export function NotebookCanvas({
         ? [{ kind: "datascript", text: tab.scriptText }]
         : tab.cells.map(({ kind, text }) => ({ kind, text })),
     [tab.kind, tab.scriptText, tab.cells],
+  );
+  const cellRunFingerprints = useMemo(
+    () => computeAllCellRunFingerprints(wireCells),
+    [wireCells],
   );
   const currentDocumentSignature = useMemo(
     () => computeCheckSignature(tab),
@@ -907,7 +912,7 @@ export function NotebookCanvas({
             /* Plain `.ds` script editor */
             (() => {
               const isScriptRunning = scriptOutput?.status === "running";
-              const scriptFingerprint = computeCellRunFingerprint(wireCells, 0);
+              const scriptFingerprint = cellRunFingerprints[0] ?? "";
               const isScriptStale = Boolean(
                 scriptOutput &&
                   scriptOutput.status !== "running" &&
@@ -1096,7 +1101,7 @@ export function NotebookCanvas({
                           : onJumpToSpan(tab.id, span)
                       }
                       onSortInQuery={
-                        onSortInQuery
+                        onSortInQuery && !isScriptStale
                           ? (stmtIdx, colName, dir) =>
                               onSortInQuery(
                                 tab.id,
@@ -1104,6 +1109,7 @@ export function NotebookCanvas({
                                 stmtIdx,
                                 colName,
                                 dir,
+                                dedupedScriptOutput.cellTextSnapshot,
                               )
                           : undefined
                       }
@@ -1179,7 +1185,7 @@ export function NotebookCanvas({
                       : null;
                     const isCellRunning = cellOutput?.status === "running";
                     const currentFingerprint = !isMarkdown
-                      ? computeCellRunFingerprint(wireCells, index)
+                      ? (cellRunFingerprints[index] ?? "")
                       : "";
                     const isCellStale = Boolean(
                       cellOutput &&
@@ -1791,7 +1797,7 @@ export function NotebookCanvas({
                                       : onJumpToSpan(tab.id, span)
                                   }
                                   onSortInQuery={
-                                    onSortInQuery
+                                    onSortInQuery && !isCellStale
                                       ? (stmtIdx, colName, dir) =>
                                           onSortInQuery(
                                             tab.id,
@@ -1799,6 +1805,7 @@ export function NotebookCanvas({
                                             stmtIdx,
                                             colName,
                                             dir,
+                                            dedupedOutput.cellTextSnapshot,
                                           )
                                       : undefined
                                   }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Cell } from "../../runtime/types.ts";
 import {
+  computeAllCellRunFingerprints,
   computeCellRunFingerprint,
   extractUpstreamLetSegments,
   selectStatementAtCursor,
@@ -110,6 +111,20 @@ describe("upstream-let staleness fingerprinting", () => {
       i === 1 ? { ...c, text: "let orders = from 'orders.csv" } : c,
     );
     expect(computeCellRunFingerprint(brokenUpstream, 3)).not.toBe(fpBefore);
+  });
+
+  it("computeAllCellRunFingerprints matches computeCellRunFingerprint for every cell", () => {
+    const mixed: Cell[] = [
+      ...baseCells,
+      { kind: "datascript", text: "let broken = 'unterminated" },
+      { kind: "markdown", text: "## Footer" },
+      { kind: "datascript", text: "from orders | count" },
+    ];
+    const batch = computeAllCellRunFingerprints(mixed);
+    expect(batch).toHaveLength(mixed.length);
+    for (let i = 0; i < mixed.length; i += 1) {
+      expect(batch[i]).toBe(computeCellRunFingerprint(mixed, i));
+    }
   });
 });
 

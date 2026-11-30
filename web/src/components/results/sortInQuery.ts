@@ -32,6 +32,13 @@ const MUST_QUOTE_SORT_NAMES = new Set([
 const PLAIN_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
+ * Trailing pipeline stages that preserve row order and column visibility after a `sort` / `order`
+ * stage. Only when every stage after an existing sort is in this set can we rewrite that sort in
+ * place instead of appending/inserting a new sort stage at the end.
+ */
+const SAFE_TRAILING_AFTER_SORT = new Set(["take", "limit", "render"]);
+
+/**
  * Formats a column name for DataScript `sort by <col> <dir>`, quoting non-identifiers and
  * reserved words as `['...']`.
  */
@@ -138,8 +145,8 @@ function parsePipelineStages(stmtText: string): PipelineStage[] {
     }
     const operatorName = stmtText.slice(bodyStart, opEnd).toLowerCase();
 
-    // Trim trailing whitespace/newlines before the next pipe (preserve inline comments on same line?
-    // Walk tokens to find the last non-trivia char in `[bodyStart, nextLimit)`).
+    // Find the end of the last non-trivia token in `[bodyStart, nextLimit)` so trailing
+    // whitespace and comments before the next pipe stay intact when replacing a stage.
     let scan = bodyStart;
     let bodyEnd = bodyStart;
     while (scan < nextLimit) {
@@ -204,8 +211,6 @@ export function rewriteQueryWithSort(
   const sortClause = `sort by ${formattedCol} ${direction}`;
 
   let nextStmtText: string;
-
-const SAFE_TRAILING_AFTER_SORT = new Set(["take", "limit", "render"]);
 
   // 1. Update an existing top-level `sort` / `order` stage in place ONLY when every stage after
   //    it preserves row order and column visibility (e.g. `take`, `limit`, `render`). If an
