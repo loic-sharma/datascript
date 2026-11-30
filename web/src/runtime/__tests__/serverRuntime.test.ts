@@ -616,6 +616,44 @@ describe("ServerRuntime — writeFile keepalive (M4-02 carry-over)", () => {
     const secondInit = mockFetch.mock.calls[1]![1] as RequestInit;
     expect(secondInit.keepalive).toBeUndefined();
   });
+
+  it("enforces the 64 KiB keepalive budget cumulatively across concurrent in-flight writes", async () => {
+    const resolvers: Array<() => void> = [];
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvers.push(() => resolve(jsonResponse({ version: "v2" })));
+        }),
+    );
+    const runtime = new ServerRuntime({ fetch: mockFetch });
+
+    // Two 40 KiB writes: each fits 64 KiB on its own, but together (80 KiB) they exceed the cap.
+    const chunk = "a".repeat(40 * 1024);
+    const p1 = runtime.writeFile("a.ds", { text: chunk }, "v1", {
+      keepalive: true,
+    });
+    const p2 = runtime.writeFile("b.ds", { text: chunk }, "v1", {
+      keepalive: true,
+    });
+
+    expect((mockFetch.mock.calls[0]![1] as RequestInit).keepalive).toBe(true);
+    expect(
+      (mockFetch.mock.calls[1]![1] as RequestInit).keepalive,
+    ).toBeUndefined();
+
+    // Once the first request settles, its budget is released for subsequent keepalive writes.
+    resolvers[0]!();
+    await p1;
+
+    const p3 = runtime.writeFile("c.ds", { text: chunk }, "v1", {
+      keepalive: true,
+    });
+    expect((mockFetch.mock.calls[2]![1] as RequestInit).keepalive).toBe(true);
+
+    resolvers[1]!();
+    resolvers[2]!();
+    await Promise.all([p2, p3]);
+  });
 });
 
 describe("ServerRuntime — WS /api/ws streaming runs & workspace sync (M4-09)", () => {
@@ -728,6 +766,9 @@ describe("ServerRuntime — WS /api/ws streaming runs & workspace sync (M4-09)",
       1, 2, 3, 4,
     ]);
 
+    // With no workspace listeners, the idle socket closed when run 1 finished.
+    expect(sockets[0]!.closed).toBe(true);
+
     // Active run cancelled after open sends `{ type: "cancel", runId }`.
     const events3: RunEvent[] = [];
     const handle3 = runtime.run(
@@ -738,12 +779,14 @@ describe("ServerRuntime — WS /api/ws streaming runs & workspace sync (M4-09)",
       },
       (ev) => events3.push(ev),
     );
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.open();
     handle3.cancel();
-    expect(JSON.parse(sockets[0]!.sent.at(-1)!)).toEqual({
+    expect(JSON.parse(sockets[1]!.sent.at(-1)!)).toEqual({
       type: "cancel",
       runId: handle3.runId,
     });
-    sockets[0]!.receiveText({ type: "cancelled", runId: handle3.runId });
+    sockets[1]!.receiveText({ type: "cancelled", runId: handle3.runId });
     expect(events3).toEqual([{ type: "cancelled", runId: handle3.runId }]);
 
     runtime.dispose();
@@ -853,5 +896,119 @@ describe("ServerRuntime — WS /api/ws streaming runs & workspace sync (M4-09)",
 
     unsub();
     runtime.dispose();
+  });
+
+  it("terminates runs owned by a CLOSING socket when a replacement socket is opened", () => {
+    const sockets: FakeWebSocket[] = [];
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: vi.fn<typeof fetch>(),
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    // Run 1 starts on socket 0.
+    const events1: RunEvent[] = [];
+    const handle1 = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => events1.push(ev),
+    );
+    sockets[0]!.open();
+    expect(sockets[0]!.sent).toHaveLength(1);
+
+    // Server initiates close handshake (readyState = CLOSING = 2) before `onclose` fires.
+    sockets[0]!.readyState = 2;
+
+    // Starting run 2 opens a replacement socket (sockets[1]).
+    const events2: RunEvent[] = [];
+    const handle2 = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'customers.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => events2.push(ev),
+    );
+    expect(sockets).toHaveLength(2);
+
+    // When the old socket finishes closing, run 1 MUST receive an error (never hang),
+    // while run 2 stays healthy on the replacement socket.
+    sockets[0]!.drop();
+    expect(events1).toEqual([
+      {
+        type: "error",
+        runId: handle1.runId,
+        error: expect.stringContaining("closed"),
+      },
+    ]);
+    expect(events2).toEqual([]);
+
+    sockets[1]!.open();
+    expect(sockets[1]!.sent).toHaveLength(1);
+    sockets[1]!.receiveText({
+      type: "done",
+      runId: handle2.runId,
+      ok: true,
+      durationMs: 2,
+      resultCount: 0,
+      bindingsCount: 0,
+      version: 1,
+      diagnostics: [],
+    });
+    expect(events2).toHaveLength(1);
+    expect(events2[0]!.type).toBe("done");
+
+    runtime.dispose();
+  });
+
+  it("closes the WebSocket once the last active run ends after workspace sync unsubscribed", () => {
+    const sockets: FakeWebSocket[] = [];
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: vi.fn<typeof fetch>(),
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const unsub = runtime.subscribeWorkspace(() => {});
+    sockets[0]!.open();
+
+    const events: RunEvent[] = [];
+    const handle = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => events.push(ev),
+    );
+
+    // Unsubscribe while the run is active -> socket must stay open until the run finishes.
+    unsub();
+    expect(sockets[0]!.closed).toBe(false);
+
+    // Once the last run ends with no workspace listeners left, the socket closes cleanly.
+    sockets[0]!.receiveText({
+      type: "done",
+      runId: handle.runId,
+      ok: true,
+      durationMs: 1,
+      resultCount: 0,
+      bindingsCount: 0,
+      version: 1,
+      diagnostics: [],
+    });
+    expect(events).toHaveLength(1);
+    expect(sockets[0]!.closed).toBe(true);
   });
 });

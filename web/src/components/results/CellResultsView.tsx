@@ -313,6 +313,7 @@ export function CellResultsView({
               isNotebook={isNotebook}
               canApplyFix={canApplyFix}
               canJump={canJumpFromRun}
+              disabledJumpHint="Re-run cell to update diagnostic locations"
               onApplyFix={onApplyFix}
               onJumpToSpan={onJumpToSpan}
             />
@@ -335,6 +336,7 @@ export function CellResultsView({
               isNotebook={isNotebook}
               canApplyFix={canApplyFix}
               canJump={canJumpFromRun}
+              disabledJumpHint="Re-run cell to update diagnostic locations"
               onApplyFix={onApplyFix}
               onJumpToSpan={onJumpToSpan}
             />

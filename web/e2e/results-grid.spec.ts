@@ -641,6 +641,167 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
       await instance.stop();
     }
   });
+
+  test("clearing an unrelated cell's output during Run all lets remaining cells finish, and inserting a cell above DS1085 disables its jump link", async ({
+    page,
+  }) => {
+    const notebook = [
+      "```ds",
+      "from 'orders.csv' | take 1",
+      "```",
+      "",
+      "```ds",
+      "from 'orders.csv' | take 2",
+      "```",
+      "",
+      "```ds",
+      "from 'orders.csv' | take 3",
+      "```",
+      "",
+    ].join("\n");
+
+    const instance = await startDsUi({
+      rootName: "clear-batch-demo",
+      files: {
+        "orders.csv": SAMPLE_ORDERS_CSV,
+        "batch.dsnb": notebook,
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+
+      // Hold cell 2 (targetCellIndex === 1) in "running" state until we release it, while letting
+      // cell 1 and cell 3 complete immediately via the real server!
+      const gate: { release: (() => void) | null; holdNextCell2: boolean } = {
+        release: null,
+        holdNextCell2: true,
+      };
+      let cell2Held!: () => void;
+      const cell2Started = new Promise<void>((resolve) => {
+        cell2Held = resolve;
+      });
+
+      await page.routeWebSocket(/\/api\/ws$/, (ws) => {
+        const server = ws.connectToServer();
+        const heldFrames: (string | Buffer)[] = [];
+        let cell2RunId: string | null = null;
+
+        ws.onMessage((raw) => {
+          try {
+            const msg = JSON.parse(String(raw)) as {
+              type?: string;
+              runId?: string;
+              targetCellIndex?: number;
+            };
+            if (
+              gate.holdNextCell2 &&
+              msg.type === "run" &&
+              msg.targetCellIndex === 1 &&
+              msg.runId
+            ) {
+              gate.holdNextCell2 = false;
+              cell2RunId = msg.runId;
+            }
+          } catch {
+            // ignore non-JSON
+          }
+          server.send(raw);
+        });
+
+        server.onMessage((raw) => {
+          if (cell2RunId && typeof raw === "string") {
+            try {
+              const msg = JSON.parse(raw) as { type?: string; runId?: string };
+              if (msg.runId === cell2RunId && msg.type === "done") {
+                heldFrames.push(raw);
+                cell2Held();
+                gate.release = () => {
+                  cell2RunId = null;
+                  for (const frame of heldFrames.splice(0)) {
+                    ws.send(frame);
+                  }
+                };
+                return;
+              }
+            } catch {
+              // pass through
+            }
+          }
+          ws.send(raw);
+        });
+      });
+
+      await page.reload({ waitUntil: "networkidle" });
+      await page.getByTestId("tree-row-batch.dsnb").click();
+
+      const cells = page.getByTestId("notebook-cell");
+      await expect(cells).toHaveCount(3);
+
+      // Start Run all: cell 1 finishes immediately, cell 2 pauses right before `done`.
+      await page.getByTestId("run-all-button").click();
+      await cell2Started;
+
+      await expect(cells.nth(0).getByTestId("cell-status-line")).toContainText(
+        "1 row",
+      );
+      await expect(cells.nth(1).getByTestId("cell-running-badge")).toBeVisible();
+
+      // Clear cell 1's output via its overflow menu while cell 2 is still running.
+      await cells.nth(0).getByTestId("cell-more-button").click();
+      await page.getByRole("menuitem", { name: "Clear output" }).click();
+      await expect(cells.nth(0).getByTestId("cell-status-line")).toHaveCount(0);
+
+      // Release cell 2 -> cell 2 AND cell 3 MUST both finish!
+      gate.release?.();
+      await expect(cells.nth(1).getByTestId("cell-status-line")).toContainText(
+        "2 rows",
+      );
+      await expect(cells.nth(2).getByTestId("cell-status-line")).toContainText(
+        "3 rows",
+      );
+
+      // Now verify DS1085 jump link becomes disabled with re-run hint after inserting a cell above.
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await cells.nth(0).locator(".cm-content").click();
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
+      await page.keyboard.type("let orders = from 'missing_file.csv';");
+      await cells.nth(1).locator(".cm-content").click();
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
+      await page.keyboard.type("from orders | take 1");
+
+      await cells.nth(1).getByTestId("cell-run-button").click();
+      const ds1085Jump = cells
+        .nth(1)
+        .getByTestId("run-diagnostics")
+        .getByTestId("diagnostic-jump-link")
+        .first();
+      await expect(ds1085Jump).toBeEnabled();
+
+      // Insert a Markdown cell below cell 1 (above cell 2) -> shifts cell 2 to index 2 and stales DS1085.
+      await cells.nth(0).getByTestId("cell-more-button").click();
+      await page
+        .getByRole("menuitem", { name: "Add Markdown cell below" })
+        .click();
+
+      const shiftedCell = page.getByTestId("notebook-cell").nth(2);
+      const staleJump = shiftedCell
+        .getByTestId("run-diagnostics")
+        .getByTestId("diagnostic-jump-link")
+        .first();
+      await expect(staleJump).toBeDisabled();
+      await expect(staleJump).toHaveAttribute(
+        "title",
+        "Re-run cell to update diagnostic locations",
+      );
+
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
 });
 
 test.describe("M4-09 visual-regression baselines (both themes @ 1280 & 1440)", () => {

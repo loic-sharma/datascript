@@ -206,6 +206,8 @@ export function useCellExecution({
   const activeRunsRef = useRef<Map<string, ActiveRunEntry>>(new Map());
   // Monotonic batch tokens per tab so cancelling a batch immediately stops sequential loops.
   const batchTokenByTabRef = useRef<Map<string, number>>(new Map());
+  // Tracks which cell is currently being awaited by an active batch on each tab.
+  const activeBatchCellByTabRef = useRef<Map<string, string>>(new Map());
   const defaultRowLimitRef = useRef(defaultRowLimit);
   defaultRowLimitRef.current = defaultRowLimit;
 
@@ -554,11 +556,17 @@ export function useCellExecution({
 
   const cancelTarget = useCallback(
     (tabId: string, target: string | "script") => {
-      // Cancel any running batch on this tab too if cancelling a cell inside it.
-      batchTokenByTabRef.current.set(
-        tabId,
-        (batchTokenByTabRef.current.get(tabId) ?? 0) + 1,
-      );
+      // Only stop a running batch on this tab if cancelling the cell currently executing in it.
+      if (
+        target !== "script" &&
+        activeBatchCellByTabRef.current.get(tabId) === target
+      ) {
+        batchTokenByTabRef.current.set(
+          tabId,
+          (batchTokenByTabRef.current.get(tabId) ?? 0) + 1,
+        );
+        activeBatchCellByTabRef.current.delete(tabId);
+      }
       const targetKey = target === "script" ? SCRIPT_OUTPUT_KEY : target;
       const compoundKey = `${tabId}\0${targetKey}`;
       const entry = activeRunsRef.current.get(compoundKey);
@@ -574,6 +582,7 @@ export function useCellExecution({
       tabId,
       (batchTokenByTabRef.current.get(tabId) ?? 0) + 1,
     );
+    activeBatchCellByTabRef.current.delete(tabId);
     const prefix = `${tabId}\0`;
     for (const [key, entry] of [...activeRunsRef.current.entries()]) {
       if (key.startsWith(prefix)) {
@@ -604,17 +613,24 @@ export function useCellExecution({
         .filter((c) => c.kind === "datascript")
         .map((c) => c.id);
 
-      for (const cellId of targetCellIds) {
-        if (batchTokenByTabRef.current.get(tabId) !== batchToken) {
-          return;
+      try {
+        for (const cellId of targetCellIds) {
+          if (batchTokenByTabRef.current.get(tabId) !== batchToken) {
+            return;
+          }
+          activeBatchCellByTabRef.current.set(tabId, cellId);
+          const ok = await runCell(tabId, cellId, {
+            mode: "cell",
+            nowMicros: sharedNowMicros,
+          });
+          if (!ok) {
+            // Stop at the first failing or cancelled cell so earlier outputs remain visible.
+            return;
+          }
         }
-        const ok = await runCell(tabId, cellId, {
-          mode: "cell",
-          nowMicros: sharedNowMicros,
-        });
-        if (!ok) {
-          // Stop at the first failing or cancelled cell so earlier outputs remain visible.
-          return;
+      } finally {
+        if (batchTokenByTabRef.current.get(tabId) === batchToken) {
+          activeBatchCellByTabRef.current.delete(tabId);
         }
       }
     },
@@ -642,10 +658,16 @@ export function useCellExecution({
 
   const clearCellOutput = useCallback(
     (tabId: string, cellId: string) => {
-      cancelTarget(tabId, cellId);
+      // Cancel only this cell's own active run (if any); do not abort a running batch on
+      // another cell in the same tab.
+      const compoundKey = `${tabId}\0${cellId}`;
+      const entry = activeRunsRef.current.get(compoundKey);
+      if (entry) {
+        entry.handle.cancel();
+      }
       setCellOutput(tabId, cellId, () => undefined);
     },
-    [cancelTarget, setCellOutput],
+    [setCellOutput],
   );
 
   const isTabRunning = useCallback(

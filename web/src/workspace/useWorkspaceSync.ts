@@ -85,6 +85,8 @@ export function useWorkspaceSync({
           }
           const tabId = tab.id;
           const filePath = tab.path;
+          const capturedVersion = queue.getState().version;
+          const capturedVersionSeq = queue.getVersionSeq();
           void runtime.readFile(filePath).then(
             (fresh) => {
               if (!active) {
@@ -92,10 +94,15 @@ export function useWorkspaceSync({
               }
               const latestTab = tabsRef.current.find((t) => t.id === tabId);
               const latestQueue = saveQueues.get(tabId);
-              if (latestTab && latestQueue) {
+              if (
+                latestTab &&
+                latestQueue === queue &&
+                latestQueue.getVersionSeq() === capturedVersionSeq
+              ) {
                 latestQueue.markExternalConflict(
                   tabToDocInput(latestTab),
                   fresh.version,
+                  capturedVersion,
                 );
               }
             },
@@ -107,8 +114,16 @@ export function useWorkspaceSync({
               }
               const latestTab = tabsRef.current.find((t) => t.id === tabId);
               const latestQueue = saveQueues.get(tabId);
-              if (latestTab && latestQueue) {
-                latestQueue.markExternalConflict(tabToDocInput(latestTab));
+              if (
+                latestTab &&
+                latestQueue === queue &&
+                latestQueue.getVersionSeq() === capturedVersionSeq
+              ) {
+                latestQueue.markExternalConflict(
+                  tabToDocInput(latestTab),
+                  undefined,
+                  capturedVersion,
+                );
               }
             },
           );

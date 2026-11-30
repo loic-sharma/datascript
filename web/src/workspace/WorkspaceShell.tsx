@@ -44,6 +44,7 @@ import { useGlobalShortcuts } from "./useGlobalShortcuts.ts";
 import {
   EMPTY_TAB_CHECK_STATE,
   canApplySuggestionForTab,
+  computeCheckSignature,
   useLiveCheck,
 } from "./useLiveCheck.ts";
 import { useOpenTabs } from "./useOpenTabs.ts";
@@ -323,6 +324,25 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       }
     },
     [tabsRef, editorHandlesRef, handleFocusCell, handleSetCellEditing],
+  );
+
+  // Defense-in-depth staleness check for run-diagnostic jump links (e.g. DS1085): even though
+  // DiagnosticCard disables stale buttons, also verify the tab's current document signature here.
+  const handleJumpToSpanFromRun = useCallback(
+    (tabId: string, span: CellUtf16Span, runDocumentSignature?: string) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) {
+        return;
+      }
+      if (
+        runDocumentSignature !== undefined &&
+        computeCheckSignature(tab) !== runDocumentSignature
+      ) {
+        return;
+      }
+      jumpToSpanUnchecked(tabId, span);
+    },
+    [tabsRef, jumpToSpanUnchecked],
   );
 
   // Cross-cell / intra-cell jump link from live-check secondary diagnostic labels (e.g. DS1003).
@@ -696,7 +716,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onSetCellEditing={tabsState.handleSetCellEditing}
           onApplyFix={handleApplyFix}
           onJumpToSpan={handleJumpToSpan}
-          onJumpToSpanFromRun={jumpToSpanUnchecked}
+          onJumpToSpanFromRun={handleJumpToSpanFromRun}
           onRunCell={(tabId, cellId) => void execution.runCell(tabId, cellId)}
           onRunStatementAtCursor={(tabId, target) =>
             void execution.runStatementAtCursor(tabId, target)
@@ -706,6 +726,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           }
           onRunScript={(tabId) => void execution.runScript(tabId)}
           onCancelRun={execution.cancelTarget}
+          onClearCellOutput={execution.clearCellOutput}
           onSortInQuery={handleSortInQuery}
           onInspectColumn={handleInspectColumn}
           onChangeRowLimit={handleChangeRowLimit}

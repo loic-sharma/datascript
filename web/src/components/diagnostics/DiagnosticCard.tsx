@@ -48,6 +48,8 @@ export interface DiagnosticCardProps {
   canApplyFix?: boolean;
   /** Whether secondary jump links are fresh (defaults to `canApplyFix`). */
   canJump?: boolean;
+  /** Optional tooltip shown on disabled secondary jump links when stale. */
+  disabledJumpHint?: string;
   /** Invoked when the user clicks **Apply fix** on a machine-applicable suggestion. */
   onApplyFix?: (suggestion: CellSuggestion) => void;
   /** Invoked when the user clicks a secondary-label jump link (e.g. `DS1003` first definition). */
@@ -66,6 +68,7 @@ export function DiagnosticCard({
   isNotebook = true,
   canApplyFix = true,
   canJump,
+  disabledJumpHint = "Waiting for live check to finish…",
   onApplyFix,
   onJumpToSpan,
   className,
@@ -163,7 +166,7 @@ export function DiagnosticCard({
           <button
             type="button"
             disabled={!jumpEnabled}
-            title={!jumpEnabled ? "Waiting for live check to finish…" : undefined}
+            title={!jumpEnabled ? disabledJumpHint : undefined}
             data-testid="diagnostic-jump-link"
             data-target-cell-index={label.span.cellIndex}
             onClick={(e) => {

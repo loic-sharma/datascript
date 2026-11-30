@@ -836,4 +836,37 @@ describe("FileSaveQueue", () => {
       "v2-external",
     );
   });
+
+  it("ignores stale rescan markExternalConflict when a save already advanced past observedAtVersion", async () => {
+    const writeFile = vi.fn(async () => ({ version: "v2" }));
+    const queue = new FileSaveQueue({
+      runtime: { writeFile },
+      path: "sales.dsnb",
+      initialVersion: "v1",
+      debounceMs: 500,
+    });
+
+    const versionBeforeRescan = queue.getState().version;
+    const seqBeforeRescan = queue.getVersionSeq();
+
+    // Auto-save completes while the reconnect rescan's GET /api/file is in flight.
+    queue.enqueue(nb("from 'orders.csv' | take 5"));
+    const flushRes = await queue.flush();
+    expect(flushRes).toEqual({ ok: true, status: "idle", version: "v2" });
+    expect(queue.getVersionSeq()).toBeGreaterThan(seqBeforeRescan);
+
+    // Stale GET resolves with old version "v1" observed when queue was at "v1": MUST NOT conflict.
+    expect(
+      queue.markExternalConflict(
+        nb("from 'orders.csv' | take 5"),
+        "v1",
+        versionBeforeRescan,
+      ),
+    ).toBe(false);
+    expect(queue.getState()).toMatchObject({
+      status: "idle",
+      version: "v2",
+      hasUnsavedChanges: false,
+    });
+  });
 });

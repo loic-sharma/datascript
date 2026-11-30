@@ -271,12 +271,17 @@ export interface NotebookCanvasProps {
     originCellIndex?: number,
   ) => void;
   onJumpToSpan: (tabId: string, span: CellUtf16Span) => void;
-  onJumpToSpanFromRun?: (tabId: string, span: CellUtf16Span) => void;
+  onJumpToSpanFromRun?: (
+    tabId: string,
+    span: CellUtf16Span,
+    runDocumentSignature?: string,
+  ) => void;
   onRunCell?: (tabId: string, cellId: string) => void;
   onRunStatementAtCursor?: (tabId: string, target: string | "script") => void;
   onRunCellAndBelow?: (tabId: string, cellId: string) => void;
   onRunScript?: (tabId: string) => void;
   onCancelRun?: (tabId: string, target: string | "script") => void;
+  onClearCellOutput?: (tabId: string, cellId: string) => void;
   onSortInQuery?: (
     tabId: string,
     target: string | "script",
@@ -449,6 +454,7 @@ export function NotebookCanvas({
   onRunCellAndBelow,
   onRunScript,
   onCancelRun,
+  onClearCellOutput,
   onSortInQuery,
   onInspectColumn,
   onChangeRowLimit,
@@ -1081,7 +1087,13 @@ export function NotebookCanvas({
                         onApplyFix(tab.id, suggestion, 0)
                       }
                       onJumpToSpan={(span) =>
-                        (onJumpToSpanFromRun ?? onJumpToSpan)(tab.id, span)
+                        onJumpToSpanFromRun
+                          ? onJumpToSpanFromRun(
+                              tab.id,
+                              span,
+                              dedupedScriptOutput.documentSignature,
+                            )
+                          : onJumpToSpan(tab.id, span)
                       }
                       onSortInQuery={
                         onSortInQuery
@@ -1261,6 +1273,17 @@ export function NotebookCanvas({
                               >
                                 Run cell &amp; below
                               </MenuItem>
+                              {onClearCellOutput && (
+                                <MenuItem
+                                  disabled={!cellOutput}
+                                  icon={<Icon icon={X} size={16} />}
+                                  onSelect={() =>
+                                    onClearCellOutput(tab.id, cell.id)
+                                  }
+                                >
+                                  Clear output
+                                </MenuItem>
+                              )}
                               <MenuSeparator />
                             </>
                           )}
@@ -1759,10 +1782,13 @@ export function NotebookCanvas({
                                     onApplyFix(tab.id, suggestion, index)
                                   }
                                   onJumpToSpan={(span) =>
-                                    (onJumpToSpanFromRun ?? onJumpToSpan)(
-                                      tab.id,
-                                      span,
-                                    )
+                                    onJumpToSpanFromRun
+                                      ? onJumpToSpanFromRun(
+                                          tab.id,
+                                          span,
+                                          dedupedOutput.documentSignature,
+                                        )
+                                      : onJumpToSpan(tab.id, span)
                                   }
                                   onSortInQuery={
                                     onSortInQuery

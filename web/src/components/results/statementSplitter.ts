@@ -43,6 +43,13 @@ export function scanStringLiteral(
       return { nextIndex: i, terminated: false };
     }
     if (!isVerbatim && ch === "\\") {
+      if (
+        i + 1 >= src.length ||
+        src[i + 1] === "\n" ||
+        src[i + 1] === "\r"
+      ) {
+        return { nextIndex: i + 1, terminated: false };
+      }
       i += 2;
       continue;
     }

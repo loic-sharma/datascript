@@ -298,6 +298,7 @@ export function useOpenTabs({
     runtime,
     onSaveStateChange: handleSaveStateChange,
     hasOtherUnsavedTabs,
+    getActiveTabId: () => activeTabIdRef.current,
   });
 
   const scrollTabToTop = useCallback((tabId: string) => {

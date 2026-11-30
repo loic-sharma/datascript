@@ -169,6 +169,8 @@ export class FileSaveQueue {
   } | null = null;
 
   private generation = 0;
+  /** Monotonic counter incremented every time `this.version` changes (save, reload, overwrite). */
+  private versionSeq = 0;
   private disposed = false;
 
   private listeners = new Set<(state: SaveQueueState) => void>();
@@ -317,21 +319,34 @@ export class FileSaveQueue {
     return promise;
   }
 
+  /** Returns a monotonic counter incremented every time the queue's confirmed disk version changes. */
+  getVersionSeq(): number {
+    return this.versionSeq;
+  }
+
   /**
    * Transitions the queue into `"conflict"` when `WS /api/ws` `workspaceChanged` reports that
    * this file changed externally on disk (M4-09, WEB_UI.md §4.1), without waiting for a save.
    *
-   * Ignores events whose `diskVersion` already matches the queue's confirmed version. When a
-   * `PUT` is currently in flight, defers the check until that `PUT` settles so the server's own
-   * save response is never misclassified as an external edit.
+   * Ignores events whose `diskVersion` already matches the queue's confirmed version, and ignores
+   * stale async observations (`observedAtVersion`) when the queue has already saved or reloaded
+   * past that version. When a `PUT` is currently in flight, defers the check until that `PUT`
+   * settles so the server's own save response is never misclassified as an external edit.
    *
    * Returns `true` if the queue immediately transitioned into `"conflict"`.
    */
   markExternalConflict(
     currentDoc: FileDocumentInput,
     diskVersion?: string,
+    observedAtVersion?: string,
   ): boolean {
     if (this.disposed) {
+      return false;
+    }
+    if (
+      observedAtVersion !== undefined &&
+      observedAtVersion !== this.version
+    ) {
       return false;
     }
     if (diskVersion !== undefined && diskVersion === this.version) {
@@ -392,6 +407,7 @@ export class FileSaveQueue {
     this.generation += 1;
     this.clearTimers();
     this.version = newVersion;
+    this.versionSeq += 1;
     this.status = "idle";
     this.error = null;
     this.retryAttempt = 0;
@@ -438,6 +454,7 @@ export class FileSaveQueue {
     this.generation += 1;
     this.clearTimers();
     this.version = diskVersion;
+    this.versionSeq += 1;
     this.error = null;
     this.retryAttempt = 0;
     this.inFlightDoc = null;
@@ -613,6 +630,7 @@ export class FileSaveQueue {
 
   private onWriteSuccess(newVersion: string): void {
     this.version = newVersion;
+    this.versionSeq += 1;
     const completedDoc = this.inFlightDoc;
     this.inFlightDoc = null;
     this.retryDoc = null;

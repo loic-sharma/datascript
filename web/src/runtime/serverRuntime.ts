@@ -121,6 +121,8 @@ export interface ServerRuntimeOptions {
 interface ActiveRunEntry {
   readonly runId: string;
   readonly onEvent: (ev: RunEvent) => void;
+  /** The WebSocket instance that owns (or will send) this run. */
+  socket: WebSocketLike | null;
   /** Serialized client `run` payload if still queued waiting for socket `open`, else `null`. */
   pendingPayload: string | null;
   cancelRequested: boolean;
@@ -151,6 +153,7 @@ export class ServerRuntime implements Runtime {
   private runSeq = 0;
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   private readonly workspaceListeners = new Set<(ev: WorkspaceEvent) => void>();
+  private inFlightKeepaliveBytes = 0;
   private disposed = false;
 
   constructor(options: ServerRuntimeOptions = {}) {
@@ -297,6 +300,7 @@ export class ServerRuntime implements Runtime {
     const entry: ActiveRunEntry = {
       runId,
       onEvent,
+      socket: null,
       pendingPayload: serialized,
       cancelRequested: false,
       terminated: false,
@@ -314,6 +318,7 @@ export class ServerRuntime implements Runtime {
       });
       return { runId, cancel() {} };
     }
+    entry.socket = ws;
 
     if (ws.readyState === WS_OPEN) {
       entry.pendingPayload = null;
@@ -442,6 +447,11 @@ export class ServerRuntime implements Runtime {
     }
     this.clearReconnectTimer();
 
+    if (this.ws && this.wsHasConnectedOnce) {
+      // Replacing a closing/closed socket: emit `rescan: true` when the replacement opens.
+      this.wsNeedsRescanOnOpen = true;
+    }
+
     let socket: WebSocketLike;
     try {
       socket = this.createWebSocketImpl(this.resolveWsUrl());
@@ -461,9 +471,13 @@ export class ServerRuntime implements Runtime {
       this.wsNeedsRescanOnOpen = false;
       this.wsReconnectAttempt = 0;
 
-      // Flush any `run` requests queued while the socket was connecting.
+      // Flush any `run` requests queued for this socket while it was connecting.
       for (const entry of [...this.activeRuns.values()]) {
-        if (entry.terminated || entry.pendingPayload === null) {
+        if (
+          entry.terminated ||
+          entry.socket !== socket ||
+          entry.pendingPayload === null
+        ) {
           continue;
         }
         const payload = entry.pendingPayload;
@@ -505,20 +519,19 @@ export class ServerRuntime implements Runtime {
     };
 
     socket.onclose = () => {
-      if (this.ws !== socket) {
-        return;
+      const isCurrentSocket = this.ws === socket;
+      if (isCurrentSocket) {
+        this.ws = null;
       }
-      this.ws = null;
 
-      // Fail or cancel any active runs on the dropped socket so callers never hang.
-      const droppedRuns = [...this.activeRuns.values()];
-      this.activeRuns.clear();
+      // Fail or cancel every active run owned by THIS socket (even if a replacement socket has
+      // already taken `this.ws` while this socket was in the CLOSING state).
+      const droppedRuns = [...this.activeRuns.values()].filter(
+        (entry) => entry.socket === socket,
+      );
       for (const entry of droppedRuns) {
-        if (entry.terminated) {
-          continue;
-        }
-        entry.terminated = true;
-        entry.onEvent(
+        this.terminateRun(
+          entry,
           entry.cancelRequested
             ? { type: "cancelled", runId: entry.runId }
             : {
@@ -529,7 +542,7 @@ export class ServerRuntime implements Runtime {
         );
       }
 
-      if (!this.disposed && this.workspaceListeners.size > 0) {
+      if (isCurrentSocket && !this.disposed && this.workspaceListeners.size > 0) {
         this.wsNeedsRescanOnOpen = true;
         this.wsReconnectAttempt += 1;
         const delay = this.wsReconnectDelay(this.wsReconnectAttempt);
@@ -559,9 +572,10 @@ export class ServerRuntime implements Runtime {
       return;
     }
 
-    if (this.ws && this.ws.readyState === WS_OPEN) {
+    const ownerSocket = entry.socket;
+    if (ownerSocket && ownerSocket.readyState === WS_OPEN) {
       try {
-        this.ws.send(JSON.stringify({ type: "cancel", runId }));
+        ownerSocket.send(JSON.stringify({ type: "cancel", runId }));
       } catch {
         this.terminateRun(entry, { type: "cancelled", runId });
       }
@@ -577,6 +591,9 @@ export class ServerRuntime implements Runtime {
     entry.terminated = true;
     this.activeRuns.delete(entry.runId);
     entry.onEvent(event);
+    if (this.activeRuns.size === 0 && this.workspaceListeners.size === 0) {
+      this.closeSocketCleanly();
+    }
   }
 
   private handleWsMessage(data: unknown): void {
@@ -721,13 +738,16 @@ export class ServerRuntime implements Runtime {
       init.body = serializedBody;
     }
 
+    let reservedKeepaliveBytes = 0;
     if (options.keepalive) {
       const bodyBytes =
         serializedBody !== undefined
           ? textEncoder.encode(serializedBody).byteLength
           : 0;
-      if (bodyBytes <= MAX_KEEPALIVE_BODY_BYTES) {
+      if (this.inFlightKeepaliveBytes + bodyBytes <= MAX_KEEPALIVE_BODY_BYTES) {
         init.keepalive = true;
+        reservedKeepaliveBytes = bodyBytes;
+        this.inFlightKeepaliveBytes += reservedKeepaliveBytes;
       }
     }
 
@@ -780,6 +800,12 @@ export class ServerRuntime implements Runtime {
         throw this.classifyTransportError(path, false, cause);
       }
     } finally {
+      if (reservedKeepaliveBytes > 0) {
+        this.inFlightKeepaliveBytes = Math.max(
+          0,
+          this.inFlightKeepaliveBytes - reservedKeepaliveBytes,
+        );
+      }
       if (timeoutHandle !== undefined) {
         clearTimeout(timeoutHandle);
       }

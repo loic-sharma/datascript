@@ -188,4 +188,13 @@ describe("selectStatementAtCursor", () => {
       statementIndex: 0,
     });
   });
+
+  it("does not swallow a newline after a trailing backslash in an unterminated string", () => {
+    const src = "from 'a.csv' | where s == 'abc\\\n; from 'b.csv' | take 1";
+    const secondStmtOffset = src.indexOf("take 1");
+    expect(selectStatementAtCursor(src, secondStmtOffset)).toEqual({
+      mode: "statement",
+      statementIndex: 1,
+    });
+  });
 });
