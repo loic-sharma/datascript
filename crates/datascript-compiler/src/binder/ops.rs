@@ -25,7 +25,8 @@ pub(super) enum Naming {
     /// Derived from the expression (`sum_amount`, a `by` key's column). On a collision it gets
     /// `1`, `2`, … appended.
     Derived(String),
-    /// Nothing to derive it from: `Column1`, `Column2`, ….
+    /// Nothing to derive it from: `column_1`, `column_2`, …. The underscore matches the names
+    /// `read_csv(header = false)` gives its columns, so every unnamed column is spelled alike.
     Generated,
 }
 
@@ -87,7 +88,7 @@ impl Binder<'_> {
                 Naming::Derived(base) => unique_name(base, &taken),
                 Naming::Generated => loop {
                     generated += 1;
-                    let name = format!("Column{generated}");
+                    let name = format!("column_{generated}");
                     if !taken.contains(&name) {
                         break name;
                     }
@@ -432,7 +433,7 @@ impl Binder<'_> {
     }
 
     /// The name of an unnamed aggregate item (LANGUAGE.md §3.3): `sum(amount)` → `sum_amount`,
-    /// any other aggregate call → `sum_`, `count()` → `count_`; anything else `Column1`, ….
+    /// any other aggregate call → `sum_`, `count()` → `count_`; anything else `column_1`, ….
     fn aggregate_naming(&self, bound: &Expr) -> Naming {
         let mut expr = bound;
         while let ExprKind::Cast(inner) = &expr.kind {
@@ -627,7 +628,7 @@ impl Binder<'_> {
 
     pub(super) fn count_columns() -> Vec<Column> {
         vec![Column {
-            name: "Count".to_string(),
+            name: "count".to_string(),
             ty: Type::Long,
             read_from: None,
             arrow_only: None,
@@ -636,9 +637,9 @@ impl Binder<'_> {
 
     pub(super) fn getschema_columns() -> Vec<Column> {
         [
-            ("ColumnName", Type::String),
-            ("ColumnOrdinal", Type::Long),
-            ("DataType", Type::String),
+            ("column_name", Type::String),
+            ("column_ordinal", Type::Long),
+            ("data_type", Type::String),
         ]
         .into_iter()
         .map(|(name, ty)| Column {

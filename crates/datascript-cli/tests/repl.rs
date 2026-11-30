@@ -41,7 +41,7 @@ fn lets_are_kept_across_inputs() {
     )
     .success()
     .stdout(contains("n\nlong\n----\n  10\n"))
-    .stdout(contains("Count\nlong\n-----\n    1\n"))
+    .stdout(contains("count\nlong\n-----\n    1\n"))
     .stderr("");
 }
 
@@ -52,7 +52,7 @@ fn several_queries_in_one_input_get_headers_with_input_lines() {
     repl("let o = 'orders.csv';\nfrom o | take 1 | project order_id; from o\n| count\n\n")
         .success()
         .stdout(contains("== query 1 (line 1) ==\norder_id\n"))
-        .stdout(contains("== query 2 (line 1) ==\nCount\n"));
+        .stdout(contains("== query 2 (line 1) ==\ncount\n"));
     // Each line ending in `;` is its own input, with one result and no header.
     repl("from 'orders.csv' | take 1 | project order_id;\nfrom 'orders.csv' | count;\n")
         .success()
@@ -244,7 +244,7 @@ fn an_error_exits_1_but_keeps_earlier_lets() {
 fn incomplete_input_at_a_blank_line_gets_the_parser_diagnostic() {
     repl("from 'orders.csv' | where amount > (1\n\nfrom 'orders.csv' | count;\n")
         .code(1)
-        .stdout(contains("Count"))
+        .stdout(contains("count\nlong"))
         .stderr(contains("--> <repl:1>"));
 }
 

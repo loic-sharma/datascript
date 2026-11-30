@@ -322,7 +322,7 @@ describe('in a trusted workspace', () => {
         'datascript.runStatement',
       )) as RunRecord;
       assert.equal(atCursor.statement, 1);
-      assert.equal(atCursor.output, 'Count\nlong\n-----\n    2\n');
+      assert.equal(atCursor.output, 'count\nlong\n-----\n    2\n');
     });
 
     it('runs nothing on a let or blank line, and runs a multi-line query from line 2 or later', async () => {

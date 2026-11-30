@@ -6,12 +6,12 @@ tables: orders=../../data/orders.csv
 from '../../data/orders.csv' | count;
 from orders | count
 ---- expected
-Count
+count
 long
 -----
    50
 
-Count
+count
 long
 -----
    50

@@ -257,7 +257,7 @@ fn render_table_gives_no_ds5001() {
     ds().args(["run", "-e", "from 'orders.csv' | count | render table"])
         .assert()
         .success()
-        .stdout(contains("Count"))
+        .stdout(contains("count\nlong"))
         .stderr("");
 }
 
@@ -720,7 +720,7 @@ fn json_streams_batch_by_batch_and_leaves_array_unclosed_on_failure() {
     assert!(stderr.contains("DS4003"), "{stderr}");
     assert_eq!(
         stdout,
-        r#"[{"statement":1,"columns":[{"name":"Count","type":"long"}],"rows":[{"Count":10}]}"#
+        r#"[{"statement":1,"columns":[{"name":"count","type":"long"}],"rows":[{"count":10}]}"#
     );
     assert!(serde_json::from_str::<serde_json::Value>(&stdout).is_err());
 }
@@ -840,7 +840,7 @@ fn a_runtime_error_keeps_the_results_already_printed() {
     assert_eq!(
         stdout,
         "== query 1 (line 1) ==\n\
-         Count\n\
+         count\n\
          long\n\
          -----\n\
          \x20  10\n"
@@ -1006,7 +1006,7 @@ fn several_table_flags_and_a_glob_table() {
         .args(["--table", "ev=events/*.ndjson", "--format", "csv"])
         .assert()
         .success()
-        .stdout("Count\n24\n");
+        .stdout("count\n24\n");
 }
 
 // ---- check ----

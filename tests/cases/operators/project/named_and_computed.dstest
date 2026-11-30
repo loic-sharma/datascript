@@ -1,4 +1,4 @@
-# `project` selects, renames and computes, in the order written; an unnamed expression gets `Column1`, ….
+# `project` selects, renames and computes, in the order written; an unnamed expression gets `column_1`, ….
 mode: check
 show: schema
 schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
@@ -8,6 +8,6 @@ from 'orders.csv' | project order_id, total = amount * qty, amount + 1, tag = 'x
 query 1 columns:
   order_id: string
   total: real
-  Column1: real
+  column_1: real
   tag: string
-  Column2: long
+  column_2: long

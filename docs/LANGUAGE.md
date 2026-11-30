@@ -258,6 +258,9 @@ Reader options (M1 set, plus `read_json(..., infer_rows)`):
 | `read_parquet` | none in M1 |
 | `read_json` | `format = "ndjson" \| "array"`, `infer_rows` (default 1000), `compression` |
 
+A CSV or TSV read with `header = false` names its columns `column_1`, `column_2`, …, in file
+order, the same spelling as generated column names (§3.3).
+
 `delimiter`, `quote` and `escape` are one ASCII character; `infer_rows` is at least 1 (in
 JSON/NDJSON, up to `infer_rows` records are sampled per file, and keys first seen past `infer_rows`
 are dropped silently); `compression` is
@@ -278,21 +281,21 @@ Implemented operators are marked ●, planned M2 operators ○.
 | Operator | Syntax | Notes |
 |---|---|---|
 | ● `where` | `where <predicate>` | Predicate must be bool. `=` in a predicate gives a targeted error suggesting `==`. A predicate that is always true or always false after folding literals is warning `DS2102` (D-051) |
-| ● `project` | `project a, b, c = a + b` | Select, rename, and compute. Output in the order written. Unnamed expressions get `Column1`, … |
+| ● `project` | `project a, b, c = a + b` | Select, rename, and compute. Output in the order written. Unnamed expressions get `column_1`, … (**≠ KQL**, D-072: KQL uses PascalCase here) |
 | ● `project-away` | `project-away a, b` | Wildcards `col*` allowed |
 | ● `project-rename` | `project-rename new = old` | Keeps column position. Items apply in order; a new name another column has is `DS1005` |
-| ● `extend` | `extend c = a * 2` | Adds columns at the end, or replaces a column in place. Unnamed expressions get `Column1`, …. An item sees the columns made by the items before it (D-040) |
+| ● `extend` | `extend c = a * 2` | Adds columns at the end, or replaces a column in place. Unnamed expressions get `column_1`, … (**≠ KQL**, D-072: KQL uses PascalCase here). An item sees the columns made by the items before it (D-040) |
 | ● `summarize` | `summarize [name =] agg(...) , ... [by key [, ...]]` | Keys may be expressions: `by bin(ts, 1h)`. Output: keys first, then aggregates. With no aggregates it returns the distinct keys. With neither, `DS2030` |
 | ● `sort` / `order` | `sort by a desc, b asc nulls last` | ≠ KQL: default direction is **asc** (D-005). Omitting the direction is warning `DS2103`, with a fix that inserts `asc`. See §3.4 |
 | ● `top` | `top 10 by revenue desc` | Default desc, as in KQL (top-N is about largest). The count is as for `take` |
 | ● `take` / `limit` | `take 100` | No ordering guarantee unless it follows `sort`. The count is a whole number of 0 or more, written as a literal or a scalar `let` bound to one; anything else is `DS2050` (D-049) |
-| ● `count` | `count` | One row, column `Count` |
+| ● `count` | `count` | One row, one `long` column, `count` (**≠ KQL**, D-072: KQL uses PascalCase here) |
 | ● `distinct` | `distinct a, b` or `distinct *` | Column names only (`DS1032`) |
 | ● `join` | `join kind = inner (right) on key` or `on $left.a == $right.b` | Kinds: `inner` (default), `leftouter`, `rightouter`, `fullouter`, `leftsemi`, `leftanti`, `rightsemi`, `rightanti`. ≠ KQL: no `innerunique` (`DS0124`), and the default is `inner`. Unknown kinds are `DS0123`. A null key matches nothing, not even another null (SQL equality, §4): inner and semi joins drop rows with a null key, outer joins keep them unmatched, and anti joins keep them. Decision D-004 |
 | ● `union` | `union t2, t3` | By column name, columns in order of first appearance. Missing columns become null. Type conflicts widen per §4.2 or give `DS2003` |
 | ● `render` | `render timechart [with (title = "...")]` | Must be last (`DS0120`), and only in a query statement (`DS5008`). Passes its input columns through. See §6 |
-| ● `getschema` | `getschema` | Returns the table `ColumnName: string, ColumnOrdinal: long, DataType: string`. Ordinals start at 0; a column with no DataScript type shows its Arrow type (D-042). Reads metadata only, never data |
-| ● `describe` | `describe` | ≠ KQL (D-062). Summarizes every input column in input-column order: `column_name: string, column_type: string, count: long, null_percentage: real, approx_unique: long, min: string, max: string, avg: real, std: real, q25: string, q50: string, q75: string`. `q25`–`q75` are continuous interpolated quartiles (exact up to 2,048 non-null values, t-digest above); numeric quartiles (including for integer columns) are interpolated reals formatted with `tostring`. Reads every row; use `getschema` for column names and types without reading data. Takes no arguments (`DS0290`). Columns with no DataScript type (`DS2008`) report only `count` and `null_percentage` |
+| ● `getschema` | `getschema` | Returns the table `column_name: string, column_ordinal: long, data_type: string` (**≠ KQL**, D-072: KQL uses PascalCase here). Ordinals start at 0; a column with no DataScript type shows its Arrow type (D-042). Reads metadata only, never data |
+| ● `describe` | `describe` | ≠ KQL (D-062). Summarizes every input column in input-column order: `column_name: string, column_type: string` (as `getschema`'s `data_type`), `count: long, null_percentage: real, approx_unique: long, min: string, max: string, avg: real, std: real, q25: string, q50: string, q75: string`. `q25`–`q75` are continuous interpolated quartiles (exact up to 2,048 non-null values, t-digest above); numeric quartiles (including for integer columns) are interpolated reals formatted with `tostring`. Reads every row; use `getschema` for column names and types without reading data. Takes no arguments (`DS0290`). Columns with no DataScript type (`DS2008`) report only `count` and `null_percentage` |
 | ○ `lookup` | `lookup (dim) on key` | |
 | ○ `mv-expand` | `mv-expand tags` | Needs `dynamic` |
 | ○ `parse` | `parse msg with "user=" user " id=" id:long` | |
@@ -329,16 +332,20 @@ do not accept a trailing `,`.
   (`DS1007`) that says how to rename them explicitly. Semi and anti joins return one side only.
 - Unnamed aggregates: `sum(amount)` → `sum_amount`; an aggregate over anything other than a single
   column → `sum_`; `count()` → `count_`. A second collision appends `1`, `2`, …. An item that is
-  not a bare aggregate call (`sum(a) * 2`) gets `Column1`, … (D-040).
+  not a bare aggregate call (`sum(a) * 2`) gets `column_1`, … (D-040, D-072).
 - Unnamed `by` keys: a key that references exactly one column, like `bin(ts, 1h)`, takes that
-  column's name (`ts`). Other expressions get `Column1`, ….
+  column's name (`ts`). Other expressions get `column_1`, ….
 - Duplicate explicit names (`name = ...` or a bare column) are `DS1005`. Generated and derived
   names skip every name already taken in the operator, so explicit names keep theirs (D-040).
-- **Generated column naming convention** (D-062): KQL-origin operators and unnamed expressions use
-  PascalCase (`Count`, `ColumnName`, `ColumnOrdinal`, `DataType`, `Column1`). DataScript-only
-  summary operators inspired by DuckDB and pandas (`describe`, and later `output`) use
-  `snake_case` (`column_name`, `null_percentage`, `approx_unique`, …). New operators follow the
-  convention of the family they belong to.
+- **Generated column names are snake_case, always** (**≠ KQL**, D-072; KQL uses PascalCase).
+  This covers unnamed expressions (`column_1`, `column_2`, …), the `count` operator (`count`),
+  `getschema`, `describe` and unnamed aggregates. The numbered names are spelled like the columns of
+  a headerless CSV (§3.1); like any name already taken, those are skipped: `extend column_1 + 1`
+  after a three-column headerless CSV gives `column_4`. New operators follow this convention.
+- `let` names and column names in examples, docs and suggested fixes should be snake_case too
+  (M2-39 renames the ones left). User
+  columns are never renamed: `by`-key names and `join` collision names keep following the user's
+  names.
 
 ### 3.4 Row order
 

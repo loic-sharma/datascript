@@ -1,4 +1,4 @@
-# `count` returns one row with column `Count`, also over no rows.
+# `count` returns one row with column `count`, also over no rows.
 mode: run
 ---- query
 from '../../../data/orders.csv'
@@ -7,12 +7,12 @@ from '../../../data/orders.csv'
 | where amount > 1000000
 | count
 ---- expected
-Count
+count
 long
 -----
    50
 
-Count
+count
 long
 -----
     0

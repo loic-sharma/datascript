@@ -1,6 +1,6 @@
 # M2-37 — snake_case generated column names
 
-**Status:** todo
+**Status:** done — generated names are snake_case (`column_1`, `count`, `column_name`/`column_ordinal`/`data_type`), D-072, and `summarize count` help suggests `count()`.
 **Depends on:** M1-13
 **Crates:** `datascript-compiler`, `datascript-tests`, `datascript-cli` (tests), `datascript-lsp`
 (tests), `editors/vscode` (E2E test)
@@ -96,25 +96,30 @@ fixture columns and the examples; M2-39 updates docs, editor and web content.
   identifiers, user data, and the fixture columns (`orderId`, `customerId`, M2-38).
 
 ## Acceptance criteria
-- [ ] `git grep -nwE 'Column[0-9]+|ColumnName|ColumnOrdinal' -- ':!docs/DECISIONS.md' ':!docs/tasks' ':!spikes'`
+- [x] `git grep -nwE 'Column[0-9]+|ColumnName|ColumnOrdinal' -- ':!docs/DECISIONS.md' ':!docs/tasks' ':!spikes'`
       finds nothing.
-- [ ] `git grep -nE '(^|[^A-Za-z_]|\\n)Count([^A-Za-z0-9_]|$)' -- tests editors 'crates/*/tests/**'`
+- [x] `git grep -nE '(^|[^A-Za-z_]|\\n)Count([^A-Za-z0-9_]|$)' -- tests editors 'crates/*/tests/**'`
       (not `-w`, which misses `"\nCount\n"` in Rust strings; 41 hits on 2026-11-29) finds only the `Operator::Count` AST variant in
       `datascript-syntax` tests and user-written text such as `ytitle="Count"` in
       `tests/cases/render/piechart_explicit.dstest`. In `crates/*/src`, the only remaining
       `Count`/`DataType` uses are AST/HIR variants, Arrow's `DataType`, and comments that are not
       column names (such as `datascript-server/src/ws.rs`'s "Count target-cell …").
-- [ ] `from 'orders.csv' | count` gives one `long` column named `count`, and the `count` cases
+- [x] `from 'orders.csv' | count` gives one `long` column named `count`, and the `count` cases
       in Scope pass as `.dstest` cases, including `| count | where count > 5`.
-- [ ] `getschema` returns `column_name: string, column_ordinal: long, data_type: string`.
-- [ ] `project a + 1` gives `column_1`; a second unnamed expression gives `column_2`; an input
+- [x] `getschema` returns `column_name: string, column_ordinal: long, data_type: string`.
+- [x] `project a + 1` gives `column_1`; a second unnamed expression gives `column_2`; an input
       column already named `column_1` makes the generated one skip to the next free name, and
       `extend` over a headerless three-column CSV gives `column_4`.
-- [ ] The new decision is in DECISIONS.md, D-040 and D-062 point to it, and LANGUAGE.md §3.2 and
+- [x] The new decision is in DECISIONS.md, D-040 and D-062 point to it, and LANGUAGE.md §3.2 and
       §3.3 state the convention with ≠ KQL marks.
-- [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
-      crates, and the VS Code E2E suite pass.
+- [x] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
+      crates, and the VS Code E2E suite pass. (The VS Code E2E suite passed in CI on PR #63.)
 
 ## Carried over
 
 ## Follow-ups
+- Informational: the VS Code E2E suite (`trusted.test.ts`, `'count\nlong\n-----\n    2\n'`) was
+  updated by hand and verified in CI (the cloud session cannot download VS Code). The column is the
+  same width as before, so only the header text changed.
+- Informational: the `count` column needed no parser change; every case in Scope passes as written
+  (D-072).

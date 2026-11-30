@@ -1,0 +1,21 @@
+# Reading the `count` column after `| count`, and `count` over an input that already has one.
+mode: run
+---- query
+from '../../../data/orders.csv' | count | where count > 5 | extend c2 = count * 2;
+from '../../../data/orders.csv' | count | summarize sum(count) by count;
+from '../../../data/orders.csv' | count | count
+---- expected
+count | c2
+long  | long
+------+-----
+   50 |  100
+
+count | sum_count
+long  | long
+------+----------
+   50 |        50
+
+count
+long
+-----
+    1

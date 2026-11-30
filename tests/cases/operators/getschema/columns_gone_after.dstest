@@ -11,9 +11,9 @@ error[DS1001]: unknown column `amount`
 1 | from 'orders.csv' | getschema | where amount > 1
   |                                       ^^^^^^ no column named `amount` here
   |
-  = note: columns available at this point: ColumnName, ColumnOrdinal, DataType
+  = note: columns available at this point: column_name, column_ordinal, data_type
 
 query 1 columns:
-  ColumnName: string
-  ColumnOrdinal: long
-  DataType: string
+  column_name: string
+  column_ordinal: long
+  data_type: string

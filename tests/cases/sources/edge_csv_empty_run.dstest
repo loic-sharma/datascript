@@ -6,7 +6,7 @@ from '../../data/edge/empty.csv' | count
 ---- expected
 (no columns)
 
-Count
+count
 long
 -----
     0

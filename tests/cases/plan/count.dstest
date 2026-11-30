@@ -4,6 +4,6 @@ schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: l
 ---- query
 from 'orders.csv' | where amount > 100 | count
 ---- expected
-Aggregate: Count = count()
+Aggregate: count = count()
   Filter: amount > 100.0
     Scan: 'orders.csv' (order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)

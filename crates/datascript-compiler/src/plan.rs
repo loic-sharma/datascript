@@ -152,7 +152,7 @@ fn plan_stage(input: Planned, stage: &hir::Stage) -> Result<Planned, Diagnostic>
             };
             let name = out
                 .first()
-                .map_or_else(|| "Count".to_string(), |c| c.name.clone());
+                .map_or_else(|| "count".to_string(), |c| c.name.clone());
             Planned::new(
                 PlanNode::Aggregate {
                     input: boxed(input),

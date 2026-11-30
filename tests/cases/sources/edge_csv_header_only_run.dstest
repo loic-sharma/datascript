@@ -8,7 +8,7 @@ id     | name   | value
 string | string | string
 -------+--------+-------
 
-Count
+count
 long
 -----
     0
