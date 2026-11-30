@@ -16,6 +16,7 @@ import {
   isRuntimeError,
   type CellSuggestion,
   type CellUtf16Span,
+  type RunMode,
   type Runtime,
   type WorkspaceInfo,
 } from "../runtime/index.ts";
@@ -362,7 +363,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   );
 
   // Sort in query (D-066): rewrites `| sort by <col> asc|desc` before any trailing `| render`
-  // or updates an existing `sort` in place, then re-runs over all rows.
+  // or updates an existing `sort` in place, then re-runs over all rows (preserving `mode: "statement"`
+  // when the result came from Run statement at cursor).
   // Rejects stale results whose source text changed since the run (`expectedCellText`).
   const handleSortInQuery = useCallback(
     (
@@ -372,11 +374,20 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       columnName: string,
       direction: SortDirection,
       expectedCellText?: string,
+      runMode: RunMode = "cell",
+      runStatementIndex?: number,
     ) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
       if (!tab) {
         return;
       }
+
+      const rerunMode: RunMode =
+        runMode === "statement" ? "statement" : "cell";
+      const rerunStatementIndex =
+        rerunMode === "statement"
+          ? (runStatementIndex ?? statementIndex)
+          : undefined;
 
       if (target === "script" || tab.kind === "script") {
         if (
@@ -403,7 +414,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           handleScriptChange(tabId, rewritten.nextText);
         }
         void execution.runScript(tabId, {
-          mode: "cell",
+          mode: rerunMode,
+          statementIndex: rerunStatementIndex,
           scriptTextOverride: rewritten.nextText,
         });
         return;
@@ -437,7 +449,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         handleCellChange(tabId, cell.id, rewritten.nextText);
       }
       void execution.runCell(tabId, cell.id, {
-        mode: "cell",
+        mode: rerunMode,
+        statementIndex: rerunStatementIndex,
         cellsOverride: nextCells,
       });
     },

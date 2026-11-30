@@ -65,6 +65,7 @@ import type {
   CellSuggestion,
   CellUtf16Span,
   FileEntry,
+  RunMode,
 } from "../runtime/types.ts";
 import {
   CodeMirrorEditor,
@@ -289,6 +290,8 @@ export interface NotebookCanvasProps {
     columnName: string,
     direction: SortDirection,
     expectedCellText?: string,
+    runMode?: RunMode,
+    runStatementIndex?: number,
   ) => void;
   onInspectColumn?: (columnName: string) => void;
   onChangeRowLimit?: (nextLimit: number) => void;
@@ -1110,6 +1113,8 @@ export function NotebookCanvas({
                                 colName,
                                 dir,
                                 dedupedScriptOutput.cellTextSnapshot,
+                                dedupedScriptOutput.mode,
+                                dedupedScriptOutput.statementIndex,
                               )
                           : undefined
                       }
@@ -1806,6 +1811,8 @@ export function NotebookCanvas({
                                             colName,
                                             dir,
                                             dedupedOutput.cellTextSnapshot,
+                                            dedupedOutput.mode,
+                                            dedupedOutput.statementIndex,
                                           )
                                       : undefined
                                   }

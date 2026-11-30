@@ -121,6 +121,11 @@ export function applyRunEvent(
       let nextStore;
       try {
         nextStore = appendArrowIpcBatch(target.store, ev.payload);
+        if (ev.rows > 0 && nextStore.totalRows === target.store.totalRows) {
+          throw new Error(
+            `Expected ${ev.rows} rows in Arrow IPC batch, decoded 0`,
+          );
+        }
       } catch (err) {
         return {
           ...prev,
@@ -160,15 +165,18 @@ export function applyRunEvent(
         results: prev.results.map((r, i) => (i === idx ? updated : r)),
       };
     }
-    case "done":
+    case "done": {
+      const hadError = prev.transportError !== null;
+      const finalOk = ev.ok && !hadError;
       return {
         ...prev,
-        status: ev.ok ? "done" : "error",
-        ok: ev.ok,
+        status: finalOk ? "done" : "error",
+        ok: finalOk,
         durationMs: ev.durationMs,
         bindingsCount: ev.bindingsCount,
         diagnostics: ev.diagnostics,
       };
+    }
     case "cancelled":
       return {
         ...prev,
@@ -340,6 +348,7 @@ export function useCellExecution({
         let activeRunId = "";
         let entryRef: ActiveRunEntry | null = null;
         let initialized = false;
+        let currentOutput: CellRunOutput | null = null;
         const earlyEvents: RunEvent[] = [];
 
         const finish = (ok: boolean) => {
@@ -361,16 +370,21 @@ export function useCellExecution({
           ) {
             return;
           }
+          if (!currentOutput) {
+            return;
+          }
 
+          currentOutput = applyRunEvent(currentOutput, ev);
+          const snapshot = currentOutput;
           setCellOutput(tabId, targetKey, (prev) => {
             if (!prev || prev.runId !== activeRunId) {
               return prev;
             }
-            return applyRunEvent(prev, ev);
+            return snapshot;
           });
 
           if (ev.type === "done") {
-            finish(ev.ok);
+            finish(snapshot.ok);
           } else if (ev.type === "cancelled" || ev.type === "error") {
             finish(false);
           }
@@ -390,6 +404,8 @@ export function useCellExecution({
 
         const initialOutput: CellRunOutput = {
           runId: handle.runId,
+          mode: req.mode,
+          statementIndex: req.statementIndex,
           status: "running",
           nowMicros: req.nowMicros ?? null,
           rowLimit: req.rowLimit ?? defaultRowLimitRef.current,
@@ -403,6 +419,7 @@ export function useCellExecution({
           runFingerprint,
           documentSignature,
         };
+        currentOutput = initialOutput;
         setCellOutput(tabId, targetKey, () => initialOutput);
         initialized = true;
 

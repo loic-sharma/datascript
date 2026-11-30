@@ -5,6 +5,7 @@ import type {
   CellSuggestion,
   CellUtf16Span,
   RenderSpec,
+  RunMode,
 } from "../../runtime/types.ts";
 import { DiagnosticCard } from "../diagnostics/index.ts";
 import { cn } from "../ui/cn.ts";
@@ -32,6 +33,10 @@ export interface StatementResultState {
 
 export interface CellRunOutput {
   readonly runId: string;
+  /** Execution mode used to produce this output (`"cell"`, `"statement"`, or `"bindings"`). */
+  readonly mode: RunMode;
+  /** Target query statement index when `mode === "statement"`. */
+  readonly statementIndex?: number;
   readonly status: "running" | "done" | "error" | "cancelled";
   readonly nowMicros: number | null;
   readonly rowLimit: number;

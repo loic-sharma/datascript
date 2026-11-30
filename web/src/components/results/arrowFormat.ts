@@ -314,6 +314,62 @@ export function formatTimespanMicros(micros: bigint): string {
   return `${sign}${dayPrefix}${hh}:${mm}:${ss}.${frac}`;
 }
 
+/**
+ * Converts little-endian two's-complement 32-bit words (from Arrow `Decimal128` / `Decimal256`
+ * `DecimalBigNum` `Uint32Array`) into an exact signed `bigint`.
+ */
+export function decimalWordsToBigInt(words: Uint32Array): bigint {
+  if (words.length === 0) {
+    return 0n;
+  }
+  let value = 0n;
+  for (let i = words.length - 1; i >= 0; i -= 1) {
+    value = (value << 32n) | BigInt(words[i]! >>> 0);
+  }
+  const high = words[words.length - 1]! >>> 0;
+  if ((high & 0x80000000) !== 0) {
+    const bitWidth = BigInt(words.length * 32);
+    value -= 1n << bitWidth;
+  }
+  return value;
+}
+
+/**
+ * Formats an unscaled Arrow Decimal `bigint` with the given `scale`, preserving sign and
+ * stripping trailing fractional zeros (e.g. `(1500000000000000000n, 18) -> "1.5"`).
+ */
+export function formatDecimalBigInt(unscaled: bigint, scale: number): string {
+  if (unscaled === 0n) {
+    return "0";
+  }
+  const negative = unscaled < 0n;
+  const absStr = (negative ? -unscaled : unscaled).toString();
+  const sign = negative ? "-" : "";
+
+  if (scale <= 0) {
+    return `${sign}${absStr}${"0".repeat(-scale)}`;
+  }
+
+  const padded = absStr.padStart(scale + 1, "0");
+  const splitAt = padded.length - scale;
+  const intPart = padded.slice(0, splitAt);
+  const fracPart = padded.slice(splitAt).replace(/0+$/, "");
+  if (fracPart.length === 0) {
+    return `${sign}${intPart}`;
+  }
+  return `${sign}${intPart}.${fracPart}`;
+}
+
+function readDecimalBigInt(value: unknown): bigint | null {
+  if (value instanceof Uint32Array) {
+    return decimalWordsToBigInt(value);
+  }
+  if (typeof value === "bigint") {
+    return value;
+  }
+  return null;
+}
+
 /** Formats a 16-byte UUID (`Uint8Array`) as lowercase hyphenated `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`. */
 export function formatUuidBytes(bytes: Uint8Array): string {
   if (bytes.length !== 16) {
@@ -473,6 +529,12 @@ export function getSortableCellValue(
   if (col?.type === "timespan" || DataType.isDuration(colData.type)) {
     return readDurationMicrosFromData(colData, val);
   }
+  if (DataType.isDecimal(colData.type)) {
+    const unscaled = readDecimalBigInt(val);
+    if (unscaled !== null) {
+      return unscaled;
+    }
+  }
   return val;
 }
 
@@ -516,6 +578,14 @@ export function formatStoreCell(
     const micros = readDurationMicrosFromData(colData, value);
     if (micros !== null) {
       const formatted = formatTimespanMicros(micros);
+      return { isNull: false, display: formatted, fullText: formatted };
+    }
+  }
+
+  if (DataType.isDecimal(colData.type)) {
+    const unscaled = readDecimalBigInt(value);
+    if (unscaled !== null) {
+      const formatted = formatDecimalBigInt(unscaled, colData.type.scale);
       return { isNull: false, display: formatted, fullText: formatted };
     }
   }
@@ -567,6 +637,14 @@ export function formatArrowScalar(
   if (col.type === "timespan" && typeof value === "bigint") {
     const text = formatTimespanMicros(value);
     return { isNull: false, display: text, fullText: text };
+  }
+
+  if (arrowField && DataType.isDecimal(arrowField.type)) {
+    const unscaled = readDecimalBigInt(value);
+    if (unscaled !== null) {
+      const formatted = formatDecimalBigInt(unscaled, arrowField.type.scale);
+      return { isNull: false, display: formatted, fullText: formatted };
+    }
   }
 
   if (typeof value === "bigint") {

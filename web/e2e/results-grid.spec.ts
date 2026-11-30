@@ -40,7 +40,7 @@ function makeLargeCsv(rows: number): string {
 }
 
 const SAMPLE_ORDERS_CSV = [
-  "orderId,customerId,amount,timestamp,note",
+  "order_id,customer_id,amount,timestamp,note",
   "1,c-001,120.5,2026-01-10T00:00:00Z,priority",
   "2,c-002,89.0,2026-01-11T00:00:00Z,",
   "3,c-001,250.0,2026-01-12T00:00:00Z,rush",
@@ -48,7 +48,7 @@ const SAMPLE_ORDERS_CSV = [
 ].join("\n");
 
 const SAMPLE_CUSTOMERS_CSV = [
-  "customerId,name,region",
+  "customer_id,name,region",
   "c-001,Acme,EMEA",
   "c-002,Northwind,APAC",
   "",
@@ -63,11 +63,11 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
       "",
       "```ds",
       "let orders = from 'orders.csv';",
-      "let minAmt = 100;",
+      "let min_amt = 100;",
       "```",
       "",
       "```ds",
-      "from orders | where amount >= minAmt | sort by orderId asc",
+      "from orders | where amount >= min_amt | sort by order_id asc",
       "```",
       "",
       "```ds",
@@ -128,12 +128,12 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
       await letCell.locator(".cm-content").click();
       await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
       await page.keyboard.type(
-        "let orders = from 'orders.csv';\nlet minAmt = 200;",
+        "let orders = from 'orders.csv';\nlet min_amt = 200;",
       );
       await expect(queryCell1.getByTestId("cell-stale-badge")).toBeVisible();
       await expect(queryCell2.getByTestId("cell-stale-badge")).toBeVisible();
 
-      // Re-run queryCell1 -> Stale badge clears and reflects minAmt = 200 (1 row).
+      // Re-run queryCell1 -> Stale badge clears and reflects min_amt = 200 (1 row).
       await queryCell1.getByTestId("cell-run-button").click();
       await expect(queryCell1.getByTestId("cell-stale-badge")).toHaveCount(0);
       await expect(queryCell1.getByTestId("cell-status-line")).toContainText(
@@ -143,7 +143,7 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
       // 5. Break the upstream `let` and run queryCell1 -> DS1085 card with secondary jump link to letCell!
       await letCell.locator(".cm-content").click();
       await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
-      await page.keyboard.type("let orders = from 'missing_file.csv';\nlet minAmt = 200;");
+      await page.keyboard.type("let orders = from 'missing_file.csv';\nlet min_amt = 200;");
 
       await queryCell1.getByTestId("cell-run-button").click();
       const ds1085Card = queryCell1
@@ -159,10 +159,10 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
       await expect(letCell).toHaveAttribute("data-focused", "true");
       await expect(letCell.locator(".cm-content")).toBeFocused();
 
-      // 6. Run all stops at the first failing cell (queryCell2 retains its earlier output and stays Stale because minAmt changed to 150).
+      // 6. Run all stops at the first failing cell (queryCell2 retains its earlier output and stays Stale because min_amt changed to 150).
       await letCell.locator(".cm-content").click();
       await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
-      await page.keyboard.type("let orders = from 'orders.csv';\nlet minAmt = 150;");
+      await page.keyboard.type("let orders = from 'orders.csv';\nlet min_amt = 150;");
 
       // Break queryCell1 only, leave queryCell2 valid.
       await queryCell1.locator(".cm-content").click();
@@ -235,7 +235,11 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
       "",
       "```ds",
       "from 'orders.csv' | take 2;",
-      "from 'orders.csv' | join kind = inner 'customers.csv' on customerId | render table with (title = 'Joined orders')",
+      "from 'orders.csv' | join kind = inner 'customers.csv' on customer_id | render table with (title = 'Joined orders')",
+      "```",
+      "",
+      "```ds",
+      "from 'types.parquet' | project id, dec",
       "```",
       "",
     ].join("\n");
@@ -251,12 +255,23 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
     });
 
     try {
+      const typesFixture = path.resolve(
+        process.cwd(),
+        "..",
+        "tests",
+        "data",
+        "types.parquet",
+      );
+      fs.copyFileSync(
+        typesFixture,
+        path.join(instance.workspaceDir, "types.parquet"),
+      );
       const monitor = await attachCspMonitor(page);
       await signIn(page, instance);
 
       await page.getByTestId("tree-row-grid.dsnb").click();
       const cells = page.getByTestId("notebook-cell");
-      await expect(cells).toHaveCount(2);
+      await expect(cells).toHaveCount(3);
 
       // 1. Run 500-row cell -> virtualized grid renders far fewer than 500 DOM rows initially.
       const largeCell = cells.nth(0);
@@ -361,6 +376,67 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
       await expect(multiCell.getByTestId("result-source-count")).toContainText(
         "2 sources",
       );
+
+      // 4. Sort in query after Run statement at cursor re-runs ONLY that statement (subtabs remain 0).
+      await multiCell.getByTestId("grid-col-sort-amount").click();
+      await multiCell.getByTestId("sort-in-query-button").click();
+      await expect(multiEditor).toContainText(
+        "| sort by amount asc | render table",
+      );
+      await expect(multiCell.getByTestId("result-subtab")).toHaveCount(0);
+      await expect(multiCell.getByTestId("result-source-count")).toContainText(
+        "2 sources",
+      );
+
+      // 5. Parquet Decimal128 column renders scaled values (not raw unscaled integers) and sorts numerically.
+      const decCell = cells.nth(2);
+      await decCell.getByTestId("cell-run-button").click();
+      await expect(decCell.getByTestId("cell-status-line")).toContainText(
+        "4 rows",
+      );
+      await expect(
+        decCell
+          .locator('[data-testid="grid-row"][data-row-index="0"]')
+          .locator('[data-col-name="dec"]'),
+      ).toHaveText("12345.67");
+      await expect(
+        decCell
+          .locator('[data-testid="grid-row"][data-row-index="1"]')
+          .locator('[data-col-name="dec"]'),
+      ).toHaveText("-0.01");
+      await expect(
+        decCell
+          .locator('[data-testid="grid-row"][data-row-index="2"]')
+          .locator('[data-col-name="dec"]'),
+      ).toHaveText("0");
+      await expect(
+        decCell
+          .locator('[data-testid="grid-row"][data-row-index="3"]')
+          .locator('[data-col-name="dec"]'),
+      ).toHaveText("NULL");
+
+      // Click `dec` header to sort asc -> -0.01, 0, 12345.67, NULL (numeric order, nulls last).
+      await decCell.getByTestId("grid-col-sort-dec").click();
+      await expect(
+        decCell
+          .locator('[data-testid="grid-row"][data-row-index="0"]')
+          .locator('[data-col-name="dec"]'),
+      ).toHaveText("-0.01");
+      await expect(
+        decCell
+          .locator('[data-testid="grid-row"][data-row-index="1"]')
+          .locator('[data-col-name="dec"]'),
+      ).toHaveText("0");
+      await expect(
+        decCell
+          .locator('[data-testid="grid-row"][data-row-index="2"]')
+          .locator('[data-col-name="dec"]'),
+      ).toHaveText("12345.67");
+      await expect(
+        decCell
+          .locator('[data-testid="grid-row"][data-row-index="3"]')
+          .locator('[data-col-name="dec"]'),
+      ).toHaveText("NULL");
 
       expect(await monitor.getViolations()).toEqual([]);
       expect(monitor.pageErrors).toEqual([]);
@@ -856,7 +932,7 @@ test.describe("M4-09 visual-regression baselines (both themes @ 1280 & 1440)", (
     "",
     "```ds",
     "from orders",
-    "| join kind = inner customers on customerId",
+    "| join kind = inner customers on customer_id",
     "| sort by amount desc",
     "```",
     "",

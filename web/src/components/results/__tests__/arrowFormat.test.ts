@@ -1,5 +1,6 @@
 import {
   Bool,
+  Decimal,
   DurationMicrosecond,
   Field,
   FixedSizeBinary,
@@ -22,7 +23,9 @@ import {
   appendArrowIpcBatch,
   buildSortedRowIndices,
   createEmptyArrowStore,
+  decimalWordsToBigInt,
   formatArrowScalar,
+  formatDecimalBigInt,
   formatDynamicJsonValue,
   formatEpochMicrosUtc,
   formatRowAsTsv,
@@ -307,5 +310,96 @@ describe("arrowFormat — IPC batch store, sorting, and TSV export", () => {
       display: "NULL",
       fullText: "",
     });
+  });
+
+  it("formats and numerically sorts Decimal128 values with scale, negatives, zero, and scale 0", () => {
+    expect(formatDecimalBigInt(1_500_000_000_000_000_000n, 18)).toBe("1.5");
+    expect(formatDecimalBigInt(-1_500_000_000_000_000_000n, 18)).toBe("-1.5");
+    expect(formatDecimalBigInt(-5n, 2)).toBe("-0.05");
+    expect(formatDecimalBigInt(0n, 18)).toBe("0");
+    expect(formatDecimalBigInt(42n, 0)).toBe("42");
+    expect(formatDecimalBigInt(-42n, 0)).toBe("-42");
+
+    function writeI128(arr: Uint32Array, index: number, value: bigint): void {
+      const mask = 0xffffffffn;
+      let u = value < 0n ? (1n << 128n) + value : value;
+      for (let w = 0; w < 4; w += 1) {
+        arr[index * 4 + w] = Number(u & mask);
+        u >>= 32n;
+      }
+    }
+
+    const scale18Type = new Decimal(18, 38, 128);
+    const scale0Type = new Decimal(0, 38, 128);
+    const vals18 = new Uint32Array(5 * 4);
+    writeI128(vals18, 0, 10_000_000_000_000_000_000n); // 10
+    writeI128(vals18, 1, 1_500_000_000_000_000_000n); // 1.5
+    writeI128(vals18, 2, -2_250_000_000_000_000_000n); // -2.25
+    writeI128(vals18, 3, 0n); // 0
+    writeI128(vals18, 4, 0n); // null via nullBitmap
+
+    const vals0 = new Uint32Array(5 * 4);
+    writeI128(vals0, 0, 100n);
+    writeI128(vals0, 1, -7n);
+    writeI128(vals0, 2, 0n);
+    writeI128(vals0, 3, 25n);
+    writeI128(vals0, 4, 9n);
+
+    // Confirm low-level two's complement word decoding directly too.
+    expect(decimalWordsToBigInt(vals18.subarray(8, 12))).toBe(
+      -2_250_000_000_000_000_000n,
+    );
+
+    const schema = new Schema([
+      new Field("dec", scale18Type, true),
+      new Field("whole", scale0Type, true),
+    ]);
+    // Validity bitmap: rows 0..3 valid (bits 0..3 = 1), row 4 null (bit 4 = 0) -> 0b01111 = 0x0f
+    const decData = makeData({
+      type: scale18Type,
+      length: 5,
+      nullCount: 1,
+      nullBitmap: Uint8Array.from([0x0f]),
+      data: vals18,
+    });
+    const wholeData = makeData({
+      type: scale0Type,
+      length: 5,
+      nullCount: 0,
+      data: vals0,
+    });
+    const tbl = new Table(schema, {
+      dec: makeVector(decData),
+      whole: makeVector(wholeData),
+    });
+
+    const columns: SchemaColumn[] = [
+      { name: "dec", type: "real" },
+      { name: "whole", type: "decimal" },
+    ];
+    let store = createEmptyArrowStore(columns);
+    store = appendArrowIpcBatch(store, tableToIPC(tbl, "stream"));
+
+    expect(formatStoreCell(store, 0, 0).display).toBe("10");
+    expect(formatStoreCell(store, 1, 0).display).toBe("1.5");
+    expect(formatStoreCell(store, 2, 0).display).toBe("-2.25");
+    expect(formatStoreCell(store, 3, 0).display).toBe("0");
+    expect(formatStoreCell(store, 4, 0)).toEqual({
+      isNull: true,
+      display: "NULL",
+      fullText: "",
+    });
+    expect(formatStoreCell(store, 0, 1).display).toBe("100");
+    expect(formatStoreCell(store, 1, 1).display).toBe("-7");
+
+    // TSV export uses scaled formatting as well.
+    expect(formatRowAsTsv(store, 1)).toBe("1.5\t-7");
+    expect(formatRowAsTsv(store, 2)).toBe("-2.25\t0");
+
+    // Numeric sort order (NOT lexicographical text order where "10" < "1.5"!):
+    // asc -> [-2.25 (row 2), 0 (row 3), 1.5 (row 1), 10 (row 0), null (row 4)]
+    expect(buildSortedRowIndices(store, 0, "asc")).toEqual([2, 3, 1, 0, 4]);
+    // desc -> [10 (row 0), 1.5 (row 1), 0 (row 3), -2.25 (row 2), null (row 4)]
+    expect(buildSortedRowIndices(store, 0, "desc")).toEqual([0, 1, 3, 2, 4]);
   });
 });

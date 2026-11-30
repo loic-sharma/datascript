@@ -64,3 +64,4 @@ and truncation-aware sorting + **Sort in query** (D-066; export is M4-14,
 ## Follow-ups
 - Informational: `web/src/components/results/` and `web/src/components/diagnostics/` have zero imports from `workspace/` or `editor/` / `@codemirror/*` so VS Code's M3-06 results webview can import them directly.
 - Informational: Clicking a column's null indicator (`∅`) opens the right-hand Inspector pane with the selected column summary; full distribution profiling is already scoped to M4-04.
+- Informational: `keepalive: true` on `beforeunload`/`pagehide` unload flushes applies to writes initiated by the unload flush (within the cumulative 64 KiB budget); a regular `PUT` already in flight before unload is intentionally not re-sent concurrently to preserve `FileSaveQueue`'s single-`PUT`-in-flight invariant.
