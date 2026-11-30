@@ -295,15 +295,22 @@ describe("LiveCheckScheduler & stale-fix guards", () => {
     });
     expect(canApplySuggestionForTab(tabDsEdited, states[tabV1.id])).toBe(false);
 
-    // Reordering Markdown cell relative to DataScript cell also marks Apply fix stale.
+    // Reordering cells changes signature and marks Apply fix / jump links stale until re-checked.
     const tabReordered = makeNotebookTab({
       cells: [
         { id: "c-ds", kind: "datascript", text: "from 'orders.csv'" },
         { id: "c-md", kind: "markdown", text: "# Notes" },
       ],
     });
+    expect(computeCheckSignature(tabReordered)).not.toBe(
+      computeCheckSignature(tabV1),
+    );
     expect(canApplySuggestionForTab(tabReordered, states[tabV1.id])).toBe(
       false,
+    );
+    // Checked text snapshot stays anchored to the checked revision while edits are pending.
+    expect(states[tabV1.id]?.checkedTextByCellId["c-ds"]).toBe(
+      "from 'orders.csv'",
     );
 
     scheduler.dispose();

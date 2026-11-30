@@ -44,7 +44,7 @@ export interface DiagnosticCardProps {
   cellIndex: number | null;
   /** Whether to prefix locations with `cell N ·` (true for notebooks, false for `.ds` scripts). */
   isNotebook?: boolean;
-  /** Whether diagnostics match the latest document snapshot (disables Apply fix while stale). */
+  /** Whether diagnostics match the latest document snapshot (disables Apply fix & jump links while stale). */
   canApplyFix?: boolean;
   /** Invoked when the user clicks **Apply fix** on a machine-applicable suggestion. */
   onApplyFix?: (suggestion: CellSuggestion) => void;
@@ -115,6 +115,7 @@ export function DiagnosticCard({
       diagnostic,
       cellText,
       isNotebook && cellIndex !== null ? `cell ${cellIndex + 1}` : undefined,
+      isNotebook,
     );
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(formatted).then(
@@ -157,13 +158,18 @@ export function DiagnosticCard({
         {onJumpToSpan ? (
           <button
             type="button"
+            disabled={!canApplyFix}
+            title={!canApplyFix ? "Waiting for live check to finish…" : undefined}
             data-testid="diagnostic-jump-link"
             data-target-cell-index={label.span.cellIndex}
             onClick={(e) => {
               e.stopPropagation();
+              if (!canApplyFix) {
+                return;
+              }
               onJumpToSpan(label.span);
             }}
-            className="group/jump inline-flex items-center gap-1 rounded-sm px-1 -mx-1 text-text-primary hover:bg-fill-hover active:bg-fill-selected transition-colors duration-100 cursor-pointer"
+            className="group/jump inline-flex items-center gap-1 rounded-sm px-1 -mx-1 text-text-primary hover:bg-fill-hover active:bg-fill-selected transition-colors duration-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
           >
             <span className="underline decoration-border-strong underline-offset-[3px] group-hover/jump:decoration-text-primary">
               {actionText}

@@ -269,6 +269,47 @@ describe("diagnostic formatting, snippet extraction, and edits", () => {
     expect(plain).toContain("--> cell 3 · 1:25");
     expect(plain).toContain("^^^^^ no column named `amout` here");
     expect(plain).toContain("= help: a column with a similar name exists: `amount`");
+
+    // Script diagnostics (`isNotebook = false`) omit any `cell N ·` prefix on primary and secondary labels.
+    const scriptDiag = makeDiag({
+      code: "DS1003",
+      message: "duplicate definition `orders`",
+      primary: {
+        span: {
+          cellIndex: 0,
+          start: 0,
+          end: 10,
+          line: 2,
+          column: 5,
+          endLine: 2,
+          endColumn: 11,
+        },
+        message: "redefined here",
+      },
+      secondary: [
+        {
+          span: {
+            cellIndex: 0,
+            start: 0,
+            end: 6,
+            line: 1,
+            column: 5,
+            endLine: 1,
+            endColumn: 11,
+          },
+          message: "first defined here",
+        },
+      ],
+    });
+    const scriptPlain = formatPlainDiagnostic(
+      scriptDiag,
+      "let orders = 1;\nlet orders = 2;",
+      undefined,
+      false,
+    );
+    expect(scriptPlain).toContain("--> 2:5");
+    expect(scriptPlain).toContain("= secondary (1:5): first defined here");
+    expect(scriptPlain).not.toContain("cell ");
   });
 
   it("converts diagnostics to clamped CodeMirror lint diagnostics with quick-fix action", () => {

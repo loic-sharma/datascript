@@ -12,6 +12,7 @@ import {
   findSnippetTargetCell,
   isPristineScratchpad,
   removeTabOnClose,
+  resolveDragMove,
 } from "../tabHelpers.ts";
 import type { OpenTab } from "../types.ts";
 
@@ -202,5 +203,33 @@ describe("tabHelpers", () => {
     expect(toggled[1]?.editing).toBe(false);
     const unchangedDs = applySetCellEditing(initial, "c2", true);
     expect(unchangedDs[1]?.editing).toBeUndefined();
+  });
+
+  it("resolves pointer drag commits by cellId even if the cell list mutates mid-drag", () => {
+    const cells = [
+      { id: "c1", kind: "markdown" as const, text: "# A" },
+      { id: "c2", kind: "datascript" as const, text: "let x = 1;" },
+      { id: "c3", kind: "datascript" as const, text: "from 'a.csv'" },
+    ];
+
+    // Normal drag of c3 (index 2) to slot 0 moves index 2 -> 0.
+    expect(resolveDragMove(cells, "c3", 0)).toEqual({
+      fromIndex: 2,
+      toIndex: 0,
+    });
+    // Dropping on adjacent slots (2 or 3) is a no-op.
+    expect(resolveDragMove(cells, "c3", 2)).toBeNull();
+    expect(resolveDragMove(cells, "c3", 3)).toBeNull();
+
+    // If c1 was removed mid-drag, c3 is now at index 1 — dropping at slot 0 moves index 1 -> 0 (not stale index 2).
+    const afterDeleteAbove = cells.slice(1);
+    expect(resolveDragMove(afterDeleteAbove, "c3", 0)).toEqual({
+      fromIndex: 1,
+      toIndex: 0,
+    });
+
+    // If the dragged cell itself was removed mid-drag, abort cleanly with null.
+    const afterDeleteDragged = cells.slice(0, 2);
+    expect(resolveDragMove(afterDeleteDragged, "c3", 0)).toBeNull();
   });
 });

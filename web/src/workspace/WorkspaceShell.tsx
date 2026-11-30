@@ -246,10 +246,14 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   );
 
   // Cross-cell / intra-cell jump link from secondary diagnostic labels (e.g. DS1003, DS1085).
+  // Rejects stale jumps whose cell indices predate a reorder or edit.
   const handleJumpToSpan = useCallback(
     (tabId: string, span: CellUtf16Span) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
       if (!tab) {
+        return;
+      }
+      if (!canApplySuggestionForTab(tab, checkByTabIdRef.current[tabId])) {
         return;
       }
 

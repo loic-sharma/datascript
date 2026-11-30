@@ -440,7 +440,7 @@ test.describe("M4-15 cell editing, Markdown, reordering & live checking (real ds
     }
   });
 
-  test("typing before the next check preserves mapped squiggle offsets and ignores stale tooltip Apply fix", async ({
+  test("typing before the next check preserves mapped squiggle offsets, card snippets, and hides stale tooltip Apply fix", async ({
     page,
   }) => {
     const notebook = [
@@ -469,6 +469,9 @@ test.describe("M4-15 cell editing, Markdown, reordering & live checking (real ds
       await expect(squiggle).toHaveText("amout");
       const applyBtn = cell.getByTestId("apply-fix-button");
       await expect(applyBtn).toBeEnabled();
+      await expect(cell.getByTestId("fix-diff-preview")).toContainText(
+        "amout → amount",
+      );
 
       // Hold the next /api/check response in-flight so we can inspect the pre-check state deterministically.
       let releaseCheck: () => void = () => {};
@@ -485,7 +488,8 @@ test.describe("M4-15 cell editing, Markdown, reordering & live checking (real ds
       });
 
       // Insert a character at offset 0 of the cell: `canApplyFix` flips true -> false,
-      // yet CodeMirror's mapped lint range must still cover exactly `amout`.
+      // yet CodeMirror's mapped lint range must still cover exactly `amout` and the card
+      // diff preview must stay anchored to the checked snapshot (`amout → amount`).
       const cmContent = cell.locator(".cm-content");
       await cmContent.click();
       await page.keyboard.press(
@@ -495,17 +499,23 @@ test.describe("M4-15 cell editing, Markdown, reordering & live checking (real ds
 
       await expect(applyBtn).toBeDisabled();
       await expect(squiggle).toHaveText("amout");
+      await expect(cell.getByTestId("fix-diff-preview")).toContainText(
+        "amout → amount",
+      );
 
-      // Hovering the squiggle and clicking "Apply fix" while stale must be a safe no-op.
+      // Hovering the squiggle while stale shows the diagnostic message but omits the Apply fix action.
       await squiggle.hover();
+      await expect(page.locator(".cm-tooltip-lint")).toBeVisible();
       const tooltipAction = page.locator(".cm-diagnosticAction", {
         hasText: "Apply fix",
       });
-      await expect(tooltipAction).toBeVisible();
-      await tooltipAction.click();
-      await expect(cmContent).toContainText("from 'orders.csv' | where amout > 10");
+      await expect(tooltipAction).toHaveCount(0);
 
-      // Release the check; once fresh diagnostics land, clicking hover-tooltip Apply fix succeeds.
+      // Move mouse away before releasing check so the next hover opens a fresh tooltip.
+      await page.mouse.move(0, 0);
+      await expect(page.locator(".cm-tooltip-lint")).toHaveCount(0);
+
+      // Release the check; once fresh diagnostics land, hovering offers Apply fix and clicking it succeeds.
       releaseCheck();
       await expect(applyBtn).toBeEnabled();
       await expect(squiggle).toHaveText("amout");
@@ -515,6 +525,97 @@ test.describe("M4-15 cell editing, Markdown, reordering & live checking (real ds
       await tooltipAction.click();
       await expect(cmContent).toContainText("where amount > 10");
       await expect(cell.getByTestId("diagnostic-card")).toHaveCount(0);
+
+      await page.unroute("**/api/check");
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test("reordering cells disables stale DS1003 jump links until re-check lands and then jumps to the new cell position", async ({
+    page,
+  }) => {
+    const notebook = [
+      "```ds",
+      "let orders = from 'orders.csv';",
+      "```",
+      "",
+      "```ds",
+      "from orders | take 5",
+      "```",
+      "",
+      "```ds",
+      "let orders = from 'customers.csv';",
+      "from orders | take 5",
+      "```",
+      "",
+    ].join("\n");
+
+    const instance = await startDsUi({
+      rootName: "stale-jump-demo",
+      files: {
+        "orders.csv": SAMPLE_ORDERS_CSV,
+        "customers.csv": SAMPLE_CUSTOMERS_CSV,
+        "dup.dsnb": notebook,
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+
+      await page.getByTestId("tree-row-dup.dsnb").click();
+      const cells = page.getByTestId("notebook-cell");
+      await expect(cells).toHaveCount(3);
+
+      // Initially: cell 0 defines `orders`, cell 2 has DS1003 linking to cell 0 ("Go to cell 1").
+      const jumpLink = cells.nth(2).getByTestId("diagnostic-jump-link").first();
+      await expect(jumpLink).toBeEnabled();
+      await expect(jumpLink).toContainText("Go to cell 1");
+      await expect(jumpLink).toHaveAttribute("data-target-cell-index", "0");
+
+      // Hold the next /api/check so we can inspect the stale jump link right after reorder.
+      let releaseCheck: () => void = () => {};
+      const holdNextCheck = new Promise<void>((resolve) => {
+        releaseCheck = resolve;
+      });
+      let heldOnce = false;
+      await page.route("**/api/check", async (route) => {
+        if (!heldOnce) {
+          heldOnce = true;
+          await holdNextCheck;
+        }
+        await route.continue();
+      });
+
+      // Move cell 0 (`let orders = from 'orders.csv';`) down to index 1 via keyboard drag handle.
+      const cell0Handle = cells.nth(0).getByTestId("cell-drag-handle");
+      await cell0Handle.focus();
+      await page.keyboard.press("ArrowDown");
+
+      // Cell 0 is now `from orders | take 5`, cell 1 is `let orders = from 'orders.csv';`.
+      await expect(cells.nth(0).locator(".cm-content")).toContainText(
+        "from orders | take 5",
+      );
+      await expect(cells.nth(1).locator(".cm-content")).toContainText(
+        "let orders = from 'orders.csv';",
+      );
+
+      // While stale, cell 2's DS1003 jump link is disabled and cannot focus the wrong cell (cell 0).
+      await expect(jumpLink).toBeDisabled();
+      await expect(cells.nth(0).locator(".cm-content")).not.toBeFocused();
+
+      // Release re-check: jump link re-enables with updated target index 1 ("Go to cell 2") and focuses cell 1.
+      releaseCheck();
+      await expect(jumpLink).toBeEnabled();
+      await expect(jumpLink).toContainText("Go to cell 2");
+      await expect(jumpLink).toHaveAttribute("data-target-cell-index", "1");
+
+      await jumpLink.click();
+      await expect(cells.nth(1)).toHaveAttribute("data-focused", "true");
+      await expect(cells.nth(1).locator(".cm-content")).toBeFocused();
 
       await page.unroute("**/api/check");
       expect(await monitor.getViolations()).toEqual([]);

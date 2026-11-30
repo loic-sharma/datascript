@@ -272,6 +272,7 @@ export function formatPlainDiagnostic(
   diag: CellDiagnostic,
   cellText: string,
   locationPrefix?: string,
+  isNotebook = true,
 ): string {
   const out: string[] = [];
   out.push(`${diag.severity}[${diag.code}]: ${diag.message}`);
@@ -300,7 +301,9 @@ export function formatPlainDiagnostic(
   }
 
   for (const sec of diag.secondary) {
-    const secLoc = `cell ${sec.span.cellIndex + 1} · ${sec.span.line}:${sec.span.column}`;
+    const secLoc = isNotebook
+      ? `cell ${sec.span.cellIndex + 1} · ${sec.span.line}:${sec.span.column}`
+      : `${sec.span.line}:${sec.span.column}`;
     out.push(
       `  = secondary (${secLoc})${sec.message ? `: ${sec.message}` : ""}`,
     );

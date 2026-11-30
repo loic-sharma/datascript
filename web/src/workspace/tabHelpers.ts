@@ -116,6 +116,30 @@ export function applyMoveCell(
   return next;
 }
 
+/**
+ * Resolves a pointer drag-and-drop commit against the current `cells` list using `cellId`
+ * instead of a stale `pointerdown` index. Returns `null` when the dragged cell no longer
+ * exists or the drop slot is a no-op.
+ */
+export function resolveDragMove(
+  cells: readonly EditableCell[],
+  cellId: string,
+  dropSlot: number,
+): { readonly fromIndex: number; readonly toIndex: number } | null {
+  const fromIndex = cells.findIndex((c) => c.id === cellId);
+  if (fromIndex === -1) {
+    return null;
+  }
+  if (dropSlot === fromIndex || dropSlot === fromIndex + 1) {
+    return null;
+  }
+  const toIndex = dropSlot > fromIndex ? dropSlot - 1 : dropSlot;
+  if (toIndex < 0 || toIndex >= cells.length || toIndex === fromIndex) {
+    return null;
+  }
+  return { fromIndex, toIndex };
+}
+
 export function applyConvertCellKind(
   cells: readonly EditableCell[],
   cellId: string,

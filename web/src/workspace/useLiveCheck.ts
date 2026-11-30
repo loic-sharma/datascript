@@ -21,6 +21,10 @@ export interface TabCheckState {
   readonly inScopeLetsByCellId: Readonly<Record<string, readonly LetSummary[]>>;
   readonly scriptDiagnostics: readonly CellDiagnostic[];
   readonly unattachedDiagnostics: readonly CellDiagnostic[];
+  /** Checked text per cell id matching `diagnosticsByCellId` spans (avoids caret/preview drift while typing). */
+  readonly checkedTextByCellId: Readonly<Record<string, string>>;
+  /** Checked script text matching `scriptDiagnostics` spans (avoids caret/preview drift while typing). */
+  readonly checkedScriptText: string;
   /** Signature of the tab content that produced these diagnostics (`null` before first check). */
   readonly checkedSignature: string | null;
   readonly checking: boolean;
@@ -32,6 +36,8 @@ export const EMPTY_TAB_CHECK_STATE: TabCheckState = {
   inScopeLetsByCellId: {},
   scriptDiagnostics: [],
   unattachedDiagnostics: [],
+  checkedTextByCellId: {},
+  checkedScriptText: "",
   checkedSignature: null,
   checking: false,
   checkError: null,
@@ -196,6 +202,8 @@ export class LiveCheckScheduler {
               scriptDiagnostics:
                 mapped.diagnosticsByCellId[snapshotTab.scriptEditorId] ?? [],
               unattachedDiagnostics: mapped.unattachedDiagnostics,
+              checkedTextByCellId: {},
+              checkedScriptText: snapshotTab.scriptText,
               checkedSignature: snapshotSig,
               checking: false,
               checkError: mapped.versionMismatch,
@@ -205,11 +213,17 @@ export class LiveCheckScheduler {
               response,
               snapshotTab.cells,
             );
+            const checkedTextByCellId: Record<string, string> = {};
+            for (const c of snapshotTab.cells) {
+              checkedTextByCellId[c.id] = c.text;
+            }
             this.onStateChange(tabId, () => ({
               diagnosticsByCellId: mapped.diagnosticsByCellId,
               inScopeLetsByCellId: mapped.inScopeLetsByCellId,
               scriptDiagnostics: [],
               unattachedDiagnostics: mapped.unattachedDiagnostics,
+              checkedTextByCellId,
+              checkedScriptText: "",
               checkedSignature: snapshotSig,
               checking: false,
               checkError: mapped.versionMismatch,

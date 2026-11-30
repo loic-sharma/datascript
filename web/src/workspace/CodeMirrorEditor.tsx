@@ -1,6 +1,6 @@
 import { toggleComment } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
-import { setDiagnostics } from "@codemirror/lint";
+import { linter, setDiagnostics } from "@codemirror/lint";
 import {
   Compartment,
   EditorState,
@@ -176,6 +176,7 @@ const placeholderCompartment = new Compartment();
 const ariaCompartment = new Compartment();
 const languageCompartment = new Compartment();
 const keymapCompartment = new Compartment();
+const lintCompartment = new Compartment();
 
 function languageExtensionFor(language: EditorLanguage): Extension {
   switch (language) {
@@ -221,6 +222,7 @@ export function createPlainEditorState(
           : [],
       ),
       keymapCompartment.of([]),
+      lintCompartment.of([]),
       listenerCompartment.of([]),
     ],
   });
@@ -386,6 +388,15 @@ export function CodeMirrorEditor({
       ),
     ];
 
+    // Filter out quick-fix actions dynamically when opening a hover tooltip on stale diagnostics,
+    // without calling `setDiagnostics` or disturbing CodeMirror's transaction-mapped lint ranges.
+    const lintTooltipFilter = linter(null, {
+      tooltipFilter: (diags) =>
+        canApplySuggestionRef.current
+          ? [...diags]
+          : diags.map(({ actions: _actions, ...rest }) => rest),
+    });
+
     // Attach live listeners + current language/placeholder/aria/keymaps without touching undo history.
     view.dispatch({
       effects: [
@@ -398,6 +409,7 @@ export function CodeMirrorEditor({
           EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
         ),
         keymapCompartment.reconfigure(customKeymap),
+        lintCompartment.reconfigure(lintTooltipFilter),
       ],
     });
     stateCache.set(editorId, view.state);

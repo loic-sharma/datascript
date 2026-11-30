@@ -56,12 +56,15 @@ import {
 } from "./CodeMirrorEditor.tsx";
 import { countDiagnosticsBySeverity } from "./diagnosticMapping.ts";
 import { formatBytes, formatDataFileSnippet } from "./paths.ts";
+import { resolveDragMove } from "./tabHelpers.ts";
 import type { OpenTab } from "./types.ts";
 import {
   EMPTY_TAB_CHECK_STATE,
   canApplySuggestionForTab,
   type TabCheckState,
 } from "./useLiveCheck.ts";
+
+const EMPTY_CELL_DIAGNOSTICS: readonly CellDiagnostic[] = [];
 
 export interface NotebookCanvasProps {
   tab: OpenTab;
@@ -417,9 +420,16 @@ export function NotebookCanvas({
           started = true;
           document.body.style.userSelect = "none";
         }
+        const liveFromIndex = tabRef.current.cells.findIndex(
+          (c) => c.id === cellId,
+        );
+        if (liveFromIndex === -1) {
+          finish(false);
+          return;
+        }
         const slot = computeDropSlot(moveEvent.clientY);
         latestDropSlot = slot;
-        setDragState({ cellId, fromIndex, dropSlot: slot });
+        setDragState({ cellId, fromIndex: liveFromIndex, dropSlot: slot });
       };
 
       const finish = (commit: boolean) => {
@@ -436,19 +446,20 @@ export function NotebookCanvas({
           if (currentTab.id !== startTabId) {
             return;
           }
-          const total = currentTab.cells.length;
-          if (
-            latestDropSlot !== fromIndex &&
-            latestDropSlot !== fromIndex + 1
-          ) {
-            const toIndex =
-              latestDropSlot > fromIndex ? latestDropSlot - 1 : latestDropSlot;
-            if (toIndex >= 0 && toIndex < total && toIndex !== fromIndex) {
-              onMoveCellRef.current(currentTab.id, fromIndex, toIndex);
-              setLiveAnnouncement(
-                `Moved cell to position ${toIndex + 1} of ${total}.`,
-              );
-            }
+          const move = resolveDragMove(
+            currentTab.cells,
+            cellId,
+            latestDropSlot,
+          );
+          if (move) {
+            onMoveCellRef.current(
+              currentTab.id,
+              move.fromIndex,
+              move.toIndex,
+            );
+            setLiveAnnouncement(
+              `Moved cell to position ${move.toIndex + 1} of ${currentTab.cells.length}.`,
+            );
           }
         }
       };
@@ -709,7 +720,11 @@ export function NotebookCanvas({
                     <DiagnosticCard
                       key={`${diag.code}-${diag.primary?.span.start ?? idx}-${idx}`}
                       diagnostic={diag}
-                      cellText={tab.scriptText}
+                      cellText={
+                        checkState.checkedSignature !== null
+                          ? checkState.checkedScriptText
+                          : tab.scriptText
+                      }
                       cellIndex={0}
                       isNotebook={false}
                       canApplyFix={canApplyFix}
@@ -791,7 +806,8 @@ export function NotebookCanvas({
                       : "Markdown";
 
                     const cellDiagnostics =
-                      checkState.diagnosticsByCellId[cell.id] ?? [];
+                      checkState.diagnosticsByCellId[cell.id] ??
+                      EMPTY_CELL_DIAGNOSTICS;
                     const diagCounts =
                       countDiagnosticsBySeverity(cellDiagnostics);
                     const hasErrors = !isMarkdown && diagCounts.errors > 0;
@@ -1193,7 +1209,11 @@ export function NotebookCanvas({
                                     <DiagnosticCard
                                       key={`${diag.code}-${diag.primary?.span.start ?? diagIdx}-${diagIdx}`}
                                       diagnostic={diag}
-                                      cellText={cell.text}
+                                      cellText={
+                                        checkState.checkedTextByCellId[
+                                          cell.id
+                                        ] ?? cell.text
+                                      }
                                       cellIndex={index}
                                       isNotebook
                                       canApplyFix={canApplyFix}
