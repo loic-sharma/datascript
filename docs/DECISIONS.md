@@ -1362,13 +1362,14 @@ PascalCase). This supersedes the PascalCase half of D-062 and the `Column1` nami
 | `ColumnName`, `ColumnOrdinal`, `DataType` | `column_name`, `column_ordinal`, `data_type` | `getschema` |
 
 - **Why.** One convention everywhere. `describe`'s columns and unnamed aggregates (`sum_amount`,
-  `count_`) were already snake_case, and `output`'s summary columns (M2-25) are planned that way, so a user had to remember
+  `count_`) were already snake_case, and `output`'s summary columns (M2-25) are planned that way,
+  while `count`, `getschema` and unnamed expressions used PascalCase, so a user had to remember
   which operator family a column came from. Now they do not, and `getschema`'s `column_name`
   matches `describe`'s. New operators follow the convention; there is no per-family exception.
 - **`column_1`, with an underscore.** `read_csv(..., header = false)` already names its columns
   `column_1`, `column_2`, … (DataFusion's default), so every column without a name is spelled the
-  same way, whoever named it. Generated names keep skipping names already taken, so `extend a + 1`
-  after a headerless three-column CSV gives `column_4`. Derived names keep their collision suffix
+  same way, whoever named it. Generated names keep skipping names already taken, so
+  `extend column_1 + 1` after a headerless three-column CSV gives `column_4`. Derived names keep their collision suffix
   *without* an underscore (`sum_amount1`, D-040): there the number is a suffix on a name the user
   can recognise, while in `column_1` it is the column's position among unnamed columns.
 - **Unchanged.** Names that follow the user's columns: an unnamed `by` key that reads one column

@@ -693,6 +693,13 @@ impl<'a> Binder<'a> {
         let Some(name) = name_ref.text() else {
             return Expr::error(span);
         };
+        // A bare `count` in `summarize`'s aggregate list most likely forgot its parentheses; a
+        // quoted `['count']` means a column.
+        let bare_count = cx.agg == Agg::Aggregates
+            && name == "count"
+            && name_ref
+                .token()
+                .is_some_and(|t| t.kind() == SyntaxKind::IDENT);
         if let Some(token) = name_ref.token()
             && matches!(
                 token.kind(),
@@ -750,7 +757,7 @@ impl<'a> Binder<'a> {
                         "use it inside an aggregate, such as `sum({name})`, or group by \
                          it: `by {name}`"
                     ));
-                if name == "count" {
+                if bare_count {
                     // `summarize count` after `| count` most likely forgot the parentheses, but
                     // `sum(count)` and `by count` are as plausible, so the fix is not certain.
                     d = Self::count_call_help(d, span, Applicability::MaybeIncorrect);
@@ -791,7 +798,7 @@ impl<'a> Binder<'a> {
             Cols::Known(columns) => {
                 // `summarize count` with no `count` column: forgotten parentheses. A similar
                 // column name would not aggregate either, so `count()` is the only help.
-                let count_call = cx.agg == Agg::Aggregates && name == "count";
+                let count_call = bare_count;
                 let lets = self.scalar_let_names();
                 let mut d =
                     Self::unknown_column_diagnostic(&lets, span, &name, columns, !count_call);

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
-use datascript_diagnostics::{FileId, Renderer, SourceFile, SourceMap, codes};
+use datascript_diagnostics::{Applicability, Code, FileId, Renderer, SourceFile, SourceMap, codes};
 
 use crate::hir::{LetValue, Statement};
 use crate::{
@@ -147,6 +147,74 @@ fn generated_names_are_snake_case() {
             .map(|f| f.name().as_str())
             .collect();
         assert_eq!(names, expected, "{text}");
+    }
+}
+
+/// `summarize count` suggests `count()`: certain with no `count` column (`DS1001`), uncertain
+/// after `| count` (`DS2005`), where `sum(count)` and `by count` fit as well. A quoted
+/// `['count']` names a column and gets no such help.
+#[test]
+fn summarize_count_suggests_count_call() {
+    /// Each diagnostic's code, with each help's message and fix applicability.
+    type Found = Vec<(Code, Vec<(String, Option<Applicability>)>)>;
+    let fixes = |text: &str| -> Found {
+        let analysis = check(
+            &SourceFile::new("q", text),
+            FileId(0),
+            &Orders,
+            &Capabilities::full(),
+        );
+        analysis
+            .diagnostics
+            .iter()
+            .map(|d| {
+                let helps = d
+                    .help
+                    .iter()
+                    .map(|h| {
+                        let fix = h.suggestion.as_ref().map(|s| {
+                            assert_eq!(s.edits.len(), 1);
+                            assert_eq!(&text[s.edits[0].span.range()], "count");
+                            assert_eq!(s.edits[0].replacement, "count()");
+                            s.applicability
+                        });
+                        (h.message.clone(), fix)
+                    })
+                    .collect();
+                (d.code, helps)
+            })
+            .collect()
+    };
+    let call = "to count rows, call `count()`".to_string();
+    assert_eq!(
+        fixes("from 'orders.csv' | summarize count"),
+        [(
+            codes::DS1001,
+            vec![(call.clone(), Some(Applicability::MachineApplicable))]
+        )]
+    );
+    let after_count = fixes("from 'orders.csv' | count | summarize count");
+    assert_eq!(after_count.len(), 1);
+    assert_eq!(after_count[0].0, codes::DS2005);
+    assert_eq!(
+        after_count[0].1.last(),
+        Some(&(call, Some(Applicability::MaybeIncorrect)))
+    );
+    for text in [
+        "from 'orders.csv' | summarize ['count']",
+        "from 'orders.csv' | count | summarize ['count']",
+        "from 'orders.csv' | summarize sum(count)",
+        "from 'orders.csv' | summarize count() by count",
+    ] {
+        let found = fixes(text);
+        assert_eq!(found.len(), 1, "{text}: {found:?}");
+        assert!(
+            found[0]
+                .1
+                .iter()
+                .all(|(message, _)| !message.contains("count()")),
+            "{text}: {found:?}"
+        );
     }
 }
 

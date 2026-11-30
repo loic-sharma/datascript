@@ -1,10 +1,15 @@
-# The `count()` help replaces did-you-mean in `summarize`'s aggregate list (a similar column
-# would not aggregate either), and appears nowhere else.
+# The `count()` help replaces did-you-mean for a bare `count` in `summarize`'s aggregate list (a
+# similar column would not aggregate either), and appears nowhere else: not in `where`, not
+# inside an aggregate, not in `by`, and not for a quoted `['count']`, which names a column.
 mode: check
 schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 from 'orders.csv' | extend counts = 1 | summarize count;
-from 'orders.csv' | extend counts = 1 | where count > 1
+from 'orders.csv' | extend counts = 1 | where count > 1;
+from 'orders.csv' | summarize sum(count);
+from 'orders.csv' | summarize count() by count;
+from 'orders.csv' | extend counts = 1 | summarize ['count'];
+from 'orders.csv' | count | summarize ['count']
 ---- expected
 error[DS1001]: unknown column `count`
   --> query:1:51
@@ -18,8 +23,41 @@ error[DS1001]: unknown column `count`
 error[DS1001]: unknown column `count`
   --> query:2:47
   |
-2 | from 'orders.csv' | extend counts = 1 | where count > 1
+2 | from 'orders.csv' | extend counts = 1 | where count > 1;
   |                                               ^^^^^ no column named `count` here
   |
   = help: a column with a similar name exists: `counts`
   = note: columns available at this point: order_id, customer_id, amount, qty, timestamp, counts
+
+error[DS1001]: unknown column `count`
+  --> query:3:35
+  |
+3 | from 'orders.csv' | summarize sum(count);
+  |                                   ^^^^^ no column named `count` here
+  |
+  = note: columns available at this point: order_id, customer_id, amount, qty, timestamp
+
+error[DS1001]: unknown column `count`
+  --> query:4:42
+  |
+4 | from 'orders.csv' | summarize count() by count;
+  |                                          ^^^^^ no column named `count` here
+  |
+  = note: columns available at this point: order_id, customer_id, amount, qty, timestamp
+
+error[DS1001]: unknown column `count`
+  --> query:5:51
+  |
+5 | from 'orders.csv' | extend counts = 1 | summarize ['count'];
+  |                                                   ^^^^^^^^^ no column named `count` here
+  |
+  = help: a column with a similar name exists: `counts`
+  = note: columns available at this point: order_id, customer_id, amount, qty, timestamp, counts
+
+error[DS2005]: column `count` is not aggregated
+  --> query:6:39
+  |
+6 | from 'orders.csv' | count | summarize ['count']
+  |                                       ^^^^^^^^^ this has a value on each row
+  |
+  = help: use it inside an aggregate, such as `sum(count)`, or group by it: `by count`

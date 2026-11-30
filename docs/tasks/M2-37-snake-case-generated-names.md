@@ -112,15 +112,14 @@ fixture columns and the examples; M2-39 updates docs, editor and web content.
       `extend` over a headerless three-column CSV gives `column_4`.
 - [x] The new decision is in DECISIONS.md, D-040 and D-062 point to it, and LANGUAGE.md §3.2 and
       §3.3 state the convention with ≠ KQL marks.
-- [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
-      crates, and the VS Code E2E suite pass. (All pass locally except the VS Code E2E suite, which
-      is left to CI: see Follow-ups.)
+- [x] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
+      crates, and the VS Code E2E suite pass. (The VS Code E2E suite passed in CI on PR #63.)
 
 ## Carried over
 
 ## Follow-ups
 - Informational: the VS Code E2E suite (`trusted.test.ts`, `'count\nlong\n-----\n    2\n'`) was
-  updated by hand and is left to CI; the cloud session cannot download VS Code. The column is the
+  updated by hand and verified in CI (the cloud session cannot download VS Code). The column is the
   same width as before, so only the header text changed.
 - Informational: the `count` column needed no parser change; every case in Scope passes as written
   (D-072).
