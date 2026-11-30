@@ -8,7 +8,8 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{FromRequest, Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use datascript_compiler::source::{format_of_path, is_glob};
@@ -22,9 +23,20 @@ use crate::path_guard::{PathError, resolve_notebook_base_dir};
 use crate::prefs::{PrefsError, PrefsPatch, WorkspacePrefs};
 use crate::{AppState, ServerCapabilities, WorkspaceInfo};
 
+/// Maximum JSON request body size accepted on editable-document endpoints (`/api/file` and
+/// `/api/check`): 20 MiB, covering [`crate::MAX_EDITABLE_FILE_BYTES`] (16 MiB) plus JSON envelope
+/// and string-escaping overhead. Small-payload endpoints such as `PATCH /api/prefs` keep axum's
+/// default 2 MiB limit.
+pub const MAX_DOCUMENT_JSON_BODY_BYTES: usize = 20 * 1024 * 1024;
+
+const _: () = assert!(
+    MAX_DOCUMENT_JSON_BODY_BYTES > crate::files::MAX_EDITABLE_FILE_BYTES as usize,
+    "document JSON body limit must exceed MAX_EDITABLE_FILE_BYTES to cover JSON overhead",
+);
+
 /// Plain JSON error envelope for HTTP-level errors
-/// (`400`/`401`/`403`/`404`/`409`/`413`/`422`/`428`/`500`) that have no DataScript program span.
-/// Program/source errors return [`JsonReport`] diagnostics instead.
+/// (`400`/`401`/`403`/`404`/`409`/`413`/`415`/`422`/`428`/`500`) that have no DataScript program
+/// span. Program/source errors return [`JsonReport`] diagnostics instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiError {
     /// Human-readable one-line explanation.
@@ -37,6 +49,36 @@ impl ApiError {
             error: error.into(),
         }
     }
+}
+
+/// JSON request extractor that turns axum [`JsonRejection`]s (including `413 Payload Too Large`
+/// from [`axum::extract::DefaultBodyLimit`]) into JSON [`ApiError`] responses instead of plain
+/// text.
+pub(crate) struct ApiJson<T>(pub(crate) T);
+
+impl<S, T> FromRequest<S> for ApiJson<T>
+where
+    Json<T>: FromRequest<S, Rejection = JsonRejection>,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(value)) => Ok(ApiJson(value)),
+            Err(rejection) => Err(json_rejection_response(rejection)),
+        }
+    }
+}
+
+fn json_rejection_response(rejection: JsonRejection) -> Response {
+    let status = rejection.status();
+    let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
+        "request body exceeds the maximum allowed size".to_owned()
+    } else {
+        rejection.body_text()
+    };
+    (status, Json(ApiError::new(message))).into_response()
 }
 
 /// Request body for `POST /api/check` (WEB_UI.md §6).
@@ -150,7 +192,7 @@ pub(crate) async fn get_info(State(state): State<Arc<AppState>>) -> Json<Workspa
 /// `PATCH /api/prefs`
 pub(crate) async fn patch_prefs(
     State(state): State<Arc<AppState>>,
-    Json(patch): Json<PrefsPatch>,
+    ApiJson(patch): ApiJson<PrefsPatch>,
 ) -> Result<Json<WorkspacePrefs>, Response> {
     match state.prefs.update(patch) {
         Ok(updated) => Ok(Json(updated)),
@@ -168,7 +210,7 @@ pub(crate) async fn patch_prefs(
 /// `POST /api/check`
 pub(crate) async fn post_check(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<CheckRequest>,
+    ApiJson(req): ApiJson<CheckRequest>,
 ) -> Result<Json<CheckResponse>, Response> {
     let cells = match (req.cells, req.text) {
         (Some(cells), None) => cells,
