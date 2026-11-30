@@ -211,22 +211,24 @@ export const ChartResultsView = forwardRef<
     [activeTheme],
   );
 
-  const plan: ChartBuildResult = useMemo(
-    () => buildChartFromRenderSpec(spec, store, palette),
-    [spec, store, palette],
+  // Defer building and rendering the chart until streaming completes so multi-batch runs
+  // never trigger repeated full-dataset option rebuilds or mid-stream ECharts redraws.
+  const plan: ChartBuildResult | null = useMemo(
+    () => (streaming ? null : buildChartFromRenderSpec(spec, store, palette)),
+    [streaming, spec, store, palette],
   );
 
   const chartHostRef = useRef<HTMLDivElement | null>(null);
   const chartInstanceRef = useRef<EChartsInstance | null>(null);
-  const latestPlanRef = useRef<ChartBuildResult>(plan);
+  const latestPlanRef = useRef<ChartBuildResult | null>(plan);
   latestPlanRef.current = plan;
   const latestPaletteRef = useRef<ChartThemePalette>(palette);
   latestPaletteRef.current = palette;
   const latestSpecRef = useRef<RenderSpec>(spec);
   latestSpecRef.current = spec;
 
-  const isECharts = plan.kind === "echarts";
-  const supportsZoom = plan.kind === "echarts" && plan.supportsZoom;
+  const isECharts = plan?.kind === "echarts";
+  const supportsZoom = plan?.kind === "echarts" && plan.supportsZoom;
 
   // Report toolbar capabilities (PNG/SVG export, zoom state, degraded state) to parent.
   const onCapabilitiesChangeRef = useRef(onCapabilitiesChange);
@@ -236,9 +238,9 @@ export const ChartResultsView = forwardRef<
       canExportImage: isECharts,
       supportsZoom,
       isZoomed: supportsZoom && isZoomed,
-      isDegraded: plan.kind === "degraded",
+      isDegraded: plan?.kind === "degraded",
     });
-  }, [isECharts, supportsZoom, isZoomed, plan.kind]);
+  }, [isECharts, supportsZoom, isZoomed, plan?.kind]);
 
   // Reset zoom indicator whenever the rendered option plan changes (including theme rebuilds).
   useEffect(() => {
@@ -247,7 +249,7 @@ export const ChartResultsView = forwardRef<
 
   // Mount & update the Canvas ECharts instance.
   useEffect(() => {
-    if (plan.kind !== "echarts") {
+    if (!plan || plan.kind !== "echarts") {
       if (chartInstanceRef.current) {
         chartInstanceRef.current.dispose();
         chartInstanceRef.current = null;
@@ -332,7 +334,7 @@ export const ChartResultsView = forwardRef<
         if (
           !instance ||
           instance.isDisposed() ||
-          latestPlanRef.current.kind !== "echarts"
+          latestPlanRef.current?.kind !== "echarts"
         ) {
           return false;
         }
@@ -353,7 +355,7 @@ export const ChartResultsView = forwardRef<
 
       exportSvg(): boolean {
         const currentPlan = latestPlanRef.current;
-        if (currentPlan.kind !== "echarts") {
+        if (!currentPlan || currentPlan.kind !== "echarts") {
           return false;
         }
         const rect = chartHostRef.current?.getBoundingClientRect();
@@ -449,18 +451,20 @@ export const ChartResultsView = forwardRef<
     [],
   );
 
-  // While streaming before the first batch arrives, show a quiet running placeholder instead
-  // of flashing an empty-data degradation banner.
-  if (streaming && store.totalRows === 0) {
+  // While batches are streaming, show a quiet loading placeholder instead of rebuilding
+  // and redrawing ECharts on every batch or flashing an empty-data degradation banner.
+  if (streaming || !plan) {
     return (
       <div
         data-testid="chart-streaming-placeholder"
         className={cn(
-          "px-4 py-8 text-center font-mono text-[12px] leading-4 text-text-tertiary bg-surface-raised",
+          "px-4 py-8 text-center font-mono text-[12px] leading-4 tabular-nums text-text-tertiary bg-surface-raised",
           className,
         )}
       >
-        Loading chart data…
+        {store.totalRows > 0
+          ? `Loading chart data… (${store.totalRows.toLocaleString("en-US")} rows)`
+          : "Loading chart data…"}
       </div>
     );
   }

@@ -48,6 +48,7 @@ export {
   type FormattedArrowCell,
 } from "./arrowFormat.ts";
 export {
+  MAX_CHART_CATEGORIES,
   MAX_CHART_SERIES,
   MAX_PIE_SLICES,
   buildChartFromRenderSpec,

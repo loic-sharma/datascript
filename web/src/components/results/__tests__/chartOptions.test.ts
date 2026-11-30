@@ -21,6 +21,7 @@ import {
   type ArrowResultStore,
 } from "../arrowFormat.ts";
 import {
+  MAX_CHART_CATEGORIES,
   MAX_CHART_SERIES,
   MAX_PIE_SLICES,
   buildChartFromRenderSpec,
@@ -791,8 +792,8 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
       expect(degraded.reason).toBe("too-many-series");
     }
 
-    // Without series split, a 5,000-row horizontal barchart must not stack-overflow.
-    const bigN = 5_000;
+    // Without series split, >500 distinct categories must short-circuit immediately with too-many-categories.
+    const bigN = 10_000;
     const bigCats = Array.from({ length: bigN }, (_, i) => `row-${i}`);
     const bigVals = Float64Array.from({ length: bigN }, (_, i) => i + 1);
     const bigStore = buildStoreFromVectors(
@@ -805,12 +806,147 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
         v: makeVector(makeData({ type: new Float64(), data: bigVals })),
       },
     );
+    const t0 = performance.now();
     const bigBar = buildChartFromRenderSpec(
       { kind: "barchart", x: "cat", y: ["v"], xtitle: "Row" },
       bigStore,
       DARK_CHART_PALETTE,
     );
-    expect(bigBar.kind).toBe("echarts");
+    const elapsedMs = performance.now() - t0;
+    expect(bigBar.kind).toBe("degraded");
+    if (bigBar.kind === "degraded") {
+      expect(bigBar.reason).toBe("too-many-categories");
+      expect(bigBar.description).toContain(String(MAX_CHART_CATEGORIES));
+    }
+    expect(elapsedMs).toBeLessThan(250);
+
+    // Repeated categories without `series` sum consistently with the `series` path and stay within cap.
+    const dupStore = buildStoreFromVectors(
+      [
+        { name: "cat", type: "string" },
+        { name: "v", type: "real" },
+      ],
+      {
+        cat: vectorFromArray(["a", "a", "a", "b"], new Utf8()),
+        v: vectorFromArray([1, 2, null, 3], new Float64()),
+      },
+    );
+    const dupCol = buildChartFromRenderSpec(
+      { kind: "columnchart", x: "cat", y: ["v"] },
+      dupStore,
+      DARK_CHART_PALETTE,
+    );
+    expect(dupCol.kind).toBe("echarts");
+    if (dupCol.kind === "echarts") {
+      expect((dupCol.option.xAxis as { data: string[] }).data).toEqual(["a", "b"]);
+      expect(
+        (dupCol.option.series as Array<{ data: number[] }>)[0]!.data,
+      ).toEqual([3, 3]);
+    }
+  });
+
+  it("shows NULL (not 0) in stacked area tooltips while preserving real 0 values", () => {
+    const store = buildStoreFromVectors(
+      [
+        { name: "x", type: "long" },
+        { name: "a", type: "real" },
+        { name: "b", type: "real" },
+      ],
+      {
+        x: vectorFromArray([1n, 2n, 3n], new Int64()),
+        a: vectorFromArray([10, null, 0], new Float64()),
+        b: vectorFromArray([10, 20, 10], new Float64()),
+      },
+    );
+
+    const stacked = buildChartFromRenderSpec(
+      { kind: "areachart", x: "x", y: ["a", "b"], stacking: "stacked" },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(stacked.kind).toBe("echarts");
+    if (stacked.kind !== "echarts") return;
+
+    const stackedSeries = stacked.option.series as Array<{
+      data: Array<[number, number, number | null]>;
+    }>;
+    // ECharts receives 0 for stacking continuity, while dimension 2 preserves real null vs 0.
+    expect(stackedSeries[0]!.data).toEqual([
+      [1, 10, 10],
+      [2, 0, null],
+      [3, 0, 0],
+    ]);
+
+    const fmt = (
+      stacked.option.tooltip as { formatter: (p: unknown) => string }
+    ).formatter;
+    const nullTip = fmt([
+      { axisValue: 2, seriesName: "a", value: [2, 0, null], marker: "" },
+      { axisValue: 2, seriesName: "b", value: [2, 20, 20], marker: "" },
+    ]);
+    expect(nullTip).toContain(">NULL<");
+    expect(nullTip).toContain(">20<");
+
+    const zeroTip = fmt([
+      { axisValue: 3, seriesName: "a", value: [3, 0, 0], marker: "" },
+      { axisValue: 3, seriesName: "b", value: [3, 10, 10], marker: "" },
+    ]);
+    expect(zeroTip).not.toContain(">NULL<");
+    expect(zeroTip).toContain(">0<");
+
+    const stacked100 = buildChartFromRenderSpec(
+      { kind: "areachart", x: "x", y: ["a", "b"], stacking: "stacked100" },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(stacked100.kind).toBe("echarts");
+    if (stacked100.kind !== "echarts") return;
+    const fmt100 = (
+      stacked100.option.tooltip as { formatter: (p: unknown) => string }
+    ).formatter;
+    const nullTip100 = fmt100([
+      { axisValue: 2, seriesName: "a", value: [2, 0, null], marker: "" },
+    ]);
+    expect(nullTip100).toContain(">NULL<");
+    const zeroTip100 = fmt100([
+      { axisValue: 3, seriesName: "a", value: [3, 0, 0], marker: "" },
+    ]);
+    expect(zeroTip100).toContain("0.0% (0)");
+  });
+
+  it("reports `unplottable-column` instead of `all-null` when x or y has non-null unplottable types", () => {
+    const store = buildStoreFromVectors(
+      [
+        { name: "label", type: "string" },
+        { name: "val", type: "real" },
+      ],
+      {
+        label: vectorFromArray(["alpha", "beta"], new Utf8()),
+        val: vectorFromArray([10, 20], new Float64()),
+      },
+    );
+
+    const badX = buildChartFromRenderSpec(
+      { kind: "linechart", x: "label", y: ["val"] },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(badX.kind).toBe("degraded");
+    if (badX.kind === "degraded") {
+      expect(badX.reason).toBe("unplottable-column");
+      expect(badX.description).toContain("`label`");
+      expect(badX.description).not.toContain("NULL");
+    }
+
+    const badY = buildChartFromRenderSpec(
+      { kind: "columnchart", x: "label", y: ["label"] },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(badY.kind).toBe("degraded");
+    if (badY.kind === "degraded") {
+      expect(badY.reason).toBe("unplottable-column");
+    }
   });
 
   it("keeps SQL NULL distinct from literal 'NULL' and avoids multi-column series key collisions", () => {

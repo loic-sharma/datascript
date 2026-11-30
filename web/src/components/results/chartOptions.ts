@@ -27,11 +27,19 @@ export const MAX_CHART_SERIES = 500;
 /** Hard ceiling on slices in a `piechart`. */
 export const MAX_PIE_SLICES = 500;
 
+/**
+ * Hard ceiling on distinct categories in a `barchart` or `columnchart`. Short-circuits during row
+ * scanning so high-cardinality category inputs degrade immediately instead of freezing the tab.
+ */
+export const MAX_CHART_CATEGORIES = 500;
+
 export type ChartDegradeReason =
   | "empty"
   | "too-many-series"
+  | "too-many-categories"
   | "too-many-slices"
   | "all-null"
+  | "unplottable-column"
   | "missing-column"
   | "invalid-pie-values";
 
@@ -493,12 +501,26 @@ function buildContinuousCartesianChart(
   const hasSeriesCols = seriesColIndices.length > 0;
   const seriesBuckets = new Map<string, ContinuousSeriesBucket>();
   let nonNullPointCount = 0;
+  let sawUnplottableX = false;
+  let sawUnplottableY = false;
 
   for (let row = 0; row < store.totalRows; row += 1) {
     const xVal = isTimeX
       ? extractChartTimestampMs(store, row, xColIndex)
       : extractChartNumber(store, row, xColIndex);
     if (xVal === null) {
+      const rawX = getSortableCellValue(store, row, xColIndex);
+      if (
+        rawX !== null &&
+        rawX !== undefined &&
+        (isTimeX
+          ? typeof rawX !== "bigint" &&
+            typeof rawX !== "number" &&
+            !(rawX instanceof Date)
+          : typeof rawX !== "number" && typeof rawX !== "bigint")
+      ) {
+        sawUnplottableX = true;
+      }
       continue;
     }
     const group = buildSeriesGroupWithKey(store, row, seriesColIndices);
@@ -531,12 +553,39 @@ function buildContinuousCartesianChart(
       const yVal = extractChartNumber(store, row, yColIdx);
       if (yVal !== null) {
         nonNullPointCount += 1;
+      } else {
+        const rawY = getSortableCellValue(store, row, yColIdx);
+        if (
+          rawY !== null &&
+          rawY !== undefined &&
+          typeof rawY !== "number" &&
+          typeof rawY !== "bigint"
+        ) {
+          sawUnplottableY = true;
+        }
       }
       bucket.points.push([xVal, yVal]);
     }
   }
 
   if (nonNullPointCount === 0) {
+    if (sawUnplottableX) {
+      return {
+        kind: "degraded",
+        reason: "unplottable-column",
+        title: "Cannot plot x-axis column.",
+        description: `Column \`${spec.x ?? ""}\` does not contain ${isTimeX ? "datetime" : "numeric"} values that can be plotted on this chart. Switch to Table view to inspect the raw rows.`,
+      };
+    }
+    if (sawUnplottableY) {
+      return {
+        kind: "degraded",
+        reason: "unplottable-column",
+        title: "Cannot plot y-axis column.",
+        description:
+          "The plotted y-axis columns do not contain numeric values. Switch to Table view to inspect the raw rows.",
+      };
+    }
     return {
       kind: "degraded",
       reason: "all-null",
@@ -576,6 +625,7 @@ function buildContinuousCartesianChart(
     const sortedXs = [...xSet].sort((a, b) => a - b);
 
     // Map each series onto sortedXs; sum duplicate non-null (series, x) values if any occur.
+    // Keep `null` distinct from `0` so tooltips can show `NULL` while ECharts plots 0 for stacking.
     const alignedRaw: Array<Array<number | null>> = buckets.map((bucket) => {
       const byX = new Map<number, number | null>();
       for (const [x, y] of bucket.points) {
@@ -588,7 +638,7 @@ function buildContinuousCartesianChart(
           byX.set(x, prev === null || prev === undefined ? y : prev + y);
         }
       }
-      return sortedXs.map((x) => byX.get(x) ?? 0);
+      return sortedXs.map((x) => byX.get(x) ?? null);
     });
 
     const totalsByX = isStacked100
@@ -608,14 +658,15 @@ function buildContinuousCartesianChart(
 
     seriesOptions = buckets.map((bucket, sIdx) => {
       const rawRow = alignedRaw[sIdx]!;
-      const data = sortedXs.map((x, xi) => {
-        const rawVal = rawRow[xi] ?? 0;
+      const data = sortedXs.map((x, xi): [number, number, number | null] => {
+        const rawVal = rawRow[xi] ?? null;
+        const numericRaw = rawVal ?? 0;
         if (isStacked100) {
           const denom = totalsByX![xi]!;
-          const pct = denom > 0 ? (rawVal / denom) * 100 : 0;
+          const pct = denom > 0 ? (numericRaw / denom) * 100 : 0;
           return [x, pct, rawVal];
         }
-        return [x, rawVal];
+        return [x, numericRaw, rawVal];
       });
       return {
         name: bucket.label,
@@ -627,7 +678,7 @@ function buildContinuousCartesianChart(
         lineStyle: { width: 1.75 },
         areaStyle: { opacity: 0.32 },
         emphasis: { focus: "series" },
-        encode: isStacked100 ? { x: 0, y: 1 } : undefined,
+        encode: { x: 0, y: 1 },
         data,
       } satisfies LineSeriesOption;
     });
@@ -759,14 +810,22 @@ function buildContinuousCartesianChart(
           const yVal = tuple[1];
           const rawVal = tuple[2];
           let formattedVal: string;
-          if (yVal === null || yVal === undefined) {
+          if (isStacked) {
+            if (rawVal === null || rawVal === undefined) {
+              formattedVal = "NULL";
+            } else if (isStacked100 && typeof yVal === "number") {
+              const pctStr = `${yVal.toFixed(1)}%`;
+              formattedVal =
+                typeof rawVal === "number"
+                  ? `${pctStr} (${formatTooltipNumber(rawVal)})`
+                  : pctStr;
+            } else if (typeof rawVal === "number") {
+              formattedVal = formatTooltipNumber(rawVal);
+            } else {
+              formattedVal = String(rawVal);
+            }
+          } else if (yVal === null || yVal === undefined) {
             formattedVal = "NULL";
-          } else if (isStacked100 && typeof yVal === "number") {
-            const pctStr = `${yVal.toFixed(1)}%`;
-            formattedVal =
-              typeof rawVal === "number"
-                ? `${pctStr} (${formatTooltipNumber(rawVal)})`
-                : pctStr;
           } else if (typeof yVal === "number") {
             formattedVal = formatTooltipNumber(yVal);
           } else {
@@ -923,107 +982,119 @@ function buildCategoryBarChart(
   }
 
   const hasSeriesCols = seriesColIndices.length > 0;
-  let categories: string[] = [];
-  let seriesEntries: Array<{ name: string; values: Array<number | null> }> = [];
+  if (!hasSeriesCols && yNames.length > MAX_CHART_SERIES) {
+    return {
+      kind: "degraded",
+      reason: "too-many-series",
+      title: "Too many series to chart.",
+      description: `This result exceeds the ${MAX_CHART_SERIES}-series limit. Select fewer columns or switch to Table view.`,
+    };
+  }
+
+  const categories: string[] = [];
+  const categoryIndex = new Map<string, number>();
+  const seriesBuckets = new Map<string, CategorySeriesBucket>();
   let nonNullPointCount = 0;
+  let sawUnplottableY = false;
 
-  if (hasSeriesCols) {
-    const categoryIndex = new Map<string, number>();
-    const seriesBuckets = new Map<string, CategorySeriesBucket>();
+  for (let row = 0; row < store.totalRows; row += 1) {
+    const cat = extractCategoryWithKey(store, row, xColIndex);
+    let catIdx = categoryIndex.get(cat.key);
+    const isNewCategory = catIdx === undefined;
+    const group = buildSeriesGroupWithKey(store, row, seriesColIndices);
 
-    for (let row = 0; row < store.totalRows; row += 1) {
-      const cat = extractCategoryWithKey(store, row, xColIndex);
-      let catIdx = categoryIndex.get(cat.key);
-      if (catIdx === undefined) {
-        catIdx = categories.length;
-        categoryIndex.set(cat.key, catIdx);
-        categories.push(cat.label);
-      }
-
-      const group = buildSeriesGroupWithKey(store, row, seriesColIndices);
-      for (let yi = 0; yi < yColIndices.length; yi += 1) {
-        const yColIdx = yColIndices[yi]!;
-        const yColName = yNames[yi]!;
-        const mapKey = `${group.key}\u001e${yi}`;
+    // Check series ceiling before category ceiling so high-cardinality series queries
+    // report `too-many-series` even when each row also has a distinct category.
+    const rowBuckets: CategorySeriesBucket[] = new Array(yColIndices.length);
+    for (let yi = 0; yi < yColIndices.length; yi += 1) {
+      const yColName = yNames[yi]!;
+      const mapKey = `${group.key}\u001e${yi}`;
+      let bucket = seriesBuckets.get(mapKey);
+      if (!bucket) {
+        if (seriesBuckets.size >= MAX_CHART_SERIES) {
+          return {
+            kind: "degraded",
+            reason: "too-many-series",
+            title: "Too many series to chart.",
+            description: `This result exceeds the ${MAX_CHART_SERIES}-series limit. Filter or summarize into fewer groups, or switch to Table view.`,
+          };
+        }
         const seriesLabel = formatSeriesDisplayName(
           group.label,
           yColName,
-          true,
+          hasSeriesCols,
           yNames.length,
         );
+        bucket = { label: seriesLabel, byCat: new Map<number, number | null>() };
+        seriesBuckets.set(mapKey, bucket);
+      }
+      rowBuckets[yi] = bucket;
+    }
 
-        let bucket = seriesBuckets.get(mapKey);
-        if (!bucket) {
-          if (seriesBuckets.size >= MAX_CHART_SERIES) {
-            return {
-              kind: "degraded",
-              reason: "too-many-series",
-              title: "Too many series to chart.",
-              description: `This result exceeds the ${MAX_CHART_SERIES}-series limit. Filter or summarize into fewer groups, or switch to Table view.`,
-            };
-          }
-          bucket = { label: seriesLabel, byCat: new Map<number, number | null>() };
-          seriesBuckets.set(mapKey, bucket);
-        }
+    if (isNewCategory) {
+      if (categories.length >= MAX_CHART_CATEGORIES) {
+        return {
+          kind: "degraded",
+          reason: "too-many-categories",
+          title: "Too many categories to chart.",
+          description: `This result exceeds the ${MAX_CHART_CATEGORIES}-category limit. Filter, summarize, or take fewer categories, or switch to Table view.`,
+        };
+      }
+      catIdx = categories.length;
+      categoryIndex.set(cat.key, catIdx);
+      categories.push(cat.label);
+    }
 
-        const val = extractChartNumber(store, row, yColIdx);
-        if (val === null) {
-          // Never overwrite an existing numeric value with `null`.
-          if (!bucket.byCat.has(catIdx)) {
-            bucket.byCat.set(catIdx, null);
-          }
-        } else {
-          // Sum duplicate non-null (series, category) rows consistently with stacked area.
-          const prev = bucket.byCat.get(catIdx);
-          bucket.byCat.set(
-            catIdx,
-            prev === null || prev === undefined ? val : prev + val,
-          );
+    for (let yi = 0; yi < yColIndices.length; yi += 1) {
+      const yColIdx = yColIndices[yi]!;
+      const bucket = rowBuckets[yi]!;
+      const val = extractChartNumber(store, row, yColIdx);
+      if (val === null) {
+        const rawY = getSortableCellValue(store, row, yColIdx);
+        if (
+          rawY !== null &&
+          rawY !== undefined &&
+          typeof rawY !== "number" &&
+          typeof rawY !== "bigint"
+        ) {
+          sawUnplottableY = true;
         }
+        // Never overwrite an existing numeric value with `null`.
+        if (!bucket.byCat.has(catIdx!)) {
+          bucket.byCat.set(catIdx!, null);
+        }
+      } else {
+        // Sum duplicate non-null (series, category) rows consistently whether or not `series` is set.
+        const prev = bucket.byCat.get(catIdx!);
+        bucket.byCat.set(
+          catIdx!,
+          prev === null || prev === undefined ? val : prev + val,
+        );
       }
     }
-
-    seriesEntries = [...seriesBuckets.values()].map((bucket) => {
-      const values = categories.map((_, idx) => {
-        const v = bucket.byCat.get(idx) ?? null;
-        if (v !== null) {
-          nonNullPointCount += 1;
-        }
-        return v;
-      });
-      return { name: bucket.label, values };
-    });
-  } else {
-    if (yNames.length > MAX_CHART_SERIES) {
-      return {
-        kind: "degraded",
-        reason: "too-many-series",
-        title: "Too many series to chart.",
-        description: `This result exceeds the ${MAX_CHART_SERIES}-series limit. Select fewer columns or switch to Table view.`,
-      };
-    }
-
-    categories = new Array<string>(store.totalRows);
-    const arrays: Array<Array<number | null>> = yNames.map(
-      () => new Array<number | null>(store.totalRows),
-    );
-    for (let row = 0; row < store.totalRows; row += 1) {
-      categories[row] = extractCategoryWithKey(store, row, xColIndex).label;
-      for (let yi = 0; yi < yColIndices.length; yi += 1) {
-        const val = extractChartNumber(store, row, yColIndices[yi]!);
-        if (val !== null) {
-          nonNullPointCount += 1;
-        }
-        arrays[yi]![row] = val;
-      }
-    }
-    seriesEntries = yNames.map((name, yi) => ({
-      name,
-      values: arrays[yi]!,
-    }));
   }
 
+  const seriesEntries = [...seriesBuckets.values()].map((bucket) => {
+    const values = categories.map((_, idx) => {
+      const v = bucket.byCat.get(idx) ?? null;
+      if (v !== null) {
+        nonNullPointCount += 1;
+      }
+      return v;
+    });
+    return { name: bucket.label, values };
+  });
+
   if (nonNullPointCount === 0) {
+    if (sawUnplottableY) {
+      return {
+        kind: "degraded",
+        reason: "unplottable-column",
+        title: "Cannot plot value column.",
+        description:
+          "The plotted value columns do not contain numeric values. Switch to Table view to inspect the raw rows.",
+      };
+    }
     return {
       kind: "degraded",
       reason: "all-null",

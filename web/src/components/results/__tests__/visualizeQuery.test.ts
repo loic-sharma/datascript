@@ -103,13 +103,21 @@ describe("rewriteQueryWithRender", () => {
     expect(res.nextText).toBe(`${src}\n  | render timechart`);
   });
 
-  it("replaces an existing trailing `| render table` stage in place", () => {
+  it("replaces an existing trailing `| render table` kind in place while preserving `with (...)` settings", () => {
     const src =
       "from 'orders.csv' | summarize total = sum(amount) by region | render table with (title = 'Summary')";
     const res = rewriteQueryWithRender(src, "barchart");
     expect(res.changed).toBe(true);
     expect(res.nextText).toBe(
-      "from 'orders.csv' | summarize total = sum(amount) by region | render barchart",
+      "from 'orders.csv' | summarize total = sum(amount) by region | render barchart with (title = 'Summary')",
+    );
+
+    const nonTable =
+      "from 'orders.csv' | summarize total = sum(amount) by region | render barchart with (kind = stacked)";
+    const nonTableRes = rewriteQueryWithRender(nonTable, "piechart");
+    expect(nonTableRes.changed).toBe(true);
+    expect(nonTableRes.nextText).toBe(
+      "from 'orders.csv' | summarize total = sum(amount) by region | render piechart",
     );
   });
 

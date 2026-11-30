@@ -130,6 +130,9 @@ interface TrailingRenderStage {
   readonly pipeStart: number;
   readonly bodyStart: number;
   readonly bodyEnd: number;
+  readonly kindName: string | null;
+  readonly kindStart: number | null;
+  readonly kindEnd: number | null;
 }
 
 function findTrailingRenderStage(stmtText: string): {
@@ -207,6 +210,24 @@ function findTrailingRenderStage(stmtText: string): {
     return { lastPipeStart: lastPipe, trailingRender: null };
   }
 
+  // Capture the existing render kind token (e.g. `table`) so replacing `render table with (...)`
+  // can keep `with (title = ...)` intact without risking `DS5006` (LANGUAGE.md §6.1).
+  const afterRender = skipTrivia(stmtText, opEnd, stmtText.length);
+  let kindStart: number | null = null;
+  let kindEnd: number | null = null;
+  let kindName: string | null = null;
+  if (
+    afterRender.index < stmtText.length &&
+    /[A-Za-z_]/.test(stmtText[afterRender.index]!)
+  ) {
+    kindStart = afterRender.index;
+    kindEnd = kindStart + 1;
+    while (kindEnd < stmtText.length && /[A-Za-z0-9_-]/.test(stmtText[kindEnd]!)) {
+      kindEnd += 1;
+    }
+    kindName = stmtText.slice(kindStart, kindEnd);
+  }
+
   // Find last non-trivia char in the render stage.
   let scan = bodyStart;
   let bodyEnd = bodyStart;
@@ -232,7 +253,14 @@ function findTrailingRenderStage(stmtText: string): {
 
   return {
     lastPipeStart: lastPipe,
-    trailingRender: { pipeStart: lastPipe, bodyStart, bodyEnd },
+    trailingRender: {
+      pipeStart: lastPipe,
+      bodyStart,
+      bodyEnd,
+      kindName,
+      kindStart,
+      kindEnd,
+    },
   };
 }
 
@@ -298,10 +326,23 @@ export function rewriteQueryWithRender(
 
   let nextStmtText: string;
   if (trailingRender) {
-    nextStmtText =
-      stmtText.slice(0, trailingRender.bodyStart) +
-      renderClause +
-      stmtText.slice(trailingRender.bodyEnd);
+    // Per LANGUAGE.md §6.1, `title` is the only valid property on `render table` and is valid
+    // on every render kind, so swapping only the `table` kind token preserves `with (title = ...)`.
+    if (
+      trailingRender.kindName === "table" &&
+      trailingRender.kindStart !== null &&
+      trailingRender.kindEnd !== null
+    ) {
+      nextStmtText =
+        stmtText.slice(0, trailingRender.kindStart) +
+        kind +
+        stmtText.slice(trailingRender.kindEnd);
+    } else {
+      nextStmtText =
+        stmtText.slice(0, trailingRender.bodyStart) +
+        renderClause +
+        stmtText.slice(trailingRender.bodyEnd);
+    }
   } else if (stmtText.includes("\n") || endsWithLineComment(stmtText)) {
     let indent = "";
     if (lastPipeStart !== null) {
