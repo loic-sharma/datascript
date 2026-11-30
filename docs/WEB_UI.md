@@ -465,9 +465,12 @@ clicking a column header's stats trigger.
   path (there is no separate path breadcrumb). Tab pinning lands in `M4-17`, Quick Open
   (`Cmd/Ctrl+P`) in `M4-05`.
 - **Cell list & reordering**:
-  - Every cell has a quiet left gutter drag handle (pointer drag-and-drop reordering) and supports
-    keyboard reordering in Command Mode (`Shift+Up`/`Shift+Down`, `Shift+K`/`Shift+J`, `M4-05`)
-    plus the Command Palette—leaving `Alt+Up`/`Alt+Down` free for CodeMirror line movement.
+  - Every cell has a quiet left gutter drag handle supporting pointer drag-and-drop reordering and
+    `ArrowUp`/`ArrowDown` keyboard reordering when the handle is focused, plus **Move cell up**,
+    **Move cell down**, and **Convert to …** actions in the cell overflow menu (`M4-15`). Command
+    Mode adds cell-level keyboard reordering (`Shift+Up`/`Shift+Down`, `Shift+K`/`Shift+J`,
+    `M4-05`) plus the Command Palette—leaving `Alt+Up`/`Alt+Down` free for CodeMirror line
+    movement.
   - Subtle `+ DataScript  + Markdown` insert dividers appear between cells on hover or at the end
     of the notebook.
 - **Markdown cells**:

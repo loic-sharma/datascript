@@ -56,5 +56,6 @@ split again (2026-11-29): DataScript highlighting and live checking moved to
 - [x] (from M4-24) Split snippet insertion (`insertSnippetIntoActiveEditor`, `handleInsertDataFile`, `handleInsertHostTable`, `handleInsertSelectedSource`, `handlePreviewDataFile`) into `useSnippetInsertion.ts` and notebook creation / Scratchpad saving (`handleCreateNotebook`, `handleSaveScratchpad`) into `useFileCreation.ts` so `useOpenTabs.ts` stays focused as M4-15/M4-32/M4-09/M4-16/M4-05 add tab and cell features.
 
 ## Follow-ups
-- Informational: the left-gutter drag handle keeps `ArrowUp`/`ArrowDown` ARIA keyboard reordering as an accessible fallback for pointer drag-and-drop. Command Mode keyboard reordering (`Shift+Up`/`Shift+Down`, `Shift+K`/`Shift+J`) remains in [M4-05](M4-05-web-shortcuts-polish.md).
+- Handed to [M4-05](M4-05-web-shortcuts-polish.md): keep Command Mode keyboard reordering (`Shift+Up`/`Shift+Down`, `Shift+K`/`Shift+J`) consistent with the drag handle's `ArrowUp`/`ArrowDown` and the overflow menu's Move cell up/down & Convert to … items, routing all through `onMoveCell`/`handleMoveCell`.
+- Handed to [M4-05](M4-05-web-shortcuts-polish.md): add edge auto-scrolling (`requestAnimationFrame`) during pointer drag-and-drop in long notebooks.
 - Informational: landed together with [M4-32](M4-32-web-live-checking.md) in PR #58; all review findings (SVG `data:` image blocking, StrictMode-safe `MarkdownEditable` auto-focus, `Esc` precedence, and kind-switch round-trip E2E coverage) were resolved inline.
