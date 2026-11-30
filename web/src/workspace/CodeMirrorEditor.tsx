@@ -25,7 +25,22 @@ import {
 } from "../editor/datascriptLanguage.ts";
 import type { CellDiagnostic, CellSuggestion } from "../runtime/types.ts";
 
+import { isMacPlatform } from "./platform.ts";
+
 export type EditorLanguage = "datascript" | "markdown" | "plain";
+
+const EMPTY_DIAGNOSTICS: readonly CellDiagnostic[] = [];
+
+/**
+ * Per-editor live quick-fix dispatch entry so cached `EditorState` lint actions (which survive
+ * unmount/remount across tab switches when `diagnosticsCache` skips re-dispatching raw offsets)
+ * always invoke the currently mounted instance's `onApplySuggestion` and `canApplySuggestion`.
+ */
+interface LiveQuickFixTarget {
+  onApply: ((suggestion: CellSuggestion) => void) | undefined;
+  canApply: boolean;
+}
+const liveQuickFixRegistry = new Map<string, LiveQuickFixTarget>();
 
 /**
  * Shared CodeMirror 6 theme built strictly from DataScript semantic CSS tokens
@@ -234,6 +249,11 @@ export interface TextRangeEdit {
   readonly insert: string;
 }
 
+export interface ApplyEditsOptions {
+  /** Whether to scroll into view and move focus into this editor (defaults to `true`). */
+  readonly focus?: boolean;
+}
+
 export interface CodeMirrorHandle {
   focus(): void;
   /** Inserts text at the current selection (or replaces it) as a normal undoable edit. */
@@ -243,9 +263,11 @@ export interface CodeMirrorHandle {
   /** Replaces the entire document text as a normal undoable edit and moves cursor to the end. */
   replaceDoc(text: string): void;
   /** Applies one or more non-overlapping edits atomically as a single undoable transaction. */
-  applyEdits(edits: readonly TextRangeEdit[]): void;
+  applyEdits(edits: readonly TextRangeEdit[], options?: ApplyEditsOptions): void;
   /** Focuses the editor, selects a clamped UTF-16 range, and scrolls it into view. */
   selectRange(from: number, to: number): void;
+  /** Returns the current main cursor UTF-16 offset (`selection.main.head`). */
+  getCursorOffset(): number;
   /** Returns the latest `EditorState` snapshot (including undo history). */
   getState(): EditorState;
 }
@@ -257,6 +279,13 @@ export interface CodeMirrorEditorProps {
   initialDoc: string;
   /** Optional saved `EditorState` map keyed by `editorId` so undo history persists across tab switches. */
   stateCache: Map<string, EditorState>;
+  /**
+   * Optional cache of the last `diagnostics` array pushed into each `editorId`. When an editor
+   * remounts from `stateCache` with the exact same `diagnostics` array (e.g. switching tabs and
+   * back after a failed `/api/check`), skips re-dispatching raw offsets over CodeMirror's
+   * transaction-mapped lint ranges (M4-32 carry-over).
+   */
+  diagnosticsCache?: Map<string, readonly CellDiagnostic[]>;
   /** Accessible label on `.cm-content`. */
   ariaLabel: string;
   /** Syntax highlighting mode (`"datascript"`, `"markdown"`, or `"plain"`). */
@@ -277,6 +306,8 @@ export interface CodeMirrorEditorProps {
   onModEnter?: () => boolean;
   /** Optional high-priority `Shift+Enter` handler (return `true` when handled). */
   onShiftEnter?: () => boolean;
+  /** Optional high-priority `Cmd/Ctrl+Alt+Enter` handler ignoring `AltGraph` (return `true` when handled). */
+  onModAltEnter?: () => boolean;
   /** Optional low-priority `Escape` handler (return `true` when handled). */
   onEscape?: () => boolean;
   /** When `true`, focuses the editor automatically on mount. */
@@ -294,6 +325,7 @@ export function CodeMirrorEditor({
   editorId,
   initialDoc,
   stateCache,
+  diagnosticsCache,
   ariaLabel,
   language = "plain",
   placeholder,
@@ -304,6 +336,7 @@ export function CodeMirrorEditor({
   onFocus,
   onModEnter,
   onShiftEnter,
+  onModAltEnter,
   onEscape,
   autoFocus = false,
   registerHandle,
@@ -311,10 +344,12 @@ export function CodeMirrorEditor({
 }: CodeMirrorEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const restoredFromCacheRef = useRef(false);
   const onDocChangeRef = useRef(onDocChange);
   const onFocusRef = useRef(onFocus);
   const onModEnterRef = useRef(onModEnter);
   const onShiftEnterRef = useRef(onShiftEnter);
+  const onModAltEnterRef = useRef(onModAltEnter);
   const onEscapeRef = useRef(onEscape);
   const onApplySuggestionRef = useRef(onApplySuggestion);
   const canApplySuggestionRef = useRef(canApplySuggestion);
@@ -322,9 +357,16 @@ export function CodeMirrorEditor({
   onFocusRef.current = onFocus;
   onModEnterRef.current = onModEnter;
   onShiftEnterRef.current = onShiftEnter;
+  onModAltEnterRef.current = onModAltEnter;
   onEscapeRef.current = onEscape;
   onApplySuggestionRef.current = onApplySuggestion;
   canApplySuggestionRef.current = canApplySuggestion;
+
+  // Keep the shared per-editor quick-fix registry synced with the currently mounted instance.
+  liveQuickFixRegistry.set(editorId, {
+    onApply: onApplySuggestion,
+    canApply: canApplySuggestion,
+  });
 
   useEffect(() => {
     const parent = hostRef.current;
@@ -333,6 +375,7 @@ export function CodeMirrorEditor({
     }
 
     const cached = stateCache.get(editorId);
+    restoredFromCacheRef.current = cached !== undefined;
     const startState =
       cached ??
       createPlainEditorState(initialDoc, {
@@ -357,6 +400,30 @@ export function CodeMirrorEditor({
       EditorView.domEventHandlers({
         focus: () => {
           onFocusRef.current?.();
+          return false;
+        },
+        keydown: (event) => {
+          if (event.key !== "Enter" || event.shiftKey || !event.altKey) {
+            return false;
+          }
+          // Ignore AltGraph on Windows European keyboard layouts (WEB_UI.md §5).
+          if (
+            typeof event.getModifierState === "function" &&
+            event.getModifierState("AltGraph")
+          ) {
+            return false;
+          }
+          const mac = isMacPlatform();
+          const mod = mac
+            ? event.metaKey && !event.ctrlKey
+            : event.ctrlKey && !event.metaKey;
+          if (!mod) {
+            return false;
+          }
+          if (onModAltEnterRef.current?.()) {
+            event.preventDefault();
+            return true;
+          }
           return false;
         },
       }),
@@ -440,10 +507,11 @@ export function CodeMirrorEditor({
         });
         view.focus();
       },
-      applyEdits(edits) {
+      applyEdits(edits, options) {
         if (edits.length === 0) {
           return;
         }
+        const shouldFocus = options?.focus ?? true;
         const docLen = view.state.doc.length;
         const clamped = edits
           .map((e) => {
@@ -482,9 +550,11 @@ export function CodeMirrorEditor({
         view.dispatch({
           changes: nonOverlapping,
           selection: { anchor: lastAnchor },
-          scrollIntoView: true,
+          scrollIntoView: shouldFocus,
         });
-        view.focus();
+        if (shouldFocus) {
+          view.focus();
+        }
       },
       selectRange(rawFrom, rawTo) {
         const docLen = view.state.doc.length;
@@ -495,6 +565,9 @@ export function CodeMirrorEditor({
           scrollIntoView: true,
         });
         view.focus();
+      },
+      getCursorOffset() {
+        return view.state.selection.main.head;
       },
       getState() {
         return view.state;
@@ -508,6 +581,8 @@ export function CodeMirrorEditor({
     return () => {
       if (stateCache.has(editorId)) {
         stateCache.set(editorId, view.state);
+      } else {
+        liveQuickFixRegistry.delete(editorId);
       }
       registerHandle?.(editorId, null);
       view.destroy();
@@ -538,30 +613,44 @@ export function CodeMirrorEditor({
   }, [language, placeholder, ariaLabel]);
 
   // Push live diagnostic squiggles into `@codemirror/lint` only when diagnostics or the editor
-  // instance change — never on `canApplySuggestion` flips, so CodeMirror's transaction-mapped
-  // lint ranges are preserved while typing before the next check lands.
+  // instance change — never on `canApplySuggestion` flips, and never on remount from `stateCache`
+  // when `diagnostics` is the same array already pushed before unmount (preserving CodeMirror's
+  // transaction-mapped lint ranges across tab switches even if `/api/check` failed; M4-32).
   useEffect(() => {
     const view = viewRef.current;
     if (!view) {
       return;
     }
+    const nextDiags = diagnostics ?? EMPTY_DIAGNOSTICS;
+    if (
+      diagnosticsCache &&
+      restoredFromCacheRef.current &&
+      diagnosticsCache.get(editorId) === nextDiags
+    ) {
+      restoredFromCacheRef.current = false;
+      return;
+    }
+    restoredFromCacheRef.current = false;
+    diagnosticsCache?.set(editorId, nextDiags);
+
     const applyIfFresh = onApplySuggestionRef.current
       ? (suggestion: CellSuggestion) => {
-          if (canApplySuggestionRef.current) {
-            onApplySuggestionRef.current?.(suggestion);
+          const target = liveQuickFixRegistry.get(editorId);
+          if (target?.canApply) {
+            target.onApply?.(suggestion);
           }
         }
       : undefined;
     const cmDiagnostics =
-      diagnostics && diagnostics.length > 0
+      nextDiags.length > 0
         ? toCodeMirrorDiagnostics(
-            diagnostics,
+            nextDiags,
             view.state.doc.length,
             applyIfFresh,
           )
         : [];
     view.dispatch(setDiagnostics(view.state, cmDiagnostics));
-  }, [diagnostics, editorId, stateCache]);
+  }, [diagnostics, editorId, stateCache, diagnosticsCache]);
 
   return (
     <div

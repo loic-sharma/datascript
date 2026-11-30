@@ -1,20 +1,20 @@
 import { ArrowRight, Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { getPrimaryMachineApplicableFix } from "../../editor/cmDiagnostics.ts";
 import type {
   CellDiagnostic,
   CellLabel,
   CellSuggestion,
   CellUtf16Span,
 } from "../../runtime/types.ts";
+import { cn } from "../ui/cn.ts";
+import { Button, Icon } from "../ui/index.ts";
 import {
   computeSuggestionPreview,
   extractSnippetLines,
   formatPlainDiagnostic,
+  getPrimaryMachineApplicableFix,
   parseBacktickSegments,
-} from "../../workspace/diagnosticMapping.ts";
-import { cn } from "../ui/cn.ts";
-import { Button, Icon } from "../ui/index.ts";
+} from "./diagnosticHelpers.ts";
 
 function InlineCodeText({ text }: { text: string }) {
   const segments = parseBacktickSegments(text);
@@ -44,8 +44,10 @@ export interface DiagnosticCardProps {
   cellIndex: number | null;
   /** Whether to prefix locations with `cell N ·` (true for notebooks, false for `.ds` scripts). */
   isNotebook?: boolean;
-  /** Whether diagnostics match the latest document snapshot (disables Apply fix & jump links while stale). */
+  /** Whether diagnostics match the latest document snapshot (disables Apply fix while stale). */
   canApplyFix?: boolean;
+  /** Whether secondary jump links are fresh (defaults to `canApplyFix`). */
+  canJump?: boolean;
   /** Invoked when the user clicks **Apply fix** on a machine-applicable suggestion. */
   onApplyFix?: (suggestion: CellSuggestion) => void;
   /** Invoked when the user clicks a secondary-label jump link (e.g. `DS1003` first definition). */
@@ -63,10 +65,12 @@ export function DiagnosticCard({
   cellIndex,
   isNotebook = true,
   canApplyFix = true,
+  canJump,
   onApplyFix,
   onJumpToSpan,
   className,
 }: DiagnosticCardProps) {
+  const jumpEnabled = canJump ?? canApplyFix;
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -158,13 +162,13 @@ export function DiagnosticCard({
         {onJumpToSpan ? (
           <button
             type="button"
-            disabled={!canApplyFix}
-            title={!canApplyFix ? "Waiting for live check to finish…" : undefined}
+            disabled={!jumpEnabled}
+            title={!jumpEnabled ? "Waiting for live check to finish…" : undefined}
             data-testid="diagnostic-jump-link"
             data-target-cell-index={label.span.cellIndex}
             onClick={(e) => {
               e.stopPropagation();
-              if (!canApplyFix) {
+              if (!jumpEnabled) {
                 return;
               }
               onJumpToSpan(label.span);

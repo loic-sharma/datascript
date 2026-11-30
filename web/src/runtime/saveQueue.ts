@@ -27,6 +27,13 @@ export interface SaveQueueState {
   readonly retryAttempt: number;
 }
 
+export interface FlushOptions {
+  /**
+   * Pass `keepalive: true` through to `Runtime.writeFile` for `pagehide` unload flushes.
+   */
+  readonly keepalive?: boolean;
+}
+
 export type FlushResult =
   | { readonly ok: true; readonly status: "idle"; readonly version: string }
   | {
@@ -149,7 +156,17 @@ export class FileSaveQueue {
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   private flushRequested = false;
+  private flushKeepalive = false;
   private flushWaiters: Array<(result: FlushResult) => void> = [];
+  /**
+   * If an external `workspaceChanged` event arrives while our own `PUT` is still in flight,
+   * record the external version (plus the latest in-memory doc) so we can check whether disk
+   * diverged once the in-flight `PUT` answers.
+   */
+  private pendingExternalConflict: {
+    readonly diskVersion: string | undefined;
+    readonly fallbackDoc: FileDocumentInput;
+  } | null = null;
 
   private generation = 0;
   private disposed = false;
@@ -247,7 +264,7 @@ export class FileSaveQueue {
    * Immediately drains any pending debounce/retry timer and resolves only after the final queued
    * save answers (or the queue stops on conflict/error).
    */
-  flush(): Promise<FlushResult> {
+  flush(options?: FlushOptions): Promise<FlushResult> {
     if (this.disposed) {
       return Promise.resolve({
         ok: false,
@@ -281,6 +298,9 @@ export class FileSaveQueue {
     }
 
     this.flushRequested = true;
+    if (options?.keepalive) {
+      this.flushKeepalive = true;
+    }
     const promise = new Promise<FlushResult>((resolve) => {
       this.flushWaiters.push(resolve);
     });
@@ -295,6 +315,66 @@ export class FileSaveQueue {
     }
 
     return promise;
+  }
+
+  /**
+   * Transitions the queue into `"conflict"` when `WS /api/ws` `workspaceChanged` reports that
+   * this file changed externally on disk (M4-09, WEB_UI.md §4.1), without waiting for a save.
+   *
+   * Ignores events whose `diskVersion` already matches the queue's confirmed version. When a
+   * `PUT` is currently in flight, defers the check until that `PUT` settles so the server's own
+   * save response is never misclassified as an external edit.
+   *
+   * Returns `true` if the queue immediately transitioned into `"conflict"`.
+   */
+  markExternalConflict(
+    currentDoc: FileDocumentInput,
+    diskVersion?: string,
+  ): boolean {
+    if (this.disposed) {
+      return false;
+    }
+    if (diskVersion !== undefined && diskVersion === this.version) {
+      return false;
+    }
+    if (this.status === "conflict") {
+      return false;
+    }
+
+    const fallbackDoc = cloneAndFreezeDoc(currentDoc);
+
+    if (this.requestInFlight || this.inFlightDoc !== null) {
+      this.pendingExternalConflict = { diskVersion, fallbackDoc };
+      return false;
+    }
+
+    this.enterExternalConflict(fallbackDoc);
+    return true;
+  }
+
+  private enterExternalConflict(fallbackDoc: FileDocumentInput): void {
+    const err = new RuntimeError(
+      "conflict",
+      `File \`${this.path}\` changed on disk`,
+    );
+    this.clearTimers();
+    this.conflictDoc =
+      this.conflictDoc ?? this.nextDoc ?? this.retryDoc ?? fallbackDoc;
+    this.nextDoc = null;
+    this.retryDoc = null;
+    this.pendingExternalConflict = null;
+    this.error = err;
+    this.retryAttempt = 0;
+    this.status = "conflict";
+    this.flushRequested = false;
+    this.flushKeepalive = false;
+    this.emitState();
+    this.settleFlushWaiters({
+      ok: false,
+      status: "conflict",
+      version: this.version,
+      error: err,
+    });
   }
 
   /**
@@ -319,7 +399,9 @@ export class FileSaveQueue {
     this.retryDoc = null;
     this.nextDoc = null;
     this.conflictDoc = null;
+    this.pendingExternalConflict = null;
     this.flushRequested = false;
+    this.flushKeepalive = false;
     this.emitState();
     this.settleFlushWaiters({
       ok: true,
@@ -361,6 +443,8 @@ export class FileSaveQueue {
     this.inFlightDoc = null;
     this.retryDoc = null;
     this.conflictDoc = null;
+    this.pendingExternalConflict = null;
+    this.flushKeepalive = false;
     this.nextDoc = latestUnsaved;
     this.nextDocEnqueuedAt = Date.now();
     this.status = this.nextDoc ? "pending" : "idle";
@@ -381,7 +465,9 @@ export class FileSaveQueue {
     this.retryDoc = null;
     this.nextDoc = null;
     this.conflictDoc = null;
+    this.pendingExternalConflict = null;
     this.flushRequested = false;
+    this.flushKeepalive = false;
     const err = new RuntimeError("disposed", "Save queue has been disposed");
     this.settleFlushWaiters({
       ok: false,
@@ -445,6 +531,7 @@ export class FileSaveQueue {
     if (payload === null) {
       this.status = "idle";
       this.flushRequested = false;
+      this.flushKeepalive = false;
       this.emitState();
       this.settleFlushWaiters({
         ok: true,
@@ -461,10 +548,15 @@ export class FileSaveQueue {
 
     const attemptGen = this.generation;
     const expectedVersion = this.version;
+    const keepalive = this.flushKeepalive;
 
     let writePromise: Promise<{ version: string }>;
     try {
-      writePromise = this.runtime.writeFile(this.path, payload, expectedVersion);
+      writePromise = keepalive
+        ? this.runtime.writeFile(this.path, payload, expectedVersion, {
+            keepalive: true,
+          })
+        : this.runtime.writeFile(this.path, payload, expectedVersion);
     } catch (syncError) {
       writePromise = Promise.reject(syncError);
     }
@@ -521,10 +613,24 @@ export class FileSaveQueue {
 
   private onWriteSuccess(newVersion: string): void {
     this.version = newVersion;
+    const completedDoc = this.inFlightDoc;
     this.inFlightDoc = null;
     this.retryDoc = null;
     this.error = null;
     this.retryAttempt = 0;
+
+    const pendingExternal = this.pendingExternalConflict;
+    this.pendingExternalConflict = null;
+    if (
+      pendingExternal !== null &&
+      (pendingExternal.diskVersion === undefined ||
+        pendingExternal.diskVersion !== newVersion)
+    ) {
+      this.enterExternalConflict(
+        this.nextDoc ?? completedDoc ?? pendingExternal.fallbackDoc,
+      );
+      return;
+    }
 
     if (this.nextDoc !== null) {
       const elapsed = Math.max(0, Date.now() - this.nextDocEnqueuedAt);
@@ -543,6 +649,7 @@ export class FileSaveQueue {
 
     this.status = "idle";
     this.flushRequested = false;
+    this.flushKeepalive = false;
     this.emitState();
     this.settleFlushWaiters({
       ok: true,
@@ -562,10 +669,12 @@ export class FileSaveQueue {
       this.conflictDoc = this.nextDoc ?? failedDoc;
       this.nextDoc = null;
       this.retryDoc = null;
+      this.pendingExternalConflict = null;
       this.error = err;
       this.retryAttempt = 0;
       this.status = "conflict";
       this.flushRequested = false;
+      this.flushKeepalive = false;
       this.emitState();
       this.settleFlushWaiters({
         ok: false,
@@ -593,8 +702,21 @@ export class FileSaveQueue {
 
       // Retries exhausted: stop automatic retries while preserving `retryDoc` and `nextDoc`.
       this.clearTimers();
+      const pendingExternal = this.pendingExternalConflict;
+      this.pendingExternalConflict = null;
+      if (
+        pendingExternal !== null &&
+        (pendingExternal.diskVersion === undefined ||
+          pendingExternal.diskVersion !== this.version)
+      ) {
+        this.enterExternalConflict(
+          this.nextDoc ?? failedDoc ?? pendingExternal.fallbackDoc,
+        );
+        return;
+      }
       this.status = "error";
       this.flushRequested = false;
+      this.flushKeepalive = false;
       this.emitState();
       this.settleFlushWaiters({
         ok: false,
@@ -611,11 +733,24 @@ export class FileSaveQueue {
     // supersedes it, while an explicit `flush()` without edits still retries it with `this.version`.
     this.retryDoc = null;
     this.nextDoc = this.nextDoc ?? failedDoc;
+    const pendingExternal4xx = this.pendingExternalConflict;
+    this.pendingExternalConflict = null;
+    if (
+      pendingExternal4xx !== null &&
+      (pendingExternal4xx.diskVersion === undefined ||
+        pendingExternal4xx.diskVersion !== this.version)
+    ) {
+      this.enterExternalConflict(
+        this.nextDoc ?? pendingExternal4xx.fallbackDoc,
+      );
+      return;
+    }
     this.error = err;
     this.retryAttempt = 0;
     this.clearTimers();
     this.status = "error";
     this.flushRequested = false;
+    this.flushKeepalive = false;
     this.emitState();
     this.settleFlushWaiters({
       ok: false,

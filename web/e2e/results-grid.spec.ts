@@ -1,0 +1,764 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { Page } from "@playwright/test";
+import {
+  attachCspMonitor,
+  expect,
+  signIn,
+  startDsUi,
+  test,
+} from "./harness.ts";
+
+const EDITOR_MOD_KEY = process.platform === "darwin" ? "Meta" : "Control";
+
+async function getBrowserModKey(page: Page): Promise<"Meta" | "Control"> {
+  const isMac = await page.evaluate(() => {
+    const nav = navigator as Navigator & {
+      userAgentData?: { platform?: string };
+    };
+    const platform =
+      nav.userAgentData?.platform ||
+      navigator.platform ||
+      navigator.userAgent ||
+      "";
+    return /mac|iphone|ipad|ipod/i.test(platform);
+  });
+  return isMac ? "Meta" : "Control";
+}
+
+function makeLargeCsv(rows: number): string {
+  const lines = ["id,region,amount,note"];
+  const regions = ["EMEA", "APAC", "AMER", "LATAM"];
+  for (let i = 1; i <= rows; i += 1) {
+    const region = regions[i % regions.length]!;
+    // Unsorted amounts so global sort vs truncated client sort produces distinct top rows.
+    const amount = i === rows ? 99999.5 : ((i * 37) % 1000) + 0.25;
+    const note = i % 5 === 0 ? "" : `order-${i}`;
+    lines.push(`${i},${region},${amount},${note}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+const SAMPLE_ORDERS_CSV = [
+  "orderId,customerId,amount,timestamp,note",
+  "1,c-001,120.5,2026-01-10T00:00:00Z,priority",
+  "2,c-002,89.0,2026-01-11T00:00:00Z,",
+  "3,c-001,250.0,2026-01-12T00:00:00Z,rush",
+  "",
+].join("\n");
+
+const SAMPLE_CUSTOMERS_CSV = [
+  "customerId,name,region",
+  "c-001,Acme,EMEA",
+  "c-002,Northwind,APAC",
+  "",
+].join("\n");
+
+test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs & live sync (real ds ui)", () => {
+  test("Run, Run all (stops on first failure), Cancel, let-only (no DS0004), upstream-let Stale badge, and DS1085 jump", async ({
+    page,
+  }) => {
+    const notebook = [
+      "# Execution demo",
+      "",
+      "```ds",
+      "let orders = from 'orders.csv';",
+      "let minAmt = 100;",
+      "```",
+      "",
+      "```ds",
+      "from orders | where amount >= minAmt | sort by orderId asc",
+      "```",
+      "",
+      "```ds",
+      "from orders | summarize total = sum(amount)",
+      "```",
+      "",
+    ].join("\n");
+
+    const instance = await startDsUi({
+      rootName: "exec-demo",
+      files: {
+        "orders.csv": SAMPLE_ORDERS_CSV,
+        "exec.dsnb": notebook,
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+
+      await page.getByTestId("tree-row-exec.dsnb").click();
+      const cells = page.getByTestId("notebook-cell");
+      await expect(cells).toHaveCount(4);
+
+      const letCell = cells.nth(1);
+      const queryCell1 = cells.nth(2);
+      const queryCell2 = cells.nth(3);
+
+      // 1. Run `let`-only cell -> shows validated bindings line, NO DS0004 warning, NO table grid.
+      await letCell.getByTestId("cell-run-button").click();
+      await expect(
+        letCell.getByTestId("bindings-validated-line"),
+      ).toContainText("validated · 2 bindings");
+      await expect(letCell.getByTestId("diagnostic-card")).toHaveCount(0);
+      await expect(letCell.getByTestId("arrow-results-grid")).toHaveCount(0);
+
+      // 2. Run all executes every DataScript cell top-to-bottom cleanly.
+      await page.getByTestId("run-all-button").click();
+      await expect(queryCell1.getByTestId("cell-status-line")).toContainText(
+        "2 rows",
+      );
+      await expect(queryCell1.getByTestId("result-source-count")).toContainText(
+        "1 source",
+      );
+      await expect(queryCell2.getByTestId("cell-status-line")).toContainText(
+        "1 row",
+      );
+      await expect(queryCell1.getByTestId("cell-stale-badge")).toHaveCount(0);
+
+      // 3. Editing Markdown cell does NOT mark downstream cells Stale.
+      await cells.nth(0).getByTestId("markdown-rendered").click();
+      await cells.nth(0).locator(".cm-content").click();
+      await page.keyboard.type("\nExtra prose");
+      await page.keyboard.press("Escape");
+      await expect(queryCell1.getByTestId("cell-stale-badge")).toHaveCount(0);
+
+      // 4. Editing an upstream `let` DOES mark downstream cells Stale!
+      await letCell.locator(".cm-content").click();
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
+      await page.keyboard.type(
+        "let orders = from 'orders.csv';\nlet minAmt = 200;",
+      );
+      await expect(queryCell1.getByTestId("cell-stale-badge")).toBeVisible();
+      await expect(queryCell2.getByTestId("cell-stale-badge")).toBeVisible();
+
+      // Re-run queryCell1 -> Stale badge clears and reflects minAmt = 200 (1 row).
+      await queryCell1.getByTestId("cell-run-button").click();
+      await expect(queryCell1.getByTestId("cell-stale-badge")).toHaveCount(0);
+      await expect(queryCell1.getByTestId("cell-status-line")).toContainText(
+        "1 row",
+      );
+
+      // 5. Break the upstream `let` and run queryCell1 -> DS1085 card with secondary jump link to letCell!
+      await letCell.locator(".cm-content").click();
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
+      await page.keyboard.type("let orders = from 'missing_file.csv';\nlet minAmt = 200;");
+
+      await queryCell1.getByTestId("cell-run-button").click();
+      const ds1085Card = queryCell1
+        .getByTestId("run-diagnostics")
+        .getByTestId("diagnostic-card")
+        .first();
+      await expect(ds1085Card).toBeVisible();
+      await expect(ds1085Card).toHaveAttribute("data-diagnostic-code", "DS1085");
+
+      const jumpLink = ds1085Card.getByTestId("diagnostic-jump-link").first();
+      await expect(jumpLink).toContainText("Go to cell 2");
+      await jumpLink.click();
+      await expect(letCell).toHaveAttribute("data-focused", "true");
+      await expect(letCell.locator(".cm-content")).toBeFocused();
+
+      // 6. Run all stops at the first failing cell (queryCell2 retains its earlier output and stays Stale because minAmt changed to 150).
+      await letCell.locator(".cm-content").click();
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
+      await page.keyboard.type("let orders = from 'orders.csv';\nlet minAmt = 150;");
+
+      // Break queryCell1 only, leave queryCell2 valid.
+      await queryCell1.locator(".cm-content").click();
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
+      await page.keyboard.type("from orders | where bad_col > 10");
+
+      await page.getByTestId("run-all-button").click();
+      // letCell validates cleanly, queryCell1 fails, and Run all stops BEFORE running queryCell2 (still Stale from earlier).
+      await expect(
+        letCell.getByTestId("bindings-validated-line"),
+      ).toContainText("validated · 2 bindings");
+      await expect(queryCell2.getByTestId("cell-stale-badge")).toBeVisible();
+      await expect(queryCell2.getByTestId("cell-status-line")).toContainText(
+        "1 row",
+      );
+
+      // 7. Cancel running query via Stop button: route WebSocket `run` frame to stay open in "running" state and verify cancel sends `cancel` & shows Cancelled.
+      await page.routeWebSocket(/\/api\/ws$/, (ws) => {
+        ws.onMessage((raw) => {
+          const msg = JSON.parse(String(raw)) as { type: string; runId?: string };
+          if (msg.type === "run" && msg.runId) {
+            ws.send(
+              JSON.stringify({
+                type: "started",
+                runId: msg.runId,
+                nowMicros: Date.now() * 1000,
+                rowLimit: 10000,
+              }),
+            );
+          } else if (msg.type === "cancel" && msg.runId) {
+            ws.send(JSON.stringify({ type: "cancelled", runId: msg.runId }));
+          }
+        });
+      });
+
+      // Open a fresh page tab or reload to use the mocked WS for deterministic cancel verification.
+      await page.reload({ waitUntil: "networkidle" });
+      await page.getByTestId("tree-row-exec.dsnb").click();
+      const reloadedCells = page.getByTestId("notebook-cell");
+      const runBtn = reloadedCells.nth(2).getByTestId("cell-run-button");
+      await runBtn.click();
+      await expect(runBtn).toHaveAttribute("data-running", "true");
+      await expect(
+        reloadedCells.nth(2).getByTestId("cell-running-badge"),
+      ).toBeVisible();
+
+      // Click Stop button -> cancels immediately.
+      await runBtn.click();
+      await expect(runBtn).not.toHaveAttribute("data-running", "true");
+      await expect(
+        reloadedCells.nth(2).getByTestId("cell-output-cancelled"),
+      ).toBeVisible();
+
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test("virtualized scrolling (500 rows), NULL badge, inspector trigger, click-to-copy, fullscreen expand, and multi-statement sub-tabs with per-result sourceCount", async ({
+    context,
+    page,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const notebook = [
+      "```ds",
+      "from 'large.csv' | sort by id asc",
+      "```",
+      "",
+      "```ds",
+      "from 'orders.csv' | take 2;",
+      "from 'orders.csv' | join kind = inner 'customers.csv' on customerId | render table with (title = 'Joined orders')",
+      "```",
+      "",
+    ].join("\n");
+
+    const instance = await startDsUi({
+      rootName: "grid-demo",
+      files: {
+        "large.csv": makeLargeCsv(500),
+        "orders.csv": SAMPLE_ORDERS_CSV,
+        "customers.csv": SAMPLE_CUSTOMERS_CSV,
+        "grid.dsnb": notebook,
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+
+      await page.getByTestId("tree-row-grid.dsnb").click();
+      const cells = page.getByTestId("notebook-cell");
+      await expect(cells).toHaveCount(2);
+
+      // 1. Run 500-row cell -> virtualized grid renders far fewer than 500 DOM rows initially.
+      const largeCell = cells.nth(0);
+      await largeCell.getByTestId("cell-run-button").click();
+      await expect(largeCell.getByTestId("cell-status-line")).toContainText(
+        "500 rows",
+      );
+
+      const gridScroll = largeCell.getByTestId("results-grid-scroll");
+      await expect(gridScroll).toBeVisible();
+      const initialRowCount = await largeCell.getByTestId("grid-row").count();
+      expect(initialRowCount).toBeGreaterThan(0);
+      expect(initialRowCount).toBeLessThan(60);
+
+      // Scroll to the bottom -> row 500 renders!
+      await gridScroll.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await expect(
+        largeCell.locator('[data-testid="grid-row"][data-row-index="499"]'),
+      ).toBeVisible();
+      await expect(
+        largeCell
+          .locator('[data-testid="grid-row"][data-row-index="499"]')
+          .locator('[data-col-name="id"]'),
+      ).toHaveText("500");
+
+      // Scroll back to top: verify NULL badge, click-to-copy cell, and clicking `∅` opens right-hand inspector!
+      await gridScroll.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      const nullIndicator = largeCell.getByTestId("grid-col-null-note");
+      await expect(nullIndicator).toBeVisible();
+      await nullIndicator.click();
+      await expect(page.getByTestId("right-pane")).toBeVisible();
+      await expect(page.getByTestId("inspector-column-card")).toContainText(
+        "note",
+      );
+      await page.getByTestId("close-right-pane").click();
+
+      // Click-to-copy cell & row feedback and actual clipboard content.
+      await largeCell
+        .locator('[data-testid="grid-row"][data-row-index="0"]')
+        .locator('[data-col-name="id"]')
+        .click();
+      await expect(largeCell.getByTestId("grid-copy-feedback")).toContainText(
+        "Copied cell",
+      );
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("1");
+
+      await largeCell
+        .locator('[data-testid="grid-row"][data-row-index="0"]')
+        .getByTestId("grid-row-number")
+        .click();
+      await expect(largeCell.getByTestId("grid-copy-feedback")).toContainText(
+        "Copied row 1",
+      );
+      expect(
+        await page.evaluate(() => navigator.clipboard.readText()),
+      ).toContain("1\t");
+
+      // Fullscreen expand & Escape to close.
+      await largeCell.getByTestId("grid-expand-fullscreen").click();
+      await expect(page.getByTestId("grid-fullscreen-overlay")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("grid-fullscreen-overlay")).toBeHidden();
+
+      // 2. Multi-statement cell: sub-tabs (`Result 1` and `Joined orders` from render title), each with its own sourceCount!
+      const multiCell = cells.nth(1);
+      await multiCell.getByTestId("cell-run-button").click();
+      const subtabs = multiCell.getByTestId("result-subtab");
+      await expect(subtabs).toHaveCount(2);
+      await expect(subtabs.nth(0)).toContainText("Result 1");
+      await expect(subtabs.nth(1)).toContainText("Joined orders");
+
+      // Sub-tab 0 scans 1 source (`orders.csv`).
+      await expect(
+        multiCell.getByTestId("result-subtab-status"),
+      ).toContainText("1 source");
+      await expect(
+        multiCell.getByTestId("result-subtab-status"),
+      ).toContainText("2 rows");
+
+      // Switch to sub-tab 1 -> scans 2 sources (`orders.csv` + `customers.csv`).
+      await subtabs.nth(1).click();
+      await expect(
+        multiCell.getByTestId("result-subtab-status"),
+      ).toContainText("2 sources");
+      await expect(
+        multiCell.getByTestId("result-subtab-status"),
+      ).toContainText("3 rows");
+
+      // 3. Run statement at cursor via gutter button on statement 1 only -> produces single result (2 sources).
+      const multiEditor = multiCell.locator(".cm-content");
+      await multiEditor.click();
+      // Move cursor to the end of the cell (inside statement 2).
+      await page.keyboard.press(
+        process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End",
+      );
+      await multiCell.getByTestId("cell-run-statement-button").click();
+      await expect(multiCell.getByTestId("result-subtab")).toHaveCount(0);
+      await expect(multiCell.getByTestId("result-source-count")).toContainText(
+        "2 sources",
+      );
+
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test("truncation banner (DS4060) with custom row_limit, Sort in query rewrite & re-run, and row_limit preference persistence", async ({
+    page,
+  }) => {
+    const notebook = [
+      "```ds",
+      "from 'large.csv'",
+      "```",
+      "",
+    ].join("\n");
+
+    const instance = await startDsUi({
+      rootName: "truncate-demo",
+      files: {
+        "large.csv": makeLargeCsv(150),
+        "trunc.dsnb": notebook,
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+
+      // Set a non-default workspace row_limit = 25 via PATCH /api/prefs and reload so the UI picks it up.
+      const patchResp = await page.evaluate(async () => {
+        const r = await fetch("/api/prefs", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rowLimit: 25 }),
+        });
+        return r.status;
+      });
+      expect(patchResp).toBe(200);
+      await page.reload({ waitUntil: "networkidle" });
+
+      await page.getByTestId("tree-row-trunc.dsnb").click();
+      const cell = page.getByTestId("notebook-cell").first();
+      await cell.getByTestId("cell-run-button").click();
+
+      // Dynamic truncation notice + DS4060 info card both use the actual rowLimit (25).
+      await expect(cell.getByTestId("truncation-notice")).toContainText(
+        "Showing first 25 rows",
+      );
+      const ds4060Card = cell
+        .getByTestId("result-diagnostics")
+        .getByTestId("diagnostic-card")
+        .first();
+      await expect(ds4060Card).toHaveAttribute("data-diagnostic-code", "DS4060");
+      await expect(ds4060Card).toContainText("first 25 rows");
+
+      // Client-side sort on `amount` (click twice for desc) shows "sorted first 25 rows" badge.
+      const amountHeader = cell.getByTestId("grid-col-sort-amount");
+      await amountHeader.click(); // asc
+      await amountHeader.click(); // desc
+      await expect(cell.getByTestId("sorted-truncated-label")).toHaveText(
+        "sorted first 25 rows",
+      );
+      // In the first 25 rows, row 150 (amount 99999.5) was NOT loaded yet.
+      await expect(
+        cell
+          .locator('[data-testid="grid-row"][data-row-index="0"]')
+          .locator('[data-col-name="amount"]'),
+      ).not.toHaveText("99999.5");
+
+      // Click "Sort in query" -> rewrites query with explicit `| sort by amount desc` and re-runs over all 150 rows!
+      await cell.getByTestId("sort-in-query-button").click();
+      await expect(cell.locator(".cm-content")).toContainText(
+        "| sort by amount desc",
+      );
+      // Client-side sort state must reset on the new server-sorted result.
+      await expect(cell.getByTestId("sorted-truncated-label")).toHaveCount(0);
+      // Now the global max (row 150, amount 99999.5) is row 1!
+      await expect(
+        cell
+          .locator('[data-testid="grid-row"][data-row-index="0"]')
+          .locator('[data-col-name="amount"]'),
+      ).toHaveText("99999.5");
+
+      // Change workspace row_limit preference from the truncation footer (M4-02 carry-over) -> persists across reload.
+      await cell.getByTestId("row-limit-select").click();
+      await page.getByRole("option", { name: "100", exact: true }).click();
+      await expect(page.getByText("Row limit updated to 100 rows")).toBeVisible();
+
+      const persistedLimit = await page.evaluate(async () => {
+        const r = await fetch("/api/info");
+        const j = (await r.json()) as { prefs: { rowLimit: number } };
+        return j.prefs.rowLimit;
+      });
+      expect(persistedLimit).toBe(100);
+
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test("live workspace sync: tree refreshes on file add/delete, external edit shows changed-on-disk banner without a save, and auto-save shows no banner", async ({
+    page,
+  }) => {
+    const instance = await startDsUi({
+      rootName: "sync-demo",
+      files: {
+        "orders.csv": SAMPLE_ORDERS_CSV,
+        "external.dsnb": "```ds\nfrom 'orders.csv' | take 1\n```\n",
+        "autosave.dsnb": "```ds\nfrom 'orders.csv' | take 2\n```\n",
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+      const modKey = await getBrowserModKey(page);
+
+      // 1. Add a new file on disk -> file tree refreshes automatically!
+      const addedFile = path.join(instance.workspaceDir, "live_added.csv");
+      fs.writeFileSync(addedFile, "x\n1\n", "utf8");
+      await expect(page.getByTestId("tree-row-live_added.csv")).toBeVisible({
+        timeout: 10_000,
+      });
+
+      // 2. Delete that file on disk -> disappears from file tree automatically!
+      fs.unlinkSync(addedFile);
+      await expect(page.getByTestId("tree-row-live_added.csv")).toHaveCount(0, {
+        timeout: 10_000,
+      });
+
+      // 3. Open `external.dsnb` and edit it externally on disk WITHOUT editing or saving in UI ->
+      //    "changed on disk" banner appears automatically!
+      await page.getByTestId("tree-row-external.dsnb").click();
+      await expect(page.getByTestId("conflict-banner")).toHaveCount(0);
+      fs.writeFileSync(
+        path.join(instance.workspaceDir, "external.dsnb"),
+        "```ds\nfrom 'orders.csv' | take 99\n```\n",
+        "utf8",
+      );
+      await expect(page.getByTestId("conflict-banner")).toBeVisible({
+        timeout: 10_000,
+      });
+
+      // Reload from disk clears the banner and loads the external text.
+      await page.getByTestId("conflict-reload-button").click();
+      await expect(page.getByTestId("conflict-banner")).toHaveCount(0);
+      await expect(
+        page.getByTestId("notebook-cell").first().locator(".cm-content"),
+      ).toContainText("take 99");
+
+      // 4. Open `autosave.dsnb`, edit in UI, save via Cmd/Ctrl+S, wait for watcher debounce ->
+      //    NO "changed on disk" banner appears after the server's own save!
+      await page.getByTestId("tree-row-autosave.dsnb").click();
+      const autoCell = page.getByTestId("notebook-cell").first();
+      await autoCell.locator(".cm-content").click();
+      await page.keyboard.type(" // own-edit");
+      await page.keyboard.press(`${modKey}+s`);
+      const autoTab = page
+        .getByTestId("open-tab")
+        .filter({ hasText: "autosave.dsnb" });
+      await expect(autoTab).toHaveAttribute("data-save-status", "saved");
+
+      // Wait comfortably past watcher debounce (~300ms) and assert no banner appears.
+      await page.waitForTimeout(800);
+      await expect(page.getByTestId("conflict-banner")).toHaveCount(0);
+      await expect(autoTab).toHaveAttribute("data-save-status", "saved");
+
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test("Scratchpad quick-preview runs immediately (M4-02), tab outputs persist across tab switches (M4-22), and failed /api/check preserves mapped squiggle offsets across tab switches (M4-32)", async ({
+    page,
+  }) => {
+    const instance = await startDsUi({
+      rootName: "carryover-demo",
+      files: {
+        "orders.csv": SAMPLE_ORDERS_CSV,
+        "alpha.dsnb": "```ds\nfrom 'orders.csv' | take 2\n```\n",
+        "beta.dsnb": "```ds\nfrom 'orders.csv' | where amout > 10\n```\n",
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+
+      // 1. M4-02 carry-over: Scratchpad quick-preview inserts AND runs immediately!
+      await expect(page.getByTestId("quick-preview-strip")).toBeVisible();
+      await page.getByTestId("preview-file-orders.csv").click();
+      const scratchCell = page.getByTestId("notebook-cell").first();
+      await expect(scratchCell.locator(".cm-content")).toContainText(
+        "from 'orders.csv' | take 100",
+      );
+      await expect(scratchCell.getByTestId("arrow-results-grid")).toBeVisible();
+      await expect(scratchCell.getByTestId("cell-status-line")).toContainText(
+        "3 rows",
+      );
+
+      // 2. M4-22 carry-over: Run a cell in alpha.dsnb, switch to beta.dsnb and back -> output is still there!
+      await page.getByTestId("tree-row-alpha.dsnb").click();
+      const alphaCell = page.getByTestId("notebook-cell").first();
+      await alphaCell.getByTestId("cell-run-button").click();
+      await expect(alphaCell.getByTestId("arrow-results-grid")).toBeVisible();
+      await expect(alphaCell.getByTestId("cell-status-line")).toContainText(
+        "2 rows",
+      );
+
+      await page.getByTestId("tree-row-beta.dsnb").click();
+      const betaCell = page.getByTestId("notebook-cell").first();
+      const betaSquiggle = betaCell.locator(".cm-lintRange-error");
+      await expect(betaSquiggle).toBeVisible();
+      await expect(betaSquiggle).toHaveText("amout");
+
+      // Switch back to alpha.dsnb -> its output is still alive!
+      await page
+        .getByTestId("open-tab")
+        .filter({ hasText: "alpha.dsnb" })
+        .click();
+      await expect(
+        page.getByTestId("notebook-cell").first().getByTestId("arrow-results-grid"),
+      ).toBeVisible();
+      await expect(
+        page.getByTestId("notebook-cell").first().getByTestId("cell-status-line"),
+      ).toContainText("2 rows");
+
+      // 3. M4-32 carry-over: Switch to beta.dsnb, make /api/check fail, type a prefix before `amout`,
+      //    switch to alpha.dsnb and back to beta.dsnb -> squiggle must STILL underline exactly `amout`
+      //    (not stale raw offsets!).
+      await page
+        .getByTestId("open-tab")
+        .filter({ hasText: "beta.dsnb" })
+        .click();
+      await expect(betaSquiggle).toHaveText("amout");
+
+      await page.route("**/api/check", async (route) => {
+        await route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "simulated check failure" }),
+        });
+      });
+
+      const betaEditor = betaCell.locator(".cm-content");
+      await betaEditor.click();
+      await page.keyboard.press(
+        process.platform === "darwin" ? "Meta+ArrowLeft" : "Home",
+      );
+      await page.keyboard.type("/* pad */ ");
+      await expect(page.getByTestId("check-error-banner")).toBeVisible();
+      await expect(betaSquiggle).toHaveText("amout");
+
+      // Switch to alpha.dsnb and back to beta.dsnb.
+      await page
+        .getByTestId("open-tab")
+        .filter({ hasText: "alpha.dsnb" })
+        .click();
+      await page
+        .getByTestId("open-tab")
+        .filter({ hasText: "beta.dsnb" })
+        .click();
+
+      await expect(
+        page.getByTestId("notebook-cell").first().locator(".cm-lintRange-error"),
+      ).toHaveText("amout");
+
+      await page.unroute("**/api/check");
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
+});
+
+test.describe("M4-09 visual-regression baselines (both themes @ 1280 & 1440)", () => {
+  const captureDir = process.env.DS_CAPTURE_SCREENSHOTS;
+
+  const RESULTS_NOTEBOOK = [
+    "# Monthly revenue by region",
+    "",
+    "Completed orders joined to `data/customers.csv`.",
+    "",
+    "```ds",
+    "let orders = from '../data/orders.csv';",
+    "let customers = from '../data/customers.csv';",
+    "```",
+    "",
+    "```ds",
+    "from orders",
+    "| join kind = inner customers on customerId",
+    "| sort by amount desc",
+    "```",
+    "",
+  ].join("\n");
+
+  for (const theme of ["dark", "light"] as const) {
+    for (const [width, height] of [
+      [1280, 800],
+      [1440, 900],
+    ] as const) {
+      test(`visual: results grid & validated let cell (${theme} @ ${width}x${height})`, async ({
+        page,
+      }) => {
+        const shouldAssertBaseline =
+          process.platform === "linux" || process.env.DS_VISUAL_TESTS === "1";
+        test.skip(
+          !shouldAssertBaseline && !captureDir,
+          "Canonical visual baselines target Linux (ubuntu-latest CI); set DS_VISUAL_TESTS=1 or DS_CAPTURE_SCREENSHOTS=<dir>",
+        );
+
+        const instance = await startDsUi({
+          rootName: "acme-analytics",
+          files: {
+            "data/customers.csv": SAMPLE_CUSTOMERS_CSV,
+            "data/orders.csv": SAMPLE_ORDERS_CSV,
+            "notebooks/revenue.dsnb": RESULTS_NOTEBOOK,
+          },
+        });
+
+        try {
+          await page.setViewportSize({ width, height });
+          await signIn(page, instance);
+          await expect(page.getByTestId("workspace-shell")).toBeVisible();
+          await page.evaluate(() => document.fonts.ready);
+
+          if (theme === "light") {
+            await page.getByTestId("theme-toggle-button").click();
+            await expect
+              .poll(() =>
+                page.evaluate(() => document.documentElement.dataset.theme),
+              )
+              .toBe("light");
+          }
+
+          await page.getByTestId("tree-row-data").click();
+          await page.getByTestId("tree-row-notebooks").click();
+          await page.getByTestId("tree-row-notebooks/revenue.dsnb").click();
+
+          const cells = page.getByTestId("notebook-cell");
+          await expect(cells).toHaveCount(3);
+          await page.getByTestId("run-all-button").click();
+
+          await expect(
+            cells.nth(1).getByTestId("bindings-validated-line"),
+          ).toContainText("validated · 2 bindings");
+          await expect(
+            cells.nth(2).getByTestId("arrow-results-grid"),
+          ).toBeVisible();
+
+          // Focus the query cell so the active 2px accent bar + accent Run button are visible.
+          await cells.nth(2).locator(".cm-content").click();
+
+          // Stabilize timing strings in the screenshot so visual baselines are deterministic.
+          await page.evaluate(() => {
+            for (const el of Array.from(
+              document.querySelectorAll(
+                '[data-testid="bindings-validated-line"], [data-testid="cell-status-line"]',
+              ),
+            )) {
+              for (const node of Array.from(el.querySelectorAll("*"))) {
+                if (
+                  node.childElementCount === 0 &&
+                  node.textContent &&
+                  /\b\d+ms\b/.test(node.textContent)
+                ) {
+                  node.textContent = node.textContent.replace(/\b\d+ms\b/g, "4ms");
+                }
+              }
+            }
+          });
+
+          if (captureDir) {
+            fs.mkdirSync(captureDir, { recursive: true });
+            await page.screenshot({
+              path: path.join(
+                captureDir,
+                `results-grid-${theme}-${width}.png`,
+              ),
+              animations: "disabled",
+            });
+          }
+          if (shouldAssertBaseline) {
+            await expect(page).toHaveScreenshot(
+              `results-grid-${theme}-${width}.png`,
+            );
+          }
+        } finally {
+          await instance.stop();
+        }
+      });
+    }
+  }
+});

@@ -4,13 +4,18 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  Check,
   CircleAlert,
   Eye,
   FileCode,
   GripVertical,
+  ListEnd,
   MoreHorizontal,
+  Play,
   Plus,
   RefreshCw,
+  Square,
+  StepForward,
   Trash2,
   X,
 } from "lucide-react";
@@ -18,6 +23,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -26,8 +32,17 @@ import {
 } from "react";
 import { DiagnosticCard } from "../components/diagnostics/index.ts";
 import { MarkdownEditable } from "../components/markdown/index.ts";
+import {
+  CellResultsView,
+  formatDurationMs,
+  formatRowCount,
+  formatSourceCount,
+  type CellRunOutput,
+  type SortDirection,
+} from "../components/results/index.ts";
 import { cn } from "../components/ui/cn.ts";
 import {
+  Badge,
   Banner,
   Button,
   EmptyState,
@@ -44,6 +59,7 @@ import {
   splitFileExtension,
 } from "../components/ui/index.ts";
 import type {
+  Cell,
   CellDiagnostic,
   CellKind,
   CellSuggestion,
@@ -56,15 +72,163 @@ import {
 } from "./CodeMirrorEditor.tsx";
 import { countDiagnosticsBySeverity } from "./diagnosticMapping.ts";
 import { formatBytes, formatDataFileSnippet } from "./paths.ts";
+import { formatShortcutKeys } from "./platform.ts";
+import { computeCellRunFingerprint } from "./statementAnalysis.ts";
 import { resolveDragMove } from "./tabHelpers.ts";
 import type { OpenTab } from "./types.ts";
 import {
   EMPTY_TAB_CHECK_STATE,
   canApplySuggestionForTab,
+  computeCheckSignature,
   type TabCheckState,
 } from "./useLiveCheck.ts";
 
 const EMPTY_CELL_DIAGNOSTICS: readonly CellDiagnostic[] = [];
+const EMPTY_OUTPUTS_BY_CELL: Readonly<Record<string, CellRunOutput>> = {};
+
+function diagnosticIdentityKey(d: CellDiagnostic): string {
+  return `${d.code}\0${d.message}\0${d.primary?.span.start ?? -1}\0${d.primary?.span.end ?? -1}`;
+}
+
+function deduplicateRunOutput(
+  output: CellRunOutput,
+  liveDiagnostics: readonly CellDiagnostic[],
+): CellRunOutput {
+  if (output.diagnostics.length === 0 || liveDiagnostics.length === 0) {
+    return output;
+  }
+  const seen = new Set(liveDiagnostics.map(diagnosticIdentityKey));
+  const filtered = output.diagnostics.filter(
+    (d) => !seen.has(diagnosticIdentityKey(d)),
+  );
+  if (filtered.length === output.diagnostics.length) {
+    return output;
+  }
+  return { ...output, diagnostics: filtered };
+}
+
+function RunStatusSummary({
+  output,
+  isStale,
+}: {
+  output: CellRunOutput;
+  isStale: boolean;
+}) {
+  if (output.status === "running") {
+    return (
+      <Badge variant="accent">
+        <span data-testid="cell-running-badge">Running…</span>
+      </Badge>
+    );
+  }
+
+  if (output.status === "cancelled") {
+    return (
+      <span
+        data-testid="cell-status-line"
+        className="font-mono text-[12px] leading-4 text-text-tertiary select-none"
+      >
+        Cancelled
+      </span>
+    );
+  }
+
+  const isLetOnlyValidated =
+    output.status === "done" &&
+    output.ok &&
+    output.results.length === 0 &&
+    output.bindingsCount > 0;
+
+  if (isLetOnlyValidated) {
+    return (
+      <span className="inline-flex items-center gap-2 min-w-0">
+        <span
+          data-testid="bindings-validated-line"
+          className="inline-flex items-center gap-1.5 font-mono text-[12px] leading-4 tabular-nums text-text-tertiary select-none truncate"
+        >
+          <Icon icon={Check} size={12} className="text-success shrink-0" />
+          <span>
+            validated · {output.bindingsCount}{" "}
+            {output.bindingsCount === 1 ? "binding" : "bindings"}
+            {output.durationMs !== null
+              ? ` · ${formatDurationMs(output.durationMs)}`
+              : ""}
+          </span>
+        </span>
+        {isStale && (
+          <Badge variant="warning">
+            <span data-testid="cell-stale-badge">Stale</span>
+          </Badge>
+        )}
+      </span>
+    );
+  }
+
+  if (output.results.length === 1) {
+    const res = output.results[0]!;
+    return (
+      <span className="inline-flex items-center gap-2 min-w-0">
+        <span
+          data-testid="cell-status-line"
+          className="inline-flex items-center gap-1.5 font-mono text-[12px] leading-4 tabular-nums text-text-tertiary select-none truncate"
+        >
+          <span className="text-text-secondary">{formatRowCount(res.rows)}</span>
+          {res.durationMs !== null && (
+            <>
+              <span>·</span>
+              <span>{formatDurationMs(res.durationMs)}</span>
+            </>
+          )}
+          <span>·</span>
+          <span data-testid="result-source-count">
+            {formatSourceCount(res.sourceCount)}
+          </span>
+        </span>
+        {isStale && (
+          <Badge variant="warning">
+            <span data-testid="cell-stale-badge">Stale</span>
+          </Badge>
+        )}
+      </span>
+    );
+  }
+
+  if (output.results.length > 1) {
+    return (
+      <span className="inline-flex items-center gap-2 min-w-0">
+        <span
+          data-testid="cell-status-line"
+          className="inline-flex items-center gap-1.5 font-mono text-[12px] leading-4 tabular-nums text-text-tertiary select-none truncate"
+        >
+          <span className="text-text-secondary">
+            {output.results.length} results
+          </span>
+          {output.durationMs !== null && (
+            <>
+              <span>·</span>
+              <span>{formatDurationMs(output.durationMs)}</span>
+            </>
+          )}
+        </span>
+        {isStale && (
+          <Badge variant="warning">
+            <span data-testid="cell-stale-badge">Stale</span>
+          </Badge>
+        )}
+      </span>
+    );
+  }
+
+  if (isStale) {
+    return (
+      <Badge variant="warning">
+        <span data-testid="cell-stale-badge">Stale</span>
+      </Badge>
+    );
+  }
+
+  return null;
+}
 
 export interface NotebookCanvasProps {
   tab: OpenTab;
@@ -73,8 +237,16 @@ export interface NotebookCanvasProps {
   workspaceDataFiles: readonly FileEntry[];
   /** Live check results (`POST /api/check`) for the active tab. */
   checkState?: TabCheckState;
+  /** Per-cell execution outputs for notebook/scratchpad tabs (persisted across tab switches). */
+  outputsByCellId?: Readonly<Record<string, CellRunOutput>>;
+  /** Execution output for `.ds` script tabs. */
+  scriptOutput?: CellRunOutput | null;
+  /** Current workspace default row limit preference (for truncated grid footer picker). */
+  workspaceRowLimit?: number;
   /** Shared CodeMirror `EditorState` cache across tab switches (preserves undo history). */
   editorStateCache: Map<string, EditorState>;
+  /** Shared cache of the last diagnostics array pushed into each CodeMirror editor (M4-32). */
+  editorDiagnosticsCache?: Map<string, readonly CellDiagnostic[]>;
   /** Shared scroll-top map keyed by tab ID (preserves scroll position across tab switches). */
   scrollTopCache: Map<string, number>;
   /** Optional ref exposing the scrollable canvas container to the parent shell. */
@@ -93,8 +265,28 @@ export interface NotebookCanvasProps {
   onMoveCell: (tabId: string, fromIndex: number, toIndex: number) => void;
   onConvertCellKind: (tabId: string, cellId: string, nextKind: CellKind) => void;
   onSetCellEditing: (tabId: string, cellId: string, editing: boolean) => void;
-  onApplyFix: (tabId: string, suggestion: CellSuggestion) => void;
+  onApplyFix: (
+    tabId: string,
+    suggestion: CellSuggestion,
+    originCellIndex?: number,
+  ) => void;
   onJumpToSpan: (tabId: string, span: CellUtf16Span) => void;
+  onJumpToSpanFromRun?: (tabId: string, span: CellUtf16Span) => void;
+  onRunCell?: (tabId: string, cellId: string) => void;
+  onRunStatementAtCursor?: (tabId: string, target: string | "script") => void;
+  onRunCellAndBelow?: (tabId: string, cellId: string) => void;
+  onRunScript?: (tabId: string) => void;
+  onCancelRun?: (tabId: string, target: string | "script") => void;
+  onSortInQuery?: (
+    tabId: string,
+    target: string | "script",
+    statementIndex: number,
+    columnName: string,
+    direction: SortDirection,
+  ) => void;
+  onInspectColumn?: (columnName: string) => void;
+  onChangeRowLimit?: (nextLimit: number) => void;
+  onGridFullscreenChange?: (open: boolean) => void;
   onPreviewDataFile: (entry: FileEntry) => void;
   onDismissQuickPreview: (tabId: string) => void;
   onReloadFromDisk: (tabId: string) => void;
@@ -232,7 +424,11 @@ export function NotebookCanvas({
   rootName,
   workspaceDataFiles,
   checkState = EMPTY_TAB_CHECK_STATE,
+  outputsByCellId = EMPTY_OUTPUTS_BY_CELL,
+  scriptOutput = null,
+  workspaceRowLimit,
   editorStateCache,
+  editorDiagnosticsCache,
   scrollTopCache,
   scrollContainerRef,
   resolvingConflict,
@@ -247,6 +443,16 @@ export function NotebookCanvas({
   onSetCellEditing,
   onApplyFix,
   onJumpToSpan,
+  onJumpToSpanFromRun,
+  onRunCell,
+  onRunStatementAtCursor,
+  onRunCellAndBelow,
+  onRunScript,
+  onCancelRun,
+  onSortInQuery,
+  onInspectColumn,
+  onChangeRowLimit,
+  onGridFullscreenChange,
   onPreviewDataFile,
   onDismissQuickPreview,
   onReloadFromDisk,
@@ -255,6 +461,24 @@ export function NotebookCanvas({
   onRetryLoad,
   onRetryCheck,
 }: NotebookCanvasProps) {
+  const runCellKeys = useMemo(() => formatShortcutKeys("↵", { mod: true }), []);
+  const runStmtKeys = useMemo(
+    () => formatShortcutKeys("↵", { mod: true, alt: true }),
+    [],
+  );
+  const stopKeys = useMemo(() => formatShortcutKeys(".", { mod: true }), []);
+
+  const wireCells = useMemo<readonly Cell[]>(
+    () =>
+      tab.kind === "script"
+        ? [{ kind: "datascript", text: tab.scriptText }]
+        : tab.cells.map(({ kind, text }) => ({ kind, text })),
+    [tab.kind, tab.scriptText, tab.cells],
+  );
+  const currentDocumentSignature = useMemo(
+    () => computeCheckSignature(tab),
+    [tab],
+  );
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const restoringScrollRef = useRef(false);
   const cellNodeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -675,82 +899,210 @@ export function NotebookCanvas({
             </div>
           ) : tab.kind === "script" ? (
             /* Plain `.ds` script editor */
-            <div
-              data-testid="script-editor-card"
-              className={cn(
-                "relative rounded-md border bg-surface-raised overflow-hidden transition-[border-color] duration-100 ease-ds",
-                scriptDiagCounts.errors > 0
-                  ? "border-error-border"
-                  : "border-border-default focus-within:border-border-strong",
-              )}
-            >
-              <div className="h-8 flex items-center gap-2 pl-3 pr-2 border-b border-border-subtle">
-                <Icon
-                  icon={FileCode}
-                  size={12}
-                  className="text-text-tertiary"
-                />
-                <span className="font-sans text-[11px] font-medium leading-4 text-text-tertiary">
-                  DataScript script
-                </span>
-                <DiagnosticStatusSummary diagnostics={allScriptDiagnostics} />
-              </div>
-              <CodeMirrorEditor
-                editorId={tab.scriptEditorId}
-                initialDoc={tab.scriptText}
-                stateCache={editorStateCache}
-                ariaLabel={`Script editor for ${tab.title}`}
-                language="datascript"
-                placeholder="from 'orders.csv' | take 100"
-                diagnostics={checkState.scriptDiagnostics}
-                onApplySuggestion={(suggestion) =>
-                  onApplyFix(tab.id, suggestion)
-                }
-                canApplySuggestion={canApplyFix}
-                onDocChange={(nextText) => onScriptChange(tab.id, nextText)}
-                registerHandle={onRegisterEditorHandle}
-                className="min-h-[240px]"
-              />
-              {allScriptDiagnostics.length > 0 && (
+            (() => {
+              const isScriptRunning = scriptOutput?.status === "running";
+              const scriptFingerprint = computeCellRunFingerprint(wireCells, 0);
+              const isScriptStale = Boolean(
+                scriptOutput &&
+                  scriptOutput.status !== "running" &&
+                  scriptOutput.runFingerprint !== scriptFingerprint,
+              );
+              const dedupedScriptOutput = scriptOutput
+                ? deduplicateRunOutput(scriptOutput, allScriptDiagnostics)
+                : null;
+              const isScriptLetOnlyHeader = Boolean(
+                dedupedScriptOutput &&
+                  dedupedScriptOutput.status === "done" &&
+                  dedupedScriptOutput.ok &&
+                  dedupedScriptOutput.results.length === 0 &&
+                  dedupedScriptOutput.bindingsCount > 0,
+              );
+
+              return (
                 <div
-                  data-testid="script-diagnostics"
-                  className="px-3 pb-3 space-y-2"
+                  data-testid="script-editor-card"
+                  className={cn(
+                    "relative rounded-md border bg-surface-raised overflow-hidden transition-[border-color] duration-100 ease-ds",
+                    scriptDiagCounts.errors > 0
+                      ? "border-error-border"
+                      : "border-border-default focus-within:border-border-strong",
+                  )}
                 >
-                  {checkState.scriptDiagnostics.map((diag, idx) => (
-                    <DiagnosticCard
-                      key={`${diag.code}-${diag.primary?.span.start ?? idx}-${idx}`}
-                      diagnostic={diag}
-                      cellText={
-                        checkState.checkedSignature !== null
-                          ? checkState.checkedScriptText
-                          : tab.scriptText
-                      }
+                  <div className="h-8 flex items-center gap-2 pl-1.5 pr-2 border-b border-border-subtle">
+                    <Tooltip
+                      content={isScriptRunning ? "Stop" : "Run script"}
+                      shortcut={isScriptRunning ? stopKeys : runCellKeys}
+                      side="top"
+                    >
+                      <button
+                        type="button"
+                        aria-label={isScriptRunning ? "Stop script" : "Run script"}
+                        data-testid="script-run-button"
+                        data-running={isScriptRunning ? "true" : undefined}
+                        onClick={() => {
+                          if (isScriptRunning) {
+                            onCancelRun?.(tab.id, "script");
+                          } else {
+                            onRunScript?.(tab.id);
+                          }
+                        }}
+                        className={cn(
+                          "w-6 h-6 shrink-0 inline-grid place-items-center rounded-sm border transition-colors duration-100 cursor-pointer",
+                          isScriptRunning
+                            ? "text-accent border-accent bg-accent-fill"
+                            : "text-text-tertiary border-transparent hover:text-text-primary hover:border-border-default hover:bg-fill-hover",
+                        )}
+                      >
+                        <Icon
+                          icon={isScriptRunning ? Square : Play}
+                          size={12}
+                        />
+                      </button>
+                    </Tooltip>
+                    {scriptOutput ? (
+                      <RunStatusSummary
+                        output={scriptOutput}
+                        isStale={isScriptStale}
+                      />
+                    ) : (
+                      <>
+                        <Icon
+                          icon={FileCode}
+                          size={12}
+                          className="text-text-tertiary"
+                        />
+                        <span className="font-sans text-[11px] font-medium leading-4 text-text-tertiary">
+                          DataScript script
+                        </span>
+                      </>
+                    )}
+                    <DiagnosticStatusSummary
+                      diagnostics={allScriptDiagnostics}
+                    />
+                    <span className="flex-1" />
+                    <Tooltip
+                      content="Run statement at cursor"
+                      shortcut={runStmtKeys}
+                      side="top"
+                    >
+                      <IconButton
+                        aria-label="Run statement at cursor"
+                        data-testid="script-run-statement-button"
+                        onClick={() =>
+                          onRunStatementAtCursor?.(tab.id, "script")
+                        }
+                      >
+                        <Icon icon={StepForward} size={16} />
+                      </IconButton>
+                    </Tooltip>
+                  </div>
+                  <CodeMirrorEditor
+                    editorId={tab.scriptEditorId}
+                    initialDoc={tab.scriptText}
+                    stateCache={editorStateCache}
+                    diagnosticsCache={editorDiagnosticsCache}
+                    ariaLabel={`Script editor for ${tab.title}`}
+                    language="datascript"
+                    placeholder="from 'orders.csv' | take 100"
+                    diagnostics={checkState.scriptDiagnostics}
+                    onApplySuggestion={(suggestion) =>
+                      onApplyFix(tab.id, suggestion, 0)
+                    }
+                    canApplySuggestion={canApplyFix}
+                    onDocChange={(nextText) =>
+                      onScriptChange(tab.id, nextText)
+                    }
+                    onModEnter={() => {
+                      onRunScript?.(tab.id);
+                      return true;
+                    }}
+                    onModAltEnter={() => {
+                      onRunStatementAtCursor?.(tab.id, "script");
+                      return true;
+                    }}
+                    registerHandle={onRegisterEditorHandle}
+                    className="min-h-[240px]"
+                  />
+                  {allScriptDiagnostics.length > 0 && (
+                    <div
+                      data-testid="script-diagnostics"
+                      className="px-3 pb-3 space-y-2"
+                    >
+                      {checkState.scriptDiagnostics.map((diag, idx) => (
+                        <DiagnosticCard
+                          key={`${diag.code}-${diag.primary?.span.start ?? idx}-${idx}`}
+                          diagnostic={diag}
+                          cellText={
+                            checkState.checkedSignature !== null
+                              ? checkState.checkedScriptText
+                              : tab.scriptText
+                          }
+                          cellIndex={0}
+                          isNotebook={false}
+                          canApplyFix={canApplyFix}
+                          onApplyFix={(suggestion) =>
+                            onApplyFix(tab.id, suggestion, 0)
+                          }
+                          onJumpToSpan={(span) => onJumpToSpan(tab.id, span)}
+                        />
+                      ))}
+                      {checkState.unattachedDiagnostics.map((diag, idx) => (
+                        <DiagnosticCard
+                          key={`${diag.code}-unattached-${idx}`}
+                          diagnostic={diag}
+                          cellText=""
+                          cellIndex={null}
+                          isNotebook={false}
+                          canApplyFix={canApplyFix}
+                          onApplyFix={(suggestion) =>
+                            onApplyFix(tab.id, suggestion, 0)
+                          }
+                          onJumpToSpan={(span) => onJumpToSpan(tab.id, span)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  {dedupedScriptOutput && !isScriptLetOnlyHeader && (
+                    <CellResultsView
+                      output={dedupedScriptOutput}
                       cellIndex={0}
                       isNotebook={false}
-                      canApplyFix={canApplyFix}
-                      onApplyFix={(suggestion) =>
-                        onApplyFix(tab.id, suggestion)
+                      workspaceRowLimit={workspaceRowLimit}
+                      canJumpFromRun={
+                        dedupedScriptOutput.documentSignature ===
+                        currentDocumentSignature
                       }
-                      onJumpToSpan={(span) => onJumpToSpan(tab.id, span)}
-                    />
-                  ))}
-                  {checkState.unattachedDiagnostics.map((diag, idx) => (
-                    <DiagnosticCard
-                      key={`${diag.code}-unattached-${idx}`}
-                      diagnostic={diag}
-                      cellText=""
-                      cellIndex={null}
-                      isNotebook={false}
-                      canApplyFix={canApplyFix}
-                      onApplyFix={(suggestion) =>
-                        onApplyFix(tab.id, suggestion)
+                      canApplyFix={
+                        canApplyFix &&
+                        dedupedScriptOutput.documentSignature ===
+                          currentDocumentSignature
                       }
-                      onJumpToSpan={(span) => onJumpToSpan(tab.id, span)}
+                      onApplyFix={(suggestion) =>
+                        onApplyFix(tab.id, suggestion, 0)
+                      }
+                      onJumpToSpan={(span) =>
+                        (onJumpToSpanFromRun ?? onJumpToSpan)(tab.id, span)
+                      }
+                      onSortInQuery={
+                        onSortInQuery
+                          ? (stmtIdx, colName, dir) =>
+                              onSortInQuery(
+                                tab.id,
+                                "script",
+                                stmtIdx,
+                                colName,
+                                dir,
+                              )
+                          : undefined
+                      }
+                      onInspectColumn={onInspectColumn}
+                      onChangeRowLimit={onChangeRowLimit}
+                      onFullscreenChange={onGridFullscreenChange}
                     />
-                  ))}
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })()
           ) : (
             /* `.dsnb` notebook or Scratchpad cell list */
             <div>
@@ -810,7 +1162,53 @@ export function NotebookCanvas({
                       EMPTY_CELL_DIAGNOSTICS;
                     const diagCounts =
                       countDiagnosticsBySeverity(cellDiagnostics);
-                    const hasErrors = !isMarkdown && diagCounts.errors > 0;
+                    const cellOutput = !isMarkdown
+                      ? (outputsByCellId[cell.id] ?? null)
+                      : null;
+                    const isCellRunning = cellOutput?.status === "running";
+                    const currentFingerprint = !isMarkdown
+                      ? computeCellRunFingerprint(wireCells, index)
+                      : "";
+                    const isCellStale = Boolean(
+                      cellOutput &&
+                        cellOutput.status !== "running" &&
+                        cellOutput.runFingerprint !== currentFingerprint,
+                    );
+                    const dedupedOutput = cellOutput
+                      ? deduplicateRunOutput(cellOutput, cellDiagnostics)
+                      : null;
+                    const hasRunErrors = Boolean(
+                      cellOutput &&
+                        (cellOutput.transportError !== null ||
+                          cellOutput.diagnostics.some(
+                            (d) => d.severity === "error",
+                          ) ||
+                          cellOutput.results.some((r) =>
+                            r.diagnostics.some((d) => d.severity === "error"),
+                          )),
+                    );
+                    const hasErrors =
+                      !isMarkdown && (diagCounts.errors > 0 || hasRunErrors);
+                    const visibleRunDiagnostics = dedupedOutput
+                      ? dedupedOutput.bindingsCount > 0
+                        ? dedupedOutput.diagnostics.filter(
+                            (d) => d.code !== "DS0004",
+                          )
+                        : dedupedOutput.diagnostics
+                      : [];
+                    const showResultsPanel = Boolean(
+                      dedupedOutput &&
+                        (dedupedOutput.status === "running" ||
+                          dedupedOutput.status === "cancelled" ||
+                          dedupedOutput.results.length > 0 ||
+                          visibleRunDiagnostics.length > 0 ||
+                          dedupedOutput.transportError !== null),
+                    );
+                    const isRunDocumentFresh = Boolean(
+                      dedupedOutput &&
+                        dedupedOutput.documentSignature ===
+                          currentDocumentSignature,
+                    );
 
                     const cellPlaceholder =
                       cell.kind === "datascript"
@@ -837,6 +1235,35 @@ export function NotebookCanvas({
                           </IconButton>
                         </MenuTrigger>
                         <MenuContent align="end">
+                          {!isMarkdown && (
+                            <>
+                              <MenuItem
+                                icon={<Icon icon={Play} size={16} />}
+                                shortcut={runCellKeys.join("")}
+                                onSelect={() => onRunCell?.(tab.id, cell.id)}
+                              >
+                                Run cell
+                              </MenuItem>
+                              <MenuItem
+                                icon={<Icon icon={StepForward} size={16} />}
+                                shortcut={runStmtKeys.join("")}
+                                onSelect={() =>
+                                  onRunStatementAtCursor?.(tab.id, cell.id)
+                                }
+                              >
+                                Run statement at cursor
+                              </MenuItem>
+                              <MenuItem
+                                icon={<Icon icon={ListEnd} size={16} />}
+                                onSelect={() =>
+                                  onRunCellAndBelow?.(tab.id, cell.id)
+                                }
+                              >
+                                Run cell &amp; below
+                              </MenuItem>
+                              <MenuSeparator />
+                            </>
+                          )}
                           <MenuItem
                             disabled={index === 0}
                             icon={<Icon icon={ArrowUp} size={16} />}
@@ -981,8 +1408,8 @@ export function NotebookCanvas({
                             }
                           }}
                         >
-                          {/* 28px quiet cell gutter with pointer & keyboard drag handle (DESIGN.md §6) */}
-                          <div className="flex flex-col items-center pt-1 select-none">
+                          {/* 28px quiet cell gutter with drag handle + Run-statement-at-cursor button */}
+                          <div className="flex flex-col items-center pt-1 gap-1 select-none">
                             <Tooltip
                               content="Drag to reorder (or press ↑ / ↓)"
                               side="left"
@@ -1023,6 +1450,31 @@ export function NotebookCanvas({
                                 <Icon icon={GripVertical} size={16} />
                               </button>
                             </Tooltip>
+                            {!isMarkdown && onRunStatementAtCursor && (
+                              <Tooltip
+                                content="Run statement at cursor"
+                                shortcut={runStmtKeys}
+                                side="left"
+                              >
+                                <button
+                                  type="button"
+                                  data-testid="cell-run-statement-button"
+                                  aria-label={`Run statement at cursor in cell ${index + 1}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onRunStatementAtCursor(tab.id, cell.id);
+                                  }}
+                                  className={cn(
+                                    "w-5 h-6 inline-grid place-items-center rounded-sm text-text-tertiary hover:text-text-primary hover:bg-fill-hover active:bg-fill-selected transition-opacity duration-100 cursor-pointer",
+                                    isFocused
+                                      ? "opacity-100"
+                                      : "opacity-0 group-hover/cell:opacity-100 group-focus-within/cell:opacity-100 focus-visible:opacity-100",
+                                  )}
+                                >
+                                  <Icon icon={StepForward} size={12} />
+                                </button>
+                              </Tooltip>
+                            )}
                           </div>
 
                           {/* Cell body */}
@@ -1130,25 +1582,77 @@ export function NotebookCanvas({
                                 />
                               )}
 
-                              {/* 32px cell header */}
-                              <div className="h-8 flex items-center gap-2 pl-3 pr-2">
-                                {diagCounts.errors > 0 ||
-                                diagCounts.warnings > 0 ? (
+                              {/* 32px cell header (DESIGN.md §6: always-visible Play/Stop + status + quiet toolbar) */}
+                              <div className="h-8 flex items-center gap-2 pl-1.5 pr-2">
+                                <Tooltip
+                                  content={isCellRunning ? "Stop" : "Run cell"}
+                                  shortcut={
+                                    isCellRunning ? stopKeys : runCellKeys
+                                  }
+                                  side="top"
+                                >
+                                  <button
+                                    type="button"
+                                    aria-label={
+                                      isCellRunning
+                                        ? `Stop cell ${index + 1}`
+                                        : `Run cell ${index + 1}`
+                                    }
+                                    data-testid="cell-run-button"
+                                    data-running={
+                                      isCellRunning ? "true" : undefined
+                                    }
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (isCellRunning) {
+                                        onCancelRun?.(tab.id, cell.id);
+                                      } else {
+                                        onRunCell?.(tab.id, cell.id);
+                                      }
+                                    }}
+                                    className={cn(
+                                      "w-6 h-6 shrink-0 inline-grid place-items-center rounded-sm border transition-colors duration-100 cursor-pointer",
+                                      isCellRunning || isFocused
+                                        ? "text-accent border-accent bg-accent-fill hover:bg-accent-fill-strong"
+                                        : "text-text-tertiary border-transparent group-hover/cell:text-text-primary group-hover/cell:border-border-default hover:bg-fill-hover",
+                                    )}
+                                  >
+                                    <Icon
+                                      icon={isCellRunning ? Square : Play}
+                                      size={12}
+                                    />
+                                  </button>
+                                </Tooltip>
+
+                                {cellOutput && (
+                                  <RunStatusSummary
+                                    output={cellOutput}
+                                    isStale={isCellStale}
+                                  />
+                                )}
+
+                                {(diagCounts.errors > 0 ||
+                                  diagCounts.warnings > 0) && (
                                   <DiagnosticStatusSummary
                                     diagnostics={cellDiagnostics}
                                   />
-                                ) : (
-                                  <span
-                                    className={cn(
-                                      "font-sans text-[11px] font-medium leading-4 text-text-tertiary select-none transition-opacity duration-100",
-                                      isFocused
-                                        ? "opacity-0"
-                                        : "opacity-100 group-hover/cell:opacity-0 group-focus-within/cell:opacity-0",
-                                    )}
-                                  >
-                                    DataScript
-                                  </span>
                                 )}
+
+                                {!cellOutput &&
+                                  diagCounts.errors === 0 &&
+                                  diagCounts.warnings === 0 && (
+                                    <span
+                                      className={cn(
+                                        "font-sans text-[11px] font-medium leading-4 text-text-tertiary select-none transition-opacity duration-100",
+                                        isFocused
+                                          ? "opacity-0"
+                                          : "opacity-100 group-hover/cell:opacity-0 group-focus-within/cell:opacity-0",
+                                      )}
+                                    >
+                                      DataScript
+                                    </span>
+                                  )}
+
                                 <span className="flex-1" />
                                 <div
                                   className={cn(
@@ -1180,18 +1684,32 @@ export function NotebookCanvas({
                                 editorId={cell.id}
                                 initialDoc={cell.text}
                                 stateCache={editorStateCache}
+                                diagnosticsCache={editorDiagnosticsCache}
                                 ariaLabel={`DataScript cell ${index + 1}`}
                                 language="datascript"
                                 placeholder={cellPlaceholder}
                                 diagnostics={cellDiagnostics}
                                 onApplySuggestion={(suggestion) =>
-                                  onApplyFix(tab.id, suggestion)
+                                  onApplyFix(tab.id, suggestion, index)
                                 }
                                 canApplySuggestion={canApplyFix}
                                 onDocChange={(nextText) =>
                                   onCellChange(tab.id, cell.id, nextText)
                                 }
                                 onFocus={() => onFocusCell(tab.id, cell.id)}
+                                onModEnter={() => {
+                                  onRunCell?.(tab.id, cell.id);
+                                  return true;
+                                }}
+                                onShiftEnter={() => {
+                                  onRunCell?.(tab.id, cell.id);
+                                  handleAdvanceFromCell(index);
+                                  return true;
+                                }}
+                                onModAltEnter={() => {
+                                  onRunStatementAtCursor?.(tab.id, cell.id);
+                                  return true;
+                                }}
                                 onEscape={() => {
                                   focusCellFrame(cell.id);
                                   return true;
@@ -1199,7 +1717,7 @@ export function NotebookCanvas({
                                 registerHandle={onRegisterEditorHandle}
                               />
 
-                              {/* Rustc / Claude-Code-style diagnostic cards */}
+                              {/* Rustc / Claude-Code-style live-check diagnostic cards */}
                               {cellDiagnostics.length > 0 && (
                                 <div
                                   data-testid="cell-diagnostics"
@@ -1218,7 +1736,7 @@ export function NotebookCanvas({
                                       isNotebook
                                       canApplyFix={canApplyFix}
                                       onApplyFix={(suggestion) =>
-                                        onApplyFix(tab.id, suggestion)
+                                        onApplyFix(tab.id, suggestion, index)
                                       }
                                       onJumpToSpan={(span) =>
                                         onJumpToSpan(tab.id, span)
@@ -1226,6 +1744,42 @@ export function NotebookCanvas({
                                     />
                                   ))}
                                 </div>
+                              )}
+
+                              {/* Virtualized Arrow results grid, multi-statement sub-tabs & run diagnostics */}
+                              {showResultsPanel && dedupedOutput && (
+                                <CellResultsView
+                                  output={dedupedOutput}
+                                  cellIndex={index}
+                                  isNotebook
+                                  workspaceRowLimit={workspaceRowLimit}
+                                  canJumpFromRun={isRunDocumentFresh}
+                                  canApplyFix={canApplyFix && isRunDocumentFresh}
+                                  onApplyFix={(suggestion) =>
+                                    onApplyFix(tab.id, suggestion, index)
+                                  }
+                                  onJumpToSpan={(span) =>
+                                    (onJumpToSpanFromRun ?? onJumpToSpan)(
+                                      tab.id,
+                                      span,
+                                    )
+                                  }
+                                  onSortInQuery={
+                                    onSortInQuery
+                                      ? (stmtIdx, colName, dir) =>
+                                          onSortInQuery(
+                                            tab.id,
+                                            cell.id,
+                                            stmtIdx,
+                                            colName,
+                                            dir,
+                                          )
+                                      : undefined
+                                  }
+                                  onInspectColumn={onInspectColumn}
+                                  onChangeRowLimit={onChangeRowLimit}
+                                  onFullscreenChange={onGridFullscreenChange}
+                                />
                               )}
                             </div>
                           )}
@@ -1278,7 +1832,7 @@ export function NotebookCanvas({
                       Data files in {rootName}
                     </span>
                     <span className="text-[12px] leading-4 text-text-tertiary truncate">
-                      · Preview inserts{" "}
+                      · Preview inserts and runs{" "}
                       <code className="font-mono text-[12px]">
                         from &apos;…&apos; | take 100
                       </code>

@@ -88,6 +88,24 @@ describe("flushPendingSaveQueues", () => {
 
     idle.entry.queue.dispose();
   });
+
+  it("passes keepalive: true through to writeFile when flushing during pagehide", () => {
+    const writeFile = vi.fn(async () => ({ version: "v2" }));
+    const pending = makeEntry("unload.dsnb", writeFile);
+    pending.entry.queue.enqueue({ text: "from 'orders.csv'" });
+
+    expect(
+      flushPendingSaveQueues([pending.entry], () => false, { keepalive: true }),
+    ).toBe(true);
+    expect(writeFile).toHaveBeenCalledWith(
+      "unload.dsnb",
+      { text: "from 'orders.csv'" },
+      "v1",
+      { keepalive: true },
+    );
+
+    pending.entry.queue.dispose();
+  });
 });
 
 describe("disposeSaveQueuesOnUnmount", () => {

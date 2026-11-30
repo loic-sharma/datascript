@@ -93,6 +93,15 @@ export interface WriteResult {
   version: string;
 }
 
+export interface WriteFileOptions {
+  /**
+   * Hint to pass `fetch(..., { keepalive: true })` during `pagehide` unload flushes so browsers
+   * do not cancel in-flight saves while unloading. Ignored (falling back to a regular request)
+   * when the serialized body exceeds the 64 KiB `keepalive` limit.
+   */
+  readonly keepalive?: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // Workspace info & preferences (`GET /api/info`, `PATCH /api/prefs`)
 // ---------------------------------------------------------------------------
@@ -478,6 +487,7 @@ export interface Runtime {
     path: string,
     doc: FileDocumentInput,
     expectedVersion: string,
+    options?: WriteFileOptions,
   ): Promise<WriteResult>;
   createFile(path: string, doc?: FileDocumentInput): Promise<FileEntry>;
 

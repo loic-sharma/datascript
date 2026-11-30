@@ -1,5 +1,9 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { FileEntry, Runtime } from "../runtime/index.ts";
+import type {
+  FileEntry,
+  Runtime,
+  WorkspaceFileChange,
+} from "../runtime/index.ts";
 import { dirnamePosix } from "./paths.ts";
 import type { ShowToast } from "./tabHelpers.ts";
 
@@ -279,6 +283,9 @@ export interface WorkspaceTreeState {
   readonly handleToggleDir: (dirPath: string) => void;
   readonly handleCollapseAll: () => void;
   readonly expandAndRefreshParentChain: (filePath: string) => Promise<void>;
+  readonly refreshDirsForChanges: (
+    changes: readonly WorkspaceFileChange[],
+  ) => Promise<void>;
 }
 
 /**
@@ -494,6 +501,89 @@ export function useWorkspaceTree({
     [loadDirectory],
   );
 
+  const refreshDirsForChanges = useCallback(
+    async (changes: readonly WorkspaceFileChange[]) => {
+      const dirsToRefresh = new Set<string>();
+      const removedPrefixes: string[] = [];
+      const loaded = entriesByDirRef.current;
+
+      for (const change of changes) {
+        const parent = dirnamePosix(change.path);
+        if (parent === "" || parent in loaded) {
+          dirsToRefresh.add(parent);
+        } else {
+          // Find the deepest loaded ancestor directory so nested creations/removals still refresh.
+          const ancestors = getAncestorDirs(change.path);
+          let matched = false;
+          for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+            if (ancestors[i]! in loaded) {
+              dirsToRefresh.add(ancestors[i]!);
+              matched = true;
+              break;
+            }
+          }
+          if (!matched) {
+            dirsToRefresh.add("");
+          }
+        }
+        if (change.kind === "removed") {
+          removedPrefixes.push(change.path);
+        }
+      }
+
+      // Drop cached entries for any removed directories (or subdirs under them).
+      if (removedPrefixes.length > 0) {
+        setEntriesByDir((prev) => {
+          let changed = false;
+          const next: Record<string, readonly FileEntry[]> = {};
+          for (const [dir, list] of Object.entries(prev)) {
+            const isRemoved = removedPrefixes.some(
+              (prefix) => dir === prefix || dir.startsWith(`${prefix}/`),
+            );
+            if (isRemoved) {
+              changed = true;
+            } else {
+              next[dir] = list;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+
+      const resolvedHidden = showHiddenRef.current;
+      const scanGen = treeScanGenRef.current;
+      await Promise.all(
+        [...dirsToRefresh].map(async (dir) => {
+          try {
+            const entries = await runtime.listFiles(dir, {
+              includeHidden: resolvedHidden,
+            });
+            if (scanGen !== treeScanGenRef.current) {
+              return;
+            }
+            if (scanGenExtraDirsRef.current.gen === scanGen) {
+              scanGenExtraDirsRef.current.entries[dir] = entries;
+            }
+            setEntriesByDir((prev) => ({ ...prev, [dir]: entries }));
+          } catch {
+            // Directory may itself have been removed concurrently; remove stale cache entry.
+            if (dir !== "" && scanGen === treeScanGenRef.current) {
+              setEntriesByDir((prev) => {
+                if (!(dir in prev)) {
+                  return prev;
+                }
+                const next = { ...prev };
+                delete next[dir];
+                return next;
+              });
+            }
+          }
+        }),
+      );
+    },
+    [runtime],
+  );
+
   const { workspaceFolders, workspaceDataFiles, treeScanTruncated } = useMemo(
     () => deriveWorkspaceTreeSummary(entriesByDir),
     [entriesByDir],
@@ -515,5 +605,6 @@ export function useWorkspaceTree({
     handleToggleDir,
     handleCollapseAll,
     expandAndRefreshParentChain,
+    refreshDirsForChanges,
   };
 }

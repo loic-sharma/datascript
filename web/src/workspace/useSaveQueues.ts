@@ -21,6 +21,7 @@ export interface SaveQueueEntry {
 export function flushPendingSaveQueues(
   queues: Iterable<SaveQueueEntry>,
   hasOtherUnsaved: () => boolean,
+  options?: { readonly keepalive?: boolean },
 ): boolean {
   let anyUnsaved = false;
   for (const entry of queues) {
@@ -28,7 +29,9 @@ export function flushPendingSaveQueues(
     if (state.hasUnsavedChanges) {
       anyUnsaved = true;
       if (state.status !== "conflict" && state.status !== "error") {
-        void entry.queue.flush();
+        void entry.queue.flush(
+          options?.keepalive ? { keepalive: true } : undefined,
+        );
       }
     }
   }
@@ -110,8 +113,10 @@ export function useSaveQueues({
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       if (
-        flushPendingSaveQueues(saveQueuesRef.current.values(), () =>
-          hasOtherUnsavedRef.current(),
+        flushPendingSaveQueues(
+          saveQueuesRef.current.values(),
+          () => hasOtherUnsavedRef.current(),
+          { keepalive: true },
         )
       ) {
         event.preventDefault();
@@ -120,8 +125,10 @@ export function useSaveQueues({
     };
 
     const handlePageHide = () => {
-      flushPendingSaveQueues(saveQueuesRef.current.values(), () =>
-        hasOtherUnsavedRef.current(),
+      flushPendingSaveQueues(
+        saveQueuesRef.current.values(),
+        () => hasOtherUnsavedRef.current(),
+        { keepalive: true },
       );
     };
 

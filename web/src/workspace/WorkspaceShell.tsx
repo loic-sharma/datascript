@@ -1,6 +1,10 @@
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  rewriteQueryWithSort,
+  type SortDirection,
+} from "../components/results/index.ts";
+import {
   Banner,
   Button,
   Icon,
@@ -16,7 +20,10 @@ import {
   type WorkspaceInfo,
 } from "../runtime/index.ts";
 import { useTheme } from "../theme/index.ts";
-import { applyTextRangeEdits } from "./diagnosticMapping.ts";
+import {
+  applyTextRangeEdits,
+  planMultiCellSuggestionEdits,
+} from "./diagnosticMapping.ts";
 import {
   ConfirmDiscardTabDialog,
   NewNotebookDialog,
@@ -27,6 +34,10 @@ import { InspectorPane } from "./InspectorPane.tsx";
 import { NotebookCanvas } from "./NotebookCanvas.tsx";
 import { TabBar } from "./TabBar.tsx";
 import type { SelectedSource } from "./types.ts";
+import {
+  SCRIPT_OUTPUT_KEY,
+  useCellExecution,
+} from "./useCellExecution.ts";
 import { useConflictResolution } from "./useConflictResolution.ts";
 import { useFileCreation } from "./useFileCreation.ts";
 import { useGlobalShortcuts } from "./useGlobalShortcuts.ts";
@@ -37,6 +48,7 @@ import {
 } from "./useLiveCheck.ts";
 import { useOpenTabs } from "./useOpenTabs.ts";
 import { useSnippetInsertion } from "./useSnippetInsertion.ts";
+import { useWorkspaceSync } from "./useWorkspaceSync.ts";
 import { useWorkspaceTree } from "./useWorkspaceTree.ts";
 
 const DEFAULT_LEFT_WIDTH = 256;
@@ -86,10 +98,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const [selectedSource, setSelectedSource] = useState<SelectedSource | null>(
     null,
   );
+  const [inspectedColumn, setInspectedColumn] = useState<string | null>(null);
 
   // Dialogs & toast feedback
   const [newNotebookOpen, setNewNotebookOpen] = useState(false);
   const [saveScratchpadOpen, setSaveScratchpadOpen] = useState(false);
+  const [gridFullscreenOpen, setGridFullscreenOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -126,6 +140,17 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     showToast,
   });
 
+  const defaultRowLimit =
+    connection.status === "ready" ? connection.info.prefs.rowLimit : 10_000;
+
+  const execution = useCellExecution({
+    runtime,
+    tabs: tabsState.tabs,
+    tabsRef: tabsState.tabsRef,
+    editorHandlesRef: tabsState.editorHandlesRef,
+    defaultRowLimit,
+  });
+
   const snippets = useSnippetInsertion({
     tabsRef: tabsState.tabsRef,
     activeTabIdRef: tabsState.activeTabIdRef,
@@ -134,6 +159,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     saveQueues: tabsState.saveQueues,
     requestEditorFocus: tabsState.requestEditorFocus,
     handleCellChange: tabsState.handleCellChange,
+    onRunCellAfterPreview: (tabId, cellId, cellsOverride) => {
+      void execution.runCell(tabId, cellId, { mode: "cell", cellsOverride });
+    },
   });
 
   const fileCreation = useFileCreation({
@@ -156,6 +184,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     updateTabs: tabsState.updateTabs,
     saveQueues: tabsState.saveQueues,
     editorStateCacheRef: tabsState.editorStateCacheRef,
+    editorDiagnosticsCacheRef: tabsState.editorDiagnosticsCacheRef,
     showToast,
   });
 
@@ -165,10 +194,25 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     activeTabId: tabsState.activeTabId,
   });
 
+  // Live workspace sync over WS /api/ws (M4-09)
+  useWorkspaceSync({
+    runtime,
+    enabled:
+      connection.status === "ready" &&
+      connection.info.capabilities.workspaceFiles,
+    tabsRef: tabsState.tabsRef,
+    activeTabIdRef: tabsState.activeTabIdRef,
+    saveQueues: tabsState.saveQueues,
+    scanWorkspaceTree: tree.scanWorkspaceTree,
+    refreshDirsForChanges: tree.refreshDirsForChanges,
+    triggerImmediateCheck: liveCheck.triggerImmediateCheck,
+  });
+
   const {
     tabsRef,
     editorHandlesRef,
     editorStateCacheRef,
+    editorDiagnosticsCacheRef,
     handleScriptChange,
     handleFocusCell,
     handleCellChange,
@@ -178,9 +222,10 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   checkByTabIdRef.current = liveCheck.checkByTabId;
 
   // One-click Apply fix from diagnostic cards or inline squiggle hover tooltips.
-  // Rejects stale suggestions whose diagnostics predate the current document signature.
+  // Rejects stale suggestions whose diagnostics predate the current document signature, and
+  // keeps focus on the originating cell when a suggestion edits multiple cells (M4-32 carry-over).
   const handleApplyFix = useCallback(
-    (tabId: string, suggestion: CellSuggestion) => {
+    (tabId: string, suggestion: CellSuggestion, originCellIndex?: number) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
       if (!tab || suggestion.edits.length === 0) {
         return;
@@ -201,37 +246,32 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           handle.applyEdits(edits);
         } else {
           editorStateCacheRef.current.delete(tab.scriptEditorId);
+          editorDiagnosticsCacheRef.current.delete(tab.scriptEditorId);
           handleScriptChange(tabId, applyTextRangeEdits(tab.scriptText, edits));
         }
         return;
       }
 
-      const editsByCellIndex = new Map<
-        number,
-        Array<{ from: number; to: number; insert: string }>
-      >();
-      for (const edit of suggestion.edits) {
-        const list = editsByCellIndex.get(edit.span.cellIndex) ?? [];
-        list.push({
-          from: edit.span.start,
-          to: edit.span.end,
-          insert: edit.replacement,
-        });
-        editsByCellIndex.set(edit.span.cellIndex, list);
-      }
-
-      for (const [cellIndex, edits] of editsByCellIndex) {
-        const cell = tab.cells[cellIndex];
+      const plan = planMultiCellSuggestionEdits(suggestion, originCellIndex);
+      for (const item of plan) {
+        const cell = tab.cells[item.cellIndex];
         if (!cell || cell.kind !== "datascript") {
           continue;
         }
-        handleFocusCell(tabId, cell.id);
+        if (item.focus) {
+          handleFocusCell(tabId, cell.id);
+        }
         const handle = editorHandlesRef.current.get(cell.id);
         if (handle) {
-          handle.applyEdits(edits);
+          handle.applyEdits(item.edits, { focus: item.focus });
         } else {
           editorStateCacheRef.current.delete(cell.id);
-          handleCellChange(tabId, cell.id, applyTextRangeEdits(cell.text, edits));
+          editorDiagnosticsCacheRef.current.delete(cell.id);
+          handleCellChange(
+            tabId,
+            cell.id,
+            applyTextRangeEdits(cell.text, item.edits),
+          );
         }
       }
     },
@@ -239,21 +279,18 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       tabsRef,
       editorHandlesRef,
       editorStateCacheRef,
+      editorDiagnosticsCacheRef,
       handleScriptChange,
       handleFocusCell,
       handleCellChange,
     ],
   );
 
-  // Cross-cell / intra-cell jump link from secondary diagnostic labels (e.g. DS1003, DS1085).
-  // Rejects stale jumps whose cell indices predate a reorder or edit.
-  const handleJumpToSpan = useCallback(
+  // Shared span-jump helper used by both live-check diagnostics and run diagnostics (DS1085).
+  const jumpToSpanUnchecked = useCallback(
     (tabId: string, span: CellUtf16Span) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
       if (!tab) {
-        return;
-      }
-      if (!canApplySuggestionForTab(tab, checkByTabIdRef.current[tabId])) {
         return;
       }
 
@@ -287,6 +324,140 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     },
     [tabsRef, editorHandlesRef, handleFocusCell, handleSetCellEditing],
   );
+
+  // Cross-cell / intra-cell jump link from live-check secondary diagnostic labels (e.g. DS1003).
+  // Rejects stale jumps whose cell indices predate a reorder or edit.
+  const handleJumpToSpan = useCallback(
+    (tabId: string, span: CellUtf16Span) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) {
+        return;
+      }
+      if (!canApplySuggestionForTab(tab, checkByTabIdRef.current[tabId])) {
+        return;
+      }
+      jumpToSpanUnchecked(tabId, span);
+    },
+    [tabsRef, jumpToSpanUnchecked],
+  );
+
+  // Sort in query (D-066): rewrites `| sort by <col> asc|desc` before any trailing `| render`
+  // or updates an existing `sort` in place, then re-runs over all rows.
+  const handleSortInQuery = useCallback(
+    (
+      tabId: string,
+      target: string | "script",
+      statementIndex: number,
+      columnName: string,
+      direction: SortDirection,
+    ) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) {
+        return;
+      }
+
+      if (target === "script" || tab.kind === "script") {
+        const rewritten = rewriteQueryWithSort(
+          tab.scriptText,
+          columnName,
+          direction,
+          statementIndex,
+        );
+        if (rewritten.changed) {
+          const handle = editorHandlesRef.current.get(tab.scriptEditorId);
+          if (handle) {
+            handle.replaceDoc(rewritten.nextText);
+          } else {
+            editorStateCacheRef.current.delete(tab.scriptEditorId);
+            editorDiagnosticsCacheRef.current.delete(tab.scriptEditorId);
+            handleScriptChange(tabId, rewritten.nextText);
+          }
+        }
+        void execution.runScript(tabId, {
+          mode: "cell",
+          scriptTextOverride: rewritten.nextText,
+        });
+        return;
+      }
+
+      const cell = tab.cells.find((c) => c.id === target);
+      if (!cell || cell.kind !== "datascript") {
+        return;
+      }
+      const rewritten = rewriteQueryWithSort(
+        cell.text,
+        columnName,
+        direction,
+        statementIndex,
+      );
+      const nextCells = rewritten.changed
+        ? tab.cells.map((c) =>
+            c.id === cell.id ? { ...c, text: rewritten.nextText } : c,
+          )
+        : tab.cells;
+      if (rewritten.changed) {
+        const handle = editorHandlesRef.current.get(cell.id);
+        if (handle) {
+          handle.replaceDoc(rewritten.nextText);
+        } else {
+          editorStateCacheRef.current.delete(cell.id);
+          editorDiagnosticsCacheRef.current.delete(cell.id);
+          handleCellChange(tabId, cell.id, rewritten.nextText);
+        }
+      }
+      void execution.runCell(tabId, cell.id, {
+        mode: "cell",
+        cellsOverride: nextCells,
+      });
+    },
+    [
+      tabsRef,
+      editorHandlesRef,
+      editorStateCacheRef,
+      editorDiagnosticsCacheRef,
+      handleScriptChange,
+      handleCellChange,
+      execution,
+    ],
+  );
+
+  // Workspace row_limit preference change (carried over from M4-02, WEB_UI.md §3)
+  const handleChangeRowLimit = useCallback(
+    (nextLimit: number) => {
+      void runtime
+        .updatePrefs({ rowLimit: nextLimit })
+        .then((updatedPrefs) => {
+          setConnection((prev) =>
+            prev.status === "ready"
+              ? {
+                  ...prev,
+                  info: { ...prev.info, prefs: updatedPrefs },
+                }
+              : prev,
+          );
+          showToast(
+            `Row limit updated to ${updatedPrefs.rowLimit.toLocaleString("en-US")} rows. Re-run to apply.`,
+          );
+        })
+        .catch((err: unknown) => {
+          showToast(
+            `Could not update row limit: ${err instanceof Error ? err.message : String(err)}`,
+            "error",
+          );
+        });
+    },
+    [runtime, showToast],
+  );
+
+  const handleSelectSource = useCallback((source: SelectedSource) => {
+    setInspectedColumn(null);
+    setSelectedSource(source);
+  }, []);
+
+  const handleInspectColumn = useCallback((columnName: string) => {
+    setInspectedColumn(columnName);
+    setRightOpen(true);
+  }, []);
 
   // Initial workspace connection
   const { scanWorkspaceTree, scanFoldersForPicker, treeScanTruncated } = tree;
@@ -357,12 +528,13 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     }
   }, [treeScanTruncated, scanFoldersForPicker]);
 
-  // Global keyboard shortcuts (Cmd/Ctrl+B, Cmd/Ctrl+Shift+B, Cmd/Ctrl+S)
+  // Global keyboard shortcuts (Cmd/Ctrl+B, Cmd/Ctrl+Shift+B, Cmd/Ctrl+S, Cmd/Ctrl+Shift+Enter, Cmd/Ctrl+.)
   useGlobalShortcuts({
     isReady: connection.status === "ready",
     isModalOpen:
       newNotebookOpen ||
       saveScratchpadOpen ||
+      gridFullscreenOpen ||
       tabsState.pendingDiscardTab !== null,
     onToggleLeftPane: () => setLeftOpen((v) => !v),
     onToggleRightPane: () => setRightOpen((v) => !v),
@@ -373,6 +545,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           connection.info.capabilities.workspaceFiles,
         onOpenSaveScratchpad: openSaveScratchpadDialog,
       });
+    },
+    onRunAll: () => {
+      void execution.runAll(tabsState.activeTabIdRef.current);
+    },
+    onCancelRun: () => {
+      execution.cancelTabRuns(tabsState.activeTabIdRef.current);
     },
   });
 
@@ -453,7 +631,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             onNewNotebook={openNewNotebookDialog}
             onRetryLoad={() => void tree.scanWorkspaceTree()}
             onOpenFile={tabsState.handleOpenFile}
-            onSelectSource={setSelectedSource}
+            onSelectSource={handleSelectSource}
             onInsertDataFile={snippets.handleInsertDataFile}
             onInsertHostTable={snippets.handleInsertHostTable}
           />
@@ -476,10 +654,13 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           leftOpen={leftOpen}
           rightOpen={rightOpen}
           resolvedTheme={resolvedTheme}
+          isActiveTabRunning={execution.isTabRunning(activeTab.id)}
           onSelectTab={tabsState.handleSelectTab}
           onCloseTab={(id) => void tabsState.handleCloseTab(id)}
           onNewScratchpad={tabsState.handleNewScratchpad}
           onSaveScratchpad={openSaveScratchpadDialog}
+          onRunAll={() => void execution.runAll(activeTab.id)}
+          onCancelActiveTab={() => execution.cancelTabRuns(activeTab.id)}
           onToggleLeft={() => setLeftOpen((v) => !v)}
           onToggleRight={() => setRightOpen((v) => !v)}
           onToggleTheme={handleToggleTheme}
@@ -492,7 +673,13 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           checkState={
             liveCheck.checkByTabId[activeTab.id] ?? EMPTY_TAB_CHECK_STATE
           }
+          outputsByCellId={execution.outputsByTabId[activeTab.id]}
+          scriptOutput={
+            execution.outputsByTabId[activeTab.id]?.[SCRIPT_OUTPUT_KEY] ?? null
+          }
+          workspaceRowLimit={info.prefs.rowLimit}
           editorStateCache={tabsState.editorStateCacheRef.current}
+          editorDiagnosticsCache={tabsState.editorDiagnosticsCacheRef.current}
           scrollTopCache={tabsState.scrollTopCacheRef.current}
           scrollContainerRef={tabsState.canvasScrollRef}
           resolvingConflict={
@@ -509,6 +696,20 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onSetCellEditing={tabsState.handleSetCellEditing}
           onApplyFix={handleApplyFix}
           onJumpToSpan={handleJumpToSpan}
+          onJumpToSpanFromRun={jumpToSpanUnchecked}
+          onRunCell={(tabId, cellId) => void execution.runCell(tabId, cellId)}
+          onRunStatementAtCursor={(tabId, target) =>
+            void execution.runStatementAtCursor(tabId, target)
+          }
+          onRunCellAndBelow={(tabId, cellId) =>
+            void execution.runCellAndBelow(tabId, cellId)
+          }
+          onRunScript={(tabId) => void execution.runScript(tabId)}
+          onCancelRun={execution.cancelTarget}
+          onSortInQuery={handleSortInQuery}
+          onInspectColumn={handleInspectColumn}
+          onChangeRowLimit={handleChangeRowLimit}
+          onGridFullscreenChange={setGridFullscreenOpen}
           onPreviewDataFile={snippets.handlePreviewDataFile}
           onDismissQuickPreview={tabsState.handleDismissQuickPreview}
           onReloadFromDisk={(id) => void conflict.handleReloadFromDisk(id)}
@@ -534,6 +735,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           <InspectorPane
             width={rightWidth}
             selectedSource={selectedSource}
+            inspectedColumn={inspectedColumn}
             activeFilePath={activeTab.path}
             onClose={() => setRightOpen(false)}
             onInsertSelectedSource={snippets.handleInsertSelectedSource}

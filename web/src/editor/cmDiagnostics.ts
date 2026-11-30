@@ -1,23 +1,8 @@
 import type { Diagnostic as CMDiagnostic } from "@codemirror/lint";
+import { getPrimaryMachineApplicableFix } from "../components/diagnostics/diagnosticHelpers.ts";
 import type { CellDiagnostic, CellSuggestion } from "../runtime/types.ts";
 
-/**
- * Returns the first machine-applicable suggestion on a `CellDiagnostic`, if any.
- */
-export function getPrimaryMachineApplicableFix(
-  diag: CellDiagnostic,
-): { readonly helpMessage: string; readonly suggestion: CellSuggestion } | null {
-  for (const h of diag.help) {
-    if (
-      h.suggestion &&
-      h.suggestion.applicability === "machine-applicable" &&
-      h.suggestion.edits.length > 0
-    ) {
-      return { helpMessage: h.message, suggestion: h.suggestion };
-    }
-  }
-  return null;
-}
+export { getPrimaryMachineApplicableFix };
 
 /**
  * Clamps a UTF-16 diagnostic range `[start, end]` safely into `[0, docLength]`, widening a
