@@ -511,7 +511,7 @@ export class ServerRuntime implements Runtime {
       if (this.ws !== socket || this.disposed) {
         return;
       }
-      this.handleWsMessage(event.data);
+      this.handleWsMessage(socket, event.data);
     };
 
     socket.onerror = () => {
@@ -596,7 +596,7 @@ export class ServerRuntime implements Runtime {
     }
   }
 
-  private handleWsMessage(data: unknown): void {
+  private handleWsMessage(socket: WebSocketLike, data: unknown): void {
     if (typeof data === "string") {
       let msg: Record<string, unknown>;
       try {
@@ -637,7 +637,7 @@ export class ServerRuntime implements Runtime {
     }
 
     if (data instanceof ArrayBuffer) {
-      this.handleBinaryFrame(data);
+      this.handleBinaryFrame(socket, data);
       return;
     }
 
@@ -647,25 +647,37 @@ export class ServerRuntime implements Runtime {
         data.byteOffset + data.byteLength,
       );
       if (copied instanceof ArrayBuffer) {
-        this.handleBinaryFrame(copied);
+        this.handleBinaryFrame(socket, copied);
       }
       return;
     }
 
     if (typeof Blob !== "undefined" && data instanceof Blob) {
       void data.arrayBuffer().then((buf) => {
-        if (!this.disposed) {
-          this.handleBinaryFrame(buf);
+        if (!this.disposed && this.ws === socket) {
+          this.handleBinaryFrame(socket, buf);
         }
       });
     }
   }
 
-  private handleBinaryFrame(buf: ArrayBuffer): void {
+  private handleBinaryFrame(socket: WebSocketLike, buf: ArrayBuffer): void {
     let decoded: DecodedWsBatchFrame;
     try {
       decoded = decodeWsBatchFrame(buf);
     } catch {
+      // Cannot identify which run owned the corrupted binary frame, so fail every active run on
+      // this socket rather than silently dropping rows.
+      const affected = [...this.activeRuns.values()].filter(
+        (entry) => entry.socket === socket,
+      );
+      for (const entry of affected) {
+        this.terminateRun(entry, {
+          type: "error",
+          runId: entry.runId,
+          error: "Malformed result batch from ds ui",
+        });
+      }
       return;
     }
     const entry = this.activeRuns.get(decoded.header.runId);

@@ -32,11 +32,12 @@ const MUST_QUOTE_SORT_NAMES = new Set([
 const PLAIN_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
- * Trailing pipeline stages that preserve row order and column visibility after a `sort` / `order`
- * stage. Only when every stage after an existing sort is in this set can we rewrite that sort in
- * place instead of appending/inserting a new sort stage at the end.
+ * Trailing pipeline stages that preserve the exact output row set and column visibility after a
+ * `sort` / `order` stage. Only `render` qualifies — `take` / `limit` depend on the upstream sort
+ * to choose which rows survive, so sorting after `take`/`limit` must append a new sort stage
+ * instead of rewriting the earlier one.
  */
-const SAFE_TRAILING_AFTER_SORT = new Set(["take", "limit", "render"]);
+const SAFE_TRAILING_AFTER_SORT = new Set(["render"]);
 
 /**
  * Formats a column name for DataScript `sort by <col> <dir>`, quoting non-identifiers and
@@ -212,10 +213,9 @@ export function rewriteQueryWithSort(
 
   let nextStmtText: string;
 
-  // 1. Update an existing top-level `sort` / `order` stage in place ONLY when every stage after
-  //    it preserves row order and column visibility (e.g. `take`, `limit`, `render`). If an
-  //    order-destroying or schema-changing stage like `summarize` or `join` follows, append/insert
-  //    a new sort stage at the end instead so we never reference post-aggregate columns too early.
+  // 1. Update an existing top-level `sort` / `order` stage in place ONLY when nothing except
+  //    `render` follows it. If `take`, `limit`, `summarize`, `join`, etc. follows, append/insert
+  //    a new sort stage at the end instead so we preserve the same selected row set and schema.
   let existingSortStage: PipelineStage | null = null;
   for (let i = stages.length - 1; i >= 0; i -= 1) {
     const stage = stages[i]!;

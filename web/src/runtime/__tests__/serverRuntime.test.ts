@@ -1011,4 +1011,78 @@ describe("ServerRuntime — WS /api/ws streaming runs & workspace sync (M4-09)",
     expect(events).toHaveLength(1);
     expect(sockets[0]!.closed).toBe(true);
   });
+
+  it("fails active runs on a socket when a malformed binary batch frame arrives", () => {
+    const sockets: FakeWebSocket[] = [];
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: vi.fn<typeof fetch>(),
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const events: RunEvent[] = [];
+    const handle = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => events.push(ev),
+    );
+    sockets[0]!.open();
+    sockets[0]!.receiveText({
+      type: "resultStarted",
+      runId: handle.runId,
+      statementIndex: 0,
+      sourceCount: 1,
+      columns: [{ name: "a", type: "long" }],
+    });
+
+    // Deliver a binary frame whose header_len (999) exceeds the buffer length.
+    const malformed = new ArrayBuffer(8);
+    new DataView(malformed).setUint32(0, 999, false);
+    sockets[0]!.receiveBinary(malformed);
+
+    // Later resultDone / done frames for the failed run must be ignored.
+    sockets[0]!.receiveText({
+      type: "resultDone",
+      runId: handle.runId,
+      statementIndex: 0,
+      rows: 5,
+      truncated: false,
+      durationMs: 2,
+      diagnostics: [],
+    });
+    sockets[0]!.receiveText({
+      type: "done",
+      runId: handle.runId,
+      ok: true,
+      durationMs: 3,
+      resultCount: 1,
+      bindingsCount: 0,
+      version: 1,
+      diagnostics: [],
+    });
+
+    expect(events).toEqual([
+      {
+        type: "resultStarted",
+        runId: handle.runId,
+        statementIndex: 0,
+        sourceCount: 1,
+        columns: [{ name: "a", type: "long" }],
+      },
+      {
+        type: "error",
+        runId: handle.runId,
+        error: "Malformed result batch from ds ui",
+      },
+    ]);
+
+    runtime.dispose();
+  });
 });

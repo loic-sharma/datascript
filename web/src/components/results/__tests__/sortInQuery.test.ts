@@ -59,7 +59,7 @@ describe("rewriteQueryWithSort", () => {
     );
   });
 
-  it("updates an existing `| sort by ...` or `| order by ...` stage in place", () => {
+  it("updates an existing trailing `| sort by ...` or `| order by ...` stage in place (including before `| render`)", () => {
     const existing = [
       "from orders",
       "| sort by amount asc",
@@ -73,9 +73,29 @@ describe("rewriteQueryWithSort", () => {
       ].join("\n"),
     );
 
-    const orderBy = "from orders | order by customerId desc | take 20";
-    expect(rewriteQueryWithSort(orderBy, "amount", "asc").nextText).toBe(
-      "from orders | sort by amount asc | take 20",
+    const trailingOrderBy = "from orders | order by customerId desc";
+    expect(rewriteQueryWithSort(trailingOrderBy, "amount", "asc").nextText).toBe(
+      "from orders | sort by amount asc",
+    );
+  });
+
+  it("appends a new sort after `| take N` or `| limit N` instead of rewriting an earlier sort", () => {
+    const withTake = "from orders | order by customerId desc | take 20";
+    expect(rewriteQueryWithSort(withTake, "amount", "asc").nextText).toBe(
+      "from orders | order by customerId desc | take 20 | sort by amount asc",
+    );
+
+    const withLimit = "from orders | sort by revenue desc | limit 5";
+    expect(rewriteQueryWithSort(withLimit, "name", "asc").nextText).toBe(
+      "from orders | sort by revenue desc | limit 5 | sort by name asc",
+    );
+
+    const withTakeAndRender =
+      "from orders | sort by revenue desc | take 20 | render barchart";
+    expect(
+      rewriteQueryWithSort(withTakeAndRender, "name", "asc").nextText,
+    ).toBe(
+      "from orders | sort by revenue desc | take 20 | sort by name asc | render barchart",
     );
   });
 
