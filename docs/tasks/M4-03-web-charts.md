@@ -1,6 +1,6 @@
 # M4-03 — Web UI: charts from `RenderSpec` (Apache ECharts)
 
-**Status:** in-progress
+**Status:** done — Tree-shaken Apache ECharts renderer for all 9 `RenderSpec` kinds, custom KPI `card` view, `SegmentedControl` Chart/Table toggle, PNG/SVG export, fullscreen modal, quiet `Visualize` helper, graceful degradation for >500 series / empty / invalid data, and Linux visual-regression baselines.
 **Depends on:** M4-09, M1-10
 **Crates:** `web/`
 **Diagnostic codes:** none
@@ -23,15 +23,17 @@ toggle and reusable exports in `web/src/components/results/` for VS Code's M3-06
   a clear message and one-click switch to Table view.
 
 ## Acceptance criteria
-- [ ] Unit tests for `RenderSpec` → ECharts option generation and series-limit / empty-data guards.
-- [ ] Playwright visual regression tests (dark & light themes) for every render kind using fixture
+- [x] Unit tests for `RenderSpec` → ECharts option generation and series-limit / empty-data guards.
+- [x] Playwright visual regression tests (dark & light themes) for every render kind using fixture
       queries.
-- [ ] A spec that is valid but unrenderable (e.g. 10k series) degrades immediately with a message,
+- [x] A spec that is valid but unrenderable (e.g. 10k series) degrades immediately with a message,
       not a hang.
 
 ## Carried over
-- [ ] (from M4-22) Add a `SegmentedControl` component (matching the mock's joined Chart | Table
+- [x] (from M4-22) Add a `SegmentedControl` component (matching the mock's joined Chart | Table
       toggle) to `web/src/components/ui/` and `/__gallery`.
-- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+- [x] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
 
 ## Follow-ups
+- Informational: Reusable chart/KPI/option/theme/visualize exports live in `web/src/components/results/` with zero imports from `workspace/`, `editor/`, or `@codemirror/*` (enforced by unit test) for M3-06 reuse.
+- Informational: Linux Playwright visual baselines for all 9 render kinds, dark/light workspace screens (1280px and 1440px), and the updated `/__gallery` (`SegmentedControl`) were generated via `update-web-snapshots.yml` (run `46370698456`).
