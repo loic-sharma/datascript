@@ -1,15 +1,15 @@
 # Common mistakes with the math functions: a string or datetime where a number is needed, and wrong
 # argument counts.
 mode: check
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 from 'orders.csv'
 | project
-    a = abs(customerId),
+    a = abs(customer_id),
     b = round(amount, 1.5),
     c = floor(timestamp),
     d = ceiling(),
-    e = sqrt(customerId),
+    e = sqrt(customer_id),
     f = pow(amount),
     g = log(timestamp),
     h = log10(),
@@ -18,8 +18,8 @@ from 'orders.csv'
 error[DS2006]: argument `x` of `abs` must be a number or `timespan`, found `string`
   --> query:3:13
   |
-3 |     a = abs(customerId),
-  |             ^^^^^^^^^^ this is `string` (column `customerId` was read from orders.csv)
+3 |     a = abs(customer_id),
+  |             ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
   |
   = note: `abs` has these forms: `abs(x: T) -> long or real`, where T is a number; `abs(x: timespan) -> timespan`
 
@@ -51,10 +51,10 @@ error[DS2002]: `ceiling` takes 1 argument, found 0
 error[DS2006]: argument `x` of `sqrt` must be a number, found `string`
   --> query:7:14
   |
-7 |     e = sqrt(customerId),
-  |              ^^^^^^^^^^ this is `string` (column `customerId` was read from orders.csv)
+7 |     e = sqrt(customer_id),
+  |              ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
   |
-  = help: convert it first if that is what you meant: `toreal(customerId)`
+  = help: convert it first if that is what you meant: `toreal(customer_id)`
   = note: signature: `sqrt(x: number) -> real`
 
 error[DS2002]: `pow` takes 2 arguments, found 1

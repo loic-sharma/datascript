@@ -5,9 +5,9 @@ let big = from 'orders.csv' | where amount > 100;
 let p = 'data/orders.csv';
 let n = other;
 let x = (from big | count) + 1;
-from big | summarize count() by customerId
+from big | summarize count() by customer_id
 ---- expected
-PROGRAM@0..167
+PROGRAM@0..168
   LET_STMT@0..48
     LET_KW@0..3 "let"
     WHITESPACE@3..4 " "
@@ -90,7 +90,7 @@ PROGRAM@0..167
         LONG@121..122 "1"
   SEMICOLON@122..123 ";"
   WHITESPACE@123..124 "\n"
-  PIPELINE@124..166
+  PIPELINE@124..167
     IDENT@124..128 "from"
     WHITESPACE@128..129 " "
     NAME_REF@129..132
@@ -98,7 +98,7 @@ PROGRAM@0..167
     WHITESPACE@132..133 " "
     PIPE@133..134 "|"
     WHITESPACE@134..135 " "
-    SUMMARIZE_OP@135..166
+    SUMMARIZE_OP@135..167
       IDENT@135..144 "summarize"
       WHITESPACE@144..145 " "
       NAMED_EXPR@145..152
@@ -109,10 +109,10 @@ PROGRAM@0..167
             L_PAREN@150..151 "("
             R_PAREN@151..152 ")"
       WHITESPACE@152..153 " "
-      BY_CLAUSE@153..166
+      BY_CLAUSE@153..167
         IDENT@153..155 "by"
         WHITESPACE@155..156 " "
-        NAMED_EXPR@156..166
-          NAME_REF@156..166
-            IDENT@156..166 "customerId"
-  WHITESPACE@166..167 "\n"
+        NAMED_EXPR@156..167
+          NAME_REF@156..167
+            IDENT@156..167 "customer_id"
+  WHITESPACE@167..168 "\n"

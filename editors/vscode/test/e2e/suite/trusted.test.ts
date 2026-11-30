@@ -152,7 +152,7 @@ describe('in a trusted workspace', () => {
   it('shows syntax errors and warnings', async () => {
     const document = await open(
       'mixed.ds',
-      "from 'orders.csv' | where amount = 10 | sort by orderId | take 1\n",
+      "from 'orders.csv' | where amount = 10 | sort by order_id | take 1\n",
     );
     await waitForCodes(document.uri, ['DS0110', 'DS2103']);
   });
@@ -278,7 +278,7 @@ describe('in a trusted workspace', () => {
     const program =
       "let big = from 'orders.csv' | where amount > 15;\n" +
       "from 'orders.csv' | count;\n" +
-      'from big | project orderId\n';
+      'from big | project order_id\n';
 
     it('shows a Run CodeLens over each query statement', async () => {
       const document = await open('lenses.ds', program);
@@ -303,7 +303,7 @@ describe('in a trusted workspace', () => {
         ...(command.arguments ?? []),
       )) as RunRecord;
       assert.equal(record.outcome, 'ok');
-      assert.equal(record.output, 'orderId\nlong\n-------\n      2\n');
+      assert.equal(record.output, 'order_id\nlong\n-------\n      2\n');
       assert.match(record.terminalText, /^\x1b\[1m▶ statement\.ds \(statement 2\)/);
       assert.match(record.terminalText, /Done in \d+\.\d\d s\./);
       assert.deepEqual(api.lastRun(), record);
@@ -332,8 +332,8 @@ describe('in a trusted workspace', () => {
         "from 'orders.csv' | count;\n" +
         '\n' +
         'from big\n' +
-        '| project orderId\n' +
-        '| sort by orderId asc\n';
+        '| project order_id\n' +
+        '| sort by order_id asc\n';
       const document = await open('cursor.ds', multiline);
       await waitForCodes(document.uri, []);
       const editor = await vscode.window.showTextDocument(document);
@@ -369,7 +369,7 @@ describe('in a trusted workspace', () => {
         )) as RunRecord;
         assert.equal(line2.outcome, 'ok');
         assert.equal(line2.statement, 2);
-        assert.equal(line2.output, 'orderId\nlong\n-------\n      2\n');
+        assert.equal(line2.output, 'order_id\nlong\n-------\n      2\n');
         assert.deepEqual(infos, []);
 
         // Cursor on line 3 of the multi-line query runs the same query.
@@ -379,7 +379,7 @@ describe('in a trusted workspace', () => {
         )) as RunRecord;
         assert.equal(line3.outcome, 'ok');
         assert.equal(line3.statement, 2);
-        assert.equal(line3.output, 'orderId\nlong\n-------\n      2\n');
+        assert.equal(line3.output, 'order_id\nlong\n-------\n      2\n');
         assert.deepEqual(infos, []);
       });
     });
@@ -418,7 +418,7 @@ describe('in a trusted workspace', () => {
 
       const chart = await open(
         'chart.ds',
-        "from 'orders.csv' | project customerId, amount | sort by customerId asc | render barchart\n",
+        "from 'orders.csv' | project customer_id, amount | sort by customer_id asc | render barchart\n",
       );
       await waitForCodes(chart.uri, []);
       const rendered = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;

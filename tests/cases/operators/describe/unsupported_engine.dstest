@@ -1,6 +1,6 @@
 # A backend whose `Capabilities::describe` is false reports DS4001 at check time.
 mode: check
-schema: 'orders.csv'(orderId: string, amount: real)
+schema: 'orders.csv'(order_id: string, amount: real)
 without: operator describe
 ---- query
 from 'orders.csv' | describe

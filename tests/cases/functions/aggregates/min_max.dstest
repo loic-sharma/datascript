@@ -2,7 +2,7 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| summarize mina = min(amount), maxa = max(amount), mino = min(orderId), maxo = max(orderId), mint = min(timestamp), maxt = max(timestamp)
+| summarize mina = min(amount), maxa = max(amount), mino = min(order_id), maxo = max(order_id), mint = min(timestamp), maxt = max(timestamp)
 ---- expected
 mina | maxa   | mino   | maxo   | mint                 | maxt
 real | real   | string | string | datetime             | datetime

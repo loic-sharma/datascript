@@ -178,7 +178,7 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
             "The number of distinct non-null values in each group. Exact (≠ KQL, which estimates).",
         )
         .sig(sig(vec![p("x", ANY)], fixed(Type::Long)))
-        .examples(&["dcount(customerId)"]),
+        .examples(&["dcount(customer_id)"]),
         aggregate(
             "percentile",
             "The value below which `percentage` percent of the values in each group fall, by the \
@@ -246,7 +246,7 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
             "tostring",
             Type::String,
             "Converts a value to its string form.",
-            "tostring(orderId)",
+            "tostring(order_id)",
         ),
         conversion(
             "toint",
@@ -317,7 +317,7 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
             )
             .optional(vec![p("length", INTEGER)]),
         )
-        .examples(&["substring(orderId, 0, 3)", "substring(name, 2)"]),
+        .examples(&["substring(order_id, 0, 3)", "substring(name, 2)"]),
         scalar("strcat", "Joins the string forms of its arguments.")
             .sig(sig(vec![], fixed(Type::String)).repeat(vec![p("value", ANY)], 1))
             .examples(&["strcat(firstName, \" \", lastName)"]),

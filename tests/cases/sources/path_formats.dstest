@@ -12,14 +12,14 @@ from '../../data/compressed/orders.csv.gz' | take 1;
 from '../../data/compressed/orders.tsv.zst' | take 1
 ---- expected
 query 1 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   timestamp: datetime
 
 query 2 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   timestamp: datetime
 
@@ -40,13 +40,13 @@ query 5 columns:
   name: string
 
 query 6 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   timestamp: datetime
 
 query 7 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   timestamp: datetime

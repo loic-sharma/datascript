@@ -16,8 +16,8 @@ impl SchemaProvider for Orders {
         match source.path() {
             Some("orders.csv" | "data/orders.csv") => {
                 SchemaLookup::Ready(Arc::new(Schema::new(vec![
-                    Field::new("orderId", DataType::Utf8, true),
-                    Field::new("customerId", DataType::Utf8, true),
+                    Field::new("order_id", DataType::Utf8, true),
+                    Field::new("customer_id", DataType::Utf8, true),
                     Field::new("amount", DataType::Float64, true),
                     Field::new("order date", DataType::Utf8, true),
                 ])))
@@ -79,7 +79,7 @@ fn assert_lacks(labels: &[String], unexpected: &[&str]) {
     }
 }
 
-const COLUMNS: [&str; 4] = ["orderId", "customerId", "amount", "['order date']"];
+const COLUMNS: [&str; 4] = ["order_id", "customer_id", "amount", "['order date']"];
 
 #[test]
 fn statement_starts() {
@@ -145,8 +145,11 @@ fn columns_in_incomplete_code() {
     );
 
     // Columns come from the stage before the cursor's operator.
-    let c = completions("from 'orders.csv' | project orderId, amount | where ‸ | take 1");
-    assert_eq!(labels_of(&c, CompletionKind::Column), ["orderId", "amount"]);
+    let c = completions("from 'orders.csv' | project order_id, amount | where ‸ | take 1");
+    assert_eq!(
+        labels_of(&c, CompletionKind::Column),
+        ["order_id", "amount"]
+    );
     let c = completions("from 'orders.csv' | extend x = 1 | project ‸");
     assert_eq!(
         labels_of(&c, CompletionKind::Column),
@@ -155,8 +158,8 @@ fn columns_in_incomplete_code() {
     // A pipeline in parentheses, and a tabular `let`.
     let c = completions("(from 'orders.csv' | project amount) | where ‸");
     assert_eq!(labels_of(&c, CompletionKind::Column), ["amount"]);
-    let c = completions("let t = from 'orders.csv' | project orderId;\nfrom t | where ‸");
-    assert_eq!(labels_of(&c, CompletionKind::Column), ["orderId"]);
+    let c = completions("let t = from 'orders.csv' | project order_id;\nfrom t | where ‸");
+    assert_eq!(labels_of(&c, CompletionKind::Column), ["order_id"]);
     // After a stage with an error in its expression, the columns are still known.
     let c = completions("from 'orders.csv' | where amout > 1 | project ‸");
     assert_eq!(labels_of(&c, CompletionKind::Column), COLUMNS);
@@ -368,7 +371,7 @@ fn file_names_inside_path_strings() {
     }
     // Other strings are not paths.
     for marked in [
-        "from 'orders.csv' | where orderId == 'x‸",
+        "from 'orders.csv' | where order_id == 'x‸",
         "from read_csv('orders.csv', delimiter = '‸",
         "let p = 'or‸",
     ] {
@@ -451,7 +454,7 @@ fn hover_shows_columns_lets_functions_and_operators() {
         hover_at("from 'orders.csv' | project ['order date'‸]").as_deref(),
         Some("```ds\n['order date']: string\n```\ncolumn")
     );
-    let strlen = hover_at("from 'orders.csv' | extend n = str‸len(orderId)").unwrap();
+    let strlen = hover_at("from 'orders.csv' | extend n = str‸len(order_id)").unwrap();
     assert!(
         strlen.starts_with("```ds\nstrlen(source: string) -> long\n```\n"),
         "{strlen}"
@@ -468,7 +471,7 @@ fn hover_shows_columns_lets_functions_and_operators() {
     assert_eq!(table, "```ds\nlet t: table\n```\n\n- `amount`: real");
     let source = hover_at("from 'orders‸.csv' | take 1").unwrap();
     assert!(
-        source.starts_with("table `'orders.csv'`\n\n- `orderId`: string"),
+        source.starts_with("table `'orders.csv'`\n\n- `order_id`: string"),
         "{source}"
     );
     let op = hover_at("from 'orders.csv' | project-aw‸ay amount").unwrap();
@@ -500,22 +503,22 @@ fn signature_help_tracks_the_argument() {
     );
     assert_eq!(sig.active_parameter, Some(0));
 
-    let help = signature_at("from 'orders.csv' | extend s = substring(orderId, 1, ‸)").unwrap();
+    let help = signature_at("from 'orders.csv' | extend s = substring(order_id, 1, ‸)").unwrap();
     assert_eq!(help.active_argument, 2);
     let sig = &help.signatures[help.active_signature];
     let p = sig.parameters[sig.active_parameter.unwrap()];
     assert_eq!(&sig.label[p.0..p.1], "length: integer");
 
     // The innermost open call wins; a closed one before the cursor does not count.
-    let help = signature_at("from 'orders.csv' | where strlen(tolower(orderId‸))").unwrap();
+    let help = signature_at("from 'orders.csv' | where strlen(tolower(order_id‸))").unwrap();
     assert!(help.signatures[0].label.starts_with("tolower("));
-    let help = signature_at("from 'orders.csv' | where strlen(tolower(orderId), ‸").unwrap();
+    let help = signature_at("from 'orders.csv' | where strlen(tolower(order_id), ‸").unwrap();
     assert!(help.signatures[0].label.starts_with("strlen("));
     assert_eq!(
         help.signatures[0].active_parameter, None,
         "strlen takes one argument"
     );
-    assert!(signature_at("from 'orders.csv' | where strlen(orderId)‸ > 1").is_none());
+    assert!(signature_at("from 'orders.csv' | where strlen(order_id)‸ > 1").is_none());
     assert!(signature_at("from 'orders.csv' | where nothing(‸").is_none());
     assert!(signature_at("from 'orders.csv' | where amount in (1, ‸").is_none());
 }
@@ -537,13 +540,13 @@ fn signature_help_with_trailing_comma() {
     assert_eq!(&sig.label[p.0..p.1], "digits: integer");
 
     // A 1-arg function still highlights parameter 0 before a trailing comma, and none after it.
-    let help = signature_at("from 'orders.csv' | extend n = strlen(ord‸erId,)").unwrap();
+    let help = signature_at("from 'orders.csv' | extend n = strlen(ord‸er_id,)").unwrap();
     assert_eq!(help.active_argument, 0);
     assert_eq!(
         help.signatures[help.active_signature].active_parameter,
         Some(0)
     );
-    let help = signature_at("from 'orders.csv' | extend n = strlen(orderId, ‸)").unwrap();
+    let help = signature_at("from 'orders.csv' | extend n = strlen(order_id, ‸)").unwrap();
     assert_eq!(help.active_argument, 1);
     assert_eq!(
         help.signatures[help.active_signature].active_parameter,
@@ -564,7 +567,7 @@ fn completions_after_trailing_commas() {
     let prelude = "let big = from 'orders.csv';\n";
 
     // Function and reader calls with a trailing comma before `)`.
-    let c = completions("from 'orders.csv' | extend s = strcat(orderId, ‸)");
+    let c = completions("from 'orders.csv' | extend s = strcat(order_id, ‸)");
     assert_eq!(labels_of(&c, CompletionKind::Column), COLUMNS);
     assert!(labels_of(&c, CompletionKind::Function).contains(&"tolower"));
     let l = labels("from read_csv('orders.csv', delimiter = ',', ‸)");
@@ -586,14 +589,14 @@ fn completions_after_trailing_commas() {
     assert_eq!(c.items.len(), 4);
 
     // `summarize` trailing commas before `by` and after `by`.
-    let c = completions("from 'orders.csv' | summarize sum(amount), ‸ by customerId");
+    let c = completions("from 'orders.csv' | summarize sum(amount), ‸ by customer_id");
     assert!(labels_of(&c, CompletionKind::Function).contains(&"count"));
     assert!(labels_of(&c, CompletionKind::Keyword).contains(&"by"));
     let l = labels("from 'orders.csv' | summarize sum(amount), ‸");
     assert_has(&l, &["count", "by"]);
     let l = labels("from 'orders.csv' | summarize round(sum(amount), ‸)");
     assert_lacks(&l, &["by"]);
-    let c = completions("from 'orders.csv' | summarize sum(amount) by customerId, ‸ | take 5");
+    let c = completions("from 'orders.csv' | summarize sum(amount) by customer_id, ‸ | take 5");
     assert_eq!(labels_of(&c, CompletionKind::Column), COLUMNS);
     assert!(!labels_of(&c, CompletionKind::Function).contains(&"sum"));
     assert!(!labels_of(&c, CompletionKind::Keyword).contains(&"by"));
@@ -655,7 +658,7 @@ fn signature_help_positional_and_multi_signature() {
     assert_eq!(&sig.label[p1.0..p1.1], "value: T");
     assert!(p1.0 > p0.1);
 
-    let help = signature_at("from 'orders.csv' | extend x = coalesce(orderId, ‸)").unwrap();
+    let help = signature_at("from 'orders.csv' | extend x = coalesce(order_id, ‸)").unwrap();
     assert_eq!(help.active_argument, 1);
     assert_eq!(
         help.signatures[help.active_signature].active_parameter,
@@ -663,7 +666,7 @@ fn signature_help_positional_and_multi_signature() {
     );
 
     let help =
-        signature_at("from 'orders.csv' | extend x = coalesce(orderId, customerId, ‸)").unwrap();
+        signature_at("from 'orders.csv' | extend x = coalesce(order_id, customer_id, ‸)").unwrap();
     assert_eq!(help.active_argument, 2);
     assert_eq!(
         help.signatures[help.active_signature].active_parameter,
@@ -695,7 +698,7 @@ fn signature_help_positional_and_multi_signature() {
         Some(2)
     );
     let help =
-        signature_at("from 'orders.csv' | extend s = strcat(orderId, customerId, ‸)").unwrap();
+        signature_at("from 'orders.csv' | extend s = strcat(order_id, customer_id, ‸)").unwrap();
     assert_eq!(help.active_argument, 2);
     assert_eq!(
         help.signatures[help.active_signature].active_parameter,
@@ -753,13 +756,13 @@ fn join_on_left_and_right_completion_and_hover() {
         fn schema_of(&self, source: &SourceRef) -> SchemaLookup {
             match source.path() {
                 Some("orders.csv") => SchemaLookup::Ready(Arc::new(Schema::new(vec![
-                    Field::new("orderId", DataType::Utf8, true),
-                    Field::new("customerId", DataType::Utf8, true),
+                    Field::new("order_id", DataType::Utf8, true),
+                    Field::new("customer_id", DataType::Utf8, true),
                     Field::new("amount", DataType::Float64, true),
                 ]))),
                 Some("customers.csv") => SchemaLookup::Ready(Arc::new(Schema::new(vec![
                     Field::new("id", DataType::Utf8, true),
-                    Field::new("customerId", DataType::Int64, true),
+                    Field::new("customer_id", DataType::Int64, true),
                     Field::new("name", DataType::Utf8, true),
                     Field::new("full name", DataType::Utf8, true),
                 ]))),
@@ -776,37 +779,37 @@ fn join_on_left_and_right_completion_and_hover() {
 
     // Completion after `$right.` offers only the right table's columns.
     let c = completions_with(
-        "from 'orders.csv' | join 'customers.csv' on $left.customerId == $right.‸",
+        "from 'orders.csv' | join 'customers.csv' on $left.customer_id == $right.‸",
         &JoinTables,
     );
     assert_eq!(
         labels_of(&c, CompletionKind::Column),
-        ["id", "customerId", "name", "['full name']"]
+        ["id", "customer_id", "name", "['full name']"]
     );
     assert_eq!(c.items.len(), 4, "only columns after `$right.`");
 
     let c = completions_with(
-        "from 'orders.csv' | join 'customers.csv' on $left.customerId == $right.na‸",
+        "from 'orders.csv' | join 'customers.csv' on $left.customer_id == $right.na‸",
         &JoinTables,
     );
     assert_eq!(
         labels_of(&c, CompletionKind::Column),
-        ["id", "customerId", "name", "['full name']"]
+        ["id", "customer_id", "name", "['full name']"]
     );
-    assert_eq!((c.start, c.end), (71, 73));
+    assert_eq!((c.start, c.end), (72, 74));
 
     // Completion and hover still resolve `$right.` when editing a multi-key join before `,`.
     let c = completions_with(
-        "from 'orders.csv' | join 'customers.csv' on $left.customerId == $right.‸, $left.orderId == $right.id",
+        "from 'orders.csv' | join 'customers.csv' on $left.customer_id == $right.‸, $left.order_id == $right.id",
         &JoinTables,
     );
     assert_eq!(
         labels_of(&c, CompletionKind::Column),
-        ["id", "customerId", "name", "['full name']"]
+        ["id", "customer_id", "name", "['full name']"]
     );
     assert_eq!(
         hover_join(
-            "from 'orders.csv' | join 'customers.csv' on $left.customerId == $right., $left.orderId == $right.i‸d"
+            "from 'orders.csv' | join 'customers.csv' on $left.customer_id == $right., $left.order_id == $right.i‸d"
         )
         .as_deref(),
         Some("```ds\nid: string\n```\ncolumn")
@@ -814,13 +817,13 @@ fn join_on_left_and_right_completion_and_hover() {
 
     // Parenthesized pipeline and tabular `let` on the right side.
     let c = completions_with(
-        "from 'orders.csv' | join (from 'customers.csv' | project cid = id, name) on $left.customerId == $right.‸",
+        "from 'orders.csv' | join (from 'customers.csv' | project cid = id, name) on $left.customer_id == $right.‸",
         &JoinTables,
     );
     assert_eq!(labels_of(&c, CompletionKind::Column), ["cid", "name"]);
 
     let c = completions_with(
-        "let c = from 'customers.csv' | project cid = id;\nfrom 'orders.csv' | join c on $left.customerId == $right.‸",
+        "let c = from 'customers.csv' | project cid = id;\nfrom 'orders.csv' | join c on $left.customer_id == $right.‸",
         &JoinTables,
     );
     assert_eq!(labels_of(&c, CompletionKind::Column), ["cid"]);
@@ -832,47 +835,47 @@ fn join_on_left_and_right_completion_and_hover() {
     );
     assert_eq!(
         labels_of(&c, CompletionKind::Column),
-        ["orderId", "customerId", "amount"]
+        ["order_id", "customer_id", "amount"]
     );
     assert_eq!(c.items.len(), 3, "only columns after `$left.`");
 
     // Hover resolves `$right.` against the right table and `$left.` against the left table.
     assert_eq!(
-        hover_join("from 'orders.csv' | join 'customers.csv' on $left.customerId == $right.na‸me")
+        hover_join("from 'orders.csv' | join 'customers.csv' on $left.customer_id == $right.na‸me")
             .as_deref(),
         Some("```ds\nname: string\n```\ncolumn")
     );
     assert_eq!(
         hover_join(
-            "from 'orders.csv' | join 'customers.csv' on $left.customerId == $right.['full name'‸]"
+            "from 'orders.csv' | join 'customers.csv' on $left.customer_id == $right.['full name'‸]"
         )
         .as_deref(),
         Some("```ds\n['full name']: string\n```\ncolumn")
     );
     assert_eq!(
         hover_join(
-            "from 'orders.csv' | join 'customers.csv' on $left.customerId == $right.customer‸Id"
+            "from 'orders.csv' | join 'customers.csv' on $left.customer_id == $right.customer‸_id"
         )
         .as_deref(),
-        Some("```ds\ncustomerId: long\n```\ncolumn")
+        Some("```ds\ncustomer_id: long\n```\ncolumn")
     );
     assert_eq!(
         hover_join(
-            "from 'orders.csv' | join 'customers.csv' on $left.customer‸Id == $right.customerId"
+            "from 'orders.csv' | join 'customers.csv' on $left.customer‸_id == $right.customer_id"
         )
         .as_deref(),
-        Some("```ds\ncustomerId: string\n```\ncolumn")
+        Some("```ds\ncustomer_id: string\n```\ncolumn")
     );
     // A left-only column or a scalar `let` must not resolve after `$right.`.
     assert_eq!(
         hover_join(
-            "from 'orders.csv' | join 'customers.csv' on $left.customerId == $right.order‸Id"
+            "from 'orders.csv' | join 'customers.csv' on $left.customer_id == $right.order‸_id"
         ),
         None
     );
     assert_eq!(
         hover_join(
-            "let x = 1;\nfrom 'orders.csv' | join 'customers.csv' on $left.customerId == $right.x‸"
+            "let x = 1;\nfrom 'orders.csv' | join 'customers.csv' on $left.customer_id == $right.x‸"
         ),
         None
     );
@@ -964,7 +967,7 @@ fn extend_sees_columns_from_earlier_items() {
 fn goto_definition_references_and_rename_for_lets() {
     let text = "let cutoff = 100;\n\
                 let big = from 'orders.csv' | where amount > cutoff;\n\
-                from big | join big on customerId | where amount > cutoff | take 5;\n";
+                from big | join big on customer_id | where amount > cutoff | take 5;\n";
     let src = SourceFile::new("q.ds", text);
     let analysis = analyze(&src, &Orders);
 
@@ -1183,7 +1186,7 @@ fn let_resolution_respects_column_shadowing_and_non_let_positions() {
                 from 'orders.csv'\n\
                 | where amount > 0\n\
                 | extend x = 1, amount = 2, y = amount\n\
-                | summarize sum(amount) by customerId\n\
+                | summarize sum(amount) by customer_id\n\
                 | take amount\n";
     let src = SourceFile::new("q.ds", text);
     let analysis = analyze(&src, &Orders);

@@ -40,9 +40,9 @@ declarations rather than query statements, this cell produces no output on its o
 let orders = '../tests/data/orders.parquet';
 let customers = '../tests/data/customers.csv';
 
-let enrichedOrders = from orders
+let enriched_orders = from orders
 | where isnotnull(amount)
-| join kind = inner customers on customerId;
+| join kind = inner customers on customer_id;
 ```
 
 ## 2. Top customers by revenue
@@ -50,9 +50,9 @@ let enrichedOrders = from orders
 Find the top 5 customers ranked by total order revenue.
 
 ```ds
-from enrichedOrders
-| summarize orders = count(), revenue = sum(amount) by customerId, name
-| sort by revenue desc, customerId asc
+from enriched_orders
+| summarize orders = count(), revenue = sum(amount) by customer_id, name
+| sort by revenue desc, customer_id asc
 | take 5
 ```
 
@@ -61,7 +61,7 @@ from enrichedOrders
 Break down completed order volume and revenue by customer country.
 
 ```ds
-from enrichedOrders
+from enriched_orders
 | where isnotnull(country)
 | summarize orders = count(), revenue = sum(amount) by country
 | sort by revenue desc, country asc

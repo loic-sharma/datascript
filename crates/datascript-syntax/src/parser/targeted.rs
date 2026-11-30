@@ -121,7 +121,8 @@ const OPERATOR_ALIASES: &[(&str, Option<&str>, &str, bool)] = &[
 /// SQL aggregate functions that have the same name in DataScript, matched ignoring case.
 const SQL_AGGREGATES: &[&str] = &["avg", "count", "max", "min", "sum"];
 
-const GROUP_HELP: &str = "to group rows, use `summarize ... by`: `summarize count() by customerId`";
+const GROUP_HELP: &str =
+    "to group rows, use `summarize ... by`: `summarize count() by customer_id`";
 
 /// The join kinds (LANGUAGE.md §3.2), in the order the docs list them.
 pub(super) const JOIN_KINDS: &[&str] = &[
@@ -525,7 +526,7 @@ impl Parser<'_> {
             _ => {
                 d = d.help(
                     "start with the table and pipe it into operators: \
-                     `from 'orders.csv' | where amount > 10 | project customerId, amount`",
+                     `from 'orders.csv' | where amount > 10 | project customer_id, amount`",
                 );
             }
         }
@@ -1072,7 +1073,7 @@ impl Parser<'_> {
             .unwrap_or("customers");
         let mut d = Diagnostic::error(codes::DS0122, "`join` needs `on` and the columns to match");
         if self.at_set(super::grammar::EXPR_START) && !self.at_line_start() {
-            // `join customers customerId`: only `on` is missing.
+            // `join customers customer_id`: only `on` is missing.
             let at = self.offset();
             let help = match right.and_then(|(s, e)| self.snippet(s, e)) {
                 Some(table) => format!("insert `on`: `join {table} on {}`", self.nth_text(0)),
@@ -1089,7 +1090,7 @@ impl Parser<'_> {
             d = d
                 .primary(label_span, "expected `on` after this table")
                 .help(format!(
-                    "say which columns to match: `join {table} on customerId`"
+                    "say which columns to match: `join {table} on customer_id`"
                 ));
         }
         self.report(d);

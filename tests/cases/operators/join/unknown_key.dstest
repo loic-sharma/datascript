@@ -1,66 +1,66 @@
 # A key column missing from one side, or both, is DS1001 with that side's columns.
 mode: check
 show: schema
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime); 'customers.csv'(customerId: string, name: string, country: string, signupDate: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime); 'customers.csv'(customer_id: string, name: string, country: string, signup_date: datetime)
 ---- query
-from 'orders.csv' | join 'customers.csv' on custmerId;
-from 'orders.csv' | join 'customers.csv' on orderId;
-from 'orders.csv' | join 'customers.csv' on $left.customerId == $right.custId
+from 'orders.csv' | join 'customers.csv' on custmer_id;
+from 'orders.csv' | join 'customers.csv' on order_id;
+from 'orders.csv' | join 'customers.csv' on $left.customer_id == $right.cust_id
 ---- expected
-error[DS1001]: neither table has a column `custmerId`
+error[DS1001]: neither table has a column `custmer_id`
   --> query:1:45
   |
-1 | from 'orders.csv' | join 'customers.csv' on custmerId;
-  |                                             ^^^^^^^^^ not a column of either table
+1 | from 'orders.csv' | join 'customers.csv' on custmer_id;
+  |                                             ^^^^^^^^^^ not a column of either table
   |
-  = help: a column both tables have has a similar name: `customerId`
-  = note: columns both tables have: customerId
+  = help: a column both tables have has a similar name: `customer_id`
+  = note: columns both tables have: customer_id
 
-error[DS1001]: the right table has no column `orderId`
+error[DS1001]: the right table has no column `order_id`
   --> query:2:45
   |
-2 | from 'orders.csv' | join 'customers.csv' on orderId;
-  |                                             ^^^^^^^ not a column of the right table
+2 | from 'orders.csv' | join 'customers.csv' on order_id;
+  |                                             ^^^^^^^^ not a column of the right table
   |
-  = note: columns of the right table: customerId, name, country, signupDate
+  = note: columns of the right table: customer_id, name, country, signup_date
 
-error[DS1001]: the right table has no column `custId`
-  --> query:3:72
+error[DS1001]: the right table has no column `cust_id`
+  --> query:3:73
   |
-3 | from 'orders.csv' | join 'customers.csv' on $left.customerId == $right.custId
-  |                                                                        ^^^^^^ not a column of the right table
+3 | from 'orders.csv' | join 'customers.csv' on $left.customer_id == $right.cust_id
+  |                                                                         ^^^^^^^ not a column of the right table
   |
-  = note: columns of the right table: customerId, name, country, signupDate
+  = note: columns of the right table: customer_id, name, country, signup_date
 
 query 1 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
-  customerId1: string
+  customer_id1: string
   name: string
   country: string
-  signupDate: datetime
+  signup_date: datetime
 
 query 2 columns:
-  orderId: (error)
-  customerId: string
+  order_id: (error)
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
-  customerId1: string
+  customer_id1: string
   name: string
   country: string
-  signupDate: datetime
+  signup_date: datetime
 
 query 3 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
-  customerId1: string
+  customer_id1: string
   name: string
   country: string
-  signupDate: datetime
+  signup_date: datetime

@@ -1,11 +1,11 @@
 # `distinct` errors: an expression (DS1032), a repeated column (DS1005), an unknown column (DS1001).
 mode: check
 show: schema
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 from 'orders.csv' | distinct amount * 2;
-from 'orders.csv' | distinct customerId, customerId;
-from 'orders.csv' | distinct custmerId
+from 'orders.csv' | distinct customer_id, customer_id;
+from 'orders.csv' | distinct custmer_id
 ---- expected
 error[DS1032]: `distinct` takes column names
   --> query:1:30
@@ -15,28 +15,28 @@ error[DS1032]: `distinct` takes column names
   |
   = help: compute it first and name it: `extend value = amount * 2 | distinct value`
 
-error[DS1005]: duplicate column name `customerId`
-  --> query:2:42
+error[DS1005]: duplicate column name `customer_id`
+  --> query:2:43
   |
-2 | from 'orders.csv' | distinct customerId, customerId;
-  |                              ----------  ^^^^^^^^^^ a second column named `customerId`
+2 | from 'orders.csv' | distinct customer_id, customer_id;
+  |                              -----------  ^^^^^^^^^^^ a second column named `customer_id`
   |                              |
   |                              another column with this name
   |
-  = help: remove the repeated `customerId`
+  = help: remove the repeated `customer_id`
 
-error[DS1001]: unknown column `custmerId`
+error[DS1001]: unknown column `custmer_id`
   --> query:3:30
   |
-3 | from 'orders.csv' | distinct custmerId
-  |                              ^^^^^^^^^ no column named `custmerId` here
+3 | from 'orders.csv' | distinct custmer_id
+  |                              ^^^^^^^^^^ no column named `custmer_id` here
   |
-  = help: a column with a similar name exists: `customerId`
-  = note: columns available at this point: orderId, customerId, amount, qty, timestamp
+  = help: a column with a similar name exists: `customer_id`
+  = note: columns available at this point: order_id, customer_id, amount, qty, timestamp
 
 query 1 columns: unknown
 
 query 2 columns:
-  customerId: string
+  customer_id: string
 
 query 3 columns: unknown

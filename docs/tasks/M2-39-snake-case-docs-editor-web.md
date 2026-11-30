@@ -66,5 +66,17 @@ in the docs show the final generated names and fixture columns.
       tests pass.
 
 ## Carried over
+- [ ] (from M2-38) M2-38 already renamed the docs blocks that tests read with `include_str!`: the
+      DS1001 sample at the top of `docs/DIAGNOSTICS.md`, and the two sample cases plus the
+      fixture list in `docs/TESTING.md`. Every other docs hit (TESTING.md's `render:` summary
+      line, DIAGNOSTICS.md's `customerId1` example, …) is still this task's.
+- [ ] (from M2-38) `web/src/editor/__tests__/datascriptLanguage.test.ts` and
+      `web/src/workspace/__tests__/diagnosticMapping.test.ts` also use `customerId`, and so do
+      `web/e2e/cell-editing.spec.ts` and `workspace.spec.ts`. They aren't named in Scope, but
+      the `web` acceptance grep finds them.
+- [ ] (from M2-38) Run the VS Code E2E suite (`npm run test:e2e` in `editors/vscode`). M2-38
+      renamed `test/workspace/orders.csv` and the queries in `trusted.test.ts` and
+      `untrusted.test.ts`, but couldn't run the suite: the cloud session's network blocked the
+      VS Code download.
 
 ## Follow-ups

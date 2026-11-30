@@ -2,7 +2,7 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| where orderId == 'o-0001'
+| where order_id == 'o-0001'
 | project sun = dayofweek(datetime(2024-03-03)), thu = dayofweek(datetime(2024-02-29T23:00:00Z)), sat = dayofweek(datetime(1969-12-27))
 ---- expected
 sun      | thu        | sat

@@ -1,25 +1,25 @@
 # The README example: the path `let` and the tabular `let` are inlined into the query, `top` is a
 # `TopN`, and the final `render` adds its resolved spec after the plan (D-047).
 mode: explain
-schema: 'data/orders/*.parquet'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'data/orders/*.parquet'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 let orders = 'data/orders/*.parquet';
 
-let topCustomers = from orders
-| summarize revenue = sum(amount) by customerId
+let top_customers = from orders
+| summarize revenue = sum(amount) by customer_id
 | top 10 by revenue desc;
 
 from orders
-| join kind = inner topCustomers on customerId
-| summarize revenue = sum(amount) by customerId, month = startofmonth(timestamp)
+| join kind = inner top_customers on customer_id
+| summarize revenue = sum(amount) by customer_id, month = startofmonth(timestamp)
 | render timechart
 ---- expected
-Aggregate: revenue = sum(amount) by customerId, month = startofmonth(timestamp)
-  Project: orderId, customerId, amount, qty, timestamp, revenue
-    Join: inner on customerId == customerId1
-      Scan: 'data/orders/*.parquet' (orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
-      Project: customerId1 = customerId, revenue
+Aggregate: revenue = sum(amount) by customer_id, month = startofmonth(timestamp)
+  Project: order_id, customer_id, amount, qty, timestamp, revenue
+    Join: inner on customer_id == customer_id1
+      Scan: 'data/orders/*.parquet' (order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
+      Project: customer_id1 = customer_id, revenue
         TopN: 10 by revenue desc nulls last
-          Aggregate: revenue = sum(amount) by customerId
-            Scan: 'data/orders/*.parquet' (orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
-render: timechart x=month y=[revenue] series=[customerId]
+          Aggregate: revenue = sum(amount) by customer_id
+            Scan: 'data/orders/*.parquet' (order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
+render: timechart x=month y=[revenue] series=[customer_id]

@@ -4,8 +4,8 @@ mode: run
 ---- query
 from '../../../data/orders.csv'
 | where amount > 200
-| project id = orderId, customerId, amount, cents = amount * 100
-| project-away customerId
+| project id = order_id, customer_id, amount, cents = amount * 100
+| project-away customer_id
 | project-rename total = amount
 | extend total = total * 2, big = total > 400
 | take 3

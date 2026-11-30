@@ -432,7 +432,7 @@ fn datafusion() -> Arc<dyn Engine> {
     Arc::new(DataFusionEngine::default())
 }
 
-const ORDERS: &str = "orderId,customerId,amount\n1,c-1,10.5\n2,c-2,20\n";
+const ORDERS: &str = "order_id,customer_id,amount\n1,c-1,10.5\n2,c-2,20\n";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn open_change_close() {
@@ -475,13 +475,13 @@ async fn open_change_close() {
         .replace_all(
             &uri,
             3,
-            "// prix en €, 😀\nfrom 'orders.csv' | where amount = 10 | sort by orderId | take amout\n",
+            "// prix en €, 😀\nfrom 'orders.csv' | where amount = 10 | sort by order_id | take amout\n",
         )
         .await;
     let published = client.diagnostics(&uri).await;
     assert_eq!(published.version, Some(3));
     assert_eq!(published.codes(), ["DS0110", "DS2103", "DS2050"]);
-    assert_eq!(published.ranges(), ["1:33-1:34", "1:48-1:55", "1:63-1:68"]);
+    assert_eq!(published.ranges(), ["1:33-1:34", "1:48-1:56", "1:64-1:69"]);
     assert_eq!(published.diagnostics[1]["severity"], 2);
 
     // Closing the document clears its diagnostics.
@@ -612,7 +612,7 @@ async fn changed_data_files_invalidate_the_schema_cache() {
     // The files change on disk. The cache still has the old answers until the client says so.
     std::fs::write(
         client.dir.path().join("orders.csv"),
-        "orderId,region\n1,eu\n",
+        "order_id,region\n1,eu\n",
     )
     .unwrap();
     let later = client.write("later.csv", "a\n1\n");
@@ -800,10 +800,10 @@ fn long_script() -> String {
     let mut script = String::new();
     for i in 0..100 {
         script.push_str(&format!(
-            "from 'orders.csv'\n| where amount > {i} and customerId != 'c-{i}'\n\
-             | extend twice = amount * 2, label = strcat(customerId, '-', tostring(orderId))\n\
-             | summarize total = sum(twice), n = count() by customerId, label\n\
-             | sort by total desc, customerId asc;\n"
+            "from 'orders.csv'\n| where amount > {i} and customer_id != 'c-{i}'\n\
+             | extend twice = amount * 2, label = strcat(customer_id, '-', tostring(order_id))\n\
+             | summarize total = sum(twice), n = count() by customer_id, label\n\
+             | sort by total desc, customer_id asc;\n"
         ));
     }
     script
@@ -867,7 +867,7 @@ fn repo_root() -> PathBuf {
 /// A program with a `let`, two queries, a chart and a warning-free check.
 const TWO_QUERIES: &str = "let big = from 'orders.csv' | where amount > 15;\n\
                            from 'orders.csv' | count;\n\
-                           from big | project customerId, amount | render barchart\n";
+                           from big | project customer_id, amount | render barchart\n";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn run_prints_what_ds_run_prints() {
@@ -888,22 +888,22 @@ async fn run_prints_what_ds_run_prints() {
                   \x20   2\n\
                   \n\
                   == query 2 (line 3) ==\n\
-                  customerId | amount\n\
-                  string     | real\n\
-                  -----------+-------\n\
-                  c-2        |   20.0\n";
+                  customer_id | amount\n\
+                  string      | real\n\
+                  ------------+-------\n\
+                  c-2         |   20.0\n";
     assert!(
         output.starts_with("info[DS5001]: charts are not drawn on the command line\n"),
         "{output}"
     );
-    assert!(output.contains("┌─ two.ds:3:41\n"), "{output}");
+    assert!(output.contains("┌─ two.ds:3:42\n"), "{output}");
     assert!(output.ends_with(tables), "{output}");
     assert!(!output.contains('\x1b'), "no color unless asked: {output}");
 
     // One statement, with the `let` it needs: no header, as with `ds run --statement 2`.
     let output = client.run(&uri, Some(2)).await.unwrap();
     assert!(
-        output.ends_with("-----------+-------\nc-2        |   20.0\n"),
+        output.ends_with("------------+-------\nc-2         |   20.0\n"),
         "{output}"
     );
     assert!(!output.contains("== query"), "{output}");
@@ -930,7 +930,7 @@ async fn run_uses_max_rows_and_color() {
     let mut client = Client::start(datafusion(), one_publish(20), false).await;
     client.write("orders.csv", ORDERS);
     let uri = client.uri("q.ds");
-    let text = "from 'orders.csv' | project orderId | where orderId > 'x'\n";
+    let text = "from 'orders.csv' | project order_id | where order_id > 'x'\n";
     client.open(&uri, text).await;
     client.diagnostics(&uri).await;
     let response = client
@@ -943,7 +943,7 @@ async fn run_uses_max_rows_and_color() {
     let output = response["output"].as_str().unwrap();
     assert!(output.contains("\x1b["), "colored: {output:?}");
 
-    let text = "from 'orders.csv' | project orderId\n";
+    let text = "from 'orders.csv' | project order_id\n";
     client.replace_all(&uri, 2, text).await;
     let response = client
         .request(
@@ -954,7 +954,7 @@ async fn run_uses_max_rows_and_color() {
     assert_eq!(response["failed"], false);
     assert_eq!(
         response["output"],
-        "orderId\nlong\n-------\n      1\n… 1 more row (show them with --max-rows 2)\n"
+        "order_id\nlong\n--------\n       1\n… 1 more row (show them with --max-rows 2)\n"
     );
     client.shutdown().await;
 }
@@ -1146,7 +1146,7 @@ async fn code_lenses_sit_over_query_statements() {
         [
             format!("1:0-1:25 ▶ Run datascript.runStatement [\"{uri}\",1]"),
             format!("1:0-1:25 ▶ Run file datascript.runFile [\"{uri}\"]"),
-            format!("2:0-2:55 ▶ Run datascript.runStatement [\"{uri}\",2]"),
+            format!("2:0-2:56 ▶ Run datascript.runStatement [\"{uri}\",2]"),
         ]
     );
 
@@ -1230,12 +1230,12 @@ async fn untitled_documents_without_a_folder_run_in_the_working_directory() {
     client
         .open(
             uri,
-            "from '../../tests/data/orders.csv' | take 1 | project orderId\n",
+            "from '../../tests/data/orders.csv' | take 1 | project order_id\n",
         )
         .await;
     assert_eq!(client.diagnostics(uri).await.codes(), Vec::<&str>::new());
     let output = client.run(uri, None).await.unwrap();
-    assert!(output.starts_with("orderId\n"), "{output}");
+    assert!(output.starts_with("order_id\n"), "{output}");
     client.shutdown().await;
 }
 
@@ -1352,7 +1352,7 @@ async fn completion_in_each_context() {
     client.write("notes.txt", "");
     let uri = client.uri("query.ds");
     client.open(&uri, "").await;
-    let columns = ["orderId", "customerId", "amount"];
+    let columns = ["order_id", "customer_id", "amount"];
     let lets = "let big = from 'orders.csv';\nlet p = 'orders.csv';\nlet n = 1;\n";
     let mut version = 1;
     let mut complete = async |client: &mut Client, marked: &str| {
@@ -1373,7 +1373,7 @@ async fn completion_in_each_context() {
     assert_lacks(&l, &["sum"]);
     let l = complete(&mut client, "from 'orders.csv' | project amount | where ‸").await;
     assert_has(&l, &["amount"]);
-    assert_lacks(&l, &["orderId"]);
+    assert_lacks(&l, &["order_id"]);
     assert_has(
         &complete(&mut client, "from 'orders.csv' | summarize ‸").await,
         &["sum", "amount"],
@@ -1423,7 +1423,7 @@ async fn completion_in_each_context() {
         ["data/", "orders.csv"]
     );
     assert!(
-        complete(&mut client, "from 'orders.csv' | where orderId == '‸")
+        complete(&mut client, "from 'orders.csv' | where order_id == '‸")
             .await
             .is_empty()
     );
@@ -1540,7 +1540,7 @@ async fn hover_and_signature_help() {
             "textDocument/hover",
             &uri,
             3,
-            "from 'orders.csv' | extend n = strl‸en(orderId)",
+            "from 'orders.csv' | extend n = strl‸en(order_id)",
         )
         .await;
     let value = hover["contents"]["value"].as_str().unwrap();
@@ -1560,7 +1560,7 @@ async fn hover_and_signature_help() {
             "textDocument/signatureHelp",
             &uri,
             5,
-            "from 'orders.csv' | extend s = substring(orderId, ‸",
+            "from 'orders.csv' | extend s = substring(order_id, ‸",
         )
         .await;
     let sig = &help["signatures"][help["activeSignature"].as_u64().unwrap() as usize];
@@ -1714,19 +1714,19 @@ async fn diagnostics_publish_related_information_for_secondary_spans() {
         .replace_all(
             &uri,
             2,
-            "from 'orders.csv'\n| extend bad = customerId + 1\n",
+            "from 'orders.csv'\n| extend bad = customer_id + 1\n",
         )
         .await;
     let published = client.diagnostics(&uri).await;
     assert_eq!(published.version, Some(2));
     assert_eq!(published.codes(), ["DS2003"]);
-    assert_eq!(published.ranges(), ["1:15-1:25"]);
+    assert_eq!(published.ranges(), ["1:15-1:26"]);
     let related = published.diagnostics[0]["relatedInformation"]
         .as_array()
         .expect("DS2003 relatedInformation");
     assert_eq!(related.len(), 2, "{related:?}");
     assert_eq!(related[0]["location"]["uri"], uri);
-    assert_eq!(format_range(&related[0]["location"]["range"]), "1:15-1:25");
+    assert_eq!(format_range(&related[0]["location"]["range"]), "1:15-1:26");
     assert!(
         related[0]["message"]
             .as_str()
@@ -1735,7 +1735,7 @@ async fn diagnostics_publish_related_information_for_secondary_spans() {
         "{related:?}"
     );
     assert_eq!(related[1]["location"]["uri"], uri);
-    assert_eq!(format_range(&related[1]["location"]["range"]), "1:28-1:29");
+    assert_eq!(format_range(&related[1]["location"]["range"]), "1:29-1:30");
     assert_eq!(related[1]["message"], "this is `long`");
 
     client.shutdown().await;
@@ -2163,7 +2163,7 @@ async fn code_lens_covers_multiline_query_statements() {
     let text = "// header comment\n\
                 from 'orders.csv'\n\
                 | where amount > 10\n\
-                | summarize total = sum(amount) by customerId\n\
+                | summarize total = sum(amount) by customer_id\n\
                 | sort by total desc;\n\
                 \n\
                 from 'orders.csv'\n\
@@ -2398,12 +2398,12 @@ async fn code_actions_offer_quick_fixes_from_diagnostics() {
         assert_eq!(filtered, json!([]));
     }
 
-    // Multi-edit quick fix: DS2103 on `sort by amount, customerId` produces 2 edits in one action.
+    // Multi-edit quick fix: DS2103 on `sort by amount, customer_id` produces 2 edits in one action.
     let multi_uri = client.uri("multi_edit.ds");
     client
         .open(
             &multi_uri,
-            "from 'orders.csv' | sort by amount, customerId\n",
+            "from 'orders.csv' | sort by amount, customer_id\n",
         )
         .await;
     assert_eq!(client.diagnostics(&multi_uri).await.codes(), ["DS2103"]);
@@ -2761,7 +2761,7 @@ async fn extend_and_join_side_completion_in_lsp() {
         .complete(
             &uri,
             3,
-            "from 'orders.csv' | join 'customers.csv' on $left.customerId == $right.‸",
+            "from 'orders.csv' | join 'customers.csv' on $left.customer_id == $right.‸",
         )
         .await;
     assert_eq!(right, ["id", "name"]);
@@ -2773,7 +2773,7 @@ async fn extend_and_join_side_completion_in_lsp() {
             "from 'orders.csv' | join 'customers.csv' on $left.‸",
         )
         .await;
-    assert_eq!(left, ["orderId", "customerId", "amount"]);
+    assert_eq!(left, ["order_id", "customer_id", "amount"]);
 
     client.shutdown().await;
 }
@@ -3283,7 +3283,7 @@ async fn notebook_live_diagnostics_cross_cell_ds1003_utf16_and_incremental_edits
     // Line 9:
     // Line 10: ```datascript
     // Line 11: let cutoff = 20;
-    // Line 12: from 'orders.csv' | where customerId == "é😀" | project amout
+    // Line 12: from 'orders.csv' | where customer_id == "é😀" | project amout
     // Line 13: ```
     let notebook = concat!(
         "---\n",
@@ -3298,7 +3298,7 @@ async fn notebook_live_diagnostics_cross_cell_ds1003_utf16_and_incremental_edits
         "\n",
         "```datascript\n",
         "let cutoff = 20;\n",
-        "from 'orders.csv' | where customerId == \"é😀\" | project amout\n",
+        "from 'orders.csv' | where customer_id == \"é😀\" | project amout\n",
         "```\n",
     );
     client.open_notebook(&uri, notebook).await;
@@ -3332,7 +3332,7 @@ async fn notebook_live_diagnostics_cross_cell_ds1003_utf16_and_incremental_edits
 
     // DS1001 on line 12 counts UTF-16 code units (`é` = 1, `😀` = 2): `amout` starts at col 57.
     let ds1001 = &published.diagnostics[1];
-    let expected_start = "from 'orders.csv' | where customerId == \"é😀\" | project "
+    let expected_start = "from 'orders.csv' | where customer_id == \"é😀\" | project "
         .encode_utf16()
         .count() as u32;
     assert_eq!(
@@ -3457,7 +3457,7 @@ async fn notebook_completion_hover_and_signature_help_inside_and_outside_fences(
         "# Sig\n",
         "\n",
         "```ds\n",
-        "from 'orders.csv' | extend s = substring(customerId, ‸)\n",
+        "from 'orders.csv' | extend s = substring(customer_id, ‸)\n",
         "```\n",
     );
     let sig = client
@@ -3521,7 +3521,7 @@ async fn notebook_code_actions_navigation_rename_symbols_tokens_lenses_and_run()
     // Line 4: ```
     // Line 5:
     // Line 6: ```ds
-    // Line 7: from 'orders.csv' | where amount = min_amt | project orderId
+    // Line 7: from 'orders.csv' | where amount = min_amt | project order_id
     // Line 8: ```
     let text = concat!(
         "# Full features\n",
@@ -3531,7 +3531,7 @@ async fn notebook_code_actions_navigation_rename_symbols_tokens_lenses_and_run()
         "```\n",
         "\n",
         "```ds\n",
-        "from 'orders.csv' | where amount = min_amt | project orderId\n",
+        "from 'orders.csv' | where amount = min_amt | project order_id\n",
         "```\n",
     );
     client.open_notebook(&uri, text).await;
@@ -3726,9 +3726,9 @@ async fn notebook_code_actions_navigation_rename_symbols_tokens_lenses_and_run()
 
     // `datascript/run` executes the notebook (whole file and specific statement) and returns the table.
     let output = client.run(&uri, None).await.unwrap();
-    assert_eq!(output, "orderId\nlong\n-------\n      2\n");
+    assert_eq!(output, "order_id\nlong\n--------\n       2\n");
     let stmt_out = client.run(&uri, Some(1)).await.unwrap();
-    assert_eq!(stmt_out, "orderId\nlong\n-------\n      2\n");
+    assert_eq!(stmt_out, "order_id\nlong\n--------\n       2\n");
 
     // Runtime error during `datascript/run` publishes a diagnostic at the exact `.dsnb` line.
     client.write("div.csv", "x\n0\n");

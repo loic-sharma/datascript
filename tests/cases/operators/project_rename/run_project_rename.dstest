@@ -3,9 +3,9 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| sort by orderId asc
+| sort by order_id asc
 | take 2
-| project-rename id = orderId, customer = customerId
+| project-rename id = order_id, customer = customer_id
 | project-rename tmp = id, id = customer, customer = tmp
 ---- expected
 customer | id     | amount | timestamp

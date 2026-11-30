@@ -2,16 +2,16 @@
 mode: syntax
 ---- query
 from read_csv('x.csv', delimiter = ';',)
-| where customerId in ('c-001', 'c-042',)
+| where customer_id in ('c-001', 'c-042',)
 | extend
-    label = strcat(customerId, 'a',),
+    label = strcat(customer_id, 'a',),
     tier = case(amount > 100, 'high', 'low',),
 | render linechart with (title = "Sales",);
 from t | render linechart with (ycolumns = a, b,);
 from t | render linechart with (ycolumns = a, b, title = "Sales",)
 ---- expected
-PROGRAM@0..339
-  PIPELINE@0..219
+PROGRAM@0..341
+  PIPELINE@0..221
     IDENT@0..4 "from"
     WHITESPACE@4..5 " "
     CALL_EXPR@5..40
@@ -36,178 +36,178 @@ PROGRAM@0..339
     WHITESPACE@40..41 "\n"
     PIPE@41..42 "|"
     WHITESPACE@42..43 " "
-    WHERE_OP@43..82
+    WHERE_OP@43..83
       IDENT@43..48 "where"
       WHITESPACE@48..49 " "
-      IN_EXPR@49..82
-        NAME_REF@49..59
-          IDENT@49..59 "customerId"
-        WHITESPACE@59..60 " "
-        IDENT@60..62 "in"
-        WHITESPACE@62..63 " "
-        ARG_LIST@63..82
-          L_PAREN@63..64 "("
-          LITERAL@64..71
-            STRING@64..71 "'c-001'"
-          COMMA@71..72 ","
-          WHITESPACE@72..73 " "
-          LITERAL@73..80
-            STRING@73..80 "'c-042'"
-          COMMA@80..81 ","
-          R_PAREN@81..82 ")"
-    WHITESPACE@82..83 "\n"
-    PIPE@83..84 "|"
-    WHITESPACE@84..85 " "
-    EXTEND_OP@85..176
-      IDENT@85..91 "extend"
-      WHITESPACE@91..96 "\n    "
-      NAMED_EXPR@96..128
-        NAME@96..101
-          IDENT@96..101 "label"
-        WHITESPACE@101..102 " "
-        EQ@102..103 "="
-        WHITESPACE@103..104 " "
-        CALL_EXPR@104..128
-          NAME_REF@104..110
-            IDENT@104..110 "strcat"
-          ARG_LIST@110..128
-            L_PAREN@110..111 "("
-            NAME_REF@111..121
-              IDENT@111..121 "customerId"
-            COMMA@121..122 ","
-            WHITESPACE@122..123 " "
-            LITERAL@123..126
-              STRING@123..126 "'a'"
-            COMMA@126..127 ","
-            R_PAREN@127..128 ")"
-      COMMA@128..129 ","
-      WHITESPACE@129..134 "\n    "
-      NAMED_EXPR@134..175
-        NAME@134..138
-          IDENT@134..138 "tier"
-        WHITESPACE@138..139 " "
-        EQ@139..140 "="
+      IN_EXPR@49..83
+        NAME_REF@49..60
+          IDENT@49..60 "customer_id"
+        WHITESPACE@60..61 " "
+        IDENT@61..63 "in"
+        WHITESPACE@63..64 " "
+        ARG_LIST@64..83
+          L_PAREN@64..65 "("
+          LITERAL@65..72
+            STRING@65..72 "'c-001'"
+          COMMA@72..73 ","
+          WHITESPACE@73..74 " "
+          LITERAL@74..81
+            STRING@74..81 "'c-042'"
+          COMMA@81..82 ","
+          R_PAREN@82..83 ")"
+    WHITESPACE@83..84 "\n"
+    PIPE@84..85 "|"
+    WHITESPACE@85..86 " "
+    EXTEND_OP@86..178
+      IDENT@86..92 "extend"
+      WHITESPACE@92..97 "\n    "
+      NAMED_EXPR@97..130
+        NAME@97..102
+          IDENT@97..102 "label"
+        WHITESPACE@102..103 " "
+        EQ@103..104 "="
+        WHITESPACE@104..105 " "
+        CALL_EXPR@105..130
+          NAME_REF@105..111
+            IDENT@105..111 "strcat"
+          ARG_LIST@111..130
+            L_PAREN@111..112 "("
+            NAME_REF@112..123
+              IDENT@112..123 "customer_id"
+            COMMA@123..124 ","
+            WHITESPACE@124..125 " "
+            LITERAL@125..128
+              STRING@125..128 "'a'"
+            COMMA@128..129 ","
+            R_PAREN@129..130 ")"
+      COMMA@130..131 ","
+      WHITESPACE@131..136 "\n    "
+      NAMED_EXPR@136..177
+        NAME@136..140
+          IDENT@136..140 "tier"
         WHITESPACE@140..141 " "
-        CALL_EXPR@141..175
-          NAME_REF@141..145
-            IDENT@141..145 "case"
-          ARG_LIST@145..175
-            L_PAREN@145..146 "("
-            BIN_EXPR@146..158
-              NAME_REF@146..152
-                IDENT@146..152 "amount"
-              WHITESPACE@152..153 " "
-              GT@153..154 ">"
+        EQ@141..142 "="
+        WHITESPACE@142..143 " "
+        CALL_EXPR@143..177
+          NAME_REF@143..147
+            IDENT@143..147 "case"
+          ARG_LIST@147..177
+            L_PAREN@147..148 "("
+            BIN_EXPR@148..160
+              NAME_REF@148..154
+                IDENT@148..154 "amount"
               WHITESPACE@154..155 " "
-              LITERAL@155..158
-                LONG@155..158 "100"
-            COMMA@158..159 ","
-            WHITESPACE@159..160 " "
-            LITERAL@160..166
-              STRING@160..166 "'high'"
-            COMMA@166..167 ","
-            WHITESPACE@167..168 " "
-            LITERAL@168..173
-              STRING@168..173 "'low'"
-            COMMA@173..174 ","
-            R_PAREN@174..175 ")"
-      COMMA@175..176 ","
-    WHITESPACE@176..177 "\n"
-    PIPE@177..178 "|"
-    WHITESPACE@178..179 " "
-    RENDER_OP@179..219
-      IDENT@179..185 "render"
-      WHITESPACE@185..186 " "
-      IDENT@186..195 "linechart"
-      WHITESPACE@195..196 " "
-      RENDER_PROPS@196..219
-        IDENT@196..200 "with"
-        WHITESPACE@200..201 " "
-        L_PAREN@201..202 "("
-        RENDER_PROP@202..217
-          NAME@202..207
-            IDENT@202..207 "title"
-          WHITESPACE@207..208 " "
-          EQ@208..209 "="
+              GT@155..156 ">"
+              WHITESPACE@156..157 " "
+              LITERAL@157..160
+                LONG@157..160 "100"
+            COMMA@160..161 ","
+            WHITESPACE@161..162 " "
+            LITERAL@162..168
+              STRING@162..168 "'high'"
+            COMMA@168..169 ","
+            WHITESPACE@169..170 " "
+            LITERAL@170..175
+              STRING@170..175 "'low'"
+            COMMA@175..176 ","
+            R_PAREN@176..177 ")"
+      COMMA@177..178 ","
+    WHITESPACE@178..179 "\n"
+    PIPE@179..180 "|"
+    WHITESPACE@180..181 " "
+    RENDER_OP@181..221
+      IDENT@181..187 "render"
+      WHITESPACE@187..188 " "
+      IDENT@188..197 "linechart"
+      WHITESPACE@197..198 " "
+      RENDER_PROPS@198..221
+        IDENT@198..202 "with"
+        WHITESPACE@202..203 " "
+        L_PAREN@203..204 "("
+        RENDER_PROP@204..219
+          NAME@204..209
+            IDENT@204..209 "title"
           WHITESPACE@209..210 " "
-          LITERAL@210..217
-            STRING@210..217 "\"Sales\""
-        COMMA@217..218 ","
-        R_PAREN@218..219 ")"
-  SEMICOLON@219..220 ";"
-  WHITESPACE@220..221 "\n"
-  PIPELINE@221..270
-    IDENT@221..225 "from"
-    WHITESPACE@225..226 " "
-    NAME_REF@226..227
-      IDENT@226..227 "t"
+          EQ@210..211 "="
+          WHITESPACE@211..212 " "
+          LITERAL@212..219
+            STRING@212..219 "\"Sales\""
+        COMMA@219..220 ","
+        R_PAREN@220..221 ")"
+  SEMICOLON@221..222 ";"
+  WHITESPACE@222..223 "\n"
+  PIPELINE@223..272
+    IDENT@223..227 "from"
     WHITESPACE@227..228 " "
-    PIPE@228..229 "|"
+    NAME_REF@228..229
+      IDENT@228..229 "t"
     WHITESPACE@229..230 " "
-    RENDER_OP@230..270
-      IDENT@230..236 "render"
-      WHITESPACE@236..237 " "
-      IDENT@237..246 "linechart"
-      WHITESPACE@246..247 " "
-      RENDER_PROPS@247..270
-        IDENT@247..251 "with"
-        WHITESPACE@251..252 " "
-        L_PAREN@252..253 "("
-        RENDER_PROP@253..268
-          NAME@253..261
-            IDENT@253..261 "ycolumns"
-          WHITESPACE@261..262 " "
-          EQ@262..263 "="
+    PIPE@230..231 "|"
+    WHITESPACE@231..232 " "
+    RENDER_OP@232..272
+      IDENT@232..238 "render"
+      WHITESPACE@238..239 " "
+      IDENT@239..248 "linechart"
+      WHITESPACE@248..249 " "
+      RENDER_PROPS@249..272
+        IDENT@249..253 "with"
+        WHITESPACE@253..254 " "
+        L_PAREN@254..255 "("
+        RENDER_PROP@255..270
+          NAME@255..263
+            IDENT@255..263 "ycolumns"
           WHITESPACE@263..264 " "
-          NAME_REF@264..265
-            IDENT@264..265 "a"
-          COMMA@265..266 ","
-          WHITESPACE@266..267 " "
-          NAME_REF@267..268
-            IDENT@267..268 "b"
-        COMMA@268..269 ","
-        R_PAREN@269..270 ")"
-  SEMICOLON@270..271 ";"
-  WHITESPACE@271..272 "\n"
-  PIPELINE@272..338
-    IDENT@272..276 "from"
-    WHITESPACE@276..277 " "
-    NAME_REF@277..278
-      IDENT@277..278 "t"
+          EQ@264..265 "="
+          WHITESPACE@265..266 " "
+          NAME_REF@266..267
+            IDENT@266..267 "a"
+          COMMA@267..268 ","
+          WHITESPACE@268..269 " "
+          NAME_REF@269..270
+            IDENT@269..270 "b"
+        COMMA@270..271 ","
+        R_PAREN@271..272 ")"
+  SEMICOLON@272..273 ";"
+  WHITESPACE@273..274 "\n"
+  PIPELINE@274..340
+    IDENT@274..278 "from"
     WHITESPACE@278..279 " "
-    PIPE@279..280 "|"
+    NAME_REF@279..280
+      IDENT@279..280 "t"
     WHITESPACE@280..281 " "
-    RENDER_OP@281..338
-      IDENT@281..287 "render"
-      WHITESPACE@287..288 " "
-      IDENT@288..297 "linechart"
-      WHITESPACE@297..298 " "
-      RENDER_PROPS@298..338
-        IDENT@298..302 "with"
-        WHITESPACE@302..303 " "
-        L_PAREN@303..304 "("
-        RENDER_PROP@304..319
-          NAME@304..312
-            IDENT@304..312 "ycolumns"
-          WHITESPACE@312..313 " "
-          EQ@313..314 "="
+    PIPE@281..282 "|"
+    WHITESPACE@282..283 " "
+    RENDER_OP@283..340
+      IDENT@283..289 "render"
+      WHITESPACE@289..290 " "
+      IDENT@290..299 "linechart"
+      WHITESPACE@299..300 " "
+      RENDER_PROPS@300..340
+        IDENT@300..304 "with"
+        WHITESPACE@304..305 " "
+        L_PAREN@305..306 "("
+        RENDER_PROP@306..321
+          NAME@306..314
+            IDENT@306..314 "ycolumns"
           WHITESPACE@314..315 " "
-          NAME_REF@315..316
-            IDENT@315..316 "a"
-          COMMA@316..317 ","
-          WHITESPACE@317..318 " "
-          NAME_REF@318..319
-            IDENT@318..319 "b"
-        COMMA@319..320 ","
-        WHITESPACE@320..321 " "
-        RENDER_PROP@321..336
-          NAME@321..326
-            IDENT@321..326 "title"
-          WHITESPACE@326..327 " "
-          EQ@327..328 "="
+          EQ@315..316 "="
+          WHITESPACE@316..317 " "
+          NAME_REF@317..318
+            IDENT@317..318 "a"
+          COMMA@318..319 ","
+          WHITESPACE@319..320 " "
+          NAME_REF@320..321
+            IDENT@320..321 "b"
+        COMMA@321..322 ","
+        WHITESPACE@322..323 " "
+        RENDER_PROP@323..338
+          NAME@323..328
+            IDENT@323..328 "title"
           WHITESPACE@328..329 " "
-          LITERAL@329..336
-            STRING@329..336 "\"Sales\""
-        COMMA@336..337 ","
-        R_PAREN@337..338 ")"
-  WHITESPACE@338..339 "\n"
+          EQ@329..330 "="
+          WHITESPACE@330..331 " "
+          LITERAL@331..338
+            STRING@331..338 "\"Sales\""
+        COMMA@338..339 ","
+        R_PAREN@339..340 ")"
+  WHITESPACE@340..341 "\n"

@@ -1,19 +1,19 @@
 # Common mistakes with each aggregate: a wrong argument type (DS2006) or count (DS2002). Each is
 # reported on its own.
 mode: check
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 from 'orders.csv'
 | summarize
     countif(amount),
-    sum(customerId),
-    sumif(amount, customerId),
+    sum(customer_id),
+    sumif(amount, customer_id),
     avg(amount > 1),
     min(),
     max(amount, 2),
     dcount(),
     percentile(amount),
-    stdev(customerId),
+    stdev(customer_id),
     variance(timestamp),
     take_any(),
     count(amount)
@@ -30,18 +30,18 @@ error[DS2006]: argument `predicate` of `countif` must be `bool`, found `real`
 error[DS2006]: argument `x` of `sum` must be a number or `timespan`, found `string`
   --> query:4:9
   |
-4 |     sum(customerId),
-  |         ^^^^^^^^^^ this is `string` (column `customerId` was read from orders.csv)
+4 |     sum(customer_id),
+  |         ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
   |
   = note: `sum` has these forms: `sum(x: T) -> long or real`, where T is a number; `sum(x: timespan) -> timespan`
 
 error[DS2006]: argument `predicate` of `sumif` must be `bool`, found `string`
   --> query:5:19
   |
-5 |     sumif(amount, customerId),
-  |                   ^^^^^^^^^^ this is `string` (column `customerId` was read from orders.csv)
+5 |     sumif(amount, customer_id),
+  |                   ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
   |
-  = help: convert it first if that is what you meant: `tobool(customerId)`
+  = help: convert it first if that is what you meant: `tobool(customer_id)`
   = note: `sumif` has these forms: `sumif(x: T, predicate: bool) -> long or real`, where T is a number; `sumif(x: timespan, predicate: bool) -> timespan`
 
 error[DS2006]: argument `x` of `avg` must be a number or `timespan`, found `bool`
@@ -87,10 +87,10 @@ error[DS2002]: `percentile` takes 2 arguments, found 1
 error[DS2006]: argument `x` of `stdev` must be a number, found `string`
    --> query:11:11
    |
-11 |     stdev(customerId),
-   |           ^^^^^^^^^^ this is `string` (column `customerId` was read from orders.csv)
+11 |     stdev(customer_id),
+   |           ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
    |
-   = help: convert it first if that is what you meant: `toreal(customerId)`
+   = help: convert it first if that is what you meant: `toreal(customer_id)`
    = note: signature: `stdev(x: number) -> real`
 
 error[DS2006]: argument `x` of `variance` must be a number, found `datetime`

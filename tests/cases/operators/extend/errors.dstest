@@ -1,7 +1,7 @@
 # `extend` errors: a duplicate name (DS1005) and an aggregate (DS2004).
 mode: check
 show: schema
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 from 'orders.csv' | extend a = 1, a = 2;
 from 'orders.csv' | extend total = sum(amount)
@@ -25,16 +25,16 @@ error[DS2004]: aggregate function `sum` cannot be used in `extend`
   = help: aggregate in `summarize` first, then use the result: `| summarize result = sum(amount) by ...`
 
 query 1 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
   a: long
 
 query 2 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime

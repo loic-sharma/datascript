@@ -1,10 +1,10 @@
 # SQL's `LIKE` with a pattern that has no fixed-text equivalent: DS0105 with help but no fix.
 mode: syntax
 ---- query
-from 'orders.csv' | where customerId LIKE 'c_%2'
+from 'orders.csv' | where customer_id LIKE 'c_%2'
 ---- expected
-PROGRAM@0..49
-  PIPELINE@0..48
+PROGRAM@0..50
+  PIPELINE@0..49
     IDENT@0..4 "from"
     WHITESPACE@4..5 " "
     LITERAL@5..17
@@ -12,23 +12,23 @@ PROGRAM@0..49
     WHITESPACE@17..18 " "
     PIPE@18..19 "|"
     WHITESPACE@19..20 " "
-    WHERE_OP@20..48
+    WHERE_OP@20..49
       IDENT@20..25 "where"
       WHITESPACE@25..26 " "
-      BIN_EXPR@26..48
-        NAME_REF@26..36
-          IDENT@26..36 "customerId"
-        WHITESPACE@36..37 " "
-        IDENT@37..41 "LIKE"
-        WHITESPACE@41..42 " "
-        LITERAL@42..48
-          STRING@42..48 "'c_%2'"
-  WHITESPACE@48..49 "\n"
+      BIN_EXPR@26..49
+        NAME_REF@26..37
+          IDENT@26..37 "customer_id"
+        WHITESPACE@37..38 " "
+        IDENT@38..42 "LIKE"
+        WHITESPACE@42..43 " "
+        LITERAL@43..49
+          STRING@43..49 "'c_%2'"
+  WHITESPACE@49..50 "\n"
 
 error[DS0105]: `LIKE` is SQL, not DataScript
-  --> query:1:38
+  --> query:1:39
   |
-1 | from 'orders.csv' | where customerId LIKE 'c_%2'
-  |                                      ^^^^ this is SQL's pattern match
+1 | from 'orders.csv' | where customer_id LIKE 'c_%2'
+  |                                       ^^^^ this is SQL's pattern match
   |
   = help: use `startswith`, `endswith` or `contains` for a fixed text, or `matches regex` for a pattern

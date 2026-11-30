@@ -8,13 +8,13 @@ from '../../../data/types.parquet'
 | project id, bin
 | getschema
 ---- expected
-ColumnName | ColumnOrdinal | DataType
-string     | long          | string
------------+---------------+---------
-orderId    |             0 | string
-customerId |             1 | string
-amount     |             2 | real
-timestamp  |             3 | datetime
+ColumnName  | ColumnOrdinal | DataType
+string      | long          | string
+------------+---------------+---------
+order_id    |             0 | string
+customer_id |             1 | string
+amount      |             2 | real
+timestamp   |             3 | datetime
 
 ColumnName | ColumnOrdinal | DataType
 string     | long          | string

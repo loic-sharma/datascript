@@ -4,12 +4,12 @@
 //! CLI prints. The output never depends on the locale, the time zone or the machine:
 //!
 //! ```text
-//! customerId | revenue
-//! string     | real
-//! -----------+--------
-//! c-042      | 1250.5
-//! c-007      |  980.0
-//! c-113      |  402.25
+//! customer_id | revenue
+//! string      | real
+//! ------------+--------
+//! c-042       | 1250.5
+//! c-007       |  980.0
+//! c-113       |  402.25
 //! ```
 //!
 //! - Row 1 holds the column names, row 2 the DataScript type names, row 3 a separator.
@@ -396,7 +396,7 @@ mod tests {
     fn testing_md_example() {
         let (schema, b) = batch(
             vec![
-                Field::new("customerId", DataType::Utf8, true),
+                Field::new("customer_id", DataType::Utf8, true),
                 Field::new("revenue", DataType::Float64, true),
             ],
             vec![
@@ -406,12 +406,12 @@ mod tests {
         );
         assert_eq!(
             format_table(&schema, &[b]),
-            "customerId | revenue\n\
-             string     | real\n\
-             -----------+--------\n\
-             c-042      | 1250.5\n\
-             c-007      |  980.0\n\
-             c-113      |  402.25\n"
+            "customer_id | revenue\n\
+             string      | real\n\
+             ------------+--------\n\
+             c-042       | 1250.5\n\
+             c-007       |  980.0\n\
+             c-113       |  402.25\n"
         );
     }
 

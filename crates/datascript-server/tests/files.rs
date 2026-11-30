@@ -95,7 +95,7 @@ fn setup_workspace() -> (tempfile::TempDir, PathBuf) {
     std::fs::create_dir_all(root.join("notebooks")).unwrap();
     std::fs::write(
         root.join("data/orders.csv"),
-        "orderId,customerId,amount\no-1,c-1,120.5\n",
+        "order_id,customer_id,amount\no-1,c-1,120.5\n",
     )
     .unwrap();
     std::fs::write(root.join("data/orders.parquet"), b"PAR1fake").unwrap();

@@ -2,12 +2,12 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| project t = trim(strcat('[', 'a'), orderId)
+| project t = trim(strcat('[', 'a'), order_id)
 ---- expected
 error[DS4004]: `[a` is not a valid regular expression
   --> query:2:15
   |
-2 | | project t = trim(strcat('[', 'a'), orderId)
-  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ in this call of `trim`
+2 | | project t = trim(strcat('[', 'a'), order_id)
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ in this call of `trim`
   |
   = note: unclosed character class (regexes use Rust `regex` syntax)

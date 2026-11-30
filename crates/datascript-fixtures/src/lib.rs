@@ -116,7 +116,7 @@ const ORDER_PLAN: &[(&str, Amounts)] = &[
 /// Customer whose extra order has a null amount.
 pub const NULL_AMOUNT_CUSTOMER: &str = "c-011";
 
-/// One row of `customers.csv`: `customerId, name, country, signupDate (year, month, day)`.
+/// One row of `customers.csv`: `customer_id, name, country, signup_date (year, month, day)`.
 /// An empty country is written as an empty field (null).
 pub type Customer = (&'static str, &'static str, &'static str, (i32, u32, u32));
 
@@ -194,7 +194,7 @@ fn split_total(rng: &mut Rng, total: f64, n: usize) -> Vec<f64> {
 }
 
 fn orders_csv(orders: &[Order]) -> String {
-    let mut out = String::from("orderId,customerId,amount,timestamp\n");
+    let mut out = String::from("order_id,customer_id,amount,timestamp\n");
     for o in orders {
         out.push_str(&format!(
             "{},{},{},{}\n",
@@ -210,13 +210,13 @@ fn orders_csv(orders: &[Order]) -> String {
 fn orders_parquet(orders: &[Order]) -> Vec<u8> {
     let columns: Vec<(&str, ArrayRef)> = vec![
         (
-            "orderId",
+            "order_id",
             Arc::new(StringArray::from_iter_values(
                 orders.iter().map(|o| o.order_id.as_str()),
             )),
         ),
         (
-            "customerId",
+            "customer_id",
             Arc::new(StringArray::from_iter_values(
                 orders.iter().map(|o| o.customer_id),
             )),
@@ -239,7 +239,7 @@ fn orders_parquet(orders: &[Order]) -> Vec<u8> {
 }
 
 fn customers_csv() -> String {
-    let mut out = String::from("customerId,name,country,signupDate\n");
+    let mut out = String::from("customer_id,name,country,signup_date\n");
     for (id, name, country, (y, m, d)) in CUSTOMERS {
         out.push_str(&format!("{id},{name},{country},{y:04}-{m:02}-{d:02}\n"));
     }

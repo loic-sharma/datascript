@@ -23,13 +23,13 @@ Timestamps are UTC. Total size is about 16 KB.
 ## `orders.csv` / `orders.parquet`
 
 50 orders between 2023-12-01 and 2024-05-31 (six months, all before the golden tests' default
-`now` of 2024-06-01). Rows are sorted by `timestamp`; `orderId` follows that order. The two files
+`now` of 2024-06-01). Rows are sorted by `timestamp`; `order_id` follows that order. The two files
 hold the same rows.
 
 | Column | CSV text | Parquet type | DataScript type |
 |---|---|---|---|
-| `orderId` | `o-0001` … `o-0050` | Utf8 | `string` |
-| `customerId` | `c-042` | Utf8 | `string` |
+| `order_id` | `o-0001` … `o-0050` | Utf8 | `string` |
+| `customer_id` | `c-042` | Utf8 | `string` |
 | `amount` | `183.5` (always has a decimal point; empty = null) | Float64, nullable | `real` |
 | `timestamp` | `2024-02-29T23:59:59Z` | Timestamp(µs, "UTC") | `datetime` |
 
@@ -37,12 +37,12 @@ Properties tests rely on:
 
 - **Exact sums.** Every amount is a multiple of 0.25, so sums are exact whatever order rows are
   added in.
-- **Revenue ranking** (`sum(amount) by customerId`): `c-042` 1250.5, `c-007` 980.0, `c-113`
+- **Revenue ranking** (`sum(amount) by customer_id`): `c-042` 1250.5, `c-007` 980.0, `c-113`
   402.25, then a **tie** at 300.0 between `c-001` (4 × 75.0) and `c-019` (3 × 100.0). Every other
   customer is below 300.
 - **Tied amounts**: 75.0 four times, 100.0 three times, and a few accidental repeats.
 - **A tied timestamp**: `o-0025` and `o-0026` share `2024-02-23T21:33:46Z`. Sort on
-  `timestamp` needs a tie-breaker such as `orderId`.
+  `timestamp` needs a tie-breaker such as `order_id`.
 - **Calendar edges**: an order at `2024-02-29T23:59:59Z` (leap day, last second of February) and
   one at exactly `2024-03-01T00:00:00Z` (month boundary).
 - **One null amount**: `o-0037` (customer `c-011`).
@@ -55,17 +55,17 @@ Properties tests rely on:
 
 | Column | Example | DataScript type |
 |---|---|---|
-| `customerId` | `c-042` | `string` |
+| `customer_id` | `c-042` | `string` |
 | `name` | `Hana Sato` | `string` |
 | `country` | `JP` (empty = null) | `string` |
-| `signupDate` | `2023-07-01` (a date, no time) | `datetime` |
+| `signup_date` | `2023-07-01` (a date, no time) | `datetime` |
 
 Properties:
 
 - **A customer with no orders**: `c-200`.
 - **A null country**: `c-077`.
 - **A repeated country**: `DE` for `c-113` and `c-128`.
-- Every `customerId` is unique (the join key on this side has no duplicates; on the orders side
+- Every `customer_id` is unique (the join key on this side has no duplicates; on the orders side
   every customer has several rows).
 
 ## `events/2024-01.ndjson`, `events/2024-02.ndjson`, `events/2024-03.ndjson`

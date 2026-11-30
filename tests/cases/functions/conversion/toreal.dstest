@@ -2,7 +2,7 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| where orderId == 'o-0001'
+| where order_id == 'o-0001'
 | project a = toreal('1.25'), b = toreal('1e3'), c = toreal(7), d = toreal(true), e = toreal('abc'), f = toreal(1h)
 ---- expected
 a    | b      | c    | d    | e    | f

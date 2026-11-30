@@ -12,14 +12,14 @@ use datascript_diagnostics::FileId;
 const BLOCK: &str = "\
 let threshold = 100 * 2 + -3;
 let big = 'data/orders.csv'
-| where amount > threshold and customerId in ('c-1', 'c-2') and not (status has \"x\")
+| where amount > threshold and customer_id in ('c-1', 'c-2') and not (status has \"x\")
 | extend total = amount * 1.2, day = bin(timestamp, 1d)
 | project-away tmp*, other
-| summarize revenue = sum(total), n = count() by customerId, day
-| sort by revenue desc nulls last, customerId asc
+| summarize revenue = sum(total), n = count() by customer_id, day
+| sort by revenue desc nulls last, customer_id asc
 | take 100;
 big
-| join kind = leftouter (read_csv('customers.csv', delimiter = ';') | project customerId, name) on customerId
+| join kind = leftouter (read_csv('customers.csv', delimiter = ';') | project customer_id, name) on customer_id
 | where day between (datetime(2024-01-01) .. datetime(2024-06-30))
 | top 10 by revenue desc
 | render timechart with (title = \"Revenue\", ycolumns = revenue, n);

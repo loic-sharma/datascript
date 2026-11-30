@@ -1,10 +1,10 @@
 # Lowercase `select`: DS0104 pointing at `project`, with a fix.
 mode: syntax
 ---- query
-from 'orders.csv' | select customerId, amount
+from 'orders.csv' | select customer_id, amount
 ---- expected
-PROGRAM@0..46
-  PIPELINE@0..45
+PROGRAM@0..47
+  PIPELINE@0..46
     IDENT@0..4 "from"
     WHITESPACE@4..5 " "
     LITERAL@5..17
@@ -12,27 +12,27 @@ PROGRAM@0..46
     WHITESPACE@17..18 " "
     PIPE@18..19 "|"
     WHITESPACE@19..20 " "
-    PROJECT_OP@20..45
+    PROJECT_OP@20..46
       IDENT@20..26 "select"
       WHITESPACE@26..27 " "
-      NAMED_EXPR@27..37
-        NAME_REF@27..37
-          IDENT@27..37 "customerId"
-      COMMA@37..38 ","
-      WHITESPACE@38..39 " "
-      NAMED_EXPR@39..45
-        NAME_REF@39..45
-          IDENT@39..45 "amount"
-  WHITESPACE@45..46 "\n"
+      NAMED_EXPR@27..38
+        NAME_REF@27..38
+          IDENT@27..38 "customer_id"
+      COMMA@38..39 ","
+      WHITESPACE@39..40 " "
+      NAMED_EXPR@40..46
+        NAME_REF@40..46
+          IDENT@40..46 "amount"
+  WHITESPACE@46..47 "\n"
 
 error[DS0104]: unknown operator `select`
   --> query:1:21
   |
-1 | from 'orders.csv' | select customerId, amount
+1 | from 'orders.csv' | select customer_id, amount
   |                     ^^^^^^ not a DataScript operator
   |
   = help: to choose or compute columns, use `project`
 
 with the machine-applicable fixes applied:
-    from 'orders.csv' | project customerId, amount
+    from 'orders.csv' | project customer_id, amount
 which parses without errors

@@ -1,7 +1,7 @@
 # `getschema` is a `Values` node: the rows are known when the query is compiled.
 mode: explain
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime); 'customers.csv'(customerId: string, name: string, region: string)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime); 'customers.csv'(customer_id: string, name: string, region: string)
 ---- query
-from 'orders.csv' | project orderId, amount | getschema
+from 'orders.csv' | project order_id, amount | getschema
 ---- expected
-Values: (ColumnName: string, ColumnOrdinal: long, DataType: string) [("orderId", 0, "string"), ("amount", 1, "real")]
+Values: (ColumnName: string, ColumnOrdinal: long, DataType: string) [("order_id", 0, "string"), ("amount", 1, "real")]

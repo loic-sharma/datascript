@@ -1,11 +1,11 @@
 # A `join` condition must be a column name or `$left.a == $right.b` (DS1030).
 mode: check
 show: schema
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime); 'customers.csv'(customerId: string, name: string, country: string, signupDate: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime); 'customers.csv'(customer_id: string, name: string, country: string, signup_date: datetime)
 ---- query
 from 'orders.csv' | join 'customers.csv' on amount > 1;
-from 'orders.csv' | join 'customers.csv' on customerId == customerId;
-from 'orders.csv' | join 'customers.csv' on $left.customerId == $left.orderId
+from 'orders.csv' | join 'customers.csv' on customer_id == customer_id;
+from 'orders.csv' | join 'customers.csv' on $left.customer_id == $left.order_id
 ---- expected
 error[DS1030]: a `join` condition must be a column name or `$left.a == $right.b`
   --> query:1:45
@@ -18,48 +18,48 @@ error[DS1030]: a `join` condition must be a column name or `$left.a == $right.b`
 error[DS1030]: a `join` condition must be a column name or `$left.a == $right.b`
   --> query:2:45
   |
-2 | from 'orders.csv' | join 'customers.csv' on customerId == customerId;
-  |                                             ^^^^^^^^^^^^^^^^^^^^^^^^ not a `join` condition
+2 | from 'orders.csv' | join 'customers.csv' on customer_id == customer_id;
+  |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^ not a `join` condition
   |
-  = help: to join on the column both tables have, name it once: `on customerId`
+  = help: to join on the column both tables have, name it once: `on customer_id`
 
 error[DS1030]: both sides of this `join` condition use `$left`
   --> query:3:45
   |
-3 | from 'orders.csv' | join 'customers.csv' on $left.customerId == $left.orderId
-  |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this compares one table with itself
+3 | from 'orders.csv' | join 'customers.csv' on $left.customer_id == $left.order_id
+  |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this compares one table with itself
   |
   = help: compare a left column with a right one: `$left.a == $right.b`
 
 query 1 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
-  customerId1: string
+  customer_id1: string
   name: string
   country: string
-  signupDate: datetime
+  signup_date: datetime
 
 query 2 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
-  customerId1: string
+  customer_id1: string
   name: string
   country: string
-  signupDate: datetime
+  signup_date: datetime
 
 query 3 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
-  customerId1: string
+  customer_id1: string
   name: string
   country: string
-  signupDate: datetime
+  signup_date: datetime

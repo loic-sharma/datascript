@@ -1,6 +1,6 @@
 # Kind names are case-sensitive, like all keywords.
 mode: check
-schema: t(customerId: string, month: datetime, revenue: real, n: long)
+schema: t(customer_id: string, month: datetime, revenue: real, n: long)
 ---- query
 from t
 | render TimeChart

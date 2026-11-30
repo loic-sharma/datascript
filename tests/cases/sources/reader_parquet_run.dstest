@@ -3,17 +3,17 @@ mode: run
 ---- query
 let p = '../../data/orders.parquet';
 from read_parquet('../../data/orders.parquet')
-| where orderId == 'o-0001';
+| where order_id == 'o-0001';
 from read_parquet(p)
 | count;
 from read_parquet('../../data/types.parquet')
 | project id, i16, u32, dict
 | sort by id asc
 ---- expected
-orderId | customerId | amount | timestamp
-string  | string     | real   | datetime
---------+------------+--------+---------------------
-o-0001  | c-042      |  183.5 | 2023-12-02T08:26:08Z
+order_id | customer_id | amount | timestamp
+string   | string      | real   | datetime
+---------+-------------+--------+---------------------
+o-0001   | c-042       |  183.5 | 2023-12-02T08:26:08Z
 
 Count
 long

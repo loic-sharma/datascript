@@ -2,12 +2,12 @@
 mode: syntax
 ---- query
 from 'orders.csv'
-| summarize total = sum(amount) by customerId
+| summarize total = sum(amount) by customer_id
 | render barchart with (title = "Totals")
 | sort by total desc
 ---- expected
-PROGRAM@0..127
-  PIPELINE@0..126
+PROGRAM@0..128
+  PIPELINE@0..127
     IDENT@0..4 "from"
     WHITESPACE@4..5 " "
     LITERAL@5..17
@@ -15,7 +15,7 @@ PROGRAM@0..127
     WHITESPACE@17..18 "\n"
     PIPE@18..19 "|"
     WHITESPACE@19..20 " "
-    SUMMARIZE_OP@20..63
+    SUMMARIZE_OP@20..64
       IDENT@20..29 "summarize"
       WHITESPACE@29..30 " "
       NAMED_EXPR@30..49
@@ -33,47 +33,47 @@ PROGRAM@0..127
               IDENT@42..48 "amount"
             R_PAREN@48..49 ")"
       WHITESPACE@49..50 " "
-      BY_CLAUSE@50..63
+      BY_CLAUSE@50..64
         IDENT@50..52 "by"
         WHITESPACE@52..53 " "
-        NAMED_EXPR@53..63
-          NAME_REF@53..63
-            IDENT@53..63 "customerId"
-    WHITESPACE@63..64 "\n"
-    PIPE@64..65 "|"
-    WHITESPACE@65..66 " "
-    RENDER_OP@66..105
-      IDENT@66..72 "render"
-      WHITESPACE@72..73 " "
-      IDENT@73..81 "barchart"
-      WHITESPACE@81..82 " "
-      RENDER_PROPS@82..105
-        IDENT@82..86 "with"
-        WHITESPACE@86..87 " "
-        L_PAREN@87..88 "("
-        RENDER_PROP@88..104
-          NAME@88..93
-            IDENT@88..93 "title"
-          WHITESPACE@93..94 " "
-          EQ@94..95 "="
-          WHITESPACE@95..96 " "
-          LITERAL@96..104
-            STRING@96..104 "\"Totals\""
-        R_PAREN@104..105 ")"
-    WHITESPACE@105..106 "\n"
-    PIPE@106..107 "|"
-    WHITESPACE@107..108 " "
-    SORT_OP@108..126
-      IDENT@108..112 "sort"
-      WHITESPACE@112..113 " "
-      IDENT@113..115 "by"
-      WHITESPACE@115..116 " "
-      SORT_KEY@116..126
-        NAME_REF@116..121
-          IDENT@116..121 "total"
-        WHITESPACE@121..122 " "
-        IDENT@122..126 "desc"
-  WHITESPACE@126..127 "\n"
+        NAMED_EXPR@53..64
+          NAME_REF@53..64
+            IDENT@53..64 "customer_id"
+    WHITESPACE@64..65 "\n"
+    PIPE@65..66 "|"
+    WHITESPACE@66..67 " "
+    RENDER_OP@67..106
+      IDENT@67..73 "render"
+      WHITESPACE@73..74 " "
+      IDENT@74..82 "barchart"
+      WHITESPACE@82..83 " "
+      RENDER_PROPS@83..106
+        IDENT@83..87 "with"
+        WHITESPACE@87..88 " "
+        L_PAREN@88..89 "("
+        RENDER_PROP@89..105
+          NAME@89..94
+            IDENT@89..94 "title"
+          WHITESPACE@94..95 " "
+          EQ@95..96 "="
+          WHITESPACE@96..97 " "
+          LITERAL@97..105
+            STRING@97..105 "\"Totals\""
+        R_PAREN@105..106 ")"
+    WHITESPACE@106..107 "\n"
+    PIPE@107..108 "|"
+    WHITESPACE@108..109 " "
+    SORT_OP@109..127
+      IDENT@109..113 "sort"
+      WHITESPACE@113..114 " "
+      IDENT@114..116 "by"
+      WHITESPACE@116..117 " "
+      SORT_KEY@117..127
+        NAME_REF@117..122
+          IDENT@117..122 "total"
+        WHITESPACE@122..123 " "
+        IDENT@123..127 "desc"
+  WHITESPACE@127..128 "\n"
 
 error[DS0120]: `render` must be the last operator
   --> query:3:3
@@ -87,7 +87,7 @@ error[DS0120]: `render` must be the last operator
 
 with the machine-applicable fixes applied:
     from 'orders.csv'
-    | summarize total = sum(amount) by customerId
+    | summarize total = sum(amount) by customer_id
     | sort by total desc
     | render barchart with (title = "Totals")
 which parses without errors

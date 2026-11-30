@@ -1,7 +1,7 @@
 # A generated `Column1` skips names written in the same `project`.
 mode: check
 show: schema
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 from 'orders.csv' | project Column1 = qty, amount + 1
 ---- expected

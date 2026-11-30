@@ -1,18 +1,18 @@
 # After `summarize`, only its output columns exist.
 mode: check
 show: schema
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
-from 'orders.csv' | summarize total = sum(amount) by customerId | where amount > 1
+from 'orders.csv' | summarize total = sum(amount) by customer_id | where amount > 1
 ---- expected
 error[DS1001]: unknown column `amount`
-  --> query:1:73
+  --> query:1:74
   |
-1 | from 'orders.csv' | summarize total = sum(amount) by customerId | where amount > 1
-  |                                                                         ^^^^^^ no column named `amount` here
+1 | from 'orders.csv' | summarize total = sum(amount) by customer_id | where amount > 1
+  |                                                                          ^^^^^^ no column named `amount` here
   |
-  = note: columns available at this point: customerId, total
+  = note: columns available at this point: customer_id, total
 
 query 1 columns:
-  customerId: string
+  customer_id: string
   total: real

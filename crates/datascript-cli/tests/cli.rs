@@ -43,10 +43,10 @@ fn ds() -> Command {
     Command::from_std(ds_process())
 }
 
-const TWO_ROWS: &str = "from 'orders.csv' | take 2 | project orderId, amount";
+const TWO_ROWS: &str = "from 'orders.csv' | take 2 | project order_id, amount";
 
 const TWO_QUERIES: &str = "let o = 'orders.csv';
-from o | take 2 | project orderId;
+from o | take 2 | project order_id;
 
 from o | summarize n = count()";
 
@@ -178,11 +178,11 @@ fn run_prints_a_table() {
         .assert()
         .success()
         .stdout(
-            "orderId | amount\n\
-         string  | real\n\
-         --------+-------\n\
-         o-0001  |  183.5\n\
-         o-0002  |   88.5\n",
+            "order_id | amount\n\
+         string   | real\n\
+         ---------+-------\n\
+         o-0001   |  183.5\n\
+         o-0002   |   88.5\n",
         );
 }
 
@@ -193,7 +193,7 @@ fn run_a_script_file_resolves_paths_against_its_directory() {
         .arg(repo_dir().join("examples/orders.ds"))
         .assert()
         .success()
-        .stdout(contains("orderId | amount\n").and(contains("o-0010  | 107.5")));
+        .stdout(contains("order_id | amount\n").and(contains("o-0010   | 107.5")));
 }
 
 #[test]
@@ -203,13 +203,13 @@ fn run_the_readme_example() {
         .assert()
         .success()
         .stdout(
-            contains("customerId | month                | revenue\n")
-                .and(contains("string     | datetime             | real\n")),
+            contains("customer_id | month                | revenue\n")
+                .and(contains("string      | datetime             | real\n")),
         )
         .stderr(
             contains("info[DS5001]: charts are not drawn on the command line")
                 .and(contains("this `timechart` is printed as a table"))
-                // `on customerId` merges the key into one column (D-019).
+                // `on customer_id` merges the key into one column (D-019).
                 .and(contains("DS1007").not()),
         );
 }
@@ -218,7 +218,7 @@ fn run_the_readme_example() {
 
 const TWO_CHARTS: &str = "from 'orders.csv' | count | render card;
 from 'orders.csv' | count | render table;
-from 'orders.csv' | summarize n = count() by customerId | top 2 by n | render barchart";
+from 'orders.csv' | summarize n = count() by customer_id | top 2 by n | render barchart";
 
 #[test]
 fn two_charts_give_one_ds5001_for_any_format() {
@@ -267,7 +267,7 @@ fn run_reads_stdin() {
         .write_stdin(TWO_ROWS)
         .assert()
         .success()
-        .stdout(contains("o-0002  |   88.5"));
+        .stdout(contains("o-0002   |   88.5"));
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn run_csv() {
     ds().args(["run", "-e", TWO_ROWS, "--format", "csv"])
         .assert()
         .success()
-        .stdout("orderId,amount\no-0001,183.5\no-0002,88.5\n");
+        .stdout("order_id,amount\no-0001,183.5\no-0002,88.5\n");
 }
 
 #[test]
@@ -284,7 +284,7 @@ fn run_ndjson() {
         .assert()
         .success()
         .stdout(
-            "{\"orderId\":\"o-0001\",\"amount\":183.5}\n{\"orderId\":\"o-0002\",\"amount\":88.5}\n",
+            "{\"order_id\":\"o-0001\",\"amount\":183.5}\n{\"order_id\":\"o-0002\",\"amount\":88.5}\n",
         );
 }
 
@@ -301,8 +301,8 @@ fn run_json_has_one_object_per_query_statement() {
         serde_json::json!([
             {
                 "statement": 2,
-                "columns": [{"name": "orderId", "type": "string"}],
-                "rows": [{"orderId": "o-0001"}, {"orderId": "o-0002"}],
+                "columns": [{"name": "order_id", "type": "string"}],
+                "rows": [{"order_id": "o-0001"}, {"order_id": "o-0002"}],
             },
             {
                 "statement": 4,
@@ -324,7 +324,7 @@ fn run_arrow_writes_an_ipc_file() {
         .stdout("");
     let file = std::fs::File::open(&path).unwrap();
     let reader = arrow_ipc::reader::FileReader::try_new(file, None).unwrap();
-    assert_eq!(reader.schema().field(0).name(), "orderId");
+    assert_eq!(reader.schema().field(0).name(), "order_id");
     let rows: usize = reader.map(|b| b.unwrap().num_rows()).sum();
     assert_eq!(rows, 2);
 }
@@ -350,7 +350,7 @@ fn run_output_writes_a_file() {
         .stdout("");
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
-        "orderId,amount\no-0001,183.5\no-0002,88.5\n"
+        "order_id,amount\no-0001,183.5\no-0002,88.5\n"
     );
 }
 
@@ -366,11 +366,11 @@ fn run_output_writes_table_json_and_ndjson() {
         .stdout("");
     assert_eq!(
         std::fs::read_to_string(&table_path).unwrap(),
-        "orderId | amount\n\
-         string  | real\n\
-         --------+-------\n\
-         o-0001  |  183.5\n\
-         o-0002  |   88.5\n"
+        "order_id | amount\n\
+         string   | real\n\
+         ---------+-------\n\
+         o-0001   |  183.5\n\
+         o-0002   |   88.5\n"
     );
 
     let json_path = dir.path().join("out.json");
@@ -387,12 +387,12 @@ fn run_output_writes_table_json_and_ndjson() {
             {
                 "statement": 1,
                 "columns": [
-                    {"name": "orderId", "type": "string"},
+                    {"name": "order_id", "type": "string"},
                     {"name": "amount", "type": "real"},
                 ],
                 "rows": [
-                    {"orderId": "o-0001", "amount": 183.5},
-                    {"orderId": "o-0002", "amount": 88.5},
+                    {"order_id": "o-0001", "amount": 183.5},
+                    {"order_id": "o-0002", "amount": 88.5},
                 ],
             }
         ])
@@ -406,7 +406,7 @@ fn run_output_writes_table_json_and_ndjson() {
         .stdout("");
     assert_eq!(
         std::fs::read_to_string(&ndjson_path).unwrap(),
-        "{\"orderId\":\"o-0001\",\"amount\":183.5}\n{\"orderId\":\"o-0002\",\"amount\":88.5}\n"
+        "{\"order_id\":\"o-0001\",\"amount\":183.5}\n{\"order_id\":\"o-0002\",\"amount\":88.5}\n"
     );
 }
 
@@ -427,9 +427,9 @@ fn run_table_prints_each_query_with_its_line() {
         .success()
         .stdout(
             "== query 1 (line 2) ==\n\
-         orderId\n\
+         order_id\n\
          string\n\
-         -------\n\
+         --------\n\
          o-0001\n\
          o-0002\n\
          \n\
@@ -479,7 +479,7 @@ fn statement_picks_one_query() {
     ds().args(["run", "-e", TWO_QUERIES, "--statement", "1"])
         .assert()
         .success()
-        .stdout(predicate::str::starts_with("orderId\n"));
+        .stdout(predicate::str::starts_with("order_id\n"));
 }
 
 #[test]
@@ -515,16 +515,16 @@ fn max_rows_cuts_tables_with_a_footer() {
     ds().args([
         "run",
         "-e",
-        "from 'orders.csv' | project orderId",
+        "from 'orders.csv' | project order_id",
         "--max-rows",
         "2",
     ])
     .assert()
     .success()
     .stdout(
-        "orderId\n\
+        "order_id\n\
              string\n\
-             -------\n\
+             --------\n\
              o-0001\n\
              o-0002\n\
              … 48 more rows (show them with --max-rows 50)\n",
@@ -533,7 +533,7 @@ fn max_rows_cuts_tables_with_a_footer() {
 
 #[test]
 fn max_rows_defaults_to_100_and_0_shows_everything() {
-    let program = "from 'orders.csv' | join kind = inner (from 'orders.csv' | project customerId) on customerId | project orderId";
+    let program = "from 'orders.csv' | join kind = inner (from 'orders.csv' | project customer_id) on customer_id | project order_id";
     let default = ds().args(["run", "-e", program]).output().unwrap();
     let text = String::from_utf8(default.stdout).unwrap();
     assert_eq!(text.lines().count(), 3 + 100 + 1, "{text}");
@@ -920,26 +920,26 @@ fn table_registers_a_host_table() {
     ds().args([
         "run",
         "-e",
-        "from o | take 1 | project orderId",
+        "from o | take 1 | project order_id",
         "--table",
         "o=orders.csv",
     ])
     .assert()
     .success()
-    .stdout("orderId\nstring\n-------\no-0001\n");
+    .stdout("order_id\nstring\n--------\no-0001\n");
 }
 
 #[test]
 fn table_paths_resolve_against_the_current_directory() {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("q.ds");
-    std::fs::write(&script, "from o | take 1 | project orderId").unwrap();
+    std::fs::write(&script, "from o | take 1 | project order_id").unwrap();
     ds().arg("run")
         .arg(&script)
         .args(["--table", "o=orders.csv", "--format", "csv"])
         .assert()
         .success()
-        .stdout("orderId\no-0001\n");
+        .stdout("order_id\no-0001\n");
 }
 
 #[test]
@@ -984,7 +984,7 @@ fn several_table_flags_and_a_glob_table() {
     ds().args([
         "run",
         "-e",
-        "from o | join c on customerId | sort by orderId asc | take 2 | project orderId, name",
+        "from o | join c on customer_id | sort by order_id asc | take 2 | project order_id, name",
         "--table",
         "o=orders.csv",
         "--table",
@@ -994,7 +994,7 @@ fn several_table_flags_and_a_glob_table() {
     ])
     .assert()
     .success()
-    .stdout(contains("orderId,name\no-0001,").and(contains("\no-0002,")));
+    .stdout(contains("order_id,name\no-0001,").and(contains("\no-0002,")));
 
     // A `--table` whose path is a glob reads every matching file, resolved against the current
     // directory even when the script sits elsewhere.
@@ -1100,7 +1100,7 @@ fn check_deny_warnings_fails_on_warnings_but_not_info() {
 
     // Only an info diagnostic (`DS1007`, renamed join column): `--deny-warnings` still exits 0.
     let info_query =
-        "from 'orders.csv' | join (from 'orders.csv' | project customerId, amount) on customerId";
+        "from 'orders.csv' | join (from 'orders.csv' | project customer_id, amount) on customer_id";
     ds().args(["check", "-", "--deny-warnings"])
         .write_stdin(info_query)
         .assert()
@@ -1216,7 +1216,7 @@ fn explain_prints_the_plan() {
     ds().args([
         "explain",
         "-e",
-        "from 'orders.csv' | take 1 | project orderId",
+        "from 'orders.csv' | take 1 | project order_id",
     ])
     .assert()
     .success()
@@ -1263,13 +1263,13 @@ fn explain_several_queries_and_render() {
     ds().args([
         "explain",
         "-e",
-        "from 'orders.csv' | summarize revenue = sum(amount) by customerId | render barchart with (title = 'Rev')",
+        "from 'orders.csv' | summarize revenue = sum(amount) by customer_id | render barchart with (title = 'Rev')",
     ])
     .assert()
     .success()
     .stdout(
         contains("Aggregate:")
-            .and(contains("render: barchart x=customerId y=[revenue] title=\"Rev\"\n")),
+            .and(contains("render: barchart x=customer_id y=[revenue] title=\"Rev\"\n")),
     )
     .stderr("");
 }
@@ -1353,10 +1353,10 @@ fn ctrl_c_stops_a_running_query() {
 
     // Query 1 flushes a row immediately, proving `ds` has started and installed its SIGINT
     // handler; query 2 then runs a 14-way self-join that would outlast the test.
-    let join = "join kind = inner (from 'orders.csv' | project customerId) on customerId";
+    let join = "join kind = inner (from 'orders.csv' | project customer_id) on customer_id";
     let program = format!(
-        "from 'orders.csv' | take 1 | project orderId;\n\
-         from 'orders.csv' | project customerId | {} | summarize n = count()",
+        "from 'orders.csv' | take 1 | project order_id;\n\
+         from 'orders.csv' | project customer_id | {} | summarize n = count()",
         vec![join; 14].join(" | ")
     );
     let mut stderr_file = tempfile::tempfile().unwrap();
@@ -1494,22 +1494,22 @@ fn lsp_speaks_the_protocol_on_stdio() {
 
 #[test]
 fn zero_row_results_are_valid_in_every_format() {
-    let query = "from 'orders.csv' | take 0 | project orderId, amount";
+    let query = "from 'orders.csv' | take 0 | project order_id, amount";
 
     ds().args(["run", "-e", query, "--format", "table"])
         .assert()
         .success()
         .stdout(
-            "orderId | amount\n\
-             string  | real\n\
-             --------+-------\n",
+            "order_id | amount\n\
+             string   | real\n\
+             ---------+-------\n",
         )
         .stderr("");
 
     ds().args(["run", "-e", query, "--format", "csv"])
         .assert()
         .success()
-        .stdout("orderId,amount\n")
+        .stdout("order_id,amount\n")
         .stderr("");
 
     let json_out = ds()
@@ -1525,7 +1525,7 @@ fn zero_row_results_are_valid_in_every_format() {
             {
                 "statement": 1,
                 "columns": [
-                    {"name": "orderId", "type": "string"},
+                    {"name": "order_id", "type": "string"},
                     {"name": "amount", "type": "real"},
                 ],
                 "rows": [],
@@ -1549,7 +1549,7 @@ fn zero_row_results_are_valid_in_every_format() {
         arrow_ipc::reader::FileReader::try_new(std::io::Cursor::new(&arrow_out.stdout), None)
             .unwrap();
     assert_eq!(reader.schema().fields().len(), 2);
-    assert_eq!(reader.schema().field(0).name(), "orderId");
+    assert_eq!(reader.schema().field(0).name(), "order_id");
     assert_eq!(reader.schema().field(1).name(), "amount");
     let rows: usize = reader.map(|b| b.unwrap().num_rows()).sum();
     assert_eq!(rows, 0);
@@ -1572,8 +1572,8 @@ fn let_only_program_writes_nothing_and_creates_no_output_file() {
 
 #[test]
 fn warnings_go_to_stderr_and_leave_stdout_parseable() {
-    // `sort by orderId` without `asc`/`desc` emits `warning[DS2103]`.
-    let query = "from 'orders.csv' | sort by orderId | take 2 | project orderId, amount";
+    // `sort by order_id` without `asc`/`desc` emits `warning[DS2103]`.
+    let query = "from 'orders.csv' | sort by order_id | take 2 | project order_id, amount";
 
     let csv_out = ds()
         .args(["run", "-e", query, "--format", "csv"])
@@ -1583,7 +1583,7 @@ fn warnings_go_to_stderr_and_leave_stdout_parseable() {
     assert!(String::from_utf8_lossy(&csv_out.stderr).contains("warning[DS2103]"));
     assert_eq!(
         String::from_utf8(csv_out.stdout).unwrap(),
-        "orderId,amount\no-0001,183.5\no-0002,88.5\n"
+        "order_id,amount\no-0001,183.5\no-0002,88.5\n"
     );
 
     let json_out = ds()
@@ -1653,11 +1653,11 @@ fn statement_with_json_keeps_line_number_and_skips_failing_sibling() {
 
     // Selecting statement 2 succeeds even when statement 1 fails at runtime.
     let mixed = "from 'orders.csv' | take 1 | extend z = 1 / (tolong(amount) - tolong(amount));\n\
-                 from 'orders.csv' | take 1 | project orderId";
+                 from 'orders.csv' | take 1 | project order_id";
     ds().args(["run", "-e", mixed, "--statement", "2", "--format", "csv"])
         .assert()
         .success()
-        .stdout("orderId\no-0001\n")
+        .stdout("order_id\no-0001\n")
         .stderr("");
     ds().args(["run", "-e", mixed, "--statement", "1"])
         .assert()
@@ -1787,7 +1787,7 @@ fn broken_pipe_exits_0_for_all_formats_check_json_and_explain() {
     let explain_script = dir.path().join("many_queries.ds");
     let one_query = format!(
         "from '{}' | where amount > 0 | extend a = amount + 1, b = amount + 2, \
-         c = amount + 3, d = amount + 4 | project orderId, customerId, amount, a, b, c, d;\n",
+         c = amount + 3, d = amount + 4 | project order_id, customer_id, amount, a, b, c, d;\n",
         orders_path()
     );
     std::fs::write(&explain_script, one_query.repeat(3_000)).unwrap();
@@ -1854,7 +1854,7 @@ fn duplicate_table_flags_last_wins_in_run_check_and_explain() {
         .stdout(
             contains("Scan: table `t`")
                 .and(contains("name: string"))
-                .and(contains("orderId").not()),
+                .and(contains("order_id").not()),
         )
         .stderr("");
 }
@@ -1866,14 +1866,14 @@ fn missing_table_file_unused_exits_0_and_referenced_exits_1_with_ds3008() {
     ds().args([
         "run",
         "-e",
-        "from 'orders.csv' | take 1 | project orderId",
+        "from 'orders.csv' | take 1 | project order_id",
         "--format",
         "csv",
     ])
     .args(missing)
     .assert()
     .success()
-    .stdout("orderId\no-0001\n")
+    .stdout("order_id\no-0001\n")
     .stderr("");
 
     ds().args(["check", "-"])

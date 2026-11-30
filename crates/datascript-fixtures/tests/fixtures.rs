@@ -67,7 +67,7 @@ fn orders_parquet_has_the_same_rows_as_orders_csv() {
         .expect("valid parquet")
         .build()
         .expect("reader");
-    let mut csv = String::from("orderId,customerId,amount,timestamp\n");
+    let mut csv = String::from("order_id,customer_id,amount,timestamp\n");
     for batch in reader {
         let batch = batch.expect("batch");
         let ids = batch.column(0).as_string::<i32>();

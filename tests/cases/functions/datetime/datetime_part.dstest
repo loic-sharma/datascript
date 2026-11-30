@@ -2,7 +2,7 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| where orderId == 'o-0001'
+| where order_id == 'o-0001'
 | extend t = datetime(2024-12-30T13:45:07.123456Z)
 | project y = datetime_part('year', t), q = datetime_part('quarter', t), mo = datetime_part('month', t), w = datetime_part('week_of_year', t), d = datetime_part('day', t), doy = datetime_part('dayofyear', t), h = datetime_part('hour', t), mi = datetime_part('minute', t), s = datetime_part('second', t), ms = datetime_part('millisecond', t), us = datetime_part('microsecond', t), ns = datetime_part('nanosecond', t), up = datetime_part('Year', t)
 ---- expected

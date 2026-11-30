@@ -388,8 +388,8 @@ mod tests {
         assert_eq!(
             types,
             [
-                ("orderId", &DataType::Utf8),
-                ("customerId", &DataType::Utf8),
+                ("order_id", &DataType::Utf8),
+                ("customer_id", &DataType::Utf8),
                 ("amount", &DataType::Float64),
                 (
                     "timestamp",

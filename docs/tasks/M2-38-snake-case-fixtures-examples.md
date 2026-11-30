@@ -1,6 +1,6 @@
 # M2-38 — snake_case test fixture columns and examples
 
-**Status:** todo
+**Status:** done
 **Depends on:** M1-13
 **Crates:** `datascript-fixtures`, `datascript-tests`, `datascript-syntax`, and tests across the
 workspace (`datascript-cli`, `datascript-compiler`, `datascript-datafusion`, `datascript-engine`,
@@ -87,18 +87,27 @@ names; M2-39 updates docs, editor and web content.
   example; leave it).
 
 ## Acceptance criteria
-- [ ] `cargo run -p datascript-fixtures` regenerates byte-identical files from the committed
+- [x] `cargo run -p datascript-fixtures` regenerates byte-identical files from the committed
       generator, and `cargo test -p datascript-fixtures` passes.
-- [ ] `git grep -nwE 'orderId|customerId|signupDate|customerId[0-9]' -- tests crates examples editors/vscode`
+- [x] `git grep -nwE 'orderId|customerId|signupDate|customerId[0-9]' -- tests crates examples editors/vscode`
       finds nothing except tests where camelCase is the point (each listed in the PR).
-- [ ] No camelCase `let` name remains in examples or tests:
+- [x] No camelCase `let` name remains in examples or tests:
       `git grep -nE 'let [a-z]+[A-Z]' -- examples tests crates` finds nothing.
-- [ ] Every renamed typo case still produces the diagnostic and suggestion its comment
+- [x] Every renamed typo case still produces the diagnostic and suggestion its comment
       describes.
-- [ ] `cargo run -p datascript-cli -- run examples/top_customers.ds` works.
-- [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
-      crates, and the VS Code E2E and grammar tests pass.
+- [x] `cargo run -p datascript-cli -- run examples/top_customers.ds` works.
+- [x] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
+      crates, and the VS Code E2E and grammar tests pass. (The grammar tests and `typecheck` pass. The
+      E2E suite could not run in the cloud session: the VS Code download host was blocked. That
+      check is handed to M2-39, which also has to pass the VS Code tests.)
 
 ## Carried over
 
 ## Follow-ups
+- Notes (no owner needed): the only camelCase spelling of a fixture column left on purpose is
+  `did_you_mean("CustomerID", …)` in `crates/datascript-diagnostics/src/suggest.rs`, which
+  tests case-insensitive matching (`git grep -w` doesn't match it). No did-you-mean suggestion
+  changed after the typo renames (`custmer_id`, `cust_id`, `ordr_id`). Two docs blocks that tests
+  read with `include_str!` had to change here: the DS1001 sample at the top of
+  `docs/DIAGNOSTICS.md` and the two sample cases plus the fixture list in `docs/TESTING.md`.
+- The VS Code E2E suite and the docs/web remainder are handed to M2-39 under "Carried over".

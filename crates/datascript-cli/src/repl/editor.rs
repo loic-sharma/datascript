@@ -615,10 +615,10 @@ mod tests {
         let narrowed = values(
             &repl,
             &rt,
-            "from 'tests/data/orders.csv' | project amount, orderId | where ",
+            "from 'tests/data/orders.csv' | project amount, order_id | where ",
         );
-        assert_eq!(&narrowed[..2], ["amount", "orderId"]);
-        assert!(!narrowed.contains(&"customerId".to_string()));
+        assert_eq!(&narrowed[..2], ["amount", "order_id"]);
+        assert!(!narrowed.contains(&"customer_id".to_string()));
         assert!(!narrowed.contains(&"timestamp".to_string()));
 
         // Mid-line completion replaces the word at the cursor without adding a second space.
@@ -642,7 +642,7 @@ mod tests {
         let after_project = values(&repl, &rt, "from big | project ");
         assert_eq!(
             &after_project[..4],
-            ["orderId", "customerId", "amount", "timestamp"]
+            ["order_id", "customer_id", "amount", "timestamp"]
         );
         assert_eq!(values(&repl, &rt, "from big | where am"), ["amount"]);
 
@@ -693,7 +693,7 @@ mod tests {
             &rt,
             "from 'tests/data/does-not-exist.csv' | project ",
         );
-        for col in ["orderId", "customerId", "amount", "timestamp"] {
+        for col in ["order_id", "customer_id", "amount", "timestamp"] {
             assert!(!after_project.contains(&col.to_string()));
         }
         assert!(values(&repl, &rt, "from nope | where am").is_empty());
@@ -892,7 +892,7 @@ mod tests {
         assert_eq!(items[0].span, reedline::Span::new(37, 39));
 
         // Multi-byte UTF-8 before the cursor preserves byte spans.
-        let utf8 = "from 'tests/data/orders.csv' | where customerId == 'café' and am";
+        let utf8 = "from 'tests/data/orders.csv' | where customer_id == 'café' and am";
         let items = suggestions_at(&repl, &rt, utf8, utf8.len());
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].value, "amount");

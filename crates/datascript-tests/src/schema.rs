@@ -1,6 +1,6 @@
 //! The `schema:` header and the mock schema provider built from it.
 //!
-//! `schema: orders(orderId: string, amount: real); 'data/x.csv'(n: long)` declares the schemas a
+//! `schema: orders(order_id: string, amount: real); 'data/x.csv'(n: long)` declares the schemas a
 //! `check` or `explain` case sees without reading any file (TESTING.md, "Header keys"). Type names
 //! are DataScript types (LANGUAGE.md §5), mapped to the canonical Arrow types by the compiler's
 //! own mapping, so cases see exactly the types a real source would have.
@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn parses_tables_and_types() {
         let p = parse(
-            "orders(orderId: string, amount: real, ts: datetime); \
+            "orders(order_id: string, amount: real, ts: datetime); \
              '../data/x.csv'(['order id']: long, j: dynamic); empty()",
         )
         .unwrap();

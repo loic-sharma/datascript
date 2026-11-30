@@ -2,15 +2,15 @@
 mode: run
 ---- query
 from '../../data/orders.csv'
-| summarize revenue = sum(amount), orders = count() by customerId
+| summarize revenue = sum(amount), orders = count() by customer_id
 | top 3 by revenue desc
-| render barchart with (xcolumn = customerId, ycolumns = revenue, series = orders,
+| render barchart with (xcolumn = customer_id, ycolumns = revenue, series = orders,
     kind = stacked100, ymin = -1.5, ymax = 3000, legend = visible)
 ---- expected
-customerId | revenue | orders
-string     | real    | long
------------+---------+-------
-c-042      | 1250.5  |      7
-c-007      |  980.0  |      6
-c-113      |  402.25 |      4
-render: barchart x=customerId y=[revenue] series=[orders] ymin=-1.5 ymax=3000 stacking=stacked100
+customer_id | revenue | orders
+string      | real    | long
+------------+---------+-------
+c-042       | 1250.5  |      7
+c-007       |  980.0  |      6
+c-113       |  402.25 |      4
+render: barchart x=customer_id y=[revenue] series=[orders] ymin=-1.5 ymax=3000 stacking=stacked100

@@ -1,7 +1,7 @@
 # Common mistakes with the conversion functions: wrong argument counts. (They take a value of any type: one that
 # does not convert becomes null, LANGUAGE.md §7.)
 mode: check
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 from 'orders.csv'
 | project

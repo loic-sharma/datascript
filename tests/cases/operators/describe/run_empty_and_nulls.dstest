@@ -23,8 +23,8 @@ value       | string      |     0 |            null |             0 | null   | n
 column_name | column_type | count | null_percentage | approx_unique | min    | max    | avg  | std  | q25    | q50    | q75
 string      | string      | long  | real            | long          | string | string | real | real | string | string | string
 ------------+-------------+-------+-----------------+---------------+--------+--------+------+------+--------+--------+-------
-orderId     | string      |     0 |            null |             0 | null   | null   | null | null | null   | null   | null
-customerId  | string      |     0 |            null |             0 | null   | null   | null | null | null   | null   | null
+order_id    | string      |     0 |            null |             0 | null   | null   | null | null | null   | null   | null
+customer_id | string      |     0 |            null |             0 | null   | null   | null | null | null   | null   | null
 amount      | real        |     0 |            null |             0 | null   | null   | null | null | null   | null   | null
 timestamp   | datetime    |     0 |            null |             0 | null   | null   | null | null | null   | null   | null
 

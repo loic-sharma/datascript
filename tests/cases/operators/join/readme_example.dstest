@@ -1,28 +1,28 @@
-# The README example: `on customerId` gives one `customerId` column and no DS1007 (D-019).
+# The README example: `on customer_id` gives one `customer_id` column and no DS1007 (D-019).
 mode: check
 show: schema
-schema: 'orders.csv'(orderId: string, customerId: string, amount: real, qty: long, timestamp: datetime)
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
-let topCustomers = from 'orders.csv'
-| summarize revenue = sum(amount) by customerId
+let top_customers = from 'orders.csv'
+| summarize revenue = sum(amount) by customer_id
 | top 10 by revenue desc;
 
 from 'orders.csv'
-| join kind = inner topCustomers on customerId;
+| join kind = inner top_customers on customer_id;
 
 from 'orders.csv'
-| join kind = inner topCustomers on customerId
-| summarize revenue = sum(amount) by customerId, month = startofmonth(timestamp)
+| join kind = inner top_customers on customer_id
+| summarize revenue = sum(amount) by customer_id, month = startofmonth(timestamp)
 ---- expected
 query 1 columns:
-  orderId: string
-  customerId: string
+  order_id: string
+  customer_id: string
   amount: real
   qty: long
   timestamp: datetime
   revenue: real
 
 query 2 columns:
-  customerId: string
+  customer_id: string
   month: datetime
   revenue: real

@@ -851,7 +851,7 @@ mod tests {
     #[test]
     fn batch_frame_round_trips_header_and_arrow_ipc_stream() {
         let schema = Arc::new(Schema::new(vec![
-            Field::new("customerId", DataType::Utf8, true),
+            Field::new("customer_id", DataType::Utf8, true),
             Field::new("amount", DataType::Float64, true),
         ]));
         let batch = RecordBatch::try_new(

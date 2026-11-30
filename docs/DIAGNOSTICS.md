@@ -10,11 +10,11 @@ guide and the registry of error codes.
 error[DS1001]: unknown column `amout`
   ┌─ top_customers.ds:3:27
   │
-3 │ | summarize revenue = sum(amout) by customerId
+3 │ | summarize revenue = sum(amout) by customer_id
   │                           ^^^^^ no column named `amout` here
   │
   = help: a column with a similar name exists: `amount`
-  = note: columns available at this point: orderId, customerId, amount, timestamp
+  = note: columns available at this point: order_id, customer_id, amount, timestamp
 ```
 
 ```

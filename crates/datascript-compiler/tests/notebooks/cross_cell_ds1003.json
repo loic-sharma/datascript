@@ -4,7 +4,7 @@
   },
   "schemas": {
     "orders.csv": [
-      { "name": "orderId", "type": "string" },
+      { "name": "order_id", "type": "string" },
       { "name": "amount", "type": "real" }
     ]
   },

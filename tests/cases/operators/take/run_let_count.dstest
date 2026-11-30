@@ -2,22 +2,22 @@
 mode: run
 ---- query
 let n = 2;
-from '../../../data/orders.csv' | sort by orderId asc | take n | project orderId;
-from '../../../data/orders.csv' | top n by amount desc | project orderId, amount;
-from '../../../data/orders.csv' | take 0 | project orderId
+from '../../../data/orders.csv' | sort by order_id asc | take n | project order_id;
+from '../../../data/orders.csv' | top n by amount desc | project order_id, amount;
+from '../../../data/orders.csv' | take 0 | project order_id
 ---- expected
-orderId
+order_id
 string
--------
+--------
 o-0001
 o-0002
 
-orderId | amount
-string  | real
---------+-------
-o-0006  | 251.75
-o-0028  | 245.75
+order_id | amount
+string   | real
+---------+-------
+o-0006   | 251.75
+o-0028   | 245.75
 
-orderId
+order_id
 string
--------
+--------

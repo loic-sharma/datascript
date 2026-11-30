@@ -31,7 +31,7 @@ fn unknown_column() -> (Diagnostic, SourceMap) {
     let mut sources = SourceMap::new();
     let f = sources.add(
         "top_customers.ds",
-        "'orders.csv'\n| where amount > 0\n| summarize revenue = sum(amout) by customerId\n",
+        "'orders.csv'\n| where amount > 0\n| summarize revenue = sum(amout) by customer_id\n",
     );
     let d = Diagnostic::error(codes::DS1001, "unknown column `amout`")
         .primary(
@@ -42,7 +42,7 @@ fn unknown_column() -> (Diagnostic, SourceMap) {
             "a column with a similar name exists: `amount`",
             Suggestion::replace(find(&sources, f, "amout", 0), "amount"),
         )
-        .note("columns available at this point: orderId, customerId, amount, timestamp");
+        .note("columns available at this point: order_id, customer_id, amount, timestamp");
     (d, sources)
 }
 
@@ -120,7 +120,7 @@ fn plain_output_matches_testing_md() {
             "no column named `amout` here",
         )
         .help("a column with a similar name exists: `amount`")
-        .note("columns available at this point: orderId, customerId, amount, timestamp");
+        .note("columns available at this point: order_id, customer_id, amount, timestamp");
     assert_eq!(plain(&d, &sources), expected);
 }
 

@@ -43,7 +43,7 @@ describe('in an untrusted workspace', () => {
     // A syntax error and an unknown column: finding the second means reading orders.csv.
     const document = await open(
       'query.ds',
-      "from 'orders.csv' | where amount = 1 | project amout | sort by orderId\n",
+      "from 'orders.csv' | where amount = 1 | project amout | sort by order_id\n",
     );
     await waitForCodes(document.uri, ['DS0110']);
     // No schema check follows later either.

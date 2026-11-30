@@ -1,1 +1,1 @@
-from '../tests/data/orders.csv' | where amount > 100 | project orderId, amount | take 5
+from '../tests/data/orders.csv' | where amount > 100 | project order_id, amount | take 5

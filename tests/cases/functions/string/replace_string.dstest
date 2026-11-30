@@ -2,7 +2,7 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| where orderId == 'o-0001'
+| where order_id == 'o-0001'
 | project a = replace_string('a.b.c', '.', '/'), b = replace_string('aaa', 'aa', 'b'), c = replace_string('abc', '', 'x')
 ---- expected
 a      | b      | c

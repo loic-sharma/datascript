@@ -1,6 +1,6 @@
 # Two independent render errors are both reported.
 mode: check
-schema: t(customerId: string, month: datetime, revenue: real, n: long)
+schema: t(customer_id: string, month: datetime, revenue: real, n: long)
 ---- query
 from t
 | render timechart with (titel = "x", ycolumns = revenu)
@@ -21,4 +21,4 @@ error[DS1001]: unknown column `revenu`
   |                                                  ^^^^^^ no column named `revenu` here
   |
   = help: a column with a similar name exists: `revenue`
-  = note: columns available at this point: customerId, month, revenue, n
+  = note: columns available at this point: customer_id, month, revenue, n

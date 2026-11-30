@@ -1,12 +1,12 @@
 # The right side of `join` and `union` is a table without `from`; a pipeline there is parenthesized and starts with `from`.
 mode: syntax
 ---- query
-from orders | join customers on customerId;
+from orders | join customers on customer_id;
 from orders | join (from 'c.csv' | where active) on id;
 from 'a.csv' | union 'b.csv', (from 'c.csv' | where active)
 ---- expected
-PROGRAM@0..160
-  PIPELINE@0..42
+PROGRAM@0..161
+  PIPELINE@0..43
     IDENT@0..4 "from"
     WHITESPACE@4..5 " "
     NAME_REF@5..11
@@ -14,7 +14,7 @@ PROGRAM@0..160
     WHITESPACE@11..12 " "
     PIPE@12..13 "|"
     WHITESPACE@13..14 " "
-    JOIN_OP@14..42
+    JOIN_OP@14..43
       IDENT@14..18 "join"
       WHITESPACE@18..19 " "
       NAME_REF@19..28
@@ -22,73 +22,73 @@ PROGRAM@0..160
       WHITESPACE@28..29 " "
       IDENT@29..31 "on"
       WHITESPACE@31..32 " "
-      NAME_REF@32..42
-        IDENT@32..42 "customerId"
-  SEMICOLON@42..43 ";"
-  WHITESPACE@43..44 "\n"
-  PIPELINE@44..98
-    IDENT@44..48 "from"
-    WHITESPACE@48..49 " "
-    NAME_REF@49..55
-      IDENT@49..55 "orders"
-    WHITESPACE@55..56 " "
-    PIPE@56..57 "|"
-    WHITESPACE@57..58 " "
-    JOIN_OP@58..98
-      IDENT@58..62 "join"
-      WHITESPACE@62..63 " "
-      PAREN_EXPR@63..92
-        L_PAREN@63..64 "("
-        PIPELINE@64..91
-          IDENT@64..68 "from"
-          WHITESPACE@68..69 " "
-          LITERAL@69..76
-            STRING@69..76 "'c.csv'"
-          WHITESPACE@76..77 " "
-          PIPE@77..78 "|"
-          WHITESPACE@78..79 " "
-          WHERE_OP@79..91
-            IDENT@79..84 "where"
-            WHITESPACE@84..85 " "
-            NAME_REF@85..91
-              IDENT@85..91 "active"
-        R_PAREN@91..92 ")"
-      WHITESPACE@92..93 " "
-      IDENT@93..95 "on"
-      WHITESPACE@95..96 " "
-      NAME_REF@96..98
-        IDENT@96..98 "id"
-  SEMICOLON@98..99 ";"
-  WHITESPACE@99..100 "\n"
-  PIPELINE@100..159
-    IDENT@100..104 "from"
-    WHITESPACE@104..105 " "
-    LITERAL@105..112
-      STRING@105..112 "'a.csv'"
-    WHITESPACE@112..113 " "
-    PIPE@113..114 "|"
-    WHITESPACE@114..115 " "
-    UNION_OP@115..159
-      IDENT@115..120 "union"
-      WHITESPACE@120..121 " "
-      LITERAL@121..128
-        STRING@121..128 "'b.csv'"
-      COMMA@128..129 ","
-      WHITESPACE@129..130 " "
-      PAREN_EXPR@130..159
-        L_PAREN@130..131 "("
-        PIPELINE@131..158
-          IDENT@131..135 "from"
-          WHITESPACE@135..136 " "
-          LITERAL@136..143
-            STRING@136..143 "'c.csv'"
-          WHITESPACE@143..144 " "
-          PIPE@144..145 "|"
-          WHITESPACE@145..146 " "
-          WHERE_OP@146..158
-            IDENT@146..151 "where"
-            WHITESPACE@151..152 " "
-            NAME_REF@152..158
-              IDENT@152..158 "active"
-        R_PAREN@158..159 ")"
-  WHITESPACE@159..160 "\n"
+      NAME_REF@32..43
+        IDENT@32..43 "customer_id"
+  SEMICOLON@43..44 ";"
+  WHITESPACE@44..45 "\n"
+  PIPELINE@45..99
+    IDENT@45..49 "from"
+    WHITESPACE@49..50 " "
+    NAME_REF@50..56
+      IDENT@50..56 "orders"
+    WHITESPACE@56..57 " "
+    PIPE@57..58 "|"
+    WHITESPACE@58..59 " "
+    JOIN_OP@59..99
+      IDENT@59..63 "join"
+      WHITESPACE@63..64 " "
+      PAREN_EXPR@64..93
+        L_PAREN@64..65 "("
+        PIPELINE@65..92
+          IDENT@65..69 "from"
+          WHITESPACE@69..70 " "
+          LITERAL@70..77
+            STRING@70..77 "'c.csv'"
+          WHITESPACE@77..78 " "
+          PIPE@78..79 "|"
+          WHITESPACE@79..80 " "
+          WHERE_OP@80..92
+            IDENT@80..85 "where"
+            WHITESPACE@85..86 " "
+            NAME_REF@86..92
+              IDENT@86..92 "active"
+        R_PAREN@92..93 ")"
+      WHITESPACE@93..94 " "
+      IDENT@94..96 "on"
+      WHITESPACE@96..97 " "
+      NAME_REF@97..99
+        IDENT@97..99 "id"
+  SEMICOLON@99..100 ";"
+  WHITESPACE@100..101 "\n"
+  PIPELINE@101..160
+    IDENT@101..105 "from"
+    WHITESPACE@105..106 " "
+    LITERAL@106..113
+      STRING@106..113 "'a.csv'"
+    WHITESPACE@113..114 " "
+    PIPE@114..115 "|"
+    WHITESPACE@115..116 " "
+    UNION_OP@116..160
+      IDENT@116..121 "union"
+      WHITESPACE@121..122 " "
+      LITERAL@122..129
+        STRING@122..129 "'b.csv'"
+      COMMA@129..130 ","
+      WHITESPACE@130..131 " "
+      PAREN_EXPR@131..160
+        L_PAREN@131..132 "("
+        PIPELINE@132..159
+          IDENT@132..136 "from"
+          WHITESPACE@136..137 " "
+          LITERAL@137..144
+            STRING@137..144 "'c.csv'"
+          WHITESPACE@144..145 " "
+          PIPE@145..146 "|"
+          WHITESPACE@146..147 " "
+          WHERE_OP@147..159
+            IDENT@147..152 "where"
+            WHITESPACE@152..153 " "
+            NAME_REF@153..159
+              IDENT@153..159 "active"
+        R_PAREN@159..160 ")"
+  WHITESPACE@160..161 "\n"

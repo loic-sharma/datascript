@@ -1169,7 +1169,7 @@ mod tests {
         let (_, ran) = submit(
             &mut repl,
             &format!(
-                "from {o} | project customerId, amount | render barchart;\n\
+                "from {o} | project customer_id, amount | render barchart;\n\
                  from {o} | project timestamp, amount | render linechart;"
             ),
         );
@@ -1429,7 +1429,7 @@ mod tests {
             .filter(|i| i.kind == CompletionKind::Column)
             .map(|i| i.label.as_str())
             .collect();
-        assert_eq!(cols, ["orderId", "customerId", "amount", "timestamp"]);
+        assert_eq!(cols, ["order_id", "customer_id", "amount", "timestamp"]);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // A new file is read once on the first Tab and cached for the next.

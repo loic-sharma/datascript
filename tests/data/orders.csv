@@ -1,4 +1,4 @@
-orderId,customerId,amount,timestamp
+order_id,customer_id,amount,timestamp
 o-0001,c-042,183.5,2023-12-02T08:26:08Z
 o-0002,c-042,88.5,2023-12-07T21:01:50Z
 o-0003,c-077,47.0,2023-12-12T04:15:37Z

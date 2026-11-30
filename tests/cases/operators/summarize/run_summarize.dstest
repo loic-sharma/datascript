@@ -6,9 +6,9 @@ from '../../../data/orders.csv'
 | summarize revenue = sum(amount), avg_ = sum(amount) / count(), count() by month = startofmonth(timestamp)
 | sort by month asc;
 from '../../../data/orders.csv'
-| where customerId in ('c-001', 'c-019')
-| summarize by customerId
-| sort by customerId asc
+| where customer_id in ('c-001', 'c-019')
+| summarize by customer_id
+| sort by customer_id asc
 ---- expected
 month                | revenue | avg_               | count_
 datetime             | real    | real               | long
@@ -20,8 +20,8 @@ datetime             | real    | real               | long
 2024-04-01T00:00:00Z |  516.25 | 103.25             |      5
 2024-05-01T00:00:00Z |  504.75 |  63.09375          |      8
 
-customerId
+customer_id
 string
-----------
+-----------
 c-001
 c-019

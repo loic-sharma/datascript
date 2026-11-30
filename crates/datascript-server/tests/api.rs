@@ -91,7 +91,7 @@ fn setup_workspace() -> (tempfile::TempDir, PathBuf) {
     std::fs::create_dir_all(root.join("notebooks")).unwrap();
     std::fs::write(
         root.join("data/orders.csv"),
-        "orderId,customerId,amount\no-1,c-1,120.5\no-2,c-2,45.0\n",
+        "order_id,customer_id,amount\no-1,c-1,120.5\no-2,c-2,45.0\n",
     )
     .unwrap();
     // An outside file next to the workspace root for sandbox escape tests.
@@ -531,12 +531,12 @@ async fn whole_notebook_check_cross_cell_lets_utf16_spans_and_scope_summaries() 
                 value: None,
                 columns: Some(vec![
                     LetColumn {
-                        name: "orderId".into(),
+                        name: "order_id".into(),
                         ty: "string".into(),
                         arrow_type: None,
                     },
                     LetColumn {
-                        name: "customerId".into(),
+                        name: "customer_id".into(),
                         ty: "string".into(),
                         arrow_type: None,
                     },
@@ -696,12 +696,12 @@ async fn sandbox_enforces_ds3007_in_check_and_schema_endpoints() {
         schema.columns,
         vec![
             SchemaColumn {
-                name: "orderId".into(),
+                name: "order_id".into(),
                 ty: "string".into(),
                 arrow_type: None,
             },
             SchemaColumn {
-                name: "customerId".into(),
+                name: "customer_id".into(),
                 ty: "string".into(),
                 arrow_type: None,
             },

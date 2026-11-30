@@ -1,4 +1,4 @@
-customerId,name,country,signupDate
+customer_id,name,country,signup_date
 c-001,Ana Silva,BR,2023-01-09
 c-002,Ben Okafor,NG,2023-02-14
 c-003,Chen Wei,CN,2023-02-28
