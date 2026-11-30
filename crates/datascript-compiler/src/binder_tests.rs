@@ -96,7 +96,7 @@ fn stage_schemas_follow_each_stage() {
     );
 }
 
-/// Every name the binder makes up is snake_case (D-NNN).
+/// Every name the binder makes up is snake_case (D-072).
 #[test]
 fn generated_names_are_snake_case() {
     let cases: &[(&str, &[&str])] = &[

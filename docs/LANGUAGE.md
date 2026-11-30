@@ -340,9 +340,10 @@ do not accept a trailing `,`.
 - **Generated column names are snake_case, always** (**≠ KQL**, D-072; KQL uses PascalCase).
   This covers unnamed expressions (`column_1`, `column_2`, …), the `count` operator (`count`),
   `getschema`, `describe` and unnamed aggregates. The numbered names are spelled like the columns of
-  a headerless CSV (§3.1), so a generated name skips those too: `extend a + 1` after a three-column
+  a headerless CSV (§3.1); like any name already taken, those are skipped: `extend a + 1` after a three-column
   headerless CSV gives `column_4`. New operators follow this convention.
-- `let` names and column names in examples, docs and suggested fixes are snake_case too. User
+- `let` names and column names in examples, docs and suggested fixes should be snake_case too
+  (M2-39 renames the ones left). User
   columns are never renamed: `by`-key names and `join` collision names keep following the user's
   names.
 

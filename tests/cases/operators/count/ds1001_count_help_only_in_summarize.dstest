@@ -1,0 +1,25 @@
+# The `count()` help replaces did-you-mean in `summarize`'s aggregate list (a similar column
+# would not aggregate either), and appears nowhere else.
+mode: check
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
+---- query
+from 'orders.csv' | extend counts = 1 | summarize count;
+from 'orders.csv' | extend counts = 1 | where count > 1
+---- expected
+error[DS1001]: unknown column `count`
+  --> query:1:51
+  |
+1 | from 'orders.csv' | extend counts = 1 | summarize count;
+  |                                                   ^^^^^ no column named `count` here
+  |
+  = help: to count rows, call `count()`
+  = note: columns available at this point: order_id, customer_id, amount, qty, timestamp, counts
+
+error[DS1001]: unknown column `count`
+  --> query:2:47
+  |
+2 | from 'orders.csv' | extend counts = 1 | where count > 1
+  |                                               ^^^^^ no column named `count` here
+  |
+  = help: a column with a similar name exists: `counts`
+  = note: columns available at this point: order_id, customer_id, amount, qty, timestamp, counts

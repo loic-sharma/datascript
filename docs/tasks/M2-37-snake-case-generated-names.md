@@ -112,8 +112,9 @@ fixture columns and the examples; M2-39 updates docs, editor and web content.
       `extend` over a headerless three-column CSV gives `column_4`.
 - [x] The new decision is in DECISIONS.md, D-040 and D-062 point to it, and LANGUAGE.md §3.2 and
       §3.3 state the convention with ≠ KQL marks.
-- [x] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
-      crates, and the VS Code E2E suite pass.
+- [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
+      crates, and the VS Code E2E suite pass. (All pass locally except the VS Code E2E suite, which
+      is left to CI: see Follow-ups.)
 
 ## Carried over
 

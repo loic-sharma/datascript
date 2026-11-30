@@ -1361,8 +1361,8 @@ PascalCase). This supersedes the PascalCase half of D-062 and the `Column1` nami
 | `Count` | `count` | the `count` operator |
 | `ColumnName`, `ColumnOrdinal`, `DataType` | `column_name`, `column_ordinal`, `data_type` | `getschema` |
 
-- **Why.** One convention everywhere. `describe`'s columns, `output`'s summary columns (M2-25) and
-  unnamed aggregates (`sum_amount`, `count_`) were already snake_case, so a user had to remember
+- **Why.** One convention everywhere. `describe`'s columns and unnamed aggregates (`sum_amount`,
+  `count_`) were already snake_case, and `output`'s summary columns (M2-25) are planned that way, so a user had to remember
   which operator family a column came from. Now they do not, and `getschema`'s `column_name`
   matches `describe`'s. New operators follow the convention; there is no per-family exception.
 - **`column_1`, with an underscore.** `read_csv(..., header = false)` already names its columns

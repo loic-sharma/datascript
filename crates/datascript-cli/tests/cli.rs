@@ -257,7 +257,7 @@ fn render_table_gives_no_ds5001() {
     ds().args(["run", "-e", "from 'orders.csv' | count | render table"])
         .assert()
         .success()
-        .stdout(contains("count"))
+        .stdout(contains("count\nlong"))
         .stderr("");
 }
 

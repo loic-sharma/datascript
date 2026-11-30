@@ -748,11 +748,12 @@ impl<'a> Binder<'a> {
                     .primary(span, "this has a value on each row")
                     .help(format!(
                         "use it inside an aggregate, such as `sum({name})`, or group by \
-                             it: `by {name}`"
+                         it: `by {name}`"
                     ));
                 if name == "count" {
-                    // `summarize count` after `| count` most likely forgot the parentheses.
-                    d = Self::count_call_help(d, span);
+                    // `summarize count` after `| count` most likely forgot the parentheses, but
+                    // `sum(count)` and `by count` are as plausible, so the fix is not certain.
+                    d = Self::count_call_help(d, span, Applicability::MaybeIncorrect);
                 }
                 self.diagnostics.push(d);
                 return Expr::error(span);
@@ -788,11 +789,14 @@ impl<'a> Binder<'a> {
         match cx.cols {
             Cols::Unknown => {}
             Cols::Known(columns) => {
+                // `summarize count` with no `count` column: forgotten parentheses. A similar
+                // column name would not aggregate either, so `count()` is the only help.
+                let count_call = cx.agg == Agg::Aggregates && name == "count";
+                let lets = self.scalar_let_names();
                 let mut d =
-                    Self::unknown_column_diagnostic(&self.scalar_let_names(), span, &name, columns);
-                if cx.agg == Agg::Aggregates && name == "count" {
-                    // `summarize count`: a KQL or SQL habit, or forgotten parentheses.
-                    d = Self::count_call_help(d, span);
+                    Self::unknown_column_diagnostic(&lets, span, &name, columns, !count_call);
+                if count_call {
+                    d = Self::count_call_help(d, span, Applicability::MachineApplicable);
                 }
                 self.diagnostics.push(d);
             }
@@ -1276,31 +1280,33 @@ impl<'a> Binder<'a> {
     }
 
     fn unknown_column(&mut self, span: Span, name: &str, columns: &[Column]) {
-        let d = Self::unknown_column_diagnostic(&self.scalar_let_names(), span, name, columns);
+        let d =
+            Self::unknown_column_diagnostic(&self.scalar_let_names(), span, name, columns, true);
         self.diagnostics.push(d);
     }
 
     /// The help on a bare `count` in `summarize`'s aggregate list: `count()` counts rows.
-    fn count_call_help(d: Diagnostic, span: Span) -> Diagnostic {
+    fn count_call_help(d: Diagnostic, span: Span, applicability: Applicability) -> Diagnostic {
         d.help_with(
             "to count rows, call `count()`",
-            Suggestion::replace(span, "count()"),
+            Suggestion::new(vec![TextEdit::new(span, "count()")], applicability),
         )
     }
 
-    /// `DS1001`, with did-you-mean help and the columns available at `span`.
+    /// `DS1001`, with did-you-mean help (when `suggest`) and the columns available at `span`.
     fn unknown_column_diagnostic(
         lets: &[String],
         span: Span,
         name: &str,
         columns: &[Column],
+        suggest: bool,
     ) -> Diagnostic {
         let column_names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
         let candidates = column_names
             .iter()
             .copied()
             .chain(lets.iter().map(String::as_str));
-        let suggestions = did_you_mean(name, candidates);
+        let suggestions = did_you_mean(name, candidates.filter(|_| suggest));
         let mut d = Diagnostic::error(DS1001, format!("unknown column `{name}`"))
             .primary(span, format!("no column named `{name}` here"));
         if let Some(best) = suggestions.single() {

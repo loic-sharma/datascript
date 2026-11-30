@@ -239,7 +239,7 @@ from filtered | sort by id asc | project id, price
         .stderr("")
         .stdout(
             contains("== query 1 (line 11) ==")
-                .and(contains("count"))
+                .and(contains("count\nlong"))
                 .and(contains("== query 2 (line 15) =="))
                 .and(contains("b      |    25"))
                 .and(contains("c      |    40")),

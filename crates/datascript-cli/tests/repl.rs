@@ -244,7 +244,7 @@ fn an_error_exits_1_but_keeps_earlier_lets() {
 fn incomplete_input_at_a_blank_line_gets_the_parser_diagnostic() {
     repl("from 'orders.csv' | where amount > (1\n\nfrom 'orders.csv' | count;\n")
         .code(1)
-        .stdout(contains("count"))
+        .stdout(contains("count\nlong"))
         .stderr(contains("--> <repl:1>"));
 }
 
