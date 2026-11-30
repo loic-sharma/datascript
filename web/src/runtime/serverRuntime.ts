@@ -18,12 +18,89 @@ import type {
   RuntimeCapabilities,
   SchemaResponse,
   SignatureHelpResponse,
+  WorkspaceEvent,
   WorkspaceInfo,
   WorkspacePrefs,
+  WriteFileOptions,
   WriteResult,
 } from "./types.ts";
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
+/**
+ * Browser `fetch(..., { keepalive: true })` enforces a 64 KiB body limit. Payloads larger than
+ * this fall back to a regular request so `pagehide` unload flushes never throw `TypeError`.
+ */
+export const MAX_KEEPALIVE_BODY_BYTES = 64 * 1024;
+
+const WS_CONNECTING = 0;
+const WS_OPEN = 1;
+
+/** Minimal WebSocket interface needed by `ServerRuntime` (compatible with DOM & mock sockets). */
+export interface WebSocketLike {
+  readonly readyState: number;
+  binaryType: string;
+  onopen: ((event: any) => void) | null;
+  onmessage: ((event: any) => void) | null;
+  onerror: ((event: any) => void) | null;
+  onclose: ((event: any) => void) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+export type WebSocketFactory = (url: string) => WebSocketLike;
+
+export interface WsBatchHeader {
+  readonly type: "batch";
+  readonly runId: string;
+  readonly statementIndex: number;
+  readonly batchIndex: number;
+  readonly rows: number;
+}
+
+export interface DecodedWsBatchFrame {
+  readonly header: WsBatchHeader;
+  readonly payload: Uint8Array;
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+/**
+ * Decodes a multiplexed `WS /api/ws` binary Arrow IPC batch frame:
+ * `[header_len: u32 big-endian][header: UTF-8 JSON (header_len B)][payload: Arrow IPC Stream]`.
+ */
+export function decodeWsBatchFrame(buf: ArrayBuffer): DecodedWsBatchFrame {
+  if (buf.byteLength < 4) {
+    throw new Error(
+      `Malformed WS binary frame: expected at least 4 bytes, got ${buf.byteLength}`,
+    );
+  }
+  const view = new DataView(buf);
+  const headerLen = view.getUint32(0, false);
+  if (4 + headerLen > buf.byteLength) {
+    throw new Error(
+      `Malformed WS binary frame: header length ${headerLen} exceeds frame size ${buf.byteLength}`,
+    );
+  }
+  const headerBytes = new Uint8Array(buf, 4, headerLen);
+  const header = JSON.parse(textDecoder.decode(headerBytes)) as WsBatchHeader;
+  if (
+    typeof header !== "object" ||
+    header === null ||
+    header.type !== "batch" ||
+    typeof header.runId !== "string"
+  ) {
+    throw new Error("Malformed WS binary batch header");
+  }
+  // Slice a standalone view over the Arrow IPC Stream bytes.
+  const payload = new Uint8Array(buf, 4 + headerLen);
+  return { header, payload };
+}
+
+function defaultWsReconnectDelayMs(attempt: number): number {
+  return Math.min(250 * 2 ** (attempt - 1), 5_000);
+}
 
 export interface ServerRuntimeOptions {
   /**
@@ -33,8 +110,23 @@ export interface ServerRuntimeOptions {
   baseUrl?: string;
   /** Optional `fetch` implementation for dependency injection in tests. */
   fetch?: typeof globalThis.fetch;
+  /** Optional WebSocket factory for dependency injection in tests. */
+  createWebSocket?: WebSocketFactory;
   /** Per-request timeout in milliseconds. Defaults to 30,000 ms; pass `0` to disable. */
   timeoutMs?: number;
+  /** Reconnect delay (ms or backoff fn) when `WS /api/ws` drops with active workspace subscribers. */
+  wsReconnectDelayMs?: number | ((attempt: number) => number);
+}
+
+interface ActiveRunEntry {
+  readonly runId: string;
+  readonly onEvent: (ev: RunEvent) => void;
+  /** The WebSocket instance that owns (or will send) this run. */
+  socket: WebSocketLike | null;
+  /** Serialized client `run` payload if still queued waiting for socket `open`, else `null`. */
+  pendingPayload: string | null;
+  cancelRequested: boolean;
+  terminated: boolean;
 }
 
 /**
@@ -43,7 +135,9 @@ export interface ServerRuntimeOptions {
 export class ServerRuntime implements Runtime {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof globalThis.fetch;
+  private readonly createWebSocketImpl: WebSocketFactory;
   private readonly timeoutMs: number;
+  private readonly wsReconnectDelay: (attempt: number) => number;
   private currentCapabilities: RuntimeCapabilities = {
     workspaceFiles: true,
     streamingExport: false,
@@ -51,10 +145,29 @@ export class ServerRuntime implements Runtime {
     hostTables: true,
   };
 
+  private ws: WebSocketLike | null = null;
+  private wsHasConnectedOnce = false;
+  private wsNeedsRescanOnOpen = false;
+  private wsReconnectAttempt = 0;
+  private wsReconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  private runSeq = 0;
+  private readonly activeRuns = new Map<string, ActiveRunEntry>();
+  private readonly workspaceListeners = new Set<(ev: WorkspaceEvent) => void>();
+  private inFlightKeepaliveBytes = 0;
+  private disposed = false;
+
   constructor(options: ServerRuntimeOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.createWebSocketImpl =
+      options.createWebSocket ?? ((url: string) => new globalThis.WebSocket(url));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.wsReconnectDelay =
+      typeof options.wsReconnectDelayMs === "function"
+        ? options.wsReconnectDelayMs
+        : options.wsReconnectDelayMs !== undefined
+          ? () => Math.max(0, options.wsReconnectDelayMs as number)
+          : defaultWsReconnectDelayMs;
   }
 
   get capabilities(): RuntimeCapabilities {
@@ -125,6 +238,7 @@ export class ServerRuntime implements Runtime {
     path: string,
     doc: FileDocumentInput,
     expectedVersion: string,
+    options?: WriteFileOptions,
   ): Promise<WriteResult> {
     return this.requestJson<WriteResult>("/api/file", {
       method: "PUT",
@@ -133,6 +247,7 @@ export class ServerRuntime implements Runtime {
         path,
         expectedVersion,
       },
+      keepalive: options?.keepalive,
     });
   }
 
@@ -146,11 +261,126 @@ export class ServerRuntime implements Runtime {
     });
   }
 
-  run(_req: RunRequest, _onEvent: (ev: RunEvent) => void): RunHandle {
-    throw new RuntimeError(
-      "not_implemented",
-      "ServerRuntime.run is not implemented yet (lands in M4-09)",
-    );
+  run(req: RunRequest, onEvent: (ev: RunEvent) => void): RunHandle {
+    this.runSeq += 1;
+    const runId = `r-${this.runSeq}`;
+
+    if (this.disposed) {
+      queueMicrotask(() => {
+        onEvent({
+          type: "error",
+          runId,
+          error: "Runtime has been disposed",
+        });
+      });
+      return { runId, cancel() {} };
+    }
+
+    const wirePayload: Record<string, unknown> = {
+      type: "run",
+      runId,
+      cells: req.cells,
+      targetCellIndex: req.targetCellIndex,
+      mode: req.mode,
+    };
+    if (req.path !== undefined && req.path !== null) {
+      wirePayload.path = req.path;
+    }
+    if (req.statementIndex !== undefined) {
+      wirePayload.statementIndex = req.statementIndex;
+    }
+    if (req.nowMicros !== undefined) {
+      wirePayload.nowMicros = req.nowMicros;
+    }
+    if (req.rowLimit !== undefined) {
+      wirePayload.rowLimit = req.rowLimit;
+    }
+
+    const serialized = JSON.stringify(wirePayload);
+    const entry: ActiveRunEntry = {
+      runId,
+      onEvent,
+      socket: null,
+      pendingPayload: serialized,
+      cancelRequested: false,
+      terminated: false,
+    };
+    this.activeRuns.set(runId, entry);
+
+    const ws = this.ensureSocket();
+    if (!ws) {
+      queueMicrotask(() => {
+        this.terminateRun(entry, {
+          type: "error",
+          runId,
+          error: "WebSocket is not available in this environment",
+        });
+      });
+      return { runId, cancel() {} };
+    }
+    entry.socket = ws;
+
+    if (ws.readyState === WS_OPEN) {
+      entry.pendingPayload = null;
+      try {
+        ws.send(serialized);
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : "Failed to send run request over WebSocket";
+        queueMicrotask(() => {
+          this.terminateRun(entry, {
+            type: "error",
+            runId,
+            error: message,
+          });
+        });
+      }
+    }
+
+    return {
+      runId,
+      cancel: () => {
+        this.cancelRun(runId);
+      },
+    };
+  }
+
+  subscribeWorkspace(onEvent: (ev: WorkspaceEvent) => void): () => void {
+    if (this.disposed) {
+      return () => {};
+    }
+    this.workspaceListeners.add(onEvent);
+    this.ensureSocket();
+    return () => {
+      this.workspaceListeners.delete(onEvent);
+      if (this.workspaceListeners.size === 0 && this.activeRuns.size === 0) {
+        this.closeSocketCleanly();
+      }
+    };
+  }
+
+  /** Closes the multiplexed WebSocket and stops reconnect timers (primarily for tests/teardown). */
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.workspaceListeners.clear();
+    const runs = [...this.activeRuns.values()];
+    this.activeRuns.clear();
+    for (const run of runs) {
+      if (!run.terminated) {
+        run.terminated = true;
+        run.onEvent(
+          run.cancelRequested
+            ? { type: "cancelled", runId: run.runId }
+            : { type: "error", runId: run.runId, error: "Runtime disposed" },
+        );
+      }
+    }
+    this.closeSocketCleanly();
   }
 
   complete(_req: IdeRequest): Promise<CompletionResponse> {
@@ -189,9 +419,318 @@ export class ServerRuntime implements Runtime {
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // Multiplexed WebSocket (`WS /api/ws`)
+  // ---------------------------------------------------------------------------
+
+  private resolveWsUrl(): string {
+    if (this.baseUrl.length > 0) {
+      const wsBase = this.baseUrl.replace(/^http(?=:)/i, "ws");
+      return `${wsBase}/api/ws`;
+    }
+    if (typeof globalThis.location !== "undefined" && globalThis.location.host) {
+      const proto = globalThis.location.protocol === "https:" ? "wss:" : "ws:";
+      return `${proto}//${globalThis.location.host}/api/ws`;
+    }
+    return "ws://127.0.0.1/api/ws";
+  }
+
+  private ensureSocket(): WebSocketLike | null {
+    if (this.disposed) {
+      return null;
+    }
+    if (
+      this.ws &&
+      (this.ws.readyState === WS_CONNECTING || this.ws.readyState === WS_OPEN)
+    ) {
+      return this.ws;
+    }
+    this.clearReconnectTimer();
+
+    if (this.ws && this.wsHasConnectedOnce) {
+      // Replacing a closing/closed socket: emit `rescan: true` when the replacement opens.
+      this.wsNeedsRescanOnOpen = true;
+    }
+
+    let socket: WebSocketLike;
+    try {
+      socket = this.createWebSocketImpl(this.resolveWsUrl());
+    } catch {
+      return null;
+    }
+
+    socket.binaryType = "arraybuffer";
+    this.ws = socket;
+
+    socket.onopen = () => {
+      if (this.ws !== socket || this.disposed) {
+        return;
+      }
+      const isReconnect = this.wsHasConnectedOnce && this.wsNeedsRescanOnOpen;
+      this.wsHasConnectedOnce = true;
+      this.wsNeedsRescanOnOpen = false;
+      this.wsReconnectAttempt = 0;
+
+      // Flush any `run` requests queued for this socket while it was connecting.
+      for (const entry of [...this.activeRuns.values()]) {
+        if (
+          entry.terminated ||
+          entry.socket !== socket ||
+          entry.pendingPayload === null
+        ) {
+          continue;
+        }
+        const payload = entry.pendingPayload;
+        entry.pendingPayload = null;
+        try {
+          socket.send(payload);
+        } catch (err) {
+          this.terminateRun(entry, {
+            type: "error",
+            runId: entry.runId,
+            error:
+              err instanceof Error
+                ? err.message
+                : "Failed to send queued run request",
+          });
+        }
+      }
+
+      // After a reconnect, tell workspace subscribers to rescan so nothing missed during
+      // disconnection goes stale.
+      if (isReconnect && this.workspaceListeners.size > 0) {
+        this.emitWorkspaceEvent({
+          type: "workspaceChanged",
+          changes: [],
+          rescan: true,
+        });
+      }
+    };
+
+    socket.onmessage = (event) => {
+      if (this.ws !== socket || this.disposed) {
+        return;
+      }
+      this.handleWsMessage(socket, event.data);
+    };
+
+    socket.onerror = () => {
+      // Browser WebSockets always fire `onclose` after `onerror`; cleanup & reconnect happen there.
+    };
+
+    socket.onclose = () => {
+      const isCurrentSocket = this.ws === socket;
+      if (isCurrentSocket) {
+        this.ws = null;
+      }
+
+      // Fail or cancel every active run owned by THIS socket (even if a replacement socket has
+      // already taken `this.ws` while this socket was in the CLOSING state).
+      const droppedRuns = [...this.activeRuns.values()].filter(
+        (entry) => entry.socket === socket,
+      );
+      for (const entry of droppedRuns) {
+        this.terminateRun(
+          entry,
+          entry.cancelRequested
+            ? { type: "cancelled", runId: entry.runId }
+            : {
+                type: "error",
+                runId: entry.runId,
+                error: "Connection to ds ui closed before query finished",
+              },
+        );
+      }
+
+      if (isCurrentSocket && !this.disposed && this.workspaceListeners.size > 0) {
+        this.wsNeedsRescanOnOpen = true;
+        this.wsReconnectAttempt += 1;
+        const delay = this.wsReconnectDelay(this.wsReconnectAttempt);
+        this.wsReconnectTimer = setTimeout(() => {
+          this.wsReconnectTimer = undefined;
+          if (!this.disposed && this.workspaceListeners.size > 0) {
+            this.ensureSocket();
+          }
+        }, delay);
+      }
+    };
+
+    return socket;
+  }
+
+  private cancelRun(runId: string): void {
+    const entry = this.activeRuns.get(runId);
+    if (!entry || entry.terminated || entry.cancelRequested) {
+      return;
+    }
+    entry.cancelRequested = true;
+
+    // If the `run` frame has not been sent yet (socket still connecting), cancel locally at once.
+    if (entry.pendingPayload !== null) {
+      entry.pendingPayload = null;
+      this.terminateRun(entry, { type: "cancelled", runId });
+      return;
+    }
+
+    const ownerSocket = entry.socket;
+    if (ownerSocket && ownerSocket.readyState === WS_OPEN) {
+      try {
+        ownerSocket.send(JSON.stringify({ type: "cancel", runId }));
+      } catch {
+        this.terminateRun(entry, { type: "cancelled", runId });
+      }
+    } else {
+      this.terminateRun(entry, { type: "cancelled", runId });
+    }
+  }
+
+  private terminateRun(entry: ActiveRunEntry, event: RunEvent): void {
+    if (entry.terminated) {
+      return;
+    }
+    entry.terminated = true;
+    this.activeRuns.delete(entry.runId);
+    entry.onEvent(event);
+    if (this.activeRuns.size === 0 && this.workspaceListeners.size === 0) {
+      this.closeSocketCleanly();
+    }
+  }
+
+  private handleWsMessage(socket: WebSocketLike, data: unknown): void {
+    if (typeof data === "string") {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (typeof msg !== "object" || msg === null || typeof msg.type !== "string") {
+        return;
+      }
+      if (msg.type === "workspaceChanged") {
+        this.emitWorkspaceEvent(msg as unknown as WorkspaceEvent);
+        return;
+      }
+
+      const runId = typeof msg.runId === "string" ? msg.runId : undefined;
+      if (!runId) {
+        // Protocol-level error without a runId (e.g. duplicate runId rejection); never kill
+        // healthy active runs (WEB_UI_WIRE.md §3.2).
+        return;
+      }
+      const entry = this.activeRuns.get(runId);
+      if (!entry || entry.terminated) {
+        return;
+      }
+
+      const ev = msg as unknown as RunEvent;
+      if (
+        ev.type === "done" ||
+        ev.type === "cancelled" ||
+        ev.type === "error"
+      ) {
+        this.terminateRun(entry, ev);
+      } else {
+        entry.onEvent(ev);
+      }
+      return;
+    }
+
+    if (data instanceof ArrayBuffer) {
+      this.handleBinaryFrame(socket, data);
+      return;
+    }
+
+    if (ArrayBuffer.isView(data)) {
+      const copied = data.buffer.slice(
+        data.byteOffset,
+        data.byteOffset + data.byteLength,
+      );
+      if (copied instanceof ArrayBuffer) {
+        this.handleBinaryFrame(socket, copied);
+      }
+      return;
+    }
+
+    if (typeof Blob !== "undefined" && data instanceof Blob) {
+      void data.arrayBuffer().then((buf) => {
+        if (!this.disposed && this.ws === socket) {
+          this.handleBinaryFrame(socket, buf);
+        }
+      });
+    }
+  }
+
+  private handleBinaryFrame(socket: WebSocketLike, buf: ArrayBuffer): void {
+    let decoded: DecodedWsBatchFrame;
+    try {
+      decoded = decodeWsBatchFrame(buf);
+    } catch {
+      // Cannot identify which run owned the corrupted binary frame, so fail every active run on
+      // this socket rather than silently dropping rows.
+      const affected = [...this.activeRuns.values()].filter(
+        (entry) => entry.socket === socket,
+      );
+      for (const entry of affected) {
+        this.terminateRun(entry, {
+          type: "error",
+          runId: entry.runId,
+          error: "Malformed result batch from ds ui",
+        });
+      }
+      return;
+    }
+    const entry = this.activeRuns.get(decoded.header.runId);
+    if (!entry || entry.terminated) {
+      return;
+    }
+    entry.onEvent({
+      type: "batch",
+      runId: decoded.header.runId,
+      statementIndex: decoded.header.statementIndex,
+      batchIndex: decoded.header.batchIndex,
+      rows: decoded.header.rows,
+      payload: decoded.payload,
+    });
+  }
+
+  private emitWorkspaceEvent(ev: WorkspaceEvent): void {
+    for (const listener of [...this.workspaceListeners]) {
+      listener(ev);
+    }
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.wsReconnectTimer !== undefined) {
+      clearTimeout(this.wsReconnectTimer);
+      this.wsReconnectTimer = undefined;
+    }
+  }
+
+  private closeSocketCleanly(): void {
+    this.clearReconnectTimer();
+    const socket = this.ws;
+    this.ws = null;
+    if (socket) {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      try {
+        socket.close();
+      } catch {
+        // Ignore close errors on already-closed sockets.
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // HTTP JSON helper
+  // ---------------------------------------------------------------------------
+
   private async requestJson<T>(
     path: string,
-    options: { method: string; body?: unknown },
+    options: { method: string; body?: unknown; keepalive?: boolean },
   ): Promise<T> {
     const url = `${this.baseUrl}${path}`;
     const headers: Record<string, string> = {
@@ -204,9 +743,24 @@ export class ServerRuntime implements Runtime {
       headers,
     };
 
+    let serializedBody: string | undefined;
     if (options.body !== undefined) {
       headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(options.body);
+      serializedBody = JSON.stringify(options.body);
+      init.body = serializedBody;
+    }
+
+    let reservedKeepaliveBytes = 0;
+    if (options.keepalive) {
+      const bodyBytes =
+        serializedBody !== undefined
+          ? textEncoder.encode(serializedBody).byteLength
+          : 0;
+      if (this.inFlightKeepaliveBytes + bodyBytes <= MAX_KEEPALIVE_BODY_BYTES) {
+        init.keepalive = true;
+        reservedKeepaliveBytes = bodyBytes;
+        this.inFlightKeepaliveBytes += reservedKeepaliveBytes;
+      }
     }
 
     let controller: AbortController | undefined;
@@ -258,6 +812,12 @@ export class ServerRuntime implements Runtime {
         throw this.classifyTransportError(path, false, cause);
       }
     } finally {
+      if (reservedKeepaliveBytes > 0) {
+        this.inFlightKeepaliveBytes = Math.max(
+          0,
+          this.inFlightKeepaliveBytes - reservedKeepaliveBytes,
+        );
+      }
       if (timeoutHandle !== undefined) {
         clearTimeout(timeoutHandle);
       }

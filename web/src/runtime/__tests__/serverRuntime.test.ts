@@ -1,13 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  MAX_KEEPALIVE_BODY_BYTES,
   RuntimeError,
   ServerRuntime,
+  decodeWsBatchFrame,
   isRuntimeError,
   type CheckResponse,
   type FileDocument,
   type FileEntry,
   type JsonReport,
+  type RunEvent,
   type SchemaResponse,
+  type WebSocketLike,
+  type WorkspaceEvent,
   type WorkspaceInfo,
   type WorkspacePrefs,
 } from "../index.ts";
@@ -501,32 +506,6 @@ describe("ServerRuntime — unimplemented future methods", () => {
       fetch: vi.fn<typeof fetch>(),
     });
 
-    expect(() =>
-      runtime.run(
-        {
-          cells: [{ kind: "datascript", text: "print 1" }],
-          targetCellIndex: 0,
-          mode: "cell",
-        },
-        () => {},
-      ),
-    ).toThrowError(RuntimeError);
-
-    try {
-      runtime.run(
-        {
-          cells: [{ kind: "datascript", text: "print 1" }],
-          targetCellIndex: 0,
-          mode: "cell",
-        },
-        () => {},
-      );
-    } catch (err) {
-      expect(isRuntimeError(err)).toBe(true);
-      expect((err as RuntimeError).kind).toBe("not_implemented");
-      expect((err as RuntimeError).message).toContain("not implemented yet");
-    }
-
     const ideReq = {
       cells: [{ kind: "datascript" as const, text: "print 1" }],
       targetCellIndex: 0,
@@ -549,5 +528,561 @@ describe("ServerRuntime — unimplemented future methods", () => {
         message: expect.stringContaining("not implemented yet"),
       });
     }
+  });
+});
+
+class FakeWebSocket implements WebSocketLike {
+  readyState = 0; // CONNECTING
+  binaryType = "blob";
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+  onclose: ((event: unknown) => void) | null = null;
+  readonly sent: string[] = [];
+  closed = false;
+
+  readonly url: string;
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.readyState = 3;
+  }
+
+  open(): void {
+    this.readyState = 1;
+    this.onopen?.({});
+  }
+
+  receiveText(payload: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(payload) });
+  }
+
+  receiveBinary(buf: ArrayBuffer): void {
+    this.onmessage?.({ data: buf });
+  }
+
+  drop(): void {
+    this.readyState = 3;
+    this.onclose?.({});
+  }
+}
+
+function encodeTestBatchFrame(
+  header: Record<string, unknown>,
+  payload: Uint8Array,
+): ArrayBuffer {
+  const headerBytes = new TextEncoder().encode(JSON.stringify(header));
+  const buf = new ArrayBuffer(4 + headerBytes.byteLength + payload.byteLength);
+  const view = new DataView(buf);
+  view.setUint32(0, headerBytes.byteLength, false);
+  new Uint8Array(buf, 4, headerBytes.byteLength).set(headerBytes);
+  new Uint8Array(buf, 4 + headerBytes.byteLength).set(payload);
+  return buf;
+}
+
+describe("ServerRuntime — writeFile keepalive (M4-02 carry-over)", () => {
+  it("sets fetch keepalive: true when serialized body <= 64 KiB and omits it when > 64 KiB", async () => {
+    const mockFetch = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => jsonResponse({ version: "v2" }));
+    const runtime = new ServerRuntime({ fetch: mockFetch });
+
+    await runtime.writeFile(
+      "small.ds",
+      { text: "from 'orders.csv'" },
+      "v1",
+      { keepalive: true },
+    );
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      1,
+      "/api/file",
+      expect.objectContaining({ keepalive: true }),
+    );
+
+    const largeText = "x".repeat(MAX_KEEPALIVE_BODY_BYTES + 1024);
+    await runtime.writeFile(
+      "large.ds",
+      { text: largeText },
+      "v2",
+      { keepalive: true },
+    );
+    const secondInit = mockFetch.mock.calls[1]![1] as RequestInit;
+    expect(secondInit.keepalive).toBeUndefined();
+  });
+
+  it("enforces the 64 KiB keepalive budget cumulatively across concurrent in-flight writes", async () => {
+    const resolvers: Array<() => void> = [];
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvers.push(() => resolve(jsonResponse({ version: "v2" })));
+        }),
+    );
+    const runtime = new ServerRuntime({ fetch: mockFetch });
+
+    // Two 40 KiB writes: each fits 64 KiB on its own, but together (80 KiB) they exceed the cap.
+    const chunk = "a".repeat(40 * 1024);
+    const p1 = runtime.writeFile("a.ds", { text: chunk }, "v1", {
+      keepalive: true,
+    });
+    const p2 = runtime.writeFile("b.ds", { text: chunk }, "v1", {
+      keepalive: true,
+    });
+
+    expect((mockFetch.mock.calls[0]![1] as RequestInit).keepalive).toBe(true);
+    expect(
+      (mockFetch.mock.calls[1]![1] as RequestInit).keepalive,
+    ).toBeUndefined();
+
+    // Once the first request settles, its budget is released for subsequent keepalive writes.
+    resolvers[0]!();
+    await p1;
+
+    const p3 = runtime.writeFile("c.ds", { text: chunk }, "v1", {
+      keepalive: true,
+    });
+    expect((mockFetch.mock.calls[2]![1] as RequestInit).keepalive).toBe(true);
+
+    resolvers[1]!();
+    resolvers[2]!();
+    await Promise.all([p2, p3]);
+  });
+});
+
+describe("ServerRuntime — WS /api/ws streaming runs & workspace sync (M4-09)", () => {
+  it("streams text and binary Arrow IPC frames and supports cancel before & after open", () => {
+    const sockets: FakeWebSocket[] = [];
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: vi.fn<typeof fetch>(),
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const events1: RunEvent[] = [];
+    const handle1 = runtime.run(
+      {
+        path: "sales.dsnb",
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => events1.push(ev),
+    );
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]!.url).toBe("ws://127.0.0.1:7777/api/ws");
+    expect(sockets[0]!.binaryType).toBe("arraybuffer");
+    expect(sockets[0]!.sent).toHaveLength(0);
+
+    // Queue a second run and cancel it BEFORE socket opens -> cancelled locally, never sent.
+    const events2: RunEvent[] = [];
+    const handle2 = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => events2.push(ev),
+    );
+    handle2.cancel();
+    expect(events2).toEqual([{ type: "cancelled", runId: handle2.runId }]);
+
+    // Socket opens -> only run 1 is flushed.
+    sockets[0]!.open();
+    expect(sockets[0]!.sent).toHaveLength(1);
+    expect(JSON.parse(sockets[0]!.sent[0]!)).toMatchObject({
+      type: "run",
+      runId: handle1.runId,
+      path: "sales.dsnb",
+      mode: "cell",
+    });
+
+    // Receive started -> resultStarted -> binary batch -> resultDone -> done.
+    sockets[0]!.receiveText({
+      type: "started",
+      runId: handle1.runId,
+      nowMicros: 123456,
+      rowLimit: 10000,
+    });
+    sockets[0]!.receiveText({
+      type: "resultStarted",
+      runId: handle1.runId,
+      statementIndex: 0,
+      sourceCount: 1,
+      columns: [{ name: "a", type: "long" }],
+    });
+    const ipcPayload = Uint8Array.from([1, 2, 3, 4]);
+    sockets[0]!.receiveBinary(
+      encodeTestBatchFrame(
+        {
+          type: "batch",
+          runId: handle1.runId,
+          statementIndex: 0,
+          batchIndex: 0,
+          rows: 2,
+        },
+        ipcPayload,
+      ),
+    );
+    sockets[0]!.receiveText({
+      type: "resultDone",
+      runId: handle1.runId,
+      statementIndex: 0,
+      rows: 2,
+      truncated: false,
+      durationMs: 7,
+      diagnostics: [],
+    });
+    sockets[0]!.receiveText({
+      type: "done",
+      runId: handle1.runId,
+      ok: true,
+      durationMs: 9,
+      resultCount: 1,
+      bindingsCount: 0,
+      version: 1,
+      diagnostics: [],
+    });
+
+    expect(events1.map((e) => e.type)).toEqual([
+      "started",
+      "resultStarted",
+      "batch",
+      "resultDone",
+      "done",
+    ]);
+    const batchEv = events1[2]!;
+    expect(batchEv.type === "batch" && Array.from(batchEv.payload)).toEqual([
+      1, 2, 3, 4,
+    ]);
+
+    // With no workspace listeners, the idle socket closed when run 1 finished.
+    expect(sockets[0]!.closed).toBe(true);
+
+    // Active run cancelled after open sends `{ type: "cancel", runId }`.
+    const events3: RunEvent[] = [];
+    const handle3 = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => events3.push(ev),
+    );
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.open();
+    handle3.cancel();
+    expect(JSON.parse(sockets[1]!.sent.at(-1)!)).toEqual({
+      type: "cancel",
+      runId: handle3.runId,
+    });
+    sockets[1]!.receiveText({ type: "cancelled", runId: handle3.runId });
+    expect(events3).toEqual([{ type: "cancelled", runId: handle3.runId }]);
+
+    runtime.dispose();
+  });
+
+  it("delivers workspaceChanged events and emits rescan on reconnect", () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: FakeWebSocket[] = [];
+      const runtime = new ServerRuntime({
+        baseUrl: "http://127.0.0.1:7777",
+        fetch: vi.fn<typeof fetch>(),
+        wsReconnectDelayMs: 100,
+        createWebSocket: (url) => {
+          const ws = new FakeWebSocket(url);
+          sockets.push(ws);
+          return ws;
+        },
+      });
+
+      const wsEvents: WorkspaceEvent[] = [];
+      const unsub = runtime.subscribeWorkspace((ev) => wsEvents.push(ev));
+      expect(sockets).toHaveLength(1);
+      sockets[0]!.open();
+
+      sockets[0]!.receiveText({
+        type: "workspaceChanged",
+        changes: [{ path: "new.csv", kind: "created" }],
+      });
+      expect(wsEvents).toEqual([
+        {
+          type: "workspaceChanged",
+          changes: [{ path: "new.csv", kind: "created" }],
+        },
+      ]);
+
+      // Drop connection -> reconnects after 100ms -> emits rescan: true on open.
+      sockets[0]!.drop();
+      vi.advanceTimersByTime(100);
+      expect(sockets).toHaveLength(2);
+      sockets[1]!.open();
+      expect(wsEvents.at(-1)).toEqual({
+        type: "workspaceChanged",
+        changes: [],
+        rescan: true,
+      });
+
+      unsub();
+      expect(sockets[1]!.closed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects malformed binary batch frames in decodeWsBatchFrame", () => {
+    expect(() => decodeWsBatchFrame(new ArrayBuffer(2))).toThrow(
+      /Malformed WS binary frame/,
+    );
+  });
+
+  it("defers transport error events asynchronously when ws.send throws during run()", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: vi.fn<typeof fetch>(),
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        ws.send = () => {
+          throw new Error("socket write failed");
+        };
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    // Open socket first via workspace subscription so run() attempts ws.send synchronously.
+    const unsub = runtime.subscribeWorkspace(() => {});
+    sockets[0]!.open();
+
+    const events: RunEvent[] = [];
+    let handleAssigned = false;
+    const handle = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => {
+        expect(handleAssigned).toBe(true);
+        events.push(ev);
+      },
+    );
+    handleAssigned = true;
+
+    // Not fired synchronously before run() returned.
+    expect(events).toHaveLength(0);
+
+    // Delivered asynchronously on microtask with the returned runId.
+    await Promise.resolve();
+    expect(events).toEqual([
+      {
+        type: "error",
+        runId: handle.runId,
+        error: "socket write failed",
+      },
+    ]);
+
+    unsub();
+    runtime.dispose();
+  });
+
+  it("terminates runs owned by a CLOSING socket when a replacement socket is opened", () => {
+    const sockets: FakeWebSocket[] = [];
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: vi.fn<typeof fetch>(),
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    // Run 1 starts on socket 0.
+    const events1: RunEvent[] = [];
+    const handle1 = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => events1.push(ev),
+    );
+    sockets[0]!.open();
+    expect(sockets[0]!.sent).toHaveLength(1);
+
+    // Server initiates close handshake (readyState = CLOSING = 2) before `onclose` fires.
+    sockets[0]!.readyState = 2;
+
+    // Starting run 2 opens a replacement socket (sockets[1]).
+    const events2: RunEvent[] = [];
+    const handle2 = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'customers.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => events2.push(ev),
+    );
+    expect(sockets).toHaveLength(2);
+
+    // When the old socket finishes closing, run 1 MUST receive an error (never hang),
+    // while run 2 stays healthy on the replacement socket.
+    sockets[0]!.drop();
+    expect(events1).toEqual([
+      {
+        type: "error",
+        runId: handle1.runId,
+        error: expect.stringContaining("closed"),
+      },
+    ]);
+    expect(events2).toEqual([]);
+
+    sockets[1]!.open();
+    expect(sockets[1]!.sent).toHaveLength(1);
+    sockets[1]!.receiveText({
+      type: "done",
+      runId: handle2.runId,
+      ok: true,
+      durationMs: 2,
+      resultCount: 0,
+      bindingsCount: 0,
+      version: 1,
+      diagnostics: [],
+    });
+    expect(events2).toHaveLength(1);
+    expect(events2[0]!.type).toBe("done");
+
+    runtime.dispose();
+  });
+
+  it("closes the WebSocket once the last active run ends after workspace sync unsubscribed", () => {
+    const sockets: FakeWebSocket[] = [];
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: vi.fn<typeof fetch>(),
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const unsub = runtime.subscribeWorkspace(() => {});
+    sockets[0]!.open();
+
+    const events: RunEvent[] = [];
+    const handle = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => events.push(ev),
+    );
+
+    // Unsubscribe while the run is active -> socket must stay open until the run finishes.
+    unsub();
+    expect(sockets[0]!.closed).toBe(false);
+
+    // Once the last run ends with no workspace listeners left, the socket closes cleanly.
+    sockets[0]!.receiveText({
+      type: "done",
+      runId: handle.runId,
+      ok: true,
+      durationMs: 1,
+      resultCount: 0,
+      bindingsCount: 0,
+      version: 1,
+      diagnostics: [],
+    });
+    expect(events).toHaveLength(1);
+    expect(sockets[0]!.closed).toBe(true);
+  });
+
+  it("fails active runs on a socket when a malformed binary batch frame arrives", () => {
+    const sockets: FakeWebSocket[] = [];
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: vi.fn<typeof fetch>(),
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const events: RunEvent[] = [];
+    const handle = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => events.push(ev),
+    );
+    sockets[0]!.open();
+    sockets[0]!.receiveText({
+      type: "resultStarted",
+      runId: handle.runId,
+      statementIndex: 0,
+      sourceCount: 1,
+      columns: [{ name: "a", type: "long" }],
+    });
+
+    // Deliver a binary frame whose header_len (999) exceeds the buffer length.
+    const malformed = new ArrayBuffer(8);
+    new DataView(malformed).setUint32(0, 999, false);
+    sockets[0]!.receiveBinary(malformed);
+
+    // Later resultDone / done frames for the failed run must be ignored.
+    sockets[0]!.receiveText({
+      type: "resultDone",
+      runId: handle.runId,
+      statementIndex: 0,
+      rows: 5,
+      truncated: false,
+      durationMs: 2,
+      diagnostics: [],
+    });
+    sockets[0]!.receiveText({
+      type: "done",
+      runId: handle.runId,
+      ok: true,
+      durationMs: 3,
+      resultCount: 1,
+      bindingsCount: 0,
+      version: 1,
+      diagnostics: [],
+    });
+
+    expect(events).toEqual([
+      {
+        type: "resultStarted",
+        runId: handle.runId,
+        statementIndex: 0,
+        sourceCount: 1,
+        columns: [{ name: "a", type: "long" }],
+      },
+      {
+        type: "error",
+        runId: handle.runId,
+        error: "Malformed result batch from ds ui",
+      },
+    ]);
+
+    runtime.dispose();
   });
 });

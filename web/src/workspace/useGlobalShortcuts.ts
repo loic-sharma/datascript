@@ -35,12 +35,14 @@ export interface UseGlobalShortcutsOptions {
   readonly onToggleLeftPane: () => void;
   readonly onToggleRightPane: () => void;
   readonly onSave: () => void;
+  readonly onRunAll?: () => void;
+  readonly onCancelRun?: () => void;
 }
 
 /**
  * Builds the `keydown` handler for global workspace shortcuts (`Cmd/Ctrl+B`, `Cmd/Ctrl+Shift+B`,
- * `Cmd/Ctrl+S`). Always suppresses the browser's native "Save Page As" dialog on `Cmd/Ctrl+S`,
- * even while connecting or when a modal dialog is open.
+ * `Cmd/Ctrl+S`, `Cmd/Ctrl+Shift+Enter`, `Cmd/Ctrl+.`). Always suppresses the browser's native
+ * "Save Page As" dialog on `Cmd/Ctrl+S`, even while connecting or when a modal dialog is open.
  */
 export function createGlobalShortcutHandler(
   getOptions: () => UseGlobalShortcutsOptions,
@@ -77,6 +79,22 @@ export function createGlobalShortcutHandler(
     if (matchesShortcutLetter(event, "b", "KeyB") && event.shiftKey) {
       event.preventDefault();
       options.onToggleRightPane();
+      return;
+    }
+
+    if (event.key === "Enter" && event.shiftKey && options.onRunAll) {
+      event.preventDefault();
+      options.onRunAll();
+      return;
+    }
+
+    if (
+      (event.key === "." || event.code === "Period") &&
+      !event.shiftKey &&
+      options.onCancelRun
+    ) {
+      event.preventDefault();
+      options.onCancelRun();
       return;
     }
 

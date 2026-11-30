@@ -21,6 +21,7 @@ export interface SaveQueueEntry {
 export function flushPendingSaveQueues(
   queues: Iterable<SaveQueueEntry>,
   hasOtherUnsaved: () => boolean,
+  options?: { readonly keepalive?: boolean },
 ): boolean {
   let anyUnsaved = false;
   for (const entry of queues) {
@@ -28,7 +29,9 @@ export function flushPendingSaveQueues(
     if (state.hasUnsavedChanges) {
       anyUnsaved = true;
       if (state.status !== "conflict" && state.status !== "error") {
-        void entry.queue.flush();
+        void entry.queue.flush(
+          options?.keepalive ? { keepalive: true } : undefined,
+        );
       }
     }
   }
@@ -63,6 +66,8 @@ export interface UseSaveQueuesOptions {
   readonly runtime: Runtime;
   readonly onSaveStateChange: (tabId: string, state: SaveQueueState) => void;
   readonly hasOtherUnsavedTabs: () => boolean;
+  /** Optional getter for the active tab id so unload flushes prioritize it for the keepalive budget. */
+  readonly getActiveTabId?: () => string | null;
   readonly debounceMs?: number;
 }
 
@@ -90,6 +95,7 @@ export function useSaveQueues({
   runtime,
   onSaveStateChange,
   hasOtherUnsavedTabs,
+  getActiveTabId,
   debounceMs = AUTO_SAVE_DEBOUNCE_MS,
 }: UseSaveQueuesOptions): SaveQueuesHandle {
   const saveQueuesRef = useRef<Map<string, SaveQueueEntry>>(new Map());
@@ -97,6 +103,8 @@ export function useSaveQueues({
   onSaveStateChangeRef.current = onSaveStateChange;
   const hasOtherUnsavedRef = useRef(hasOtherUnsavedTabs);
   hasOtherUnsavedRef.current = hasOtherUnsavedTabs;
+  const getActiveTabIdRef = useRef(getActiveTabId);
+  getActiveTabIdRef.current = getActiveTabId;
 
   // Flush pending debounced edits on unmount rather than discarding them silently.
   useEffect(() => {
@@ -108,10 +116,29 @@ export function useSaveQueues({
 
   // Warn before page unload and flush pending saves when any file has unsaved changes.
   useEffect(() => {
+    const prioritizedQueues = (): SaveQueueEntry[] => {
+      const activeId = getActiveTabIdRef.current?.() ?? null;
+      const ordered: SaveQueueEntry[] = [];
+      if (activeId) {
+        const activeEntry = saveQueuesRef.current.get(activeId);
+        if (activeEntry) {
+          ordered.push(activeEntry);
+        }
+      }
+      for (const [id, entry] of saveQueuesRef.current) {
+        if (id !== activeId) {
+          ordered.push(entry);
+        }
+      }
+      return ordered;
+    };
+
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       if (
-        flushPendingSaveQueues(saveQueuesRef.current.values(), () =>
-          hasOtherUnsavedRef.current(),
+        flushPendingSaveQueues(
+          prioritizedQueues(),
+          () => hasOtherUnsavedRef.current(),
+          { keepalive: true },
         )
       ) {
         event.preventDefault();
@@ -120,8 +147,10 @@ export function useSaveQueues({
     };
 
     const handlePageHide = () => {
-      flushPendingSaveQueues(saveQueuesRef.current.values(), () =>
-        hasOtherUnsavedRef.current(),
+      flushPendingSaveQueues(
+        prioritizedQueues(),
+        () => hasOtherUnsavedRef.current(),
+        { keepalive: true },
       );
     };
 

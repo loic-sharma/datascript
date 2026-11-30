@@ -1,4 +1,4 @@
-import { Database, PanelRight, Plus, Table, X } from "lucide-react";
+import { Columns3, Database, PanelRight, Plus, Table, X } from "lucide-react";
 import { useMemo } from "react";
 import {
   Button,
@@ -14,6 +14,7 @@ import type { SelectedSource } from "./types.ts";
 export interface InspectorPaneProps {
   width: number;
   selectedSource: SelectedSource | null;
+  inspectedColumn?: string | null;
   activeFilePath: string | null;
   onClose: () => void;
   onInsertSelectedSource: (source: SelectedSource) => void;
@@ -26,6 +27,7 @@ export interface InspectorPaneProps {
 export function InspectorPane({
   width,
   selectedSource,
+  inspectedColumn = null,
   activeFilePath,
   onClose,
   onInsertSelectedSource,
@@ -75,7 +77,29 @@ export function InspectorPane({
 
       {/* Body */}
       <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
-        {selectedSource ? (
+        {inspectedColumn ? (
+          <div
+            data-testid="inspector-column-card"
+            className="flex flex-col gap-3"
+          >
+            <div className="p-3 rounded-md border border-border-subtle bg-surface-base flex flex-col gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Icon
+                  icon={Columns3}
+                  size={16}
+                  className="text-accent shrink-0"
+                />
+                <span className="font-mono text-[12px] font-medium leading-4 text-text-primary truncate">
+                  {inspectedColumn}
+                </span>
+              </div>
+              <p className="m-0 text-[12px] leading-5 text-text-tertiary">
+                Detailed column distribution, distinct counts, and null stats
+                arrive in the live Result Profiler (M4-04).
+              </p>
+            </div>
+          </div>
+        ) : selectedSource ? (
           <div className="flex flex-col gap-3">
             <div className="p-3 rounded-md border border-border-subtle bg-surface-base flex flex-col gap-2">
               <div className="flex items-center gap-2 min-w-0">
@@ -133,7 +157,7 @@ export function InspectorPane({
           <EmptyState
             icon={PanelRight}
             title="Contextual inspector"
-            description="Select a data file or attached table in the left tree to inspect its source details, or run a cell to profile results once execution lands."
+            description="Select a data file or attached table in the left tree to inspect its source details, or click a column's null indicator in a result grid."
           />
         )}
       </div>

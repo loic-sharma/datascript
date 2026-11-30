@@ -1,6 +1,6 @@
 import type { EditorState } from "@codemirror/state";
 import { useCallback, useState, type RefObject } from "react";
-import type { Runtime } from "../runtime/index.ts";
+import type { CellDiagnostic, Runtime } from "../runtime/index.ts";
 import { nextClientId, type ShowToast } from "./tabHelpers.ts";
 import type { EditableCell, OpenTab } from "./types.ts";
 import type { SaveQueuesHandle } from "./useSaveQueues.ts";
@@ -13,6 +13,7 @@ export interface ConflictResolutionDeps {
   readonly updateTabs: (updater: (prev: OpenTab[]) => OpenTab[]) => void;
   readonly saveQueues: Pick<SaveQueuesHandle, "get" | "has" | "attach">;
   readonly editorStateCache: Map<string, EditorState>;
+  readonly editorDiagnosticsCache?: Map<string, readonly CellDiagnostic[]>;
   readonly setTabConflictBusy: (
     tabId: string,
     action: ConflictResolutionAction | null,
@@ -44,8 +45,10 @@ export async function reloadTabFromDisk(
     // Clear cached EditorStates using the latest tab cells so no entries leak.
     for (const cell of latestTab.cells) {
       deps.editorStateCache.delete(cell.id);
+      deps.editorDiagnosticsCache?.delete(cell.id);
     }
     deps.editorStateCache.delete(latestTab.scriptEditorId);
+    deps.editorDiagnosticsCache?.delete(latestTab.scriptEditorId);
 
     if (freshDoc.kind === "notebook") {
       const freshCells: EditableCell[] = freshDoc.cells.map((c) => ({
@@ -223,6 +226,9 @@ export interface UseConflictResolutionOptions {
   readonly updateTabs: (updater: (prev: OpenTab[]) => OpenTab[]) => void;
   readonly saveQueues: SaveQueuesHandle;
   readonly editorStateCacheRef: RefObject<Map<string, EditorState>>;
+  readonly editorDiagnosticsCacheRef?: RefObject<
+    Map<string, readonly CellDiagnostic[]>
+  >;
   readonly showToast: ShowToast;
 }
 
@@ -245,6 +251,7 @@ export function useConflictResolution({
   updateTabs,
   saveQueues,
   editorStateCacheRef,
+  editorDiagnosticsCacheRef,
   showToast,
 }: UseConflictResolutionOptions): ConflictResolutionState {
   const [resolvingConflictByTab, setResolvingConflictByTab] = useState<
@@ -276,6 +283,7 @@ export function useConflictResolution({
         updateTabs,
         saveQueues,
         editorStateCache: editorStateCacheRef.current,
+        editorDiagnosticsCache: editorDiagnosticsCacheRef?.current,
         setTabConflictBusy,
         showToast,
       });
@@ -286,6 +294,7 @@ export function useConflictResolution({
       updateTabs,
       saveQueues,
       editorStateCacheRef,
+      editorDiagnosticsCacheRef,
       setTabConflictBusy,
       showToast,
     ],

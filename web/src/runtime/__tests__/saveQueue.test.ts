@@ -788,4 +788,85 @@ describe("FileSaveQueue", () => {
       hasUnsavedChanges: false,
     });
   });
+
+  it("forwards keepalive: true from flush({ keepalive: true }) to runtime.writeFile", async () => {
+    const writeFile = vi.fn(async () => ({ version: "v2" }));
+    const queue = new FileSaveQueue({
+      runtime: { writeFile },
+      path: "sales.dsnb",
+      initialVersion: "v1",
+      debounceMs: 500,
+    });
+
+    queue.enqueue(nb("from 'orders.csv'"));
+    const result = await queue.flush({ keepalive: true });
+    expect(result).toEqual({ ok: true, status: "idle", version: "v2" });
+    expect(writeFile).toHaveBeenCalledWith(
+      "sales.dsnb",
+      nb("from 'orders.csv'"),
+      "v1",
+      { keepalive: true },
+    );
+  });
+
+  it("markExternalConflict ignores matching versions, enters conflict immediately on external edits, and preserves doc for Overwrite disk", async () => {
+    const writeFile = vi.fn(async () => ({ version: "v3" }));
+    const queue = new FileSaveQueue({
+      runtime: { writeFile },
+      path: "sales.dsnb",
+      initialVersion: "v1",
+      debounceMs: 500,
+    });
+
+    // Matching version (e.g. our own save) is ignored.
+    expect(queue.markExternalConflict(nb("initial"), "v1")).toBe(false);
+    expect(queue.getState().status).toBe("idle");
+
+    // External change with different version transitions directly to conflict without any save.
+    expect(queue.markExternalConflict(nb("initial"), "v2-external")).toBe(true);
+    expect(queue.getState().status).toBe("conflict");
+    expect(writeFile).not.toHaveBeenCalled();
+
+    // Resolving via Overwrite disk writes the preserved in-memory doc on top of the disk version.
+    const res = await queue.resolveConflictWithVersion("v2-external");
+    expect(res).toEqual({ ok: true, status: "idle", version: "v3" });
+    expect(writeFile).toHaveBeenCalledWith(
+      "sales.dsnb",
+      nb("initial"),
+      "v2-external",
+    );
+  });
+
+  it("ignores stale rescan markExternalConflict when a save already advanced past observedAtVersion", async () => {
+    const writeFile = vi.fn(async () => ({ version: "v2" }));
+    const queue = new FileSaveQueue({
+      runtime: { writeFile },
+      path: "sales.dsnb",
+      initialVersion: "v1",
+      debounceMs: 500,
+    });
+
+    const versionBeforeRescan = queue.getState().version;
+    const seqBeforeRescan = queue.getVersionSeq();
+
+    // Auto-save completes while the reconnect rescan's GET /api/file is in flight.
+    queue.enqueue(nb("from 'orders.csv' | take 5"));
+    const flushRes = await queue.flush();
+    expect(flushRes).toEqual({ ok: true, status: "idle", version: "v2" });
+    expect(queue.getVersionSeq()).toBeGreaterThan(seqBeforeRescan);
+
+    // Stale GET resolves with old version "v1" observed when queue was at "v1": MUST NOT conflict.
+    expect(
+      queue.markExternalConflict(
+        nb("from 'orders.csv' | take 5"),
+        "v1",
+        versionBeforeRescan,
+      ),
+    ).toBe(false);
+    expect(queue.getState()).toMatchObject({
+      status: "idle",
+      version: "v2",
+      hasUnsavedChanges: false,
+    });
+  });
 });

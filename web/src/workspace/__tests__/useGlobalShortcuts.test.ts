@@ -151,4 +151,29 @@ describe("createGlobalShortcutHandler", () => {
     expect(toggleInModal.preventDefault).not.toHaveBeenCalled();
     expect(modalOpen.options.onToggleLeftPane).not.toHaveBeenCalled();
   });
+
+  it("handles Cmd/Ctrl+Shift+Enter (Run all) and Cmd/Ctrl+. (Cancel run)", () => {
+    const onRunAll = vi.fn();
+    const onCancelRun = vi.fn();
+    const { handler } = setup({ onRunAll, onCancelRun }, true);
+
+    const runAllEvt = makeEvent({
+      key: "Enter",
+      code: "Enter",
+      metaKey: true,
+      shiftKey: true,
+    });
+    handler(runAllEvt);
+    expect(runAllEvt.preventDefault).toHaveBeenCalledTimes(1);
+    expect(onRunAll).toHaveBeenCalledTimes(1);
+
+    const cancelEvt = makeEvent({
+      key: ".",
+      code: "Period",
+      metaKey: true,
+    });
+    handler(cancelEvt);
+    expect(cancelEvt.preventDefault).toHaveBeenCalledTimes(1);
+    expect(onCancelRun).toHaveBeenCalledTimes(1);
+  });
 });

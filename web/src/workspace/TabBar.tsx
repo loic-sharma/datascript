@@ -5,8 +5,10 @@ import {
   Moon,
   PanelLeft,
   PanelRight,
+  Play,
   Plus,
   Save,
+  Square,
   Sun,
   X,
 } from "lucide-react";
@@ -36,10 +38,13 @@ export interface TabBarProps {
   leftOpen: boolean;
   rightOpen: boolean;
   resolvedTheme: ResolvedTheme;
+  isActiveTabRunning?: boolean;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewScratchpad: () => void;
   onSaveScratchpad: () => void;
+  onRunAll?: () => void;
+  onCancelActiveTab?: () => void;
   onToggleLeft: () => void;
   onToggleRight: () => void;
   onToggleTheme: () => void;
@@ -160,10 +165,13 @@ export function TabBar({
   leftOpen,
   rightOpen,
   resolvedTheme,
+  isActiveTabRunning = false,
   onSelectTab,
   onCloseTab,
   onNewScratchpad,
   onSaveScratchpad,
+  onRunAll,
+  onCancelActiveTab,
   onToggleLeft,
   onToggleRight,
   onToggleTheme,
@@ -181,6 +189,11 @@ export function TabBar({
     [],
   );
   const saveKeys = useMemo(() => formatShortcutKeys("S", { mod: true }), []);
+  const runAllKeys = useMemo(
+    () => formatShortcutKeys("↵", { mod: true, shift: true }),
+    [],
+  );
+  const stopKeys = useMemo(() => formatShortcutKeys(".", { mod: true }), []);
 
   const handleTabKeyDown = (
     event: KeyboardEvent<HTMLDivElement>,
@@ -338,6 +351,48 @@ export function TabBar({
 
       {/* Right-aligned header actions */}
       <div className="flex items-center gap-1 shrink-0 pl-1">
+        {isActiveTabRunning && onCancelActiveTab ? (
+          <Tooltip
+            content="Stop running query"
+            shortcut={stopKeys}
+            side="bottom"
+            align="end"
+          >
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="stop-all-button"
+              leadingIcon={
+                <Icon icon={Square} size={12} className="text-accent" />
+              }
+              onClick={onCancelActiveTab}
+              className="text-text-primary"
+            >
+              Stop
+            </Button>
+          </Tooltip>
+        ) : (
+          onRunAll && (
+            <Tooltip
+              content={activeTab?.kind === "script" ? "Run script" : "Run all"}
+              shortcut={runAllKeys}
+              side="bottom"
+              align="end"
+            >
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="run-all-button"
+                disabled={Boolean(activeTab?.loading || activeTab?.loadError)}
+                leadingIcon={<Icon icon={Play} size={12} />}
+                onClick={onRunAll}
+              >
+                {activeTab?.kind === "script" ? "Run" : "Run all"}
+              </Button>
+            </Tooltip>
+          )
+        )}
+
         {activeTab?.path === null && (
           <Tooltip
             content="Save"

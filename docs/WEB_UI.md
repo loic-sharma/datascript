@@ -295,7 +295,8 @@ restating it.
     runs the nearest preceding query statement (or validates if none).
   - **Run cell & below** / **Run all** — executes cells sequentially top-to-bottom under **one
     shared `nowMicros` clock** (honoring D-015 so `ago()` aligns across every cell in the batch),
-    stopping at the first failing cell so earlier cells' outputs remain visible. *(By contrast,
+    stopping at the first failing or cancelled cell (including if the user manually re-runs the
+    currently executing cell) so earlier cells' outputs remain visible. *(By contrast,
     `ds run notebook.dsnb` in M4-06 checks the entire notebook as one program upfront and refuses
     to run if any cell has an error; see [LANGUAGE.md §2.1](LANGUAGE.md#21-notebooks-dsnb).)*
   - **Cancel / Stop** (`Cmd/Ctrl+.`, or the inline Stop button) — cancels the active `RunStream`
@@ -305,7 +306,7 @@ restating it.
 
 - **`let`-only cell**: Running a cell that defines only `let` statements validates its bindings,
   **suppresses `DS0004`** ("program has no query to run"), and displays a compact status line
-  (`2 bindings defined · validated in 3ms`) with no empty table.
+  (`validated · 2 bindings · 3ms`, matching `docs/design/DESIGN.md`) with no empty table.
 - **Multi-statement cell**: Running a cell with multiple query statements renders compact output
   sub-tabs (`Result 1`, `Result 2`, … — labelled with the `render` title if present) inside the
   cell's output frame.

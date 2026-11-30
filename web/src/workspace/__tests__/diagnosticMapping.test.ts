@@ -16,6 +16,7 @@ import {
   formatPlainDiagnostic,
   mapCheckResponseToCells,
   parseBacktickSegments,
+  planMultiCellSuggestionEdits,
 } from "../diagnosticMapping.ts";
 
 function makeDiag(overrides: Partial<CellDiagnostic> = {}): CellDiagnostic {
@@ -246,6 +247,42 @@ describe("diagnostic formatting, snippet extraction, and edits", () => {
         { from: 5, to: 6, insert: "not " },
       ]),
     ).toBe("a and not b");
+  });
+
+  it("plans multi-cell Apply fix edits so focus stays on the originating cell (M4-32 carry-over)", () => {
+    const span = (cellIndex: number, start: number, end: number) => ({
+      cellIndex,
+      start,
+      end,
+      line: 1,
+      column: start + 1,
+      endLine: 1,
+      endColumn: end + 1,
+    });
+    const multiCellSuggestion: CellSuggestion = {
+      applicability: "machine-applicable",
+      edits: [
+        { span: span(0, 4, 10), replacement: "sales" },
+        { span: span(2, 5, 11), replacement: "sales" },
+        { span: span(4, 5, 11), replacement: "sales" },
+      ],
+    };
+
+    // Originating cell is cell 2: only cell 2 gets focus: true; cells 0 and 4 get focus: false.
+    const planWithOrigin = planMultiCellSuggestionEdits(multiCellSuggestion, 2);
+    expect(planWithOrigin).toEqual([
+      { cellIndex: 0, edits: [{ from: 4, to: 10, insert: "sales" }], focus: false },
+      { cellIndex: 2, edits: [{ from: 5, to: 11, insert: "sales" }], focus: true },
+      { cellIndex: 4, edits: [{ from: 5, to: 11, insert: "sales" }], focus: false },
+    ]);
+
+    // When originCellIndex is omitted or not among edited cells, focuses only the first edited cell.
+    const planFallback = planMultiCellSuggestionEdits(multiCellSuggestion);
+    expect(planFallback.map((p) => ({ cellIndex: p.cellIndex, focus: p.focus }))).toEqual([
+      { cellIndex: 0, focus: true },
+      { cellIndex: 2, focus: false },
+      { cellIndex: 4, focus: false },
+    ]);
   });
 
   it("formats plain rustc-style diagnostic text for Copy", () => {

@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from "react";
 import type {
+  CellDiagnostic,
   CellKind,
   FileEntry,
   Runtime,
@@ -145,6 +146,9 @@ export interface OpenTabsState {
   readonly pendingDiscardTab: PendingDiscardTab | null;
   readonly saveQueues: SaveQueuesHandle;
   readonly editorStateCacheRef: RefObject<Map<string, EditorState>>;
+  readonly editorDiagnosticsCacheRef: RefObject<
+    Map<string, readonly CellDiagnostic[]>
+  >;
   readonly editorHandlesRef: RefObject<Map<string, CodeMirrorHandle>>;
   readonly scrollTopCacheRef: RefObject<Map<string, number>>;
   readonly canvasScrollRef: RefObject<HTMLDivElement | null>;
@@ -233,6 +237,10 @@ export function useOpenTabs({
   const closingTabIdsRef = useRef<Set<string>>(new Set());
   // Shared CodeMirror EditorState cache (preserves undo/redo history across tab switches)
   const editorStateCacheRef = useRef<Map<string, EditorState>>(new Map());
+  // Tracks the last diagnostics array pushed into each CodeMirrorEditor (M4-32 carry-over)
+  const editorDiagnosticsCacheRef = useRef<
+    Map<string, readonly CellDiagnostic[]>
+  >(new Map());
   // Shared scrollTop cache (preserves scroll position across tab switches)
   const scrollTopCacheRef = useRef<Map<string, number>>(new Map());
   // Ref to active scrollable canvas element
@@ -290,6 +298,7 @@ export function useOpenTabs({
     runtime,
     onSaveStateChange: handleSaveStateChange,
     hasOtherUnsavedTabs,
+    getActiveTabId: () => activeTabIdRef.current,
   });
 
   const scrollTabToTop = useCallback((tabId: string) => {
@@ -305,8 +314,10 @@ export function useOpenTabs({
       closingTabIdsRef.current.delete(tab.id);
       for (const cell of tab.cells) {
         editorStateCacheRef.current.delete(cell.id);
+        editorDiagnosticsCacheRef.current.delete(cell.id);
       }
       editorStateCacheRef.current.delete(tab.scriptEditorId);
+      editorDiagnosticsCacheRef.current.delete(tab.scriptEditorId);
       scrollTopCacheRef.current.delete(tab.id);
     },
     [saveQueues],
@@ -591,6 +602,7 @@ export function useOpenTabs({
         return;
       }
       editorStateCacheRef.current.delete(cellId);
+      editorDiagnosticsCacheRef.current.delete(cellId);
       updateTabs((prev) =>
         prev.map((t) =>
           t.id === tabId
@@ -746,6 +758,7 @@ export function useOpenTabs({
     pendingDiscardTab,
     saveQueues,
     editorStateCacheRef,
+    editorDiagnosticsCacheRef,
     editorHandlesRef,
     scrollTopCacheRef,
     canvasScrollRef,

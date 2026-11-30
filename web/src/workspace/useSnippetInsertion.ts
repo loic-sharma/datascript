@@ -22,6 +22,12 @@ export interface UseSnippetInsertionOptions {
     cellId: string,
     nextText: string,
   ) => void;
+  /** Invoked right after Scratchpad Quick Preview inserts `from '<rel>' | take 100` (M4-02 carry-over). */
+  readonly onRunCellAfterPreview?: (
+    tabId: string,
+    cellId: string,
+    cellsOverride: readonly EditableCell[],
+  ) => void;
 }
 
 export interface SnippetInsertionActions {
@@ -50,6 +56,7 @@ export function useSnippetInsertion({
   saveQueues,
   requestEditorFocus,
   handleCellChange,
+  onRunCellAfterPreview,
 }: UseSnippetInsertionOptions): SnippetInsertionActions {
   const insertSnippetIntoActiveEditor = useCallback(
     (
@@ -161,15 +168,25 @@ export function useSnippetInsertion({
       });
       const firstCell = tab.cells[0];
       if (firstCell && firstCell.kind === "datascript") {
+        const nextCells = tab.cells.map((c) =>
+          c.id === firstCell.id ? { ...c, text: snippet } : c,
+        );
         const handle = editorHandlesRef.current.get(firstCell.id);
         if (handle) {
           handle.replaceDoc(snippet);
-          return;
+        } else {
+          handleCellChange(tab.id, firstCell.id, snippet);
         }
-        handleCellChange(tab.id, firstCell.id, snippet);
+        onRunCellAfterPreview?.(tab.id, firstCell.id, nextCells);
       }
     },
-    [tabsRef, activeTabIdRef, editorHandlesRef, handleCellChange],
+    [
+      tabsRef,
+      activeTabIdRef,
+      editorHandlesRef,
+      handleCellChange,
+      onRunCellAfterPreview,
+    ],
   );
 
   return {
