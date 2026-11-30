@@ -22,6 +22,7 @@ import {
 } from "../arrowFormat.ts";
 import {
   MAX_CHART_CATEGORIES,
+  MAX_CHART_MATRIX_POINTS,
   MAX_CHART_SERIES,
   MAX_PIE_SLICES,
   buildChartFromRenderSpec,
@@ -766,7 +767,7 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
 
   it("short-circuits >500 series on barchart/columnchart and handles large category counts safely", () => {
     const n = MAX_CHART_SERIES + 20;
-    const cats = Array.from({ length: n }, (_, i) => `c-${i}`);
+    const cats = Array.from({ length: n }, (_, i) => (i % 2 === 0 ? "Q1" : "Q2"));
     const keys = Array.from({ length: n }, (_, i) => `s-${i}`);
     const vals = Float64Array.from({ length: n }, (_, i) => i + 1);
     const store = buildStoreFromVectors(
@@ -946,6 +947,176 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
     expect(badY.kind).toBe("degraded");
     if (badY.kind === "degraded") {
       expect(badY.reason).toBe("unplottable-column");
+    }
+  });
+
+  it("short-circuits stacked areachart when series × distinct x exceeds MAX_CHART_MATRIX_POINTS", () => {
+    // 400 series across 20,000 distinct timestamps would expand to 8,000,000 points without a guard.
+    const n = 20_000;
+    const xs = new BigInt64Array(n);
+    const groups: string[] = new Array(n);
+    const vals = new Float64Array(n);
+    for (let i = 0; i < n; i += 1) {
+      xs[i] = BigInt(i);
+      groups[i] = `s-${i % 400}`;
+      vals[i] = (i % 10) + 1;
+    }
+    const store = buildStoreFromVectors(
+      [
+        { name: "x", type: "long" },
+        { name: "g", type: "string" },
+        { name: "v", type: "real" },
+      ],
+      {
+        x: makeVector(makeData({ type: new Int64(), data: xs })),
+        g: vectorFromArray(groups, new Utf8()),
+        v: makeVector(makeData({ type: new Float64(), data: vals })),
+      },
+    );
+
+    const t0 = performance.now();
+    const res = buildChartFromRenderSpec(
+      {
+        kind: "areachart",
+        x: "x",
+        y: ["v"],
+        series: ["g"],
+        stacking: "stacked",
+      },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    const elapsedMs = performance.now() - t0;
+
+    expect(res.kind).toBe("degraded");
+    if (res.kind === "degraded") {
+      expect(res.reason).toBe("too-many-points");
+      expect(res.description).toContain(
+        MAX_CHART_MATRIX_POINTS.toLocaleString("en-US"),
+      );
+    }
+    expect(elapsedMs).toBeLessThan(250);
+  });
+
+  it("short-circuits bar/column chart when series × categories exceeds MAX_CHART_MATRIX_POINTS", () => {
+    // 400 series × 300 categories = 120,000 bars (> 100,000 cap) while staying under 500 series / 500 categories.
+    const cats: string[] = [];
+    const groups: string[] = [];
+    const vals: number[] = [];
+    for (let i = 0; i < 400; i += 1) {
+      cats.push(`c-${i % 300}`);
+      groups.push(`s-${i}`);
+      vals.push(i + 1);
+    }
+    const store = buildStoreFromVectors(
+      [
+        { name: "c", type: "string" },
+        { name: "g", type: "string" },
+        { name: "v", type: "real" },
+      ],
+      {
+        c: vectorFromArray(cats, new Utf8()),
+        g: vectorFromArray(groups, new Utf8()),
+        v: vectorFromArray(vals, new Float64()),
+      },
+    );
+
+    const res = buildChartFromRenderSpec(
+      { kind: "columnchart", x: "c", y: ["v"], series: ["g"] },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(res.kind).toBe("degraded");
+    if (res.kind === "degraded") {
+      expect(res.reason).toBe("too-many-points");
+    }
+  });
+
+  it("enables `large` on scatterchart and `sampling: 'lttb'` on large unstacked linecharts", () => {
+    const n = 2_500;
+    const xs = new BigInt64Array(n);
+    const ys = new Float64Array(n);
+    for (let i = 0; i < n; i += 1) {
+      xs[i] = BigInt(i);
+      ys[i] = Math.sin(i / 50);
+    }
+    const store = buildStoreFromVectors(
+      [
+        { name: "x", type: "long" },
+        { name: "y", type: "real" },
+      ],
+      {
+        x: makeVector(makeData({ type: new Int64(), data: xs })),
+        y: makeVector(makeData({ type: new Float64(), data: ys })),
+      },
+    );
+
+    const line = buildChartFromRenderSpec(
+      { kind: "linechart", x: "x", y: ["y"] },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(line.kind).toBe("echarts");
+    if (line.kind === "echarts") {
+      const s = (line.option.series as Array<{ sampling?: string }>)[0]!;
+      expect(s.sampling).toBe("lttb");
+    }
+
+    const scatter = buildChartFromRenderSpec(
+      { kind: "scatterchart", x: "x", y: ["y"] },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(scatter.kind).toBe("echarts");
+    if (scatter.kind === "echarts") {
+      const s = (scatter.option.series as Array<{ large?: boolean }>)[0]!;
+      expect(s.large).toBe(true);
+    }
+  });
+
+  it("sums duplicate slice labels in piechart and keeps SQL NULL distinct from literal 'NULL'", () => {
+    const store = buildStoreFromVectors(
+      [
+        { name: "region", type: "string" },
+        { name: "orders", type: "long" },
+      ],
+      {
+        region: vectorFromArray(["EMEA", "EMEA", null, "NULL", "APAC"], new Utf8()),
+        orders: vectorFromArray([10n, 25n, 5n, 7n, 20n], new Int64()),
+      },
+    );
+
+    const res = buildChartFromRenderSpec(
+      { kind: "piechart", x: "region", y: ["orders"] },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(res.kind).toBe("echarts");
+    if (res.kind !== "echarts") return;
+    const data = (
+      res.option.series as Array<{ data: Array<{ name: string; value: number }> }>
+    )[0]!.data;
+    expect(data).toEqual([
+      { name: "EMEA", value: 35 },
+      { name: "NULL", value: 5 },
+      { name: "NULL", value: 7 },
+      { name: "APAC", value: 20 },
+    ]);
+  });
+
+  it("reports `unsupported-kind` for unknown forward-compatible render kinds", () => {
+    const store = buildStoreFromVectors(
+      [{ name: "a", type: "long" }],
+      { a: vectorFromArray([1n], new Int64()) },
+    );
+    const res = buildChartFromRenderSpec(
+      { kind: "futurechart" as RenderSpec["kind"] },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(res.kind).toBe("degraded");
+    if (res.kind === "degraded") {
+      expect(res.reason).toBe("unsupported-kind");
     }
   });
 

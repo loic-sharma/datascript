@@ -33,14 +33,23 @@ export const MAX_PIE_SLICES = 500;
  */
 export const MAX_CHART_CATEGORIES = 500;
 
+/**
+ * Hard ceiling on dense matrix cells (`series × distinct x` in stacked `areachart`, or
+ * `series × categories` in `barchart`/`columnchart`) so wide × deep inputs degrade immediately
+ * instead of allocating millions of tuples.
+ */
+export const MAX_CHART_MATRIX_POINTS = 100_000;
+
 export type ChartDegradeReason =
   | "empty"
   | "too-many-series"
   | "too-many-categories"
   | "too-many-slices"
+  | "too-many-points"
   | "all-null"
   | "unplottable-column"
   | "missing-column"
+  | "unsupported-kind"
   | "invalid-pie-values";
 
 export interface KpiCardItem {
@@ -616,10 +625,23 @@ function buildContinuousCartesianChart(
 
   if (isStacked) {
     // Align all stacked area series onto the sorted union of x values so ECharts stacks cleanly.
+    // Guard `series × distinct x` before materializing the dense matrix so high-series × high-x
+    // results degrade immediately instead of allocating millions of points.
+    const maxDistinctX = Math.floor(
+      MAX_CHART_MATRIX_POINTS / Math.max(1, buckets.length),
+    );
     const xSet = new Set<number>();
     for (const bucket of buckets) {
       for (const [x] of bucket.points) {
         xSet.add(x);
+        if (xSet.size > maxDistinctX) {
+          return {
+            kind: "degraded",
+            reason: "too-many-points",
+            title: "Too many stacked points to chart.",
+            description: `Aligning ${buckets.length.toLocaleString("en-US")} series across this many x-axis values exceeds the ${MAX_CHART_MATRIX_POINTS.toLocaleString("en-US")}-point limit. Summarize into coarser bins or fewer series, or switch to Table view.`,
+          };
+        }
       }
     }
     const sortedXs = [...xSet].sort((a, b) => a - b);
@@ -690,6 +712,8 @@ function buildContinuousCartesianChart(
       return {
         name: bucket.label,
         type: "scatter",
+        large: true,
+        largeThreshold: 2_000,
         symbolSize: cleanPts.length > 500 ? 5 : 7,
         itemStyle: { opacity: 0.85 },
         emphasis: { focus: "series" },
@@ -704,6 +728,7 @@ function buildContinuousCartesianChart(
       symbol: "circle",
       symbolSize: 4,
       lineStyle: { width: 1.75 },
+      ...(bucket.points.length > 2_000 ? { sampling: "lttb" as const } : {}),
       ...(isArea ? { areaStyle: { opacity: 0.2 } } : {}),
       emphasis: { focus: "series" },
       data: bucket.points,
@@ -1045,6 +1070,15 @@ function buildCategoryBarChart(
       categories.push(cat.label);
     }
 
+    if (seriesBuckets.size * categories.length > MAX_CHART_MATRIX_POINTS) {
+      return {
+        kind: "degraded",
+        reason: "too-many-points",
+        title: "Too many bars to chart.",
+        description: `Plotting ${seriesBuckets.size.toLocaleString("en-US")} series across ${categories.length.toLocaleString("en-US")} categories exceeds the ${MAX_CHART_MATRIX_POINTS.toLocaleString("en-US")}-bar limit. Filter or summarize further, or switch to Table view.`,
+      };
+    }
+
     for (let yi = 0; yi < yColIndices.length; yi += 1) {
       const yColIdx = yColIndices[yi]!;
       const bucket = rowBuckets[yi]!;
@@ -1348,11 +1382,22 @@ function buildPieChart(
   }
 
   const slices: Array<{ name: string; value: number }> = [];
+  const sliceIndex = new Map<string, number>();
   let positiveTotal = 0;
+  let sawUnplottableY = false;
 
   for (let row = 0; row < store.totalRows; row += 1) {
     const val = extractChartNumber(store, row, yColIndex);
     if (val === null) {
+      const rawY = getSortableCellValue(store, row, yColIndex);
+      if (
+        rawY !== null &&
+        rawY !== undefined &&
+        typeof rawY !== "number" &&
+        typeof rawY !== "bigint"
+      ) {
+        sawUnplottableY = true;
+      }
       continue;
     }
     if (val < 0) {
@@ -1364,22 +1409,39 @@ function buildPieChart(
           "At least one row has a negative value. Switch to Table view or render as a bar or column chart.",
       };
     }
-    if (slices.length >= MAX_PIE_SLICES) {
-      return {
-        kind: "degraded",
-        reason: "too-many-slices",
-        title: "Too many slices to chart.",
-        description: `This result exceeds the ${MAX_PIE_SLICES}-slice limit for pie charts. Group into fewer categories or switch to Table view.`,
-      };
+    const cat = extractCategoryWithKey(store, row, xColIndex);
+    const existingIdx = sliceIndex.get(cat.key);
+    if (existingIdx !== undefined) {
+      // Sum duplicate category labels into a single slice (consistent with barchart/columnchart).
+      slices[existingIdx]!.value += val;
+    } else {
+      if (slices.length >= MAX_PIE_SLICES) {
+        return {
+          kind: "degraded",
+          reason: "too-many-slices",
+          title: "Too many slices to chart.",
+          description: `This result exceeds the ${MAX_PIE_SLICES}-slice limit for pie charts. Group into fewer categories or switch to Table view.`,
+        };
+      }
+      sliceIndex.set(cat.key, slices.length);
+      slices.push({
+        name: cat.label,
+        value: val,
+      });
     }
     positiveTotal += val;
-    slices.push({
-      name: extractCategoryWithKey(store, row, xColIndex).label,
-      value: val,
-    });
   }
 
   if (slices.length === 0 || positiveTotal === 0) {
+    if (slices.length === 0 && sawUnplottableY) {
+      return {
+        kind: "degraded",
+        reason: "unplottable-column",
+        title: "Cannot plot value column.",
+        description:
+          "The pie value column does not contain numeric values. Switch to Table view to inspect the raw rows.",
+      };
+    }
     return {
       kind: "degraded",
       reason: "all-null",
@@ -1503,7 +1565,7 @@ export function buildChartFromRenderSpec(
       const unknownKind: string = spec.kind;
       return {
         kind: "degraded",
-        reason: "missing-column",
+        reason: "unsupported-kind",
         title: `Unsupported render kind \`${unknownKind}\`.`,
         description:
           "This version of the UI does not know how to draw that chart kind. Switch to Table view to inspect the data.",
