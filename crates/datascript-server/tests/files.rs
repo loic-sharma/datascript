@@ -2693,6 +2693,44 @@ async fn large_editable_documents_above_2mib_round_trip_through_get_check_post_a
         );
     }
 
+    // 4. Quote-dense `.txt` file (~11 MiB of `"` -> ~22 MiB JSON-encoded) round-trips cleanly
+    //    within `MAX_EDITABLE_FILE_BYTES` (16 MiB) and `MAX_DOCUMENT_JSON_BODY_BYTES` (33 MiB).
+    let quote_dense = "\"".repeat(11 * 1024 * 1024);
+    assert!((quote_dense.len() as u64) < MAX_EDITABLE_FILE_BYTES);
+    std::fs::write(root.join("quotes.txt"), &quote_dense).unwrap();
+
+    let quotes_doc: FileDocument = client
+        .get(server.url("/api/file"))
+        .query(&[("path", "quotes.txt")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(quotes_doc.kind, WorkspaceFileKind::Text);
+    let mut updated_quotes = quotes_doc.text.expect("quotes text");
+    assert_eq!(updated_quotes.len(), quote_dense.len());
+    updated_quotes.push_str("\nend\n");
+
+    let put_quotes = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "quotes.txt",
+            "expectedVersion": quotes_doc.version,
+            "text": updated_quotes,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_quotes.status(), StatusCode::OK, "PUT quotes.txt");
+    assert!(
+        std::fs::read_to_string(root.join("quotes.txt"))
+            .unwrap()
+            .ends_with("\nend\n")
+    );
+
     server.stop().await;
 }
 
@@ -2768,7 +2806,7 @@ async fn oversized_json_bodies_and_files_return_413_json_api_error() {
         reader: &mut R,
         expected_status: u16,
         context: &str,
-    ) {
+    ) -> ApiError {
         let mut raw = Vec::new();
         let mut buf = [0u8; 4096];
         let header_end = loop {
@@ -2836,6 +2874,7 @@ async fn oversized_json_bodies_and_files_return_413_json_api_error() {
             !parsed.error.trim().is_empty(),
             "{context}: ApiError.error must not be empty"
         );
+        parsed
     }
 
     struct RawRequest<'a> {
@@ -2848,8 +2887,13 @@ async fn oversized_json_bodies_and_files_return_413_json_api_error() {
 
     /// Sends an HTTP/1.1 JSON request over a raw `TcpStream` with a separate writer task so
     /// write-side closes after an early `413` never race with reading the response on Linux/
-    /// Windows CI, and without allocating a 20 MiB buffer.
-    async fn send_raw_request(port: u16, req: RawRequest<'_>, expected_status: u16, context: &str) {
+    /// Windows CI, and without allocating a 33 MiB buffer.
+    async fn send_raw_request(
+        port: u16,
+        req: RawRequest<'_>,
+        expected_status: u16,
+        context: &str,
+    ) -> ApiError {
         let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let (mut reader, mut writer) = stream.into_split();
         let mut head = format!(
@@ -2890,8 +2934,9 @@ async fn oversized_json_bodies_and_files_return_413_json_api_error() {
             writer
         });
 
-        parse_raw_http_json_error(&mut reader, expected_status, context).await;
+        let api_err = parse_raw_http_json_error(&mut reader, expected_status, context).await;
         let _writer = write_task.await;
+        api_err
     }
 
     let origin = server.origin();
@@ -2927,10 +2972,12 @@ async fn oversized_json_bodies_and_files_return_413_json_api_error() {
     )
     .await;
 
-    // 2. Payloads exceeding `MAX_DOCUMENT_JSON_BODY_BYTES` (20 MiB) on `/api/check` and `/api/file`
-    //    return `413 Payload Too Large` with a JSON `ApiError` (not plain text).
+    // 2. Payloads exceeding `MAX_DOCUMENT_JSON_BODY_BYTES` (33 MiB) on `/api/check` and `/api/file`
+    //    return `413 Payload Too Large` with a JSON `ApiError` naming both the body and file caps.
+    let doc_cap_mib = format!("{} MiB", MAX_DOCUMENT_JSON_BODY_BYTES / (1024 * 1024));
+    let file_cap_mib = format!("{} MiB", MAX_EDITABLE_FILE_BYTES / (1024 * 1024));
     for route in ["POST /api/check", "PUT /api/file", "POST /api/file"] {
-        send_raw_request(
+        let err = send_raw_request(
             server.port,
             RawRequest {
                 method_and_path: route,
@@ -2943,9 +2990,14 @@ async fn oversized_json_bodies_and_files_return_413_json_api_error() {
             &format!("{route} > MAX_DOCUMENT_JSON_BODY_BYTES"),
         )
         .await;
+        assert!(
+            err.error.contains(&doc_cap_mib) && err.error.contains(&file_cap_mib),
+            "{route}: expected 413 message to mention `{doc_cap_mib}` and `{file_cap_mib}`, got `{}`",
+            err.error
+        );
     }
 
-    // 3. Payloads within the 20 MiB HTTP body limit whose serialized file content exceeds
+    // 3. Payloads within the 33 MiB HTTP body limit whose serialized file content exceeds
     //    `MAX_EDITABLE_FILE_BYTES` (16 MiB) are also rejected with 413 JSON `ApiError` so the
     //    server never writes a file it refuses to read back.
     let over_file_cap = "y".repeat(MAX_EDITABLE_FILE_BYTES as usize + 1);
@@ -3020,10 +3072,10 @@ async fn oversized_json_bodies_and_files_return_413_json_api_error() {
         "line1\r\nline2\r\n"
     );
 
-    // 4. Small-payload routes (`PATCH /api/prefs`) keep axum's smaller 2 MiB default limit
-    //    (verified for both Content-Length and streaming Transfer-Encoding: chunked) and return
-    //    JSON `ApiError` across all `ApiJson` rejection kinds (413, 400, 415, 422).
-    send_raw_request(
+    // 4. Small-payload routes (`PATCH /api/prefs`) keep a 2 MiB limit (verified for both
+    //    Content-Length and streaming Transfer-Encoding: chunked) and return JSON `ApiError`
+    //    across all `ApiJson` rejection kinds (413, 400, 415, 422).
+    let prefs_over_err = send_raw_request(
         server.port,
         RawRequest {
             method_and_path: "PATCH /api/prefs",
@@ -3036,6 +3088,11 @@ async fn oversized_json_bodies_and_files_return_413_json_api_error() {
         "PATCH /api/prefs > 2 MiB default limit (Content-Length)",
     )
     .await;
+    assert!(
+        prefs_over_err.error.contains("2 MiB"),
+        "expected PATCH /api/prefs 413 message to mention `2 MiB`, got `{}`",
+        prefs_over_err.error
+    );
 
     // Streaming chunked body without `Content-Length` exceeding 2 MiB on `PATCH /api/prefs`.
     {
@@ -3077,12 +3134,17 @@ async fn oversized_json_bodies_and_files_return_413_json_api_error() {
             let _ = writer.flush().await;
             writer
         });
-        parse_raw_http_json_error(
+        let chunked_err = parse_raw_http_json_error(
             &mut reader,
             413,
             "PATCH /api/prefs > 2 MiB default limit (chunked)",
         )
         .await;
+        assert!(
+            chunked_err.error.contains("2 MiB"),
+            "expected chunked PATCH /api/prefs 413 message to mention `2 MiB`, got `{}`",
+            chunked_err.error
+        );
         let _writer = write_task.await;
     }
 

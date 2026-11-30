@@ -210,7 +210,10 @@ impl BoundServer {
     fn router(state: Arc<AppState>) -> Router {
         let api_routes = Router::new()
             .route("/info", get(api::get_info))
-            .route("/prefs", patch(api::patch_prefs))
+            .route(
+                "/prefs",
+                patch(api::patch_prefs.layer(DefaultBodyLimit::max(api::DEFAULT_JSON_BODY_BYTES))),
+            )
             .route(
                 "/check",
                 post(api::post_check).layer(DefaultBodyLimit::max(MAX_DOCUMENT_JSON_BODY_BYTES)),
