@@ -48,10 +48,13 @@ export interface MenuItemProps {
   shortcut?: string | readonly string[];
   /** Render shortcut as keycaps (`true`, default) or plain dim text (`false`). */
   shortcutAsKbd?: boolean;
+  /** Optional extra classes on the trailing shortcut container (e.g. `font-mono` for code hints). */
+  shortcutClassName?: string;
   tone?: "default" | "danger";
   disabled?: boolean;
   onSelect?: (event: Event) => void;
   className?: string;
+  "data-testid"?: string;
 }
 
 /**
@@ -63,10 +66,12 @@ export function MenuItem({
   icon,
   shortcut,
   shortcutAsKbd = true,
+  shortcutClassName,
   tone = "default",
   disabled = false,
   onSelect,
   className,
+  "data-testid": testId,
 }: MenuItemProps) {
   const isDanger = tone === "danger";
 
@@ -74,6 +79,7 @@ export function MenuItem({
     <DropdownMenu.Item
       disabled={disabled}
       onSelect={onSelect}
+      data-testid={testId}
       className={cn(
         "relative h-7 px-2 flex items-center gap-2 rounded-sm text-[13px] leading-5 outline-none select-none cursor-default",
         "data-[highlighted]:bg-fill-selected",
@@ -106,6 +112,7 @@ export function MenuItem({
           className={cn(
             "ml-auto shrink-0 text-[12px] leading-4",
             disabled ? "text-text-disabled" : "text-text-tertiary",
+            shortcutClassName,
           )}
         >
           {shortcutAsKbd ? (
@@ -187,6 +194,7 @@ export function MenuSurfaceItem({
   icon,
   shortcut,
   shortcutAsKbd = true,
+  shortcutClassName,
   tone = "default",
   highlighted = false,
   disabled = false,
@@ -195,6 +203,7 @@ export function MenuSurfaceItem({
   icon?: ReactNode;
   shortcut?: string | readonly string[];
   shortcutAsKbd?: boolean;
+  shortcutClassName?: string;
   tone?: "default" | "danger";
   highlighted?: boolean;
   disabled?: boolean;
@@ -236,6 +245,7 @@ export function MenuSurfaceItem({
           className={cn(
             "ml-auto shrink-0 text-[12px] leading-4",
             disabled ? "text-text-disabled" : "text-text-tertiary",
+            shortcutClassName,
           )}
         >
           {shortcutAsKbd ? (

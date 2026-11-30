@@ -10,6 +10,15 @@ export {
   type StatementResultState,
 } from "./CellResultsView.tsx";
 export {
+  ChartResultsView,
+  buildChartExportFilename,
+  renderChartOptionToSvgString,
+  type ChartExportCapabilities,
+  type ChartResultsHandle,
+  type ChartResultsViewProps,
+} from "./ChartResultsView.tsx";
+export { KpiCardView, type KpiCardViewProps } from "./KpiCardView.tsx";
+export {
   MAX_COLLAPSED_DYNAMIC_CHARS,
   appendArrowIpcBatch,
   buildSortedRowIndices,
@@ -39,6 +48,30 @@ export {
   type FormattedArrowCell,
 } from "./arrowFormat.ts";
 export {
+  MAX_CHART_SERIES,
+  MAX_PIE_SLICES,
+  buildChartFromRenderSpec,
+  extractChartNumber,
+  extractChartTimestampMs,
+  isVisualRenderSpec,
+  type ChartBuildResult,
+  type ChartDegradeReason,
+  type KpiCardItem,
+} from "./chartOptions.ts";
+export {
+  DARK_CHART_PALETTE,
+  LIGHT_CHART_PALETTE,
+  detectDocumentTheme,
+  readChartThemePalette,
+  type ChartResolvedTheme,
+  type ChartThemePalette,
+} from "./chartTheme.ts";
+export {
+  echarts,
+  type DataScriptChartOption,
+  type EChartsInstance,
+} from "./echartsSetup.ts";
+export {
   formatSortColumnName,
   rewriteQueryWithSort,
   type SortDirection,
@@ -51,3 +84,9 @@ export {
   type ParsedStatement,
   type StatementSplitResult,
 } from "./statementSplitter.ts";
+export {
+  rewriteQueryWithRender,
+  suggestRenderKinds,
+  type RenderKindSuggestion,
+  type VisualizeRewriteResult,
+} from "./visualizeQuery.ts";

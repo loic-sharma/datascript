@@ -51,6 +51,7 @@ import {
   MenuSurfaceSeparator,
   MenuTrigger,
   NullBadge,
+  SegmentedControl,
   Select,
   SelectContent,
   SelectItem,
@@ -370,6 +371,7 @@ export function GalleryPage() {
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [dismissedBanner, setDismissedBanner] = useState(false);
+  const [segmentView, setSegmentView] = useState<"chart" | "table">("chart");
 
   return (
     <div
@@ -663,6 +665,117 @@ export function GalleryPage() {
                 <Icon icon={ChartLine} size={16} />
               </IconButton>
               Pressed
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 mt-4 pt-4 border-t border-border-subtle">
+            <span className="w-[104px] text-[11px] leading-4 text-text-tertiary">
+              SegmentedControl
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-text-tertiary">
+              <SegmentedControl
+                aria-label="Gallery output view"
+                data-testid="gallery-segmented-control"
+                value={segmentView}
+                onValueChange={setSegmentView}
+                options={[
+                  {
+                    value: "chart",
+                    label: "Chart",
+                    icon: <Icon icon={ChartLine} size={12} />,
+                  },
+                  {
+                    value: "table",
+                    label: "Table",
+                    icon: <Icon icon={Table} size={12} />,
+                  },
+                ]}
+              />
+              Interactive
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-text-tertiary">
+              <SegmentedControl
+                aria-label="Hover preview"
+                value="chart"
+                onValueChange={() => {}}
+                previewState="hover"
+                options={[
+                  {
+                    value: "chart",
+                    label: "Chart",
+                    icon: <Icon icon={ChartLine} size={12} />,
+                  },
+                  {
+                    value: "table",
+                    label: "Table",
+                    icon: <Icon icon={Table} size={12} />,
+                  },
+                ]}
+              />
+              Hover
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-text-tertiary">
+              <SegmentedControl
+                aria-label="Focus preview"
+                value="chart"
+                onValueChange={() => {}}
+                previewState="focus"
+                options={[
+                  {
+                    value: "chart",
+                    label: "Chart",
+                    icon: <Icon icon={ChartLine} size={12} />,
+                  },
+                  {
+                    value: "table",
+                    label: "Table",
+                    icon: <Icon icon={Table} size={12} />,
+                  },
+                ]}
+              />
+              Focus
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-text-tertiary">
+              <SegmentedControl
+                aria-label="Active preview"
+                value="chart"
+                onValueChange={() => {}}
+                previewState="active"
+                options={[
+                  {
+                    value: "chart",
+                    label: "Chart",
+                    icon: <Icon icon={ChartLine} size={12} />,
+                  },
+                  {
+                    value: "table",
+                    label: "Table",
+                    icon: <Icon icon={Table} size={12} />,
+                  },
+                ]}
+              />
+              Active
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-text-tertiary">
+              <SegmentedControl
+                aria-label="Disabled preview"
+                value="chart"
+                onValueChange={() => {}}
+                disabled
+                options={[
+                  {
+                    value: "chart",
+                    label: "Chart",
+                    icon: <Icon icon={ChartLine} size={12} />,
+                  },
+                  {
+                    value: "table",
+                    label: "Table",
+                    icon: <Icon icon={Table} size={12} />,
+                  },
+                ]}
+              />
+              Disabled
             </span>
           </div>
         </Card>

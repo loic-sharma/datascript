@@ -30,6 +30,7 @@
     "apache-arrow": "^21.2.0",
     "codemirror": "^6.0.1",
     "dompurify": "^3.5.0",
+    "echarts": "^6.1.0",
     "lucide-react": "^1.84.0",
     "marked": "^18.3.0",
     "react": "^19.1.0",

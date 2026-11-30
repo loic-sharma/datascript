@@ -65,6 +65,7 @@ import type {
   CellSuggestion,
   CellUtf16Span,
   FileEntry,
+  RenderKind,
   RunMode,
 } from "../runtime/types.ts";
 import {
@@ -293,6 +294,15 @@ export interface NotebookCanvasProps {
     runMode?: RunMode,
     runStatementIndex?: number,
   ) => void;
+  onVisualizeQuery?: (
+    tabId: string,
+    target: string | "script",
+    statementIndex: number,
+    kind: Exclude<RenderKind, "table">,
+    expectedCellText?: string,
+    runMode?: RunMode,
+    runStatementIndex?: number,
+  ) => void;
   onInspectColumn?: (columnName: string) => void;
   onChangeRowLimit?: (nextLimit: number) => void;
   onGridFullscreenChange?: (open: boolean) => void;
@@ -460,6 +470,7 @@ export function NotebookCanvas({
   onCancelRun,
   onClearCellOutput,
   onSortInQuery,
+  onVisualizeQuery,
   onInspectColumn,
   onChangeRowLimit,
   onGridFullscreenChange,
@@ -1112,6 +1123,20 @@ export function NotebookCanvas({
                                 stmtIdx,
                                 colName,
                                 dir,
+                                dedupedScriptOutput.cellTextSnapshot,
+                                dedupedScriptOutput.mode,
+                                dedupedScriptOutput.statementIndex,
+                              )
+                          : undefined
+                      }
+                      onVisualize={
+                        onVisualizeQuery && !isScriptStale
+                          ? (stmtIdx, kind) =>
+                              onVisualizeQuery(
+                                tab.id,
+                                "script",
+                                stmtIdx,
+                                kind,
                                 dedupedScriptOutput.cellTextSnapshot,
                                 dedupedScriptOutput.mode,
                                 dedupedScriptOutput.statementIndex,
@@ -1810,6 +1835,20 @@ export function NotebookCanvas({
                                             stmtIdx,
                                             colName,
                                             dir,
+                                            dedupedOutput.cellTextSnapshot,
+                                            dedupedOutput.mode,
+                                            dedupedOutput.statementIndex,
+                                          )
+                                      : undefined
+                                  }
+                                  onVisualize={
+                                    onVisualizeQuery && !isCellStale
+                                      ? (stmtIdx, kind) =>
+                                          onVisualizeQuery(
+                                            tab.id,
+                                            cell.id,
+                                            stmtIdx,
+                                            kind,
                                             dedupedOutput.cellTextSnapshot,
                                             dedupedOutput.mode,
                                             dedupedOutput.statementIndex,

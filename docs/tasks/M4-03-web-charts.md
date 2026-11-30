@@ -1,6 +1,6 @@
 # M4-03 — Web UI: charts from `RenderSpec` (Apache ECharts)
 
-**Status:** todo
+**Status:** in-progress
 **Depends on:** M4-09, M1-10
 **Crates:** `web/`
 **Diagnostic codes:** none
