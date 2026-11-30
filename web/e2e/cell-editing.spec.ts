@@ -439,6 +439,90 @@ test.describe("M4-15 cell editing, Markdown, reordering & live checking (real ds
       await instance.stop();
     }
   });
+
+  test("typing before the next check preserves mapped squiggle offsets and ignores stale tooltip Apply fix", async ({
+    page,
+  }) => {
+    const notebook = [
+      "```ds",
+      "from 'orders.csv' | where amout > 10",
+      "```",
+      "",
+    ].join("\n");
+
+    const instance = await startDsUi({
+      rootName: "squiggle-mapping-demo",
+      files: {
+        "orders.csv": SAMPLE_ORDERS_CSV,
+        "query.dsnb": notebook,
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+
+      await page.getByTestId("tree-row-query.dsnb").click();
+      const cell = page.getByTestId("notebook-cell").first();
+      const squiggle = cell.locator(".cm-lintRange-error");
+      await expect(squiggle).toBeVisible();
+      await expect(squiggle).toHaveText("amout");
+      const applyBtn = cell.getByTestId("apply-fix-button");
+      await expect(applyBtn).toBeEnabled();
+
+      // Hold the next /api/check response in-flight so we can inspect the pre-check state deterministically.
+      let releaseCheck: () => void = () => {};
+      const holdNextCheck = new Promise<void>((resolve) => {
+        releaseCheck = resolve;
+      });
+      let heldOnce = false;
+      await page.route("**/api/check", async (route) => {
+        if (!heldOnce) {
+          heldOnce = true;
+          await holdNextCheck;
+        }
+        await route.continue();
+      });
+
+      // Insert a character at offset 0 of the cell: `canApplyFix` flips true -> false,
+      // yet CodeMirror's mapped lint range must still cover exactly `amout`.
+      const cmContent = cell.locator(".cm-content");
+      await cmContent.click();
+      await page.keyboard.press(
+        process.platform === "darwin" ? "Meta+ArrowLeft" : "Home",
+      );
+      await page.keyboard.type(" ");
+
+      await expect(applyBtn).toBeDisabled();
+      await expect(squiggle).toHaveText("amout");
+
+      // Hovering the squiggle and clicking "Apply fix" while stale must be a safe no-op.
+      await squiggle.hover();
+      const tooltipAction = page.locator(".cm-diagnosticAction", {
+        hasText: "Apply fix",
+      });
+      await expect(tooltipAction).toBeVisible();
+      await tooltipAction.click();
+      await expect(cmContent).toContainText("from 'orders.csv' | where amout > 10");
+
+      // Release the check; once fresh diagnostics land, clicking hover-tooltip Apply fix succeeds.
+      releaseCheck();
+      await expect(applyBtn).toBeEnabled();
+      await expect(squiggle).toHaveText("amout");
+
+      await squiggle.hover();
+      await expect(tooltipAction).toBeVisible();
+      await tooltipAction.click();
+      await expect(cmContent).toContainText("where amount > 10");
+      await expect(cell.getByTestId("diagnostic-card")).toHaveCount(0);
+
+      await page.unroute("**/api/check");
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
 });
 
 test.describe("M4-15 visual-regression baselines (both themes @ 1280 & 1440)", () => {

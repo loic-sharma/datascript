@@ -284,14 +284,6 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     [tabsRef, editorHandlesRef, handleFocusCell, handleSetCellEditing],
   );
 
-  const handleReloadAndRecheck = useCallback(
-    async (tabId: string) => {
-      await conflict.handleReloadFromDisk(tabId);
-      liveCheck.triggerImmediateCheck(tabId);
-    },
-    [conflict, liveCheck],
-  );
-
   // Initial workspace connection
   const { scanWorkspaceTree, scanFoldersForPicker, treeScanTruncated } = tree;
   useEffect(() => {
@@ -515,7 +507,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onJumpToSpan={handleJumpToSpan}
           onPreviewDataFile={snippets.handlePreviewDataFile}
           onDismissQuickPreview={tabsState.handleDismissQuickPreview}
-          onReloadFromDisk={(id) => void handleReloadAndRecheck(id)}
+          onReloadFromDisk={(id) => void conflict.handleReloadFromDisk(id)}
           onOverwriteDisk={(id) => void conflict.handleOverwriteDisk(id)}
           onRetrySave={(id) => void conflict.handleRetrySave(id)}
           onRetryLoad={tabsState.handleRetryLoad}

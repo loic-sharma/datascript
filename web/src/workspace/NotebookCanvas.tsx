@@ -692,11 +692,10 @@ export function NotebookCanvas({
                 language="datascript"
                 placeholder="from 'orders.csv' | take 100"
                 diagnostics={checkState.scriptDiagnostics}
-                onApplySuggestion={
-                  canApplyFix
-                    ? (suggestion) => onApplyFix(tab.id, suggestion)
-                    : undefined
+                onApplySuggestion={(suggestion) =>
+                  onApplyFix(tab.id, suggestion)
                 }
+                canApplySuggestion={canApplyFix}
                 onDocChange={(nextText) => onScriptChange(tab.id, nextText)}
                 registerHandle={onRegisterEditorHandle}
                 className="min-h-[240px]"
@@ -1169,12 +1168,10 @@ export function NotebookCanvas({
                                 language="datascript"
                                 placeholder={cellPlaceholder}
                                 diagnostics={cellDiagnostics}
-                                onApplySuggestion={
-                                  canApplyFix
-                                    ? (suggestion) =>
-                                        onApplyFix(tab.id, suggestion)
-                                    : undefined
+                                onApplySuggestion={(suggestion) =>
+                                  onApplyFix(tab.id, suggestion)
                                 }
+                                canApplySuggestion={canApplyFix}
                                 onDocChange={(nextText) =>
                                   onCellChange(tab.id, cell.id, nextText)
                                 }

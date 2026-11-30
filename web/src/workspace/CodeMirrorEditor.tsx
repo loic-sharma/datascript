@@ -265,6 +265,8 @@ export interface CodeMirrorEditorProps {
   diagnostics?: readonly CellDiagnostic[];
   /** Called when the user invokes a quick-fix action from an inline squiggle hover tooltip. */
   onApplySuggestion?: (suggestion: CellSuggestion) => void;
+  /** Whether inline quick-fix suggestions are fresh for the current document revision. */
+  canApplySuggestion?: boolean;
   /** Called whenever the document text changes due to editing. */
   onDocChange: (nextText: string, state: EditorState) => void;
   /** Called whenever focus enters the editor. */
@@ -273,7 +275,7 @@ export interface CodeMirrorEditorProps {
   onModEnter?: () => boolean;
   /** Optional high-priority `Shift+Enter` handler (return `true` when handled). */
   onShiftEnter?: () => boolean;
-  /** Optional high-priority `Escape` handler (return `true` when handled). */
+  /** Optional low-priority `Escape` handler (return `true` when handled). */
   onEscape?: () => boolean;
   /** When `true`, focuses the editor automatically on mount. */
   autoFocus?: boolean;
@@ -295,6 +297,7 @@ export function CodeMirrorEditor({
   placeholder,
   diagnostics,
   onApplySuggestion,
+  canApplySuggestion = true,
   onDocChange,
   onFocus,
   onModEnter,
@@ -312,12 +315,14 @@ export function CodeMirrorEditor({
   const onShiftEnterRef = useRef(onShiftEnter);
   const onEscapeRef = useRef(onEscape);
   const onApplySuggestionRef = useRef(onApplySuggestion);
+  const canApplySuggestionRef = useRef(canApplySuggestion);
   onDocChangeRef.current = onDocChange;
   onFocusRef.current = onFocus;
   onModEnterRef.current = onModEnter;
   onShiftEnterRef.current = onShiftEnter;
   onEscapeRef.current = onEscape;
   onApplySuggestionRef.current = onApplySuggestion;
+  canApplySuggestionRef.current = canApplySuggestion;
 
   useEffect(() => {
     const parent = hostRef.current;
@@ -368,8 +373,9 @@ export function CodeMirrorEditor({
           },
         ]),
       ),
-      // Low precedence so CodeMirror's own Escape handlers (closing hover tooltips, completion
-      // popups, or lint panels) run first before exiting the editor.
+      // Low precedence so CodeMirror's own Escape handlers (such as `simplifySelection` from
+      // `minimalSetup`'s `defaultKeymap` collapsing an active selection, or future completion
+      // popups) run first before exiting the editor.
       Prec.low(
         keymap.of([
           {
@@ -519,26 +525,31 @@ export function CodeMirrorEditor({
     });
   }, [language, placeholder, ariaLabel]);
 
-  // Push live diagnostic squiggles into `@codemirror/lint` whenever diagnostics, editor instance,
-  // or quick-fix availability change.
-  const hasApplySuggestion = onApplySuggestion !== undefined;
+  // Push live diagnostic squiggles into `@codemirror/lint` only when diagnostics or the editor
+  // instance change — never on `canApplySuggestion` flips, so CodeMirror's transaction-mapped
+  // lint ranges are preserved while typing before the next check lands.
   useEffect(() => {
     const view = viewRef.current;
     if (!view) {
       return;
     }
+    const applyIfFresh = onApplySuggestionRef.current
+      ? (suggestion: CellSuggestion) => {
+          if (canApplySuggestionRef.current) {
+            onApplySuggestionRef.current?.(suggestion);
+          }
+        }
+      : undefined;
     const cmDiagnostics =
       diagnostics && diagnostics.length > 0
         ? toCodeMirrorDiagnostics(
             diagnostics,
             view.state.doc.length,
-            hasApplySuggestion
-              ? (suggestion) => onApplySuggestionRef.current?.(suggestion)
-              : undefined,
+            applyIfFresh,
           )
         : [];
     view.dispatch(setDiagnostics(view.state, cmDiagnostics));
-  }, [diagnostics, editorId, stateCache, hasApplySuggestion]);
+  }, [diagnostics, editorId, stateCache]);
 
   return (
     <div
