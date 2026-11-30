@@ -389,7 +389,7 @@ Sent once at the end of every non-cancelled run.
 
 - `ok`: `true` iff neither checking nor execution produced an error-severity diagnostic.
 - `durationMs`: total wall-clock run duration in milliseconds (used by `let`-only / `bindings`
-  confirmation lines such as `2 bindings defined · validated in 3ms`).
+  confirmation lines such as `validated · 2 bindings · 3ms`).
 - `resultCount`: number of `resultStarted`/`resultDone` pairs emitted (`0` on compile/`DS1085`
   failure or `bindings`/`let`-only runs).
 - `bindingsCount`: number of `let` statements parsed in the target cell.

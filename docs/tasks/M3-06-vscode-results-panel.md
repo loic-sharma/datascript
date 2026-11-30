@@ -25,5 +25,6 @@ available (D-054).
 
 ## Carried over
 - [ ] (from M3-05) In the editor, `datascript/run`'s text is word for word what `ds run` prints, so a cut table says `show them with --max-rows N` and `DS5001` says charts are not drawn "on the command line". When the panel adds a setting for where results go, decide whether the terminal output should name the `datascript.run.maxRows` setting and the panel instead (a `Frontend` variant in `datascript_engine::printer`, and a `DS5001` wording per frontend), and record it in DECISIONS.md.
+- [ ] (from M4-09) In the web UI, single-result cells render their `rows · duration · N sources` status line in `NotebookCanvas`'s cell header while `CellResultsView` only renders a status bar for multi-statement sub-tabs. Expose the single-result status bar from `web/src/components/results/` (e.g. an opt-in `showSingleResultStatus` prop on `CellResultsView` or a shared exported status component) so the standalone VS Code results webview shows row count, duration, and source count for single-result runs without changing the web UI cell-header layout, with a Vitest test asserting `result-source-count` is rendered.
 
 ## Follow-ups

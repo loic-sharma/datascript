@@ -36,5 +36,6 @@ Split out of M4-05.
 ## Carried over
 - [ ] (from M4-02) Parallelize directory tree scans in `useWorkspaceTree.ts` (`runWorkspaceTreeScan` and `runPickerFolderScan`, which currently await `listFiles` one directory at a time) with a small concurrency cap (e.g. 6), or add a depth-limited recursive listing endpoint in `datascript-server`.
 - [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+- [ ] (from M4-09) Close the cold-start race where a file created on disk after the initial `GET /api/files` tree scan completes but before `WS /api/ws` finishes opening is missed until another change happens in that folder — trigger a rescan only when the initial scan finished before the first WS open (avoiding a double tree scan on normal startup), with a unit test in `serverRuntime.test.ts` or `useWorkspaceSync`.
 
 ## Follow-ups
