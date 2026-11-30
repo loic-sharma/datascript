@@ -434,6 +434,8 @@ that is not a column name or `$left.a == $right.b` (either order) is `DS1030`, a
 anywhere else are `DS1031`. Key columns widen per §4.2; types that do not are `DS2003`, like a
 `union` column conflict. *(M1-16, 2026-11-21.)*
 
+*Superseded in part by D-072:* generated names are `column_1`, `column_2`, … (snake_case).
+
 ### D-041 — Where the compiler checks sources and capabilities (M1-17)
 **Formats are decided by the compiler.** The binder finds a path's format from its extension and
 reports `DS3002` itself, and checks a reader's option names and values from its own catalog
@@ -1103,6 +1105,9 @@ that `describe` reads every row and point to `getschema` for metadata without re
   command.
 *(M2-23, 2026-11-28.)*
 
+*Superseded in part by D-072:* every generated column name is now snake_case, so the PascalCase
+names above and the per-family exception no longer apply.
+
 ### D-063 — Web front-end stack: React, Vite, Tailwind CSS, CodeMirror 6, Apache ECharts
 **Accepted.** Closes Q-002. The shared `web/` SPA (used by `ds ui`, the M5 WASM playground,
 M3-06's VS Code results panel via component reuse, and a potential future Tauri desktop shell)
@@ -1345,6 +1350,37 @@ through `/api/file` so the web UI can edit them in tabs (M4-26, M4-27):
   `DELETE`, and folder delete) continue allowing only `.dsnb` and `.ds` files; M4-25 edits existing
   text and Markdown files only.
 *(M4-25, M4-31, 2026-11-29.)*
+
+### D-072 — Generated column names are snake_case (M2-37)
+**Accepted.** Every column name the compiler makes up is snake_case (**≠ KQL**, which uses
+PascalCase). This supersedes the PascalCase half of D-062 and the `Column1` naming in D-040:
+
+| KQL | DataScript | Made by |
+|---|---|---|
+| `Column1`, `Column2`, … | `column_1`, `column_2`, … | unnamed `project`/`extend` expressions, unnamed `summarize` items that are not a bare aggregate call, unnamed `by` keys that read zero or several columns |
+| `Count` | `count` | the `count` operator |
+| `ColumnName`, `ColumnOrdinal`, `DataType` | `column_name`, `column_ordinal`, `data_type` | `getschema` |
+
+- **Why.** One convention everywhere. `describe`'s columns, `output`'s summary columns (M2-25) and
+  unnamed aggregates (`sum_amount`, `count_`) were already snake_case, so a user had to remember
+  which operator family a column came from. Now they do not, and `getschema`'s `column_name`
+  matches `describe`'s. New operators follow the convention; there is no per-family exception.
+- **`column_1`, with an underscore.** `read_csv(..., header = false)` already names its columns
+  `column_1`, `column_2`, … (DataFusion's default), so every column without a name is spelled the
+  same way, whoever named it. Generated names keep skipping names already taken, so `extend a + 1`
+  after a headerless three-column CSV gives `column_4`. Derived names keep their collision suffix
+  *without* an underscore (`sum_amount1`, D-040): there the number is a suffix on a name the user
+  can recognise, while in `column_1` it is the column's position among unnamed columns.
+- **Unchanged.** Names that follow the user's columns: an unnamed `by` key that reads one column
+  (`bin(ts, 1h)` → `ts`) and `join` collision renames (`name1`, `name2`, `DS1007`). User columns
+  are never renamed.
+- **A column named `count` stays usable.** `count` is a contextual keyword (D-013): an operator
+  only after `|`, an aggregate only when called. `| count | where count > 5`, `project count`,
+  `sort by count`, `summarize sum(count) by count` and `| count | count` work with no parser
+  change. Because `summarize count` most likely forgets the parentheses, its `DS2005` (after
+  `| count`) and `DS1001` (with no `count` column) add help with a fix to `count()`.
+- **Pasting KQL.** Queries that read `Count`, `Column1` or `ColumnName` need renaming when pasted
+  from Kusto. *(M2-37, 2026-11-30.)*
 
 ## Proposed (open questions)
 

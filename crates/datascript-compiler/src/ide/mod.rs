@@ -55,7 +55,7 @@ pub fn operator_doc(name: &str) -> Option<&'static str> {
         "sort" | "order" => "Sorts rows by keys, ascending unless `desc`.",
         "top" => "The first n rows by a key, descending unless `asc`.",
         "take" | "limit" => "At most n rows, in no particular order unless sorted.",
-        "count" => "One row with the number of rows, in column `Count`.",
+        "count" => "One row with the number of rows, in column `count`.",
         "distinct" => "The distinct combinations of the given columns.",
         "join" => "Joins the rows with another table on key columns.",
         "union" => "Appends the rows of other tables, matching columns by name.",

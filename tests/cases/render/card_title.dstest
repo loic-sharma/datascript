@@ -5,8 +5,8 @@ from '../../data/orders.csv'
 | count
 | render card with (title = "Orders")
 ---- expected
-Count
+count
 long
 -----
    50
-render: card y=[Count] title="Orders"
+render: card y=[count] title="Orders"

@@ -8,16 +8,16 @@ from '../../../data/types.parquet'
 | project id, bin
 | getschema
 ---- expected
-ColumnName  | ColumnOrdinal | DataType
-string      | long          | string
-------------+---------------+---------
-order_id    |             0 | string
-customer_id |             1 | string
-amount      |             2 | real
-timestamp   |             3 | datetime
+column_name | column_ordinal | data_type
+string      | long           | string
+------------+----------------+----------
+order_id    |              0 | string
+customer_id |              1 | string
+amount      |              2 | real
+timestamp   |              3 | datetime
 
-ColumnName | ColumnOrdinal | DataType
-string     | long          | string
------------+---------------+---------
-id         |             0 | long
-bin        |             1 | Binary
+column_name | column_ordinal | data_type
+string      | long           | string
+------------+----------------+----------
+id          |              0 | long
+bin         |              1 | Binary

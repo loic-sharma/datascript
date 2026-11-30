@@ -1,0 +1,15 @@
+# `summarize count` after `| count` reads the column without aggregating it; the help also
+# says that `count()` counts rows, since the parentheses were most likely forgotten.
+mode: check
+schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
+---- query
+from 'orders.csv' | count | summarize count
+---- expected
+error[DS2005]: column `count` is not aggregated
+  --> query:1:39
+  |
+1 | from 'orders.csv' | count | summarize count
+  |                                       ^^^^^ this has a value on each row
+  |
+  = help: use it inside an aggregate, such as `sum(count)`, or group by it: `by count`
+  = help: to count rows, call `count()`

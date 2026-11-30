@@ -1,9 +1,9 @@
-# `count` gives one `long` column, `Count`.
+# `count` gives one `long` column, `count`.
 mode: check
 show: schema
 schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
-from 'orders.csv' | count | where Count > 1
+from 'orders.csv' | count | where count > 1
 ---- expected
 query 1 columns:
-  Count: long
+  count: long

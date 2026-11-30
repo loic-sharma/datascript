@@ -882,7 +882,7 @@ async fn run_prints_what_ds_run_prints() {
     // (crates/datascript-cli/tests/lsp_run.rs), which can run the `ds` binary.
     let output = client.run(&uri, None).await.unwrap();
     let tables = "== query 1 (line 2) ==\n\
-                  Count\n\
+                  count\n\
                   long\n\
                   -----\n\
                   \x20   2\n\
@@ -908,7 +908,7 @@ async fn run_prints_what_ds_run_prints() {
     );
     assert!(!output.contains("== query"), "{output}");
     let output = client.run(&uri, Some(1)).await.unwrap();
-    assert_eq!(output, "Count\nlong\n-----\n    2\n");
+    assert_eq!(output, "count\nlong\n-----\n    2\n");
 
     // Out of range is refused with a reason.
     let error = client.run(&uri, Some(3)).await.unwrap_err();
@@ -969,7 +969,7 @@ async fn run_uses_unsaved_edits() {
     client.diagnostics(&uri).await;
     assert_eq!(
         client.run(&uri, None).await.unwrap(),
-        "Count\nlong\n-----\n    2\n"
+        "count\nlong\n-----\n    2\n"
     );
     client
         .edit(&uri, 2, (0, 20), (0, 25), "summarize total = sum(amount)")
@@ -993,7 +993,7 @@ async fn runtime_errors_are_published_until_the_next_edit() {
     let output = client.run(&uri, None).await.unwrap();
     // The first table stays printed, and the error follows it, rendered as the CLI renders it.
     assert!(
-        output.starts_with("== query 1 (line 1) ==\nCount\nlong\n-----\n    2\n"),
+        output.starts_with("== query 1 (line 1) ==\ncount\nlong\n-----\n    2\n"),
         "{output}"
     );
     assert!(output.contains("error[DS4003]"), "{output}");
@@ -1214,7 +1214,7 @@ async fn untitled_documents_run_in_the_workspace_folder() {
     client.diagnostics(uri).await;
     assert_eq!(
         client.run(uri, None).await.unwrap(),
-        "Count\nlong\n-----\n    2\n"
+        "count\nlong\n-----\n    2\n"
     );
     client.shutdown().await;
 }
@@ -3246,7 +3246,7 @@ async fn a_panic_during_run_becomes_ds9001_and_the_server_stays_up() {
     // requests are answered.
     assert_eq!(
         client.run(&uri, None).await.unwrap(),
-        "Count\nlong\n-----\n    2\n"
+        "count\nlong\n-----\n    2\n"
     );
     assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
     let lenses = client

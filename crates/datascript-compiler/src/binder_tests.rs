@@ -96,6 +96,60 @@ fn stage_schemas_follow_each_stage() {
     );
 }
 
+/// Every name the binder makes up is snake_case (D-NNN).
+#[test]
+fn generated_names_are_snake_case() {
+    let cases: &[(&str, &[&str])] = &[
+        ("from 'orders.csv' | project amount + 1", &["column_1"]),
+        (
+            "from 'orders.csv' | project amount + 1, amount * 2",
+            &["column_1", "column_2"],
+        ),
+        (
+            "from 'orders.csv' | project column_1 = amount, amount + 1",
+            &["column_1", "column_2"],
+        ),
+        (
+            "from 'orders.csv' | project column_1 = amount | extend column_1 + 1",
+            &["column_1", "column_2"],
+        ),
+        (
+            "from 'orders.csv' | summarize sum(amount) * 2",
+            &["column_1"],
+        ),
+        (
+            "from 'orders.csv' | summarize count() by strcat(order_id, customer_id)",
+            &["column_1", "count_"],
+        ),
+        ("from 'orders.csv' | count", &["count"]),
+        (
+            "from 'orders.csv' | getschema",
+            &["column_name", "column_ordinal", "data_type"],
+        ),
+    ];
+    for &(text, expected) in cases {
+        let analysis = check(
+            &SourceFile::new("q", text),
+            FileId(0),
+            &Orders,
+            &Capabilities::full(),
+        );
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{text}: {:?}",
+            analysis.diagnostics
+        );
+        let last = analysis.stage_schemas.last().expect("a stage schema");
+        let names: Vec<&str> = last
+            .schema
+            .fields()
+            .iter()
+            .map(|f| f.name().as_str())
+            .collect();
+        assert_eq!(names, expected, "{text}");
+    }
+}
+
 #[test]
 fn pending_sources_are_silent_then_bind() {
     let text = "let big = from 'orders.csv' | where amount > 1;\nfrom big | where amout > 2";

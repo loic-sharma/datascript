@@ -139,7 +139,7 @@ pub enum Op {
     Top { count: u64, key: SortKey },
     /// `take n`.
     Take(u64),
-    /// `count`: one row with one `long` column, `Count`.
+    /// `count`: one row with one `long` column, `count`.
     Count,
     /// `distinct`: the distinct values of these input columns (all of them for `distinct *`).
     Distinct(Vec<String>),

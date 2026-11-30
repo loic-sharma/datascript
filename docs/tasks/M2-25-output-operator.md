@@ -57,8 +57,7 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
   would otherwise be written as a local path like `./https:/…`. Writing to remote stores is not
   planned (M7-01, M7-02 read only).
 - The statement's schema is the summary table above. Its column names (`path`, `format`, `rows`)
-  are lowercase, not KQL's PascalCase, following the same naming exception as `describe` (M2-23);
-  whichever task lands first writes the DECISIONS.md entry and the other extends it.
+  are snake_case, like every generated column name (D-072); this is no longer an exception.
 - `output` is a new operator in `datascript-syntax`, so this task edits the parser (see the
   parallelism note in the task index).
 - LSP completion and hover cover `output`. (The TextMate grammar in `editors/vscode` already

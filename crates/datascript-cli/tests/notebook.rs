@@ -239,7 +239,7 @@ from filtered | sort by id asc | project id, price
         .stderr("")
         .stdout(
             contains("== query 1 (line 11) ==")
-                .and(contains("Count"))
+                .and(contains("count"))
                 .and(contains("== query 2 (line 15) =="))
                 .and(contains("b      |    25"))
                 .and(contains("c      |    40")),
@@ -268,7 +268,7 @@ from filtered | sort by id asc | project id, price
     let parsed: serde_json::Value = serde_json::from_slice(&json_bytes).unwrap();
     let results = parsed.as_array().unwrap();
     assert_eq!(results.len(), 2);
-    assert_eq!(results[0]["rows"][0]["Count"], 2);
+    assert_eq!(results[0]["rows"][0]["count"], 2);
     assert_eq!(results[1]["rows"][0]["id"], "b");
     assert_eq!(results[1]["rows"][1]["id"], "c");
 

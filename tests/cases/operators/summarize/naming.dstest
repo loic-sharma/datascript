@@ -10,7 +10,7 @@ from 'orders.csv'
 query 1 columns:
   customer_id: string
   timestamp: datetime
-  Column1: real
+  column_1: real
   sum_amount: real
   count_: long
   avg_: real

@@ -1,4 +1,4 @@
-# After `count`, only `Count` exists.
+# After `count`, only `count` exists.
 mode: check
 show: schema
 schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
@@ -11,8 +11,8 @@ error[DS1001]: unknown column `amount`
 1 | from 'orders.csv' | count | project amount
   |                                     ^^^^^^ no column named `amount` here
   |
-  = help: a column with a similar name exists: `Count`
-  = note: columns available at this point: Count
+  = help: a column with a similar name exists: `count`
+  = note: columns available at this point: count
 
 query 1 columns:
   amount: (error)

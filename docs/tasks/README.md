@@ -114,7 +114,7 @@ Two shared files are touched by many tasks:
 | [M2-34](M2-34-json-read-diagnostics.md) | Accurate `DS3008` diagnostics for JSON/NDJSON errors | M2-33 | todo |
 | [M2-35](M2-35-dynamic-functions.md) | `dynamic` functions (`parse_json`, `split`, `make_list`, …) | M2-03 | todo |
 | [M2-36](M2-36-mv-expand.md) | `mv-expand` operator | M2-03 | todo |
-| [M2-37](M2-37-snake-case-generated-names.md) | snake_case generated column names (`column_1`, `count`, `column_name`) | M1-13 | todo |
+| [M2-37](M2-37-snake-case-generated-names.md) | snake_case generated column names (`column_1`, `count`, `column_name`) | M1-13 | done |
 | [M2-38](M2-38-snake-case-fixtures-examples.md) | snake_case test fixture columns and examples | M1-13 | done |
 | [M2-39](M2-39-snake-case-docs-editor-web.md) | snake_case in docs, catalog examples, editor and web content | M2-37, M2-38 | todo |
 

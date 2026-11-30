@@ -1,0 +1,13 @@
+# A headerless CSV's columns are `column_1`, `column_2`, …, the same spelling as generated
+# names, so a generated name after them skips to the next free one.
+mode: run
+---- query
+from read_csv('../../../data/options/semicolon.txt', delimiter = ';', header = false, quote = "'", null_value = 'NA')
+| extend column_1 + 1
+---- expected
+column_1 | column_2 | column_3 | column_4
+long     | string   | real     | long
+---------+----------+----------+---------
+       1 | a;b      |      1.5 |        2
+       2 | null     |      2.5 |        3
+       3 | plain    |   null   |        4
