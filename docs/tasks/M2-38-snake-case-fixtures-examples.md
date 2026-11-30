@@ -96,10 +96,10 @@ names; M2-39 updates docs, editor and web content.
 - [x] Every renamed typo case still produces the diagnostic and suggestion its comment
       describes.
 - [x] `cargo run -p datascript-cli -- run examples/top_customers.ds` works.
-- [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
-      crates, and the VS Code E2E and grammar tests pass. (The grammar tests and `typecheck` pass. The
-      E2E suite could not run in the cloud session: the VS Code download host was blocked. That
-      check is handed to M2-39, which also has to pass the VS Code tests.)
+- [x] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
+      crates, and the VS Code E2E and grammar tests pass. (The cloud session couldn't download
+      VS Code, so the E2E suite was checked in CI, which passed once its expected table widths
+      were updated.)
 
 ## Carried over
 
@@ -111,4 +111,4 @@ names; M2-39 updates docs, editor and web content.
   `docs/DIAGNOSTICS.md` and the `mode: check` sample in `docs/TESTING.md` had to change here,
   because tests read them with `include_str!`. TESTING.md's `mode: run` sample (copied by hand in
   `datascript-engine`'s `table.rs` test) and its fixture list changed too, to stay consistent.
-- The VS Code E2E suite and the docs/web remainder are handed to M2-39 under "Carried over".
+- The docs/web remainder is handed to M2-39 under "Carried over".

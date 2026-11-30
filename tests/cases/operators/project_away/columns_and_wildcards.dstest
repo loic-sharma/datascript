@@ -4,7 +4,7 @@ show: schema
 schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: long, timestamp: datetime)
 ---- query
 from 'orders.csv' | project-away amount, qty;
-from 'orders.csv' | project-away *Id;
+from 'orders.csv' | project-away *_id;
 from 'orders.csv' | project-away nothing*
 ---- expected
 query 1 columns:
@@ -13,8 +13,6 @@ query 1 columns:
   timestamp: datetime
 
 query 2 columns:
-  order_id: string
-  customer_id: string
   amount: real
   qty: long
   timestamp: datetime

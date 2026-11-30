@@ -74,9 +74,5 @@ in the docs show the final generated names and fixture columns.
       `web/src/workspace/__tests__/diagnosticMapping.test.ts` also use `customerId`, and so do
       `web/e2e/cell-editing.spec.ts` and `workspace.spec.ts`. They aren't named in Scope, but
       the `web` acceptance grep finds them.
-- [ ] (from M2-38) Run the VS Code E2E suite (`npm run test:e2e` in `editors/vscode`). M2-38
-      renamed `test/workspace/orders.csv` and the queries in `trusted.test.ts` and
-      `untrusted.test.ts`, but couldn't run the suite: the cloud session's network blocked the
-      VS Code download.
 
 ## Follow-ups

@@ -1,11 +1,11 @@
 # A SQL query with WHERE, GROUP BY, ORDER BY and LIMIT gets a rewrite of every clause.
 mode: syntax
 ---- query
-SELECT customer_id, SUM(amount) AS total FROM t WHERE amount > 0 GROUP BY customer_id ORDER BY total DESC LIMIT 3
+SELECT customer_id, SUM(amount) AS tot FROM t WHERE amount > 0 GROUP BY customer_id ORDER BY tot DESC LIMIT 3
 ---- expected
-PROGRAM@0..114
-  PIPELINE@0..113
-    ERROR@0..113
+PROGRAM@0..110
+  PIPELINE@0..109
+    ERROR@0..109
       IDENT@0..6 "SELECT"
       WHITESPACE@6..7 " "
       IDENT@7..18 "customer_id"
@@ -18,45 +18,45 @@ PROGRAM@0..114
       WHITESPACE@31..32 " "
       IDENT@32..34 "AS"
       WHITESPACE@34..35 " "
-      IDENT@35..40 "total"
-      WHITESPACE@40..41 " "
-      IDENT@41..45 "FROM"
+      IDENT@35..38 "tot"
+      WHITESPACE@38..39 " "
+      IDENT@39..43 "FROM"
+      WHITESPACE@43..44 " "
+      IDENT@44..45 "t"
       WHITESPACE@45..46 " "
-      IDENT@46..47 "t"
-      WHITESPACE@47..48 " "
-      IDENT@48..53 "WHERE"
-      WHITESPACE@53..54 " "
-      IDENT@54..60 "amount"
+      IDENT@46..51 "WHERE"
+      WHITESPACE@51..52 " "
+      IDENT@52..58 "amount"
+      WHITESPACE@58..59 " "
+      GT@59..60 ">"
       WHITESPACE@60..61 " "
-      GT@61..62 ">"
+      LONG@61..62 "0"
       WHITESPACE@62..63 " "
-      LONG@63..64 "0"
-      WHITESPACE@64..65 " "
-      IDENT@65..70 "GROUP"
-      WHITESPACE@70..71 " "
-      IDENT@71..73 "BY"
-      WHITESPACE@73..74 " "
-      IDENT@74..85 "customer_id"
-      WHITESPACE@85..86 " "
-      IDENT@86..91 "ORDER"
-      WHITESPACE@91..92 " "
-      IDENT@92..94 "BY"
-      WHITESPACE@94..95 " "
-      IDENT@95..100 "total"
-      WHITESPACE@100..101 " "
-      IDENT@101..105 "DESC"
-      WHITESPACE@105..106 " "
-      IDENT@106..111 "LIMIT"
-      WHITESPACE@111..112 " "
-      LONG@112..113 "3"
-  WHITESPACE@113..114 "\n"
+      IDENT@63..68 "GROUP"
+      WHITESPACE@68..69 " "
+      IDENT@69..71 "BY"
+      WHITESPACE@71..72 " "
+      IDENT@72..83 "customer_id"
+      WHITESPACE@83..84 " "
+      IDENT@84..89 "ORDER"
+      WHITESPACE@89..90 " "
+      IDENT@90..92 "BY"
+      WHITESPACE@92..93 " "
+      IDENT@93..96 "tot"
+      WHITESPACE@96..97 " "
+      IDENT@97..101 "DESC"
+      WHITESPACE@101..102 " "
+      IDENT@102..107 "LIMIT"
+      WHITESPACE@107..108 " "
+      LONG@108..109 "3"
+  WHITESPACE@109..110 "\n"
 
 error[DS0105]: `SELECT ... FROM` is SQL, not DataScript
   --> query:1:1
   |
-1 | SELECT customer_id, SUM(amount) AS total FROM t WHERE amount > 0 GROUP BY customer_id ORDER BY total DESC LIMIT 3
-  | ^^^^^^                                   ---- in DataScript the table comes first
+1 | SELECT customer_id, SUM(amount) AS tot FROM t WHERE amount > 0 GROUP BY customer_id ORDER BY tot DESC LIMIT 3
+  | ^^^^^^                                 ---- in DataScript the table comes first
   | |
   | this is SQL
   |
-  = help: start with the table and pipe it into operators: `from 'orders.csv' | where amount > 10 | project customer_id, amount`
+  = help: start with the table and pipe it into operators: `from t | where amount > 0 | summarize tot = sum(amount) by customer_id | sort by tot desc | take 3`
