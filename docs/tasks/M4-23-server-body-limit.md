@@ -1,6 +1,6 @@
 # M4-23 — Local server: align JSON body limit with `MAX_EDITABLE_FILE_BYTES`
 
-**Status:** done — Raised `DefaultBodyLimit` to `MAX_DOCUMENT_JSON_BODY_BYTES` (20 MiB) on `/api/file` (`POST`/`PUT`) and `/api/check` (`POST`) while keeping axum's 2 MiB default on `PATCH /api/prefs`, added `ApiJson` extractor to return JSON `ApiError` on `413` and other JSON rejections, enforced `MAX_EDITABLE_FILE_BYTES` on `POST`/`PUT /api/file` writes, updated `WEB_UI_WIRE.md`, and added >2 MiB round-trip (`.dsnb`, `.ds`, `.txt`, `.md`) and `413` integration tests.
+**Status:** done — Raised `DefaultBodyLimit` to `MAX_DOCUMENT_JSON_BODY_BYTES` (33 MiB = `2 * MAX_EDITABLE_FILE_BYTES + 1 MiB`) per-handler on `/api/file` (`POST`/`PUT`) and `/api/check` (`POST`) while keeping a 2 MiB limit on `PATCH /api/prefs`, added `ApiJson`/`DocumentJson` extractors returning limit-specific JSON `ApiError` messages on `413` and other JSON rejections, enforced `MAX_EDITABLE_FILE_BYTES` on `POST`/`PUT /api/file` writes, updated `WEB_UI_WIRE.md`, and added >2 MiB / quote-dense round-trip (`.dsnb`, `.ds`, `.txt`, `.md`) and `413` integration tests.
 **Depends on:** M4-20
 **Crates:** `datascript-server`
 **Diagnostic codes:** none

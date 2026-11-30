@@ -34,7 +34,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::AppState;
-use crate::api::{ApiError, ApiJson};
+use crate::api::{ApiError, DocumentJson};
 use crate::path_guard::{
     self, DataScriptFileKind, FileEntryKind, PathError, ReadOnlyReason, WorkspaceFileKind,
     classify_entry_kind, classify_entry_kind_by_name, create_new_file_nofollow, is_dataless_file,
@@ -669,7 +669,7 @@ pub(crate) async fn get_file(
 /// `POST /api/file`
 pub(crate) async fn post_file(
     State(state): State<Arc<AppState>>,
-    ApiJson(req): ApiJson<CreateFileRequest>,
+    DocumentJson(req): DocumentJson<CreateFileRequest>,
 ) -> Result<(StatusCode, Json<FileEntry>), Response> {
     let editable =
         parse_creatable_file_path(&state.root, &req.path).map_err(PathError::into_response)?;
@@ -738,7 +738,7 @@ pub(crate) async fn post_file(
 /// `PUT /api/file`
 pub(crate) async fn put_file(
     State(state): State<Arc<AppState>>,
-    ApiJson(req): ApiJson<WriteFileRequest>,
+    DocumentJson(req): DocumentJson<WriteFileRequest>,
 ) -> Result<Json<WriteResult>, Response> {
     let target =
         parse_accessible_file_path(&state.root, &req.path).map_err(PathError::into_response)?;

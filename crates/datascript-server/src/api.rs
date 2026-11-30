@@ -23,15 +23,23 @@ use crate::path_guard::{PathError, resolve_notebook_base_dir};
 use crate::prefs::{PrefsError, PrefsPatch, WorkspacePrefs};
 use crate::{AppState, ServerCapabilities, WorkspaceInfo};
 
+/// Default JSON request body size limit for small-payload endpoints such as `PATCH /api/prefs`
+/// (2 MiB, matching axum's built-in default).
+pub(crate) const DEFAULT_JSON_BODY_BYTES: usize = 2 * 1024 * 1024;
+
 /// Maximum JSON request body size accepted on editable-document endpoints (`/api/file` and
-/// `/api/check`): 20 MiB, covering [`crate::MAX_EDITABLE_FILE_BYTES`] (16 MiB) plus JSON envelope
-/// and string-escaping overhead. Small-payload endpoints such as `PATCH /api/prefs` keep axum's
-/// default 2 MiB limit.
-pub const MAX_DOCUMENT_JSON_BODY_BYTES: usize = 20 * 1024 * 1024;
+/// `/api/check`): 33 MiB (`2 * MAX_EDITABLE_FILE_BYTES + 1 MiB`), covering
+/// [`crate::MAX_EDITABLE_FILE_BYTES`] (16 MiB) plus 2× JSON escaping for `"`, `\`, and whitespace
+/// escapes (`\n`, `\r`, `\t`) along with JSON envelope overhead. Files densely packed with other
+/// ASCII control characters (which expand 6× as `\u00xx`) may still exceed this cap.
+/// Small-payload endpoints such as `PATCH /api/prefs` keep the 2 MiB limit.
+pub const MAX_DOCUMENT_JSON_BODY_BYTES: usize =
+    2 * (crate::files::MAX_EDITABLE_FILE_BYTES as usize) + 1024 * 1024;
 
 const _: () = assert!(
-    MAX_DOCUMENT_JSON_BODY_BYTES > crate::files::MAX_EDITABLE_FILE_BYTES as usize,
-    "document JSON body limit must exceed MAX_EDITABLE_FILE_BYTES to cover JSON overhead",
+    MAX_DOCUMENT_JSON_BODY_BYTES
+        >= 2 * (crate::files::MAX_EDITABLE_FILE_BYTES as usize) + 1024 * 1024,
+    "document JSON body limit must cover 2x MAX_EDITABLE_FILE_BYTES plus envelope overhead",
 );
 
 /// Plain JSON error envelope for HTTP-level errors
@@ -51,9 +59,9 @@ impl ApiError {
     }
 }
 
-/// JSON request extractor that turns axum [`JsonRejection`]s (including `413 Payload Too Large`
-/// from [`axum::extract::DefaultBodyLimit`]) into JSON [`ApiError`] responses instead of plain
-/// text.
+/// JSON request extractor for small-payload endpoints (2 MiB limit) that turns axum
+/// [`JsonRejection`]s (including `413 Payload Too Large` from
+/// [`axum::extract::DefaultBodyLimit`]) into JSON [`ApiError`] responses instead of plain text.
 pub(crate) struct ApiJson<T>(pub(crate) T);
 
 impl<S, T> FromRequest<S> for ApiJson<T>
@@ -64,17 +72,64 @@ where
     type Rejection = Response;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        match Json::<T>::from_request(req, state).await {
-            Ok(Json(value)) => Ok(ApiJson(value)),
-            Err(rejection) => Err(json_rejection_response(rejection)),
-        }
+        extract_json(req, state, || {
+            format!(
+                "request body exceeds the {} MiB limit",
+                DEFAULT_JSON_BODY_BYTES / (1024 * 1024)
+            )
+        })
+        .await
+        .map(ApiJson)
     }
 }
 
-fn json_rejection_response(rejection: JsonRejection) -> Response {
+/// JSON request extractor for editable-document endpoints (`/api/file`, `/api/check`; 33 MiB
+/// limit) that turns axum [`JsonRejection`]s into JSON [`ApiError`] responses and names both the
+/// HTTP body cap and [`crate::MAX_EDITABLE_FILE_BYTES`] on `413 Payload Too Large`.
+pub(crate) struct DocumentJson<T>(pub(crate) T);
+
+impl<S, T> FromRequest<S> for DocumentJson<T>
+where
+    Json<T>: FromRequest<S, Rejection = JsonRejection>,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        extract_json(req, state, || {
+            format!(
+                "request body exceeds the {} MiB limit; editable files are limited to {} MiB",
+                MAX_DOCUMENT_JSON_BODY_BYTES / (1024 * 1024),
+                crate::files::MAX_EDITABLE_FILE_BYTES / (1024 * 1024),
+            )
+        })
+        .await
+        .map(DocumentJson)
+    }
+}
+
+async fn extract_json<S, T>(
+    req: Request,
+    state: &S,
+    too_large_message: impl FnOnce() -> String,
+) -> Result<T, Response>
+where
+    Json<T>: FromRequest<S, Rejection = JsonRejection>,
+    S: Send + Sync,
+{
+    match Json::<T>::from_request(req, state).await {
+        Ok(Json(value)) => Ok(value),
+        Err(rejection) => Err(json_rejection_response(rejection, too_large_message)),
+    }
+}
+
+fn json_rejection_response(
+    rejection: JsonRejection,
+    too_large_message: impl FnOnce() -> String,
+) -> Response {
     let status = rejection.status();
     let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
-        "request body exceeds the maximum allowed size".to_owned()
+        too_large_message()
     } else {
         rejection.body_text()
     };
@@ -210,7 +265,7 @@ pub(crate) async fn patch_prefs(
 /// `POST /api/check`
 pub(crate) async fn post_check(
     State(state): State<Arc<AppState>>,
-    ApiJson(req): ApiJson<CheckRequest>,
+    DocumentJson(req): DocumentJson<CheckRequest>,
 ) -> Result<Json<CheckResponse>, Response> {
     let cells = match (req.cells, req.text) {
         (Some(cells), None) => cells,
