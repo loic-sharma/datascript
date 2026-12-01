@@ -3,13 +3,21 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ChartArea,
+  ChartBar,
+  ChartColumn,
+  ChartLine,
+  ChartPie,
+  ChartScatter,
   Check,
   ChevronDown,
   Copy,
+  LayoutGrid,
   Maximize2,
   Minimize2,
   SlidersHorizontal,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import {
   useCallback,
@@ -20,7 +28,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import type { SchemaColumn } from "../../runtime/types.ts";
+import type { RenderKind, SchemaColumn } from "../../runtime/types.ts";
 import { cn } from "../ui/cn.ts";
 import {
   Badge,
@@ -54,6 +62,7 @@ import {
   type ArrowResultStore,
 } from "./arrowFormat.ts";
 import type { SortDirection } from "./sortInQuery.ts";
+import { suggestRenderKinds } from "./visualizeQuery.ts";
 
 const ROW_HEIGHT = 28;
 const HEADER_HEIGHT = 32;
@@ -61,6 +70,17 @@ const GUTTER_WIDTH = 48;
 const MIN_COL_WIDTH = 64;
 const MAX_COL_WIDTH = 600;
 const ROW_LIMIT_PRESETS = [100, 1_000, 5_000, 10_000, 50_000, 100_000] as const;
+
+const VISUALIZE_KIND_ICONS: Record<Exclude<RenderKind, "table">, LucideIcon> = {
+  timechart: ChartLine,
+  linechart: ChartLine,
+  areachart: ChartArea,
+  columnchart: ChartColumn,
+  barchart: ChartBar,
+  piechart: ChartPie,
+  scatterchart: ChartScatter,
+  card: LayoutGrid,
+};
 
 export interface ClientSortState {
   readonly colIndex: number;
@@ -89,12 +109,21 @@ export interface ArrowResultsGridProps {
   title?: string;
   /** Invoked when the user clicks **Sort in query** on a column header or truncation notice. */
   onSortInQuery?: (columnName: string, direction: SortDirection) => void;
+  /**
+   * Invoked when the user picks a chart kind from the quiet **Visualize (`| render`)** helper
+   * on a plain table query (D-064, M4-03).
+   */
+  onVisualize?: (kind: Exclude<RenderKind, "table">) => void;
   /** Invoked when the user clicks a column's null indicator (`∅`) or **Inspect column**. */
   onInspectColumn?: (columnName: string) => void;
   /** Invoked when the user changes the workspace default `rowLimit` preference (M4-02 carry-over). */
   onChangeRowLimit?: (nextLimit: number) => void;
   /** Notifies parent shells when the fullscreen overlay opens/closes (so global shortcuts pause). */
   onFullscreenChange?: (open: boolean) => void;
+  /** When true, fills parent flex height without rendering its own fullscreen modal chrome. */
+  embeddedFullscreen?: boolean;
+  /** When true, hides the footer fullscreen button (e.g. when a parent bar owns fullscreen). */
+  hideFullscreenButton?: boolean;
   className?: string;
 }
 
@@ -595,9 +624,12 @@ export function ArrowResultsGrid({
   workspaceRowLimit,
   title,
   onSortInQuery,
+  onVisualize,
   onInspectColumn,
   onChangeRowLimit,
   onFullscreenChange,
+  embeddedFullscreen = false,
+  hideFullscreenButton = false,
   className,
 }: ArrowResultsGridProps) {
   const [clientSort, setClientSort] = useState<ClientSortState | null>(null);
@@ -608,6 +640,7 @@ export function ArrowResultsGrid({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
+  const isFullscreenRef = useRef(false);
   const onFullscreenChangeRef = useRef(onFullscreenChange);
   onFullscreenChangeRef.current = onFullscreenChange;
 
@@ -615,6 +648,7 @@ export function ArrowResultsGrid({
     setFullscreenState((prev) => {
       const resolved = typeof next === "function" ? next(prev) : next;
       if (resolved !== prev) {
+        isFullscreenRef.current = resolved;
         onFullscreenChangeRef.current?.(resolved);
       }
       return resolved;
@@ -623,7 +657,10 @@ export function ArrowResultsGrid({
 
   useEffect(() => {
     return () => {
-      onFullscreenChangeRef.current?.(false);
+      if (isFullscreenRef.current) {
+        isFullscreenRef.current = false;
+        onFullscreenChangeRef.current?.(false);
+      }
     };
   }, []);
 
@@ -885,6 +922,12 @@ export function ArrowResultsGrid({
     return [...set].sort((a, b) => a - b);
   }, [effectiveLimitOption]);
 
+  const visualizeOptions = useMemo(
+    () =>
+      onVisualize ? suggestRenderKinds(store.columns, store.totalRows) : [],
+    [onVisualize, store.columns, store.totalRows],
+  );
+
   const footerBar = (isFullscreenView: boolean) => (
     <div
       data-testid="results-grid-footer"
@@ -936,6 +979,38 @@ export function ArrowResultsGrid({
       )}
 
       <span className="flex-1" />
+
+      {/* Quiet Visualize (`| render`) helper for non-empty plain table queries (D-064, M4-03) */}
+      {onVisualize && store.totalRows > 0 && visualizeOptions.length > 0 && (
+        <Menu>
+          <MenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="visualize-button"
+              leadingIcon={<Icon icon={ChartLine} size={12} />}
+              className="text-text-tertiary hover:text-text-primary"
+            >
+              Visualize
+            </Button>
+          </MenuTrigger>
+          <MenuContent align="end">
+            {visualizeOptions.map((opt) => (
+              <MenuItem
+                key={opt.kind}
+                data-testid={`visualize-option-${opt.kind}`}
+                icon={<Icon icon={VISUALIZE_KIND_ICONS[opt.kind]} size={16} />}
+                shortcut={`| render ${opt.kind}`}
+                shortcutAsKbd={false}
+                shortcutClassName="font-mono"
+                onSelect={() => onVisualize(opt.kind)}
+              >
+                {opt.recommended ? `${opt.label} (recommended)` : opt.label}
+              </MenuItem>
+            ))}
+          </MenuContent>
+        </Menu>
+      )}
 
       {/* Workspace row_limit preference picker next to truncated results (M4-02 carry-over, WEB_UI.md §3) */}
       {truncated && onChangeRowLimit && (
@@ -990,21 +1065,23 @@ export function ArrowResultsGrid({
         </IconButton>
       </Tooltip>
 
-      <Tooltip
-        content={isFullscreenView ? "Exit fullscreen" : "Expand fullscreen"}
-        shortcut={isFullscreenView ? "Esc" : undefined}
-        side="top"
-      >
-        <IconButton
-          aria-label={isFullscreenView ? "Exit fullscreen" : "Expand fullscreen"}
-          data-testid={
-            isFullscreenView ? "grid-exit-fullscreen" : "grid-expand-fullscreen"
-          }
-          onClick={() => setFullscreen((v) => !v)}
+      {!embeddedFullscreen && !hideFullscreenButton && (
+        <Tooltip
+          content={isFullscreenView ? "Exit fullscreen" : "Expand fullscreen"}
+          shortcut={isFullscreenView ? "Esc" : undefined}
+          side="top"
         >
-          <Icon icon={isFullscreenView ? Minimize2 : Maximize2} size={16} />
-        </IconButton>
-      </Tooltip>
+          <IconButton
+            aria-label={isFullscreenView ? "Exit fullscreen" : "Expand fullscreen"}
+            data-testid={
+              isFullscreenView ? "grid-exit-fullscreen" : "grid-expand-fullscreen"
+            }
+            onClick={() => setFullscreen((v) => !v)}
+          >
+            <Icon icon={isFullscreenView ? Minimize2 : Maximize2} size={16} />
+          </IconButton>
+        </Tooltip>
+      )}
     </div>
   );
 
@@ -1028,20 +1105,27 @@ export function ArrowResultsGrid({
   };
 
   return (
-    <div data-testid="arrow-results-grid" className={cn("min-w-0", className)}>
-      {fullscreen ? (
+    <div
+      data-testid="arrow-results-grid"
+      className={cn(
+        "min-w-0",
+        embeddedFullscreen && "flex-1 min-h-0 flex flex-col",
+        className,
+      )}
+    >
+      {fullscreen && !embeddedFullscreen ? (
         <div className="px-3 py-6 text-center font-sans text-[12px] leading-4 text-text-tertiary border-t border-border-subtle">
           Viewing results in fullscreen…
         </div>
       ) : (
         <>
-          <VirtualizedGridBody {...bodyProps} fullscreen={false} />
-          {footerBar(false)}
+          <VirtualizedGridBody {...bodyProps} fullscreen={embeddedFullscreen} />
+          {footerBar(embeddedFullscreen)}
         </>
       )}
 
       {/* Fullscreen expand overlay */}
-      {fullscreen && (
+      {fullscreen && !embeddedFullscreen && (
         <div
           role="dialog"
           aria-modal="true"

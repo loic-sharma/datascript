@@ -1,6 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  rewriteQueryWithRender,
   rewriteQueryWithSort,
   type SortDirection,
 } from "../components/results/index.ts";
@@ -16,6 +17,7 @@ import {
   isRuntimeError,
   type CellSuggestion,
   type CellUtf16Span,
+  type RenderKind,
   type RunMode,
   type Runtime,
   type WorkspaceInfo,
@@ -465,6 +467,104 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     ],
   );
 
+  // Visualize helper (D-064, M4-03): appends `| render <kind>` (or replaces trailing `| render`)
+  // on a plain table query and re-runs immediately so code remains the single source of truth.
+  const handleVisualizeQuery = useCallback(
+    (
+      tabId: string,
+      target: string | "script",
+      statementIndex: number,
+      kind: Exclude<RenderKind, "table">,
+      expectedCellText?: string,
+      runMode: RunMode = "cell",
+      runStatementIndex?: number,
+    ) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) {
+        return;
+      }
+
+      const rerunMode: RunMode =
+        runMode === "statement" ? "statement" : "cell";
+      const rerunStatementIndex =
+        rerunMode === "statement"
+          ? (runStatementIndex ?? statementIndex)
+          : undefined;
+
+      if (target === "script" || tab.kind === "script") {
+        if (
+          expectedCellText !== undefined &&
+          tab.scriptText !== expectedCellText
+        ) {
+          return;
+        }
+        const rewritten = rewriteQueryWithRender(
+          tab.scriptText,
+          kind,
+          statementIndex,
+        );
+        if (!rewritten.changed) {
+          return;
+        }
+        const handle = editorHandlesRef.current.get(tab.scriptEditorId);
+        if (handle) {
+          handle.replaceDoc(rewritten.nextText);
+        } else {
+          editorStateCacheRef.current.delete(tab.scriptEditorId);
+          editorDiagnosticsCacheRef.current.delete(tab.scriptEditorId);
+          handleScriptChange(tabId, rewritten.nextText);
+        }
+        void execution.runScript(tabId, {
+          mode: rerunMode,
+          statementIndex: rerunStatementIndex,
+          scriptTextOverride: rewritten.nextText,
+        });
+        return;
+      }
+
+      const cell = tab.cells.find((c) => c.id === target);
+      if (!cell || cell.kind !== "datascript") {
+        return;
+      }
+      if (expectedCellText !== undefined && cell.text !== expectedCellText) {
+        return;
+      }
+      const rewritten = rewriteQueryWithRender(
+        cell.text,
+        kind,
+        statementIndex,
+      );
+      if (!rewritten.changed) {
+        return;
+      }
+      const nextCells = tab.cells.map((c) =>
+        c.id === cell.id ? { ...c, text: rewritten.nextText } : c,
+      );
+      const handle = editorHandlesRef.current.get(cell.id);
+      if (handle) {
+        handle.replaceDoc(rewritten.nextText);
+      } else {
+        editorStateCacheRef.current.delete(cell.id);
+        editorDiagnosticsCacheRef.current.delete(cell.id);
+        handleCellChange(tabId, cell.id, rewritten.nextText);
+      }
+      void execution.runCell(tabId, cell.id, {
+        mode: rerunMode,
+        statementIndex: rerunStatementIndex,
+        cellsOverride: nextCells,
+      });
+    },
+    [
+      tabsRef,
+      editorHandlesRef,
+      editorStateCacheRef,
+      editorDiagnosticsCacheRef,
+      handleScriptChange,
+      handleCellChange,
+      execution,
+    ],
+  );
+
   // Workspace row_limit preference change (carried over from M4-02, WEB_UI.md §3)
   const handleChangeRowLimit = useCallback(
     (nextLimit: number) => {
@@ -752,6 +852,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onCancelRun={execution.cancelTarget}
           onClearCellOutput={execution.clearCellOutput}
           onSortInQuery={handleSortInQuery}
+          onVisualizeQuery={handleVisualizeQuery}
           onInspectColumn={handleInspectColumn}
           onChangeRowLimit={handleChangeRowLimit}
           onGridFullscreenChange={setGridFullscreenOpen}

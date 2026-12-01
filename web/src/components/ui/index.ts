@@ -71,6 +71,11 @@ export {
   type MenuItemProps,
 } from "./Menu.tsx";
 export {
+  SegmentedControl,
+  type SegmentedControlProps,
+  type SegmentedOption,
+} from "./SegmentedControl.tsx";
+export {
   Select,
   SelectContent,
   SelectGroup,

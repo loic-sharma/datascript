@@ -291,6 +291,20 @@ test.describe("dev-only /__gallery interactive & visual-regression baselines", (
     await expect(uncontrolled).toHaveAttribute("data-last-change", "");
     await expect(uncontrolled).toBeFocused();
 
+    // Live SegmentedControl toggles via click and keyboard arrows.
+    const segmented = page.getByTestId("gallery-segmented-control");
+    const chartBtn = segmented.getByRole("button", { name: "Chart" });
+    const tableBtn = segmented.getByRole("button", { name: "Table" });
+    await expect(chartBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(tableBtn).toHaveAttribute("aria-pressed", "false");
+    await tableBtn.click();
+    await expect(tableBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(chartBtn).toHaveAttribute("aria-pressed", "false");
+    await tableBtn.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(chartBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(chartBtn).toBeFocused();
+
     // Live Radix Select opens, selects an option, and closes.
     const selectTrigger = page.getByTestId("gallery-select-trigger");
     await expect(selectTrigger).toContainText("Default");

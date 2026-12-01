@@ -582,6 +582,10 @@ charts in M1. Columns with no DataScript type (§5.1) fill no role.
 - `card` shows the first row's values, labelled with their column names.
 - An explicit `series` accepts `string`, `bool`, `int` and `long` columns.
 - Columns that fill no role are left out of the chart (they stay in the table).
+- Queries typically aggregate before `render`. When duplicate `(x, series)` rows remain,
+  categorical and stacked charts (`barchart`, `columnchart`, `piechart`, and `stacked`/`stacked100`
+  `areachart`) sum duplicate non-null values into one bucket; unstacked `timechart`, `linechart`,
+  `areachart`, and `scatterchart` plot each row as its own point.
 - When a required role cannot be filled, or an explicit column has the wrong type, the error is
   `DS5002`. It names the role, what the kind needs, and the result's columns with their types:
   "`timechart` needs a `datetime` column for the x-axis, but the result has none".

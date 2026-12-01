@@ -1,22 +1,51 @@
-import { Check, CircleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  ChartLine,
+  Check,
+  CircleAlert,
+  Download,
+  Image,
+  Maximize2,
+  RotateCcw,
+  Table,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   CellDiagnostic,
   CellSuggestion,
   CellUtf16Span,
+  RenderKind,
   RenderSpec,
   RunMode,
 } from "../../runtime/types.ts";
 import { DiagnosticCard } from "../diagnostics/index.ts";
 import { cn } from "../ui/cn.ts";
-import { Icon } from "../ui/index.ts";
+import {
+  Icon,
+  IconButton,
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuTrigger,
+  SegmentedControl,
+  Tooltip,
+} from "../ui/index.ts";
 import {
   formatDurationMs,
   formatRowCount,
   formatSourceCount,
+  formatTruncationLabel,
   type ArrowResultStore,
 } from "./arrowFormat.ts";
 import { ArrowResultsGrid } from "./ArrowResultsGrid.tsx";
+import { isVisualRenderSpec } from "./chartOptions.ts";
+import {
+  ChartResultsView,
+  type ChartExportCapabilities,
+  type ChartResultsHandle,
+  type ChartViewState,
+} from "./ChartResultsView.tsx";
+import type { ChartResolvedTheme } from "./chartTheme.ts";
 import type { SortDirection } from "./sortInQuery.ts";
 
 export interface StatementResultState {
@@ -62,6 +91,8 @@ export interface CellResultsViewProps {
   cellIndex: number;
   /** True for `.dsnb` notebooks / Scratchpads; false for `.ds` scripts. */
   isNotebook?: boolean;
+  /** Optional explicit theme for charts (defaults to live `<html data-theme>`). */
+  theme?: ChartResolvedTheme;
   /** Workspace default row limit preference (for the truncation footer picker). */
   workspaceRowLimit?: number;
   /** Whether run-time diagnostics' jump links are still valid for current cell positions. */
@@ -75,11 +106,25 @@ export interface CellResultsViewProps {
     columnName: string,
     direction: SortDirection,
   ) => void;
+  /** Invoked when the user clicks a chart kind from the quiet **Visualize (`| render`)** helper. */
+  onVisualize?: (
+    statementIndex: number,
+    kind: Exclude<RenderKind, "table">,
+  ) => void;
   onInspectColumn?: (columnName: string) => void;
   onChangeRowLimit?: (nextLimit: number) => void;
   onFullscreenChange?: (open: boolean) => void;
   className?: string;
 }
+
+type OutputViewMode = "chart" | "table";
+
+const INITIAL_CHART_CAPS: ChartExportCapabilities = {
+  canExportImage: false,
+  supportsZoom: false,
+  isZoomed: false,
+  isDegraded: false,
+};
 
 function getSubTabTitle(result: StatementResultState, displayIdx: number): string {
   const renderTitle = result.render?.title?.trim();
@@ -93,7 +138,10 @@ function getSubTabTitle(result: StatementResultState, displayIdx: number): strin
  * Complete output frame below a DataScript cell or script editor:
  * - Multi-statement sub-tabs (`Result 1`, `Result 2`, …, or `render` title, D-065)
  * - Per-result status bar (`rows · duration · N sources`)
- * - Virtualized Arrow results grid (`ArrowResultsGrid`)
+ * - Chart / KPI card (`ChartResultsView`) with Chart | Table `SegmentedControl`, PNG/SVG export,
+ *   zoom reset, and fullscreen expand for `| render` queries (M4-03)
+ * - Virtualized Arrow results grid (`ArrowResultsGrid`) with quiet **Visualize (`| render`)**
+ *   helper for plain table queries (M4-09, M4-03)
  * - `let`-only validation confirmation (`✓ validated · N bindings · Xms`, `DS0004` suppressed)
  * - Run-phase diagnostics (`DS1085` upstream-block cards with jump link, `DS4060` truncation info,
  *   runtime errors)
@@ -102,29 +150,184 @@ export function CellResultsView({
   output,
   cellIndex,
   isNotebook = true,
+  theme,
   workspaceRowLimit,
   canJumpFromRun = true,
   canApplyFix = false,
   onApplyFix,
   onJumpToSpan,
   onSortInQuery,
+  onVisualize,
   onInspectColumn,
   onChangeRowLimit,
   onFullscreenChange,
   className,
 }: CellResultsViewProps) {
   const [selectedSubTab, setSelectedSubTab] = useState(0);
+  // Per-statement Chart/Table view override within the current run; clears when `runId` changes.
+  const [viewModeByStmt, setViewModeByStmt] = useState<
+    Record<number, OutputViewMode>
+  >({});
+  const [chartFullscreenState, setChartFullscreenState] = useState(false);
+  const [chartCaps, setChartCaps] =
+    useState<ChartExportCapabilities>(INITIAL_CHART_CAPS);
 
-  // Reset sub-tab index when a new run starts or when fewer results exist.
+  const inlineChartRef = useRef<ChartResultsHandle | null>(null);
+  const fullscreenChartRef = useRef<ChartResultsHandle | null>(null);
+  const savedChartViewStateByStmtRef = useRef<
+    Record<number, ChartViewState | null>
+  >({});
+  const activeStmtIndexRef = useRef<number | null>(null);
+  const fullscreenDialogRef = useRef<HTMLDivElement | null>(null);
+  const fullscreenCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const isFullscreenRef = useRef(false);
+  const lastReportedFullscreenRef = useRef(false);
+  const onFullscreenChangeRef = useRef(onFullscreenChange);
+  onFullscreenChangeRef.current = onFullscreenChange;
+
+  const snapshotActiveChartViewState = useCallback(() => {
+    const stmtIdx = activeStmtIndexRef.current;
+    if (stmtIdx === null) {
+      return;
+    }
+    const handle = isFullscreenRef.current
+      ? fullscreenChartRef.current
+      : inlineChartRef.current;
+    const live = handle?.getViewState();
+    if (live) {
+      savedChartViewStateByStmtRef.current[stmtIdx] = live;
+    }
+  }, []);
+
+  const setChartFullscreen = useCallback(
+    (next: boolean) => {
+      if (next !== isFullscreenRef.current) {
+        snapshotActiveChartViewState();
+      }
+      setChartFullscreenState(next);
+    },
+    [snapshotActiveChartViewState],
+  );
+
+  // Notify parent of fullscreen changes outside state updaters (React StrictMode-safe).
+  useEffect(() => {
+    isFullscreenRef.current = chartFullscreenState;
+    if (lastReportedFullscreenRef.current !== chartFullscreenState) {
+      lastReportedFullscreenRef.current = chartFullscreenState;
+      onFullscreenChangeRef.current?.(chartFullscreenState);
+    }
+  }, [chartFullscreenState]);
+
+  // Reset sub-tab index, view mode overrides, saved zoom/legend state, and chart fullscreen when a new run starts.
   useEffect(() => {
     setSelectedSubTab(0);
+    setViewModeByStmt({});
+    savedChartViewStateByStmtRef.current = {};
+    setChartCaps(INITIAL_CHART_CAPS);
+    setChartFullscreenState(false);
   }, [output.runId]);
+
+  // Clear global fullscreen state on unmount only when this instance owned it.
+  useEffect(() => {
+    return () => {
+      if (lastReportedFullscreenRef.current) {
+        lastReportedFullscreenRef.current = false;
+        isFullscreenRef.current = false;
+        onFullscreenChangeRef.current?.(false);
+      }
+    };
+  }, []);
+
+  // Manage fullscreen focus (move focus into dialog, trap Tab, restore focus on close) and
+  // close on Escape (bubble phase so Radix menus consume Escape first).
+  useEffect(() => {
+    if (!chartFullscreenState) {
+      return;
+    }
+    previouslyFocusedRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const focusRafId = requestAnimationFrame(() => {
+      fullscreenCloseBtnRef.current?.focus();
+    });
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        setChartFullscreen(false);
+        return;
+      }
+      if (e.key === "Tab" && fullscreenDialogRef.current) {
+        const focusable = Array.from(
+          fullscreenDialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => el.offsetParent !== null);
+        if (focusable.length === 0) {
+          return;
+        }
+        const first = focusable[0]!;
+        const last = focusable[focusable.length - 1]!;
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, false);
+    return () => {
+      cancelAnimationFrame(focusRafId);
+      window.removeEventListener("keydown", onKeyDown, false);
+      const prev = previouslyFocusedRef.current;
+      previouslyFocusedRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    };
+  }, [chartFullscreenState, setChartFullscreen]);
 
   const clampedSubTab =
     output.results.length > 0
       ? Math.min(selectedSubTab, output.results.length - 1)
       : 0;
   const activeResult = output.results[clampedSubTab] ?? null;
+  activeStmtIndexRef.current = activeResult?.statementIndex ?? null;
+  const activeRender = activeResult?.render;
+  const hasVisualChart = isVisualRenderSpec(activeRender);
+  const activeViewMode: OutputViewMode = hasVisualChart
+    ? (viewModeByStmt[activeResult!.statementIndex] ?? "chart")
+    : "table";
+
+  // Close chart fullscreen if switching to a non-chart sub-tab.
+  useEffect(() => {
+    if (!hasVisualChart && chartFullscreenState) {
+      setChartFullscreen(false);
+    }
+  }, [hasVisualChart, chartFullscreenState, setChartFullscreen]);
+
+  const setActiveViewMode = useCallback(
+    (mode: OutputViewMode) => {
+      if (!activeResult) {
+        return;
+      }
+      if (mode === "table") {
+        snapshotActiveChartViewState();
+      }
+      setViewModeByStmt((prev) => ({
+        ...prev,
+        [activeResult.statementIndex]: mode,
+      }));
+    },
+    [activeResult, snapshotActiveChartViewState],
+  );
+
+  const activeChartHandle = () =>
+    chartFullscreenState ? fullscreenChartRef.current : inlineChartRef.current;
 
   // Only suppress DS0004 for `let`-only / bindings cells (empty cells still surface DS0004).
   const suppressDs0004 = output.bindingsCount > 0;
@@ -183,6 +386,89 @@ export function CellResultsView({
     );
   }
 
+  const renderChartActions = (isFullscreenHeader: boolean) => (
+    <>
+      {activeViewMode === "chart" && chartCaps.isZoomed && (
+        <Tooltip content="Reset zoom" side={isFullscreenHeader ? "bottom" : "top"}>
+          <IconButton
+            aria-label="Reset chart zoom"
+            data-testid="chart-reset-zoom"
+            onClick={() => activeChartHandle()?.resetZoom()}
+          >
+            <Icon icon={RotateCcw} size={16} />
+          </IconButton>
+        </Tooltip>
+      )}
+
+      {activeViewMode === "chart" && chartCaps.canExportImage && (
+        <Menu>
+          <Tooltip
+            content="Export chart (PNG / SVG)"
+            side={isFullscreenHeader ? "bottom" : "top"}
+          >
+            <MenuTrigger asChild>
+              <IconButton
+                aria-label="Export chart"
+                data-testid="chart-export-button"
+              >
+                <Icon icon={Download} size={16} />
+              </IconButton>
+            </MenuTrigger>
+          </Tooltip>
+          <MenuContent align="end">
+            <MenuItem
+              data-testid="chart-export-png"
+              icon={<Icon icon={Image} size={16} />}
+              onSelect={() => activeChartHandle()?.exportPng()}
+            >
+              Download PNG
+            </MenuItem>
+            <MenuItem
+              data-testid="chart-export-svg"
+              icon={<Icon icon={Download} size={16} />}
+              onSelect={() => activeChartHandle()?.exportSvg()}
+            >
+              Download SVG
+            </MenuItem>
+          </MenuContent>
+        </Menu>
+      )}
+
+      {!isFullscreenHeader && (
+        <Tooltip content="Expand fullscreen" side="top">
+          <IconButton
+            aria-label="Expand fullscreen"
+            data-testid="chart-expand-fullscreen"
+            onClick={() => setChartFullscreen(true)}
+          >
+            <Icon icon={Maximize2} size={16} />
+          </IconButton>
+        </Tooltip>
+      )}
+
+      <SegmentedControl
+        aria-label="Output view"
+        data-testid="result-view-toggle"
+        value={activeViewMode}
+        onValueChange={setActiveViewMode}
+        options={[
+          {
+            value: "chart",
+            label: "Chart",
+            icon: <Icon icon={ChartLine} size={12} />,
+            "data-testid": "view-toggle-chart",
+          },
+          {
+            value: "table",
+            label: "Table",
+            icon: <Icon icon={Table} size={12} />,
+            "data-testid": "view-toggle-table",
+          },
+        ]}
+      />
+    </>
+  );
+
   return (
     <div
       data-testid="cell-results-view"
@@ -235,7 +521,10 @@ export function CellResultsView({
                 aria-selected={isSelected}
                 data-testid="result-subtab"
                 data-statement-index={res.statementIndex}
-                onClick={() => setSelectedSubTab(idx)}
+                onClick={() => {
+                  snapshotActiveChartViewState();
+                  setSelectedSubTab(idx);
+                }}
                 className={cn(
                   "relative px-2 flex items-center gap-1.5 font-sans text-[12px] leading-4 whitespace-nowrap transition-colors duration-100 cursor-pointer active:bg-fill-selected",
                   isSelected
@@ -259,11 +548,11 @@ export function CellResultsView({
         </div>
       )}
 
-      {/* Per-result status bar for the active result (multi-statement or single-statement) */}
+      {/* Per-result status bar for multi-statement results */}
       {activeResult && output.results.length > 1 && (
         <div
           data-testid="result-subtab-status"
-          className="h-7 flex items-center gap-2 px-3 bg-surface-raised font-mono text-[12px] leading-4 tabular-nums text-text-tertiary"
+          className="h-7 flex items-center gap-2 px-3 bg-surface-raised border-b border-border-subtle font-mono text-[12px] leading-4 tabular-nums text-text-tertiary"
         >
           <span className="text-text-secondary">
             {formatRowCount(activeResult.rows)}
@@ -281,26 +570,179 @@ export function CellResultsView({
         </div>
       )}
 
-      {/* Active result virtualized Arrow grid */}
-      {activeResult && (
-        <ArrowResultsGrid
+      {/* Chart/Table output bar for visual `| render` queries (M4-03, DESIGN.md §6) */}
+      {activeResult && hasVisualChart && activeRender && (
+        <div
+          data-testid="result-view-bar"
+          className="h-8 flex items-center gap-2 pl-3 pr-2 border-b border-border-subtle bg-surface-raised"
+        >
+          <span
+            data-testid="chart-render-kind"
+            className="font-mono text-[11px] leading-4 text-text-tertiary select-none"
+          >
+            {activeRender.kind}
+          </span>
+          {activeViewMode === "chart" && activeResult.truncated && (
+            <span
+              data-testid="chart-truncation-notice"
+              className="inline-flex items-center gap-1.5 font-mono text-[11px] leading-4 tabular-nums text-text-secondary"
+            >
+              <span className="text-text-tertiary">·</span>
+              <span>{formatTruncationLabel(output.rowLimit)}</span>
+              <span className="text-info">truncated</span>
+            </span>
+          )}
+          <span className="flex-1" />
+          {renderChartActions(false)}
+        </div>
+      )}
+
+      {/* Inline title header for single-statement `| render table with (title = ...)` (LANGUAGE.md §6.1) */}
+      {activeResult &&
+        activeRender?.kind === "table" &&
+        activeRender.title &&
+        activeRender.title.trim().length > 0 &&
+        output.results.length === 1 && (
+          <div
+            data-testid="table-render-title"
+            className="h-8 flex items-center gap-2 px-3 bg-surface-raised border-b border-border-subtle"
+          >
+            <span
+              className="font-sans text-[13px] font-semibold leading-5 text-text-primary truncate"
+              title={activeRender.title}
+            >
+              {activeRender.title}
+            </span>
+          </div>
+        )}
+
+      {/* Active result body: Chart view OR Virtualized Arrow grid */}
+      {activeResult && hasVisualChart && activeRender && chartFullscreenState ? (
+        <div className="px-3 py-6 text-center font-sans text-[12px] leading-4 text-text-tertiary bg-surface-raised">
+          Viewing results in fullscreen…
+        </div>
+      ) : activeResult &&
+        hasVisualChart &&
+        activeRender &&
+        activeViewMode === "chart" ? (
+        <ChartResultsView
+          key={`${output.runId}:${activeResult.statementIndex}:inline`}
+          ref={inlineChartRef}
+          spec={activeRender}
           store={activeResult.store}
-          resultKey={`${output.runId}:${activeResult.statementIndex}`}
+          theme={theme}
           streaming={!activeResult.done && output.status === "running"}
-          truncated={activeResult.truncated}
-          rowLimit={output.rowLimit}
-          workspaceRowLimit={workspaceRowLimit}
-          title={getSubTabTitle(activeResult, clampedSubTab)}
-          onSortInQuery={
-            onSortInQuery
-              ? (colName, dir) =>
-                  onSortInQuery(activeResult.statementIndex, colName, dir)
-              : undefined
+          initialViewState={
+            savedChartViewStateByStmtRef.current[activeResult.statementIndex]
           }
-          onInspectColumn={onInspectColumn}
-          onChangeRowLimit={onChangeRowLimit}
-          onFullscreenChange={onFullscreenChange}
+          onSwitchToTable={() => setActiveViewMode("table")}
+          onCapabilitiesChange={setChartCaps}
         />
+      ) : (
+        activeResult && (
+          <ArrowResultsGrid
+            store={activeResult.store}
+            resultKey={`${output.runId}:${activeResult.statementIndex}`}
+            streaming={!activeResult.done && output.status === "running"}
+            truncated={activeResult.truncated}
+            rowLimit={output.rowLimit}
+            workspaceRowLimit={workspaceRowLimit}
+            title={getSubTabTitle(activeResult, clampedSubTab)}
+            hideFullscreenButton={hasVisualChart}
+            onSortInQuery={
+              onSortInQuery
+                ? (colName, dir) =>
+                    onSortInQuery(activeResult.statementIndex, colName, dir)
+                : undefined
+            }
+            onVisualize={
+              !hasVisualChart && onVisualize
+                ? (kind) => onVisualize(activeResult.statementIndex, kind)
+                : undefined
+            }
+            onInspectColumn={onInspectColumn}
+            onChangeRowLimit={onChangeRowLimit}
+            onFullscreenChange={onFullscreenChange}
+          />
+        )
+      )}
+
+      {/* Unified Chart / Table fullscreen overlay (M4-03) */}
+      {chartFullscreenState && activeResult && hasVisualChart && activeRender && (
+        <div
+          ref={fullscreenDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={
+            activeRender.title
+              ? `${activeRender.title} — Fullscreen chart`
+              : `Fullscreen ${activeRender.kind}`
+          }
+          data-testid="chart-fullscreen-overlay"
+          className="fixed inset-0 z-50 flex flex-col bg-surface-base text-text-primary"
+        >
+          <div className="h-10 shrink-0 flex items-center gap-2 pl-4 pr-2 bg-surface-sunken border-b border-border-subtle">
+            <span className="font-sans text-[13px] font-semibold leading-5 text-text-primary truncate">
+              {activeRender.title?.trim() ||
+                getSubTabTitle(activeResult, clampedSubTab)}
+            </span>
+            <span className="font-mono text-[12px] leading-4 text-text-tertiary tabular-nums">
+              {activeRender.kind} · {formatRowCount(activeResult.rows)}
+            </span>
+            <span className="flex-1" />
+            {renderChartActions(true)}
+            <Tooltip
+              content="Exit fullscreen"
+              shortcut="Esc"
+              side="bottom"
+              align="end"
+            >
+              <IconButton
+                ref={fullscreenCloseBtnRef}
+                aria-label="Close fullscreen chart"
+                data-testid="chart-close-fullscreen"
+                onClick={() => setChartFullscreen(false)}
+              >
+                <Icon icon={X} size={16} />
+              </IconButton>
+            </Tooltip>
+          </div>
+          {activeViewMode === "chart" ? (
+            <ChartResultsView
+              key={`${output.runId}:${activeResult.statementIndex}:fullscreen`}
+              ref={fullscreenChartRef}
+              spec={activeRender}
+              store={activeResult.store}
+              theme={theme}
+              streaming={!activeResult.done && output.status === "running"}
+              fullscreen
+              initialViewState={
+                savedChartViewStateByStmtRef.current[activeResult.statementIndex]
+              }
+              onSwitchToTable={() => setActiveViewMode("table")}
+              onCapabilitiesChange={setChartCaps}
+            />
+          ) : (
+            <ArrowResultsGrid
+              store={activeResult.store}
+              resultKey={`${output.runId}:${activeResult.statementIndex}`}
+              streaming={!activeResult.done && output.status === "running"}
+              truncated={activeResult.truncated}
+              rowLimit={output.rowLimit}
+              workspaceRowLimit={workspaceRowLimit}
+              title={getSubTabTitle(activeResult, clampedSubTab)}
+              embeddedFullscreen
+              onSortInQuery={
+                onSortInQuery
+                  ? (colName, dir) =>
+                      onSortInQuery(activeResult.statementIndex, colName, dir)
+                  : undefined
+              }
+              onInspectColumn={onInspectColumn}
+              onChangeRowLimit={onChangeRowLimit}
+            />
+          )}
+        </div>
       )}
 
       {/* Per-result diagnostics (`DS4060` truncation info or mid-stream runtime errors) */}
