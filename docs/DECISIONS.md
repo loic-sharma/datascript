@@ -1425,8 +1425,8 @@ carrying Arrow's canonical extension type `arrow.json` in field metadata (D-024)
     `arrow.json` (embedded as its JSON value).
   - `FixedSizeList`, `ListView`, and `LargeListView` stay `DS2008` unsupported (top-level and
     nested).
-  - `Map` keys must be primitive (§5.1 non-nested scalar types other than `Null`, including
-    `Decimal*` via `real` and non-finite floats formatted as `"NaN"`/`"inf"`/`"-inf"` via
+  - `Map` keys must be primitive (§5.1 non-nested scalar types other than `Null` and `arrow.json`,
+    including `Decimal*` via `real` and non-finite floats formatted as `"NaN"`/`"inf"`/`"-inf"` via
     `tostring`), stringified via `tostring`. Duplicate `Map` keys resolve **last wins**; null
     `Map` keys (if a file marks the key field nullable) are skipped.
   - Nested columns containing `Binary`/unmappable Arrow types or non-primitive `Map` keys stay
@@ -1483,7 +1483,7 @@ carrying Arrow's canonical extension type `arrow.json` in field metadata (D-024)
 - **Conversions and `isempty`.** Null input always returns `null`. For non-null `dynamic` values,
   unwrap JSON scalars and apply §7's existing scalar conversion rules (matching KQL):
   - `tostring`: unquotes JSON strings; formats JSON bools as `"true"`/`"false"`; formats JSON
-    numbers per §7 (`2.0` → `"2"`, `-0.0` → `"0"`, exact decimal digits preserved for out-of-range
+    numbers per §7 (`2.0` → `"2"`, `-0.0` → `"0"`, raw JSON spelling preserved for out-of-range
     JSON numbers like `18446744073709551615` and `1e400`); formats arrays/objects as stored compact
     JSON (`strcat` matches, skipping nulls).
   - `tolong` / `toint`: truncate exact JSON decimals toward zero (so `9223372036854775807.0` →

@@ -501,7 +501,7 @@ Source columns are widened to a DataScript type at the scan (D-012):
 | Null (a column with no values, such as a CSV column that is empty in every row) | `string` (CSV/Parquet); none in M1, `dynamic` from M2 for JSON/NDJSON | Stored as `Utf8` + `arrow.json` for JSON/NDJSON; in a glob it takes the type the other files have (D-044, D-061) |
 | FixedSizeBinary(16) with extension type `arrow.uuid` | none in M1; `guid` from M2 (M2-10) | Without the extension type: none |
 | Utf8 with extension type `arrow.json` | none in M1; `dynamic` from M2 (M2-03) | Used by the JSON/NDJSON reader for nested objects/arrays, mixed-type columns, out-of-`i64` integers, `f64`-overflowing numbers, and all-`null` columns (D-061) |
-| Struct, List, LargeList, Map | none in M1; `dynamic` from M2 (M2-03) | Converted to `arrow.json` at the scan (D-073): nested leaves follow §5.1 (`UInt64` emits exact JSON integer digits without `DS4003`; `Decimal*` widens to `real`; `Timestamp`/`Date`/`Duration` format via `tostring`; non-finite floats `NaN`/`inf`/`-inf` become JSON `null`; nested `arrow.json` embeds as JSON). Primitive `Map` keys (§5.1 non-nested scalar types other than `Null`) stringify via `tostring`, duplicate keys resolve last-wins, and null keys are skipped. `FixedSizeList`, `ListView`, `LargeListView`, and nested columns containing `Binary`/unmappable Arrow types or non-primitive `Map` keys stay unsupported (`DS2008`) |
+| Struct, List, LargeList, Map | none in M1; `dynamic` from M2 (M2-03) | Converted to `arrow.json` at the scan (D-073): nested leaves follow §5.1 (`UInt64` emits exact JSON integer digits without `DS4003`; `Decimal*` widens to `real`; `Timestamp`/`Date`/`Duration` format via `tostring`; non-finite leaf floats `NaN`/`inf`/`-inf` become JSON `null`; nested `arrow.json` embeds as JSON). Primitive `Map` keys (§5.1 non-nested scalar types other than `Null` and `arrow.json`, with non-finite float keys formatted via `tostring` as `"NaN"`/`"inf"`/`"-inf"`) stringify via `tostring`, duplicate keys resolve last-wins, and null keys are skipped. `FixedSizeList`, `ListView`, `LargeListView`, and nested columns containing `Binary`/unmappable Arrow types or non-primitive `Map` keys stay unsupported (`DS2008`) |
 | Anything else (Binary, Time32/64, Interval, …) | none | |
 
 Columns with no DataScript type are readable but can only be projected (`project`, `project-away`,
@@ -593,7 +593,7 @@ nested nulls), stored as Arrow `Utf8` carrying compact JSON text with extension 
 - **Conversions and `isempty`.** Null input always returns `null`. For non-null `dynamic` values,
   JSON scalars unwrap and follow §7's existing scalar conversion rules:
   - `tostring`: JSON string → unwrapped text without quotes; JSON bool → `"true"`/`"false"`; JSON
-    number → string form per §7 (`2.0` → `"2"`, `-0.0` → `"0"`, exact decimal digits preserved for
+    number → string form per §7 (`2.0` → `"2"`, `-0.0` → `"0"`, raw JSON spelling preserved for
     out-of-range JSON numbers such as `18446744073709551615` and `1e400`); JSON array/object →
     stored compact JSON text (`[1,2]`, `{"a":1}`) without re-sorting keys. `strcat` formats
     `dynamic` arguments the same way (skipping nulls).
