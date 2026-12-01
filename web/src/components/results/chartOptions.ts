@@ -192,6 +192,8 @@ interface LabelWithKey {
   readonly key: string;
   /** Human-readable display text. */
   readonly label: string;
+  /** Whether the underlying cell is SQL `NULL`. */
+  readonly isNull: boolean;
 }
 
 function extractCategoryWithKey(
@@ -201,10 +203,112 @@ function extractCategoryWithKey(
 ): LabelWithKey {
   const formatted = formatStoreCell(store, rowIndex, colIndex);
   if (formatted.isNull) {
-    return { key: "\0NULL", label: "NULL" };
+    return { key: "\0NULL", label: "NULL", isNull: true };
   }
   // Key on full untruncated text so long values (e.g. `dynamic` JSON > 80 chars) never merge.
-  return { key: `\0V:${formatted.fullText}`, label: formatted.display };
+  return {
+    key: `\0V:${formatted.fullText}`,
+    label: formatted.display,
+    isNull: false,
+  };
+}
+
+interface CategoryEntry {
+  readonly label: string;
+  readonly isNull: boolean;
+}
+
+const UTC_ISO_RE =
+  /^(-?\d{4,})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?Z$/;
+
+interface ParsedUtcIso {
+  readonly year: string;
+  readonly month: string;
+  readonly day: string;
+  readonly hh: string;
+  readonly mm: string;
+  readonly ss: string;
+  readonly frac: string | undefined;
+}
+
+/**
+ * Shortens UTC ISO 8601 datetime strings for categorical axes and pie slices while preserving
+ * row order and keeping distinct values unambiguous (M2-40). Tooltips keep the full ISO values.
+ */
+function shortenDatetimeCategoryLabels(
+  entries: readonly CategoryEntry[],
+): string[] {
+  const parsedByIndex: Array<ParsedUtcIso | null> = new Array(entries.length);
+  const nonNull: ParsedUtcIso[] = [];
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    if (entry.isNull) {
+      parsedByIndex[i] = null;
+      continue;
+    }
+    const match = UTC_ISO_RE.exec(entry.label);
+    if (!match) {
+      return entries.map((e) => e.label);
+    }
+    const parsed: ParsedUtcIso = {
+      year: match[1]!,
+      month: match[2]!,
+      day: match[3]!,
+      hh: match[4]!,
+      mm: match[5]!,
+      ss: match[6]!,
+      frac: match[7],
+    };
+    parsedByIndex[i] = parsed;
+    nonNull.push(parsed);
+  }
+
+  if (nonNull.length === 0) {
+    return entries.map((e) => e.label);
+  }
+
+  const allMidnight = nonNull.every(
+    (p) => p.hh === "00" && p.mm === "00" && p.ss === "00" && !p.frac,
+  );
+  if (allMidnight) {
+    return entries.map((entry, i) => {
+      const p = parsedByIndex[i];
+      return p ? `${p.year}-${p.month}-${p.day}` : entry.label;
+    });
+  }
+
+  const allZeroSec = nonNull.every((p) => p.ss === "00" && !p.frac);
+  const first = nonNull[0]!;
+  const sameDay =
+    nonNull.length > 1 &&
+    nonNull.every(
+      (p) =>
+        p.year === first.year &&
+        p.month === first.month &&
+        p.day === first.day,
+    );
+  const sameYear =
+    nonNull.length > 1 && nonNull.every((p) => p.year === first.year);
+
+  return entries.map((entry, i) => {
+    const p = parsedByIndex[i];
+    if (!p) {
+      return entry.label;
+    }
+    const time = allZeroSec
+      ? `${p.hh}:${p.mm}`
+      : p.frac
+        ? `${p.hh}:${p.mm}:${p.ss}.${p.frac}`
+        : `${p.hh}:${p.mm}:${p.ss}`;
+    if (sameDay) {
+      return time;
+    }
+    if (sameYear) {
+      return `${p.month}-${p.day} ${time}`;
+    }
+    return `${p.year}-${p.month}-${p.day} ${time}`;
+  });
 }
 
 function buildSeriesGroupWithKey(
@@ -213,7 +317,7 @@ function buildSeriesGroupWithKey(
   seriesColIndices: readonly number[],
 ): LabelWithKey {
   if (seriesColIndices.length === 0) {
-    return { key: "", label: "" };
+    return { key: "", label: "", isNull: false };
   }
   if (seriesColIndices.length === 1) {
     return extractCategoryWithKey(store, rowIndex, seriesColIndices[0]!);
@@ -224,6 +328,7 @@ function buildSeriesGroupWithKey(
   return {
     key: parts.map((p) => p.key).join("\u001f"),
     label: parts.map((p) => p.label).join(" · "),
+    isNull: false,
   };
 }
 
@@ -1072,7 +1177,8 @@ function buildCategoryBarChart(
     };
   }
 
-  const categories: string[] = [];
+  const isDatetimeX = isDatetimeColumn(store, xColIndex);
+  const categoryEntries: CategoryEntry[] = [];
   const categoryIndex = new Map<string, number>();
   const seriesBuckets = new Map<string, CategorySeriesBucket>();
   let nonNullPointCount = 0;
@@ -1113,7 +1219,7 @@ function buildCategoryBarChart(
     }
 
     if (isNewCategory) {
-      if (categories.length >= MAX_CHART_CATEGORIES) {
+      if (categoryEntries.length >= MAX_CHART_CATEGORIES) {
         return {
           kind: "degraded",
           reason: "too-many-categories",
@@ -1121,17 +1227,17 @@ function buildCategoryBarChart(
           description: `This result exceeds the ${MAX_CHART_CATEGORIES}-category limit. Filter, summarize, or take fewer categories, or switch to Table view.`,
         };
       }
-      catIdx = categories.length;
+      catIdx = categoryEntries.length;
       categoryIndex.set(cat.key, catIdx);
-      categories.push(cat.label);
+      categoryEntries.push({ label: cat.label, isNull: cat.isNull });
     }
 
-    if (seriesBuckets.size * categories.length > MAX_CHART_MATRIX_POINTS) {
+    if (seriesBuckets.size * categoryEntries.length > MAX_CHART_MATRIX_POINTS) {
       return {
         kind: "degraded",
         reason: "too-many-points",
         title: "Too many bars to chart.",
-        description: `Plotting ${seriesBuckets.size.toLocaleString("en-US")} series across ${categories.length.toLocaleString("en-US")} categories exceeds the ${MAX_CHART_MATRIX_POINTS.toLocaleString("en-US")}-bar limit. Filter or summarize further, or switch to Table view.`,
+        description: `Plotting ${seriesBuckets.size.toLocaleString("en-US")} series across ${categoryEntries.length.toLocaleString("en-US")} categories exceeds the ${MAX_CHART_MATRIX_POINTS.toLocaleString("en-US")}-bar limit. Filter or summarize further, or switch to Table view.`,
       };
     }
 
@@ -1163,6 +1269,11 @@ function buildCategoryBarChart(
       }
     }
   }
+
+  const categoryTooltips = categoryEntries.map((c) => c.label);
+  const categories = isDatetimeX
+    ? shortenDatetimeCategoryLabels(categoryEntries)
+    : categoryTooltips;
 
   const bucketList = [...seriesBuckets.values()];
   const uniqueSeriesNames = disambiguateDisplayNames(
@@ -1293,7 +1404,7 @@ function buildCategoryBarChart(
     axisTick: { show: false },
     axisLabel: {
       color: palette.textTertiary,
-      fontFamily: palette.fontSans,
+      fontFamily: isDatetimeX ? palette.fontMono : palette.fontSans,
       fontSize: 11,
       width: isHorizontal ? 120 : 96,
       overflow: "truncate" as const,
@@ -1348,8 +1459,13 @@ function buildCategoryBarChart(
         if (!first) {
           return "";
         }
-        const header = first.axisValueLabel ?? "";
         const catIdx = first.dataIndex ?? -1;
+        const header =
+          (isDatetimeX && catIdx >= 0 && catIdx < categoryTooltips.length
+            ? categoryTooltips[catIdx]
+            : undefined) ??
+          first.axisValueLabel ??
+          "";
         const rows = list.map((item) => {
           const entry = item as {
             seriesName?: string;
@@ -1443,7 +1559,8 @@ function buildPieChart(
     };
   }
 
-  const slices: Array<{ name: string; value: number }> = [];
+  const isDatetimeX = isDatetimeColumn(store, xColIndex);
+  const slices: Array<{ name: string; isNull: boolean; value: number }> = [];
   const sliceIndex = new Map<string, number>();
   let positiveTotal = 0;
   let sawUnplottableY = false;
@@ -1488,6 +1605,7 @@ function buildPieChart(
       sliceIndex.set(cat.key, slices.length);
       slices.push({
         name: cat.label,
+        isNull: cat.isNull,
         value: val,
       });
     }
@@ -1513,7 +1631,21 @@ function buildPieChart(
     };
   }
 
-  const uniqueSliceNames = disambiguateDisplayNames(slices.map((s) => s.name));
+  const sliceTooltipNames = isDatetimeX ? slices.map((s) => s.name) : null;
+  const rawDisplayNames = isDatetimeX
+    ? shortenDatetimeCategoryLabels(
+        slices.map((s) => ({ label: s.name, isNull: s.isNull })),
+      )
+    : slices.map((s) => s.name);
+  const uniqueSliceNames = disambiguateDisplayNames(rawDisplayNames);
+  const tooltipNameBySliceName = sliceTooltipNames
+    ? new Map(
+        uniqueSliceNames.map((displayName, idx) => [
+          displayName,
+          sliceTooltipNames[idx]!,
+        ]),
+      )
+    : null;
   const namedSlices = slices.map((slice, idx) => ({
     name: uniqueSliceNames[idx]!,
     value: slice.value,
@@ -1569,13 +1701,26 @@ function buildPieChart(
       formatter: (param: unknown) => {
         const entry = param as {
           name?: string;
+          dataIndex?: number;
           value?: number;
           percent?: number;
           marker?: string;
         };
+        const tooltipCategory =
+          (sliceTooltipNames &&
+          typeof entry.dataIndex === "number" &&
+          entry.dataIndex >= 0 &&
+          entry.dataIndex < sliceTooltipNames.length
+            ? sliceTooltipNames[entry.dataIndex]
+            : undefined) ??
+          (tooltipNameBySliceName && entry.name !== undefined
+            ? tooltipNameBySliceName.get(entry.name)
+            : undefined) ??
+          entry.name ??
+          "";
         const categoryLabel = spec.xtitle
-          ? `${escapeHtml(spec.xtitle)}: ${escapeHtml(entry.name ?? "")}`
-          : escapeHtml(entry.name ?? "");
+          ? `${escapeHtml(spec.xtitle)}: ${escapeHtml(tooltipCategory)}`
+          : escapeHtml(tooltipCategory);
         const valueLabel = spec.ytitle
           ? `${escapeHtml(spec.ytitle)}: `
           : "";

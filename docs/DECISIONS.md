@@ -575,7 +575,9 @@ they are settled up front. **Resolved at compile time**: the compiler fills ever
 an explicit spec on the plan, so the CLI, web UI, VS Code and WASM never disagree on what a chart
 plots. **Roles and types** (§6.2): every kind gets defaults (the old text covered four of nine);
 defaults never reuse a column; `timespan` is not numeric for charts in M1 because frontends would
-need a unit, and can be added later without breaking specs. **KQL alignment** (checked against
+need a unit, and can be added later without breaking specs. *(Amended by D-073: `barchart`,
+`columnchart` and `piechart` fall back to the first `datetime` column when no `string` column is
+available.)* **KQL alignment** (checked against
 Microsoft's render docs, 2026-11-21): y defaults to all numeric columns for bar, column and scatter
 charts; `card` shows the first row and takes only `title`; `kind = unstacked` is `default`;
 `piechart` takes `xtitle`, `ytitle` and `legend`. KQL kinds and properties DataScript lacks
@@ -1382,6 +1384,23 @@ PascalCase). This supersedes the PascalCase half of D-062 and the `Column1` nami
   `| count`) and `DS1001` (with no `count` column) add help with a fix to `count()`.
 - **Pasting KQL.** Queries that read `Count`, `Column1` or `ColumnName` need renaming when pasted
   from Kusto. *(M2-37, 2026-11-30.)*
+
+### D-073 — Categorical charts fall back to a `datetime` x-axis (M2-40)
+**Accepted.** For `barchart`, `columnchart` and `piechart`, the default x-axis is the first unused
+`string` column, else the first unused `datetime` column (amending D-047 and LANGUAGE.md §6.2).
+
+- **Why.** Summarizing by a time bucket and plotting bars (`summarize revenue = sum(amount) by month
+  = startofmonth(timestamp) | render columnchart`) is a common KQL idiom. Previously DataScript
+  only looked for a `string` column by default and rejected `(datetime, real)` with `DS5002`,
+  forcing an explicit `with (xcolumn = month)`.
+- **Why no numeric fallback.** Numeric columns are the default y-axis (all numeric columns for
+  `barchart`/`columnchart`, the first numeric column for `piechart`). Falling back to a numeric x
+  would steal a value column from y or change which column y plots. Users who want a numeric
+  category axis still pass `xcolumn = ...`, which continues to accept any typed column.
+- **Type-first rule preserved.** A result with both a `string` and a `datetime` column still picks
+  the `string` column regardless of column order (`≠ KQL`, which picks by position). When the
+  `string` column is already assigned to `series`, x falls back to the free `datetime` column.
+*(M2-40, 2026-11-30.)*
 
 ## Proposed (open questions)
 

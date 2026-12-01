@@ -36,7 +36,23 @@ describe("suggestRenderKinds", () => {
     expect(suggestions.map((s) => s.kind)).not.toContain("scatterchart");
   });
 
-  it("recommends scatterchart first for two numeric columns without string/datetime", () => {
+  it("offers columnchart, barchart, and piechart for datetime + numeric results without a string column", () => {
+    const suggestions = suggestRenderKinds(
+      [
+        { name: "month", type: "datetime" },
+        { name: "revenue", type: "real" },
+      ],
+      6,
+    );
+    expect(suggestions[0]?.kind).toBe("timechart");
+    expect(suggestions[0]?.recommended).toBe(true);
+    const kinds = suggestions.map((s) => s.kind);
+    expect(kinds).toContain("columnchart");
+    expect(kinds).toContain("barchart");
+    expect(kinds).toContain("piechart");
+  });
+
+  it("recommends scatterchart first for two numeric columns without string/datetime and omits categorical charts", () => {
     const suggestions = suggestRenderKinds(
       [
         { name: "qty", type: "long" },
@@ -46,8 +62,18 @@ describe("suggestRenderKinds", () => {
     );
     expect(suggestions[0]?.kind).toBe("scatterchart");
     expect(suggestions[0]?.recommended).toBe(true);
-    expect(suggestions.map((s) => s.kind)).toContain("linechart");
-    expect(suggestions.map((s) => s.kind)).toContain("areachart");
+    const kinds = suggestions.map((s) => s.kind);
+    expect(kinds).toContain("linechart");
+    expect(kinds).toContain("areachart");
+    expect(kinds).not.toContain("columnchart");
+    expect(kinds).not.toContain("barchart");
+    expect(kinds).not.toContain("piechart");
+
+    const singleNumericKinds = suggestRenderKinds(
+      [{ name: "revenue", type: "real" }],
+      10,
+    ).map((s) => s.kind);
+    expect(singleNumericKinds).toEqual(["card"]);
   });
 
   it("recommends card for single-row KPI outputs", () => {

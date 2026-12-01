@@ -943,7 +943,8 @@ impl Binder<'_> {
                             .or_else(|| pick(&y_accepts))
                     }
                     ChartKind::Scatterchart => pick(&y_accepts),
-                    _ => pick(&|c| is_typed(c) && c.ty == Type::String),
+                    _ => pick(&|c| is_typed(c) && c.ty == Type::String)
+                        .or_else(|| pick(&|c| is_typed(c) && c.ty == Type::DateTime)),
                 }
             }
         };
@@ -957,7 +958,7 @@ impl Binder<'_> {
             None => {
                 let needs = match kind {
                     ChartKind::Barchart | ChartKind::Columnchart | ChartKind::Piechart => {
-                        "a `string` column"
+                        "a `string` or `datetime` column"
                     }
                     _ => x_needs(kind),
                 };
@@ -1046,7 +1047,7 @@ impl Binder<'_> {
             Role::Y => y_accepts(c),
             _ => match kind {
                 ChartKind::Barchart | ChartKind::Columnchart | ChartKind::Piechart => {
-                    is_typed(c) && c.ty == Type::String
+                    is_typed(c) && matches!(c.ty, Type::String | Type::DateTime)
                 }
                 _ => x_accepts(kind, c),
             },

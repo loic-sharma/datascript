@@ -1,0 +1,15 @@
+# DS5002: when the only string/datetime column already fills `series`, report every one is used.
+mode: check
+schema: t(customer_id: string, revenue: real)
+---- query
+from t
+| render columnchart with (series = customer_id)
+---- expected
+error[DS5002]: `columnchart` needs a `string` or `datetime` column for the x-axis, but every one already fills another role
+  --> query:2:10
+  |
+2 | | render columnchart with (series = customer_id)
+  |          ^^^^^^^^^^^ no column for the x-axis
+  |
+  = help: name the x-axis column with `xcolumn = ...`; it can have any type
+  = note: the result's columns: customer_id: string, revenue: real

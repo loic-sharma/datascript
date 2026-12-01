@@ -1,0 +1,16 @@
+# Categorical charts fall back to the first `datetime` column when no `string` column is free.
+mode: explain
+schema: t(month: datetime, revenue: real, orders: long)
+---- query
+from t | render columnchart;
+from t | render barchart;
+from t | render piechart
+---- expected
+Scan: table `t` (month: datetime, revenue: real, orders: long)
+render: columnchart x=month y=[revenue, orders]
+
+Scan: table `t` (month: datetime, revenue: real, orders: long)
+render: barchart x=month y=[revenue, orders]
+
+Scan: table `t` (month: datetime, revenue: real, orders: long)
+render: piechart x=month y=[revenue]

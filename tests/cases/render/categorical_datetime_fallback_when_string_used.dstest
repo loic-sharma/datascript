@@ -1,0 +1,12 @@
+# When the only `string` column fills `series`, categorical charts fall back to `datetime` for x.
+mode: explain
+schema: t(customer_id: string, month: datetime, revenue: real)
+---- query
+from t | render columnchart with (series = customer_id);
+from t | render barchart with (series = customer_id)
+---- expected
+Scan: table `t` (customer_id: string, month: datetime, revenue: real)
+render: columnchart x=month y=[revenue] series=[customer_id]
+
+Scan: table `t` (customer_id: string, month: datetime, revenue: real)
+render: barchart x=month y=[revenue] series=[customer_id]

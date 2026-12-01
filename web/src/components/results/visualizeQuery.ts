@@ -60,10 +60,10 @@ export function suggestRenderKinds(
   const canTimechart = hasDatetime && numCount >= 1;
   // linechart/areachart accept datetime x + >=1 numeric y, OR numeric x + >=1 remaining numeric y.
   const canLineOrArea = (hasDatetime && numCount >= 1) || numCount >= 2;
-  // columnchart/barchart default x to first string, y to all numeric.
-  const canBarOrColumn = hasString && numCount >= 1;
-  // piechart defaults x to first string, y to first numeric.
-  const canPie = hasString && numCount >= 1;
+  // columnchart/barchart default x to first string, else first datetime; y to all numeric.
+  const canBarOrColumn = (hasString || hasDatetime) && numCount >= 1;
+  // piechart defaults x to first string, else first datetime; y to first numeric.
+  const canPie = (hasString || hasDatetime) && numCount >= 1;
   // scatterchart defaults x to first numeric (so needs >=2 numeric), or datetime x if numeric absent (only default picks numeric first).
   const canScatter = numCount >= 2;
   // card shows first row's typed columns.

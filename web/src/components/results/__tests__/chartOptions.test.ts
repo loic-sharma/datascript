@@ -1334,6 +1334,238 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
       expect(card.totalRows).toBe(2);
     }
   });
+
+  it("shortens midnight UTC datetime category labels for columnchart, barchart and piechart while keeping full tooltips and row order", () => {
+    const jan = 1_704_067_200_000_000n; // 2024-01-01T00:00:00Z
+    const feb = 1_706_745_600_000_000n; // 2024-02-01T00:00:00Z
+    const mar = 1_709_251_200_000_000n; // 2024-03-01T00:00:00Z
+    // Non-chronological row order (Feb, Jan, Mar) must be preserved on categorical charts.
+    const store = buildStoreFromVectors(
+      [
+        { name: "month", type: "datetime" },
+        { name: "revenue", type: "real" },
+      ],
+      {
+        month: makeVector(
+          makeData({
+            type: new TimestampMicrosecond(),
+            data: new BigInt64Array([feb, jan, mar]),
+          }),
+        ),
+        revenue: vectorFromArray([200, 100, 300], new Float64()),
+      },
+    );
+
+    const col = buildChartFromRenderSpec(
+      { kind: "columnchart", x: "month", y: ["revenue"] },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(col.kind).toBe("echarts");
+    if (col.kind !== "echarts") return;
+    const colXAxis = col.option.xAxis as {
+      data: string[];
+      axisLabel: { fontFamily: string };
+    };
+    expect(colXAxis.data).toEqual(["2024-02-01", "2024-01-01", "2024-03-01"]);
+    expect(colXAxis.axisLabel.fontFamily).toBe(DARK_CHART_PALETTE.fontMono);
+    const colFmt = (
+      col.option.tooltip as { formatter: (p: unknown) => string }
+    ).formatter;
+    const colTip = colFmt([
+      {
+        axisValueLabel: "2024-02-01",
+        dataIndex: 0,
+        seriesName: "revenue",
+        value: 200,
+        marker: "",
+      },
+    ]);
+    expect(colTip).toContain("2024-02-01T00:00:00Z");
+    expect(colTip).toContain("200");
+
+    const bar = buildChartFromRenderSpec(
+      { kind: "barchart", x: "month", y: ["revenue"] },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(bar.kind).toBe("echarts");
+    if (bar.kind !== "echarts") return;
+    const barYAxis = bar.option.yAxis as {
+      data: string[];
+      axisLabel: { fontFamily: string };
+    };
+    expect(barYAxis.data).toEqual(["2024-02-01", "2024-01-01", "2024-03-01"]);
+    expect(barYAxis.axisLabel.fontFamily).toBe(DARK_CHART_PALETTE.fontMono);
+    const barFmt = (
+      bar.option.tooltip as { formatter: (p: unknown) => string }
+    ).formatter;
+    const barTip = barFmt([
+      {
+        axisValueLabel: "2024-01-01",
+        dataIndex: 1,
+        seriesName: "revenue",
+        value: 100,
+        marker: "",
+      },
+    ]);
+    expect(barTip).toContain("2024-01-01T00:00:00Z");
+    expect(barTip).toContain("100");
+
+    const pie = buildChartFromRenderSpec(
+      { kind: "piechart", x: "month", y: ["revenue"], xtitle: "Month" },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(pie.kind).toBe("echarts");
+    if (pie.kind !== "echarts") return;
+    const slices = (
+      pie.option.series as Array<{
+        data: Array<{ name: string; value: number }>;
+      }>
+    )[0]!.data;
+    expect(slices).toEqual([
+      { name: "2024-02-01", value: 200 },
+      { name: "2024-01-01", value: 100 },
+      { name: "2024-03-01", value: 300 },
+    ]);
+    const pieFmt = (
+      pie.option.tooltip as { formatter: (p: unknown) => string }
+    ).formatter;
+    const pieTipByIdx = pieFmt({
+      name: "2024-03-01",
+      dataIndex: 2,
+      value: 300,
+      percent: 50,
+      marker: "",
+    });
+    expect(pieTipByIdx).toContain("Month: 2024-03-01T00:00:00Z");
+    const pieTipByName = pieFmt({
+      name: "2024-01-01",
+      value: 100,
+      percent: 16.7,
+      marker: "",
+    });
+    expect(pieTipByName).toContain("Month: 2024-01-01T00:00:00Z");
+  });
+
+  it("shortens non-midnight and nullable datetime category labels without collisions and keeps full tooltips", () => {
+    // Same-day hourly timestamps
+    const h08 = 1_704_096_000_000_000n; // 2024-01-01T08:00:00Z
+    const h14 = 1_704_119_400_000_000n; // 2024-01-01T14:30:00Z
+    const sameDayStore = buildStoreFromVectors(
+      [
+        { name: "ts", type: "datetime" },
+        { name: "v", type: "real" },
+      ],
+      {
+        ts: makeVector(
+          makeData({
+            type: new TimestampMicrosecond(),
+            data: new BigInt64Array([h08, h14]),
+          }),
+        ),
+        v: vectorFromArray([10, 20], new Float64()),
+      },
+    );
+    const sameDayCol = buildChartFromRenderSpec(
+      { kind: "columnchart", x: "ts", y: ["v"] },
+      sameDayStore,
+      DARK_CHART_PALETTE,
+    );
+    expect(sameDayCol.kind).toBe("echarts");
+    if (sameDayCol.kind !== "echarts") return;
+    expect((sameDayCol.option.xAxis as { data: string[] }).data).toEqual([
+      "08:00",
+      "14:30",
+    ]);
+    const sameDayTip = (
+      sameDayCol.option.tooltip as { formatter: (p: unknown) => string }
+    ).formatter([
+      { axisValueLabel: "14:30", dataIndex: 1, seriesName: "v", value: 20 },
+    ]);
+    expect(sameDayTip).toContain("2024-01-01T14:30:00Z");
+
+    // Multi-day same-year with non-zero seconds + NULL
+    const d1 = 1_704_096_000_000_000n; // 2024-01-01T08:00:00Z
+    const d2 = 1_704_205_815_000_000n; // 2024-01-02T14:30:15Z
+    const multiDayStore = buildStoreFromVectors(
+      [
+        { name: "ts", type: "datetime" },
+        { name: "v", type: "real" },
+      ],
+      {
+        ts: makeVector(
+          makeData({
+            type: new TimestampMicrosecond(),
+            data: new BigInt64Array([d1, 0n, d2]),
+            nullBitmap: new Uint8Array([0b101]),
+          }),
+        ),
+        v: vectorFromArray([5, 7, 9], new Float64()),
+      },
+    );
+    const multiDayCol = buildChartFromRenderSpec(
+      { kind: "columnchart", x: "ts", y: ["v"] },
+      multiDayStore,
+      DARK_CHART_PALETTE,
+    );
+    expect(multiDayCol.kind).toBe("echarts");
+    if (multiDayCol.kind !== "echarts") return;
+    expect((multiDayCol.option.xAxis as { data: string[] }).data).toEqual([
+      "01-01 08:00:00",
+      "NULL",
+      "01-02 14:30:15",
+    ]);
+    const multiDayFmt = (
+      multiDayCol.option.tooltip as { formatter: (p: unknown) => string }
+    ).formatter;
+    expect(
+      multiDayFmt([
+        { axisValueLabel: "NULL", dataIndex: 1, seriesName: "v", value: 7 },
+      ]),
+    ).toContain("NULL");
+    expect(
+      multiDayFmt([
+        {
+          axisValueLabel: "01-02 14:30:15",
+          dataIndex: 2,
+          seriesName: "v",
+          value: 9,
+        },
+      ]),
+    ).toContain("2024-01-02T14:30:15Z");
+
+    // Cross-year non-midnight timestamps retain the year
+    const y2023 = 1_704_063_600_000_000n; // 2023-12-31T23:00:00Z
+    const y2024 = 1_704_070_800_000_000n; // 2024-01-01T01:00:00Z
+    const crossYearStore = buildStoreFromVectors(
+      [
+        { name: "ts", type: "datetime" },
+        { name: "v", type: "real" },
+      ],
+      {
+        ts: makeVector(
+          makeData({
+            type: new TimestampMicrosecond(),
+            data: new BigInt64Array([y2023, y2024]),
+          }),
+        ),
+        v: vectorFromArray([12, 18], new Float64()),
+      },
+    );
+    const crossYearBar = buildChartFromRenderSpec(
+      { kind: "barchart", x: "ts", y: ["v"] },
+      crossYearStore,
+      DARK_CHART_PALETTE,
+    );
+    expect(crossYearBar.kind).toBe("echarts");
+    if (crossYearBar.kind !== "echarts") return;
+    expect((crossYearBar.option.yAxis as { data: string[] }).data).toEqual([
+      "2023-12-31 23:00",
+      "2024-01-01 01:00",
+    ]);
+  });
 });
 
 describe("results package hygiene & export filenames", () => {
