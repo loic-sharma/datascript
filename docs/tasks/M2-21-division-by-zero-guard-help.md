@@ -1,6 +1,6 @@
 # M2-21 — `DS4003` help: guard the divisor per row
 
-**Status:** done — added `run_division_by_zero_guard.dstest` verifying `iff(b == 0, null, ...)` avoids `DS4003` per row, broadened `Fail::DivisionByZero` help for integer `/`/`%` and `timespan` `/`, and updated the 4 `DS4003` golden cases.
+**Status:** done — added `run_division_by_zero_guard.dstest` verifying `iff(b == 0, null, ...)` avoids `DS4003` per row, broadened `Fail::DivisionByZero` help for integer `/`/`%` (also dropping the invalid `real` suggestion for `%`) and `timespan` `/`, and updated the 4 `DS4003` golden cases.
 **Depends on:** M1-13
 **Crates:** `datascript-datafusion`, `datascript-tests`
 **Diagnostic codes:** none new; reuses `DS4003`.

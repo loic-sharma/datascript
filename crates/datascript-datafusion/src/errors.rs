@@ -22,7 +22,7 @@ use crate::json::{JsonReadError, JsonReadErrorKind};
 pub(crate) enum Fail {
     /// The result does not fit its type.
     Overflow,
-    /// Integer division or modulo by zero.
+    /// Integer division or modulo by zero, or timespan division by zero.
     DivisionByZero,
     /// An argument value the function cannot use: `message` is the diagnostic message,
     /// `note` the detail (the regex error, the valid values).
@@ -114,8 +114,9 @@ impl RuntimeError {
                 };
                 let d = Diagnostic::error(DS4003, format!("{subject} {op} by zero"))
                     .primary(self.span, "the divisor is zero for at least one row");
-                let d = if self.ty == "timespan" {
-                    // A timespan has no `inf`, so converting is no way out.
+                let d = if self.ty == "timespan" || sym == "%" {
+                    // A timespan has no `inf`, and `%` is only defined on integers, so
+                    // converting to `real` is no way out.
                     d.help("filter out the zero divisors with `where`")
                 } else {
                     d.help(
