@@ -83,9 +83,12 @@ async function stabilizeTimings(page: import("@playwright/test").Page) {
         if (
           node.childElementCount === 0 &&
           node.textContent &&
-          /\b\d+ms\b/.test(node.textContent)
+          (/\b\d+ms\b/.test(node.textContent) ||
+            /\b\d+\.\d+s\b/.test(node.textContent))
         ) {
-          node.textContent = node.textContent.replace(/\b\d+ms\b/g, "4ms");
+          node.textContent = node.textContent
+            .replace(/\b\d+ms\b/g, "4ms")
+            .replace(/\b\d+\.\d+s\b/g, "4ms");
         }
       }
     }
@@ -235,6 +238,27 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       expect(copied).toContain("order_id: string");
       expect(copied).toContain("amount: real");
 
+      // M2: Collapsing a column, closing the inspector, and reopening does not
+      // forcibly re-expand the previously focused column.
+      await page.getByTestId("profiler-row-amount").locator("button").click();
+      await expect(page.getByTestId("profiler-detail-amount")).toHaveCount(0);
+      await page.getByTestId("close-right-pane").click();
+      await expect(rightPane).toBeHidden();
+      await page.getByTestId("toggle-right-pane").click();
+      await expect(rightPane).toBeVisible();
+      await expect(page.getByTestId("profiler-detail-region")).toHaveCount(0);
+      await expect(page.getByTestId("profiler-detail-amount")).toHaveCount(0);
+
+      // M3: Inspecting a column from grid fullscreen exits fullscreen so the right pane is visible.
+      await page.getByTestId("close-right-pane").click();
+      await cell1.getByTestId("grid-expand-fullscreen").click();
+      const fullscreenOverlay = page.getByTestId("grid-fullscreen-overlay");
+      await expect(fullscreenOverlay).toBeVisible();
+      await fullscreenOverlay.getByTestId("grid-col-null-region").click();
+      await expect(fullscreenOverlay).toBeHidden();
+      await expect(rightPane).toBeVisible();
+      await expect(page.getByTestId("profiler-detail-region")).toBeVisible();
+
       // Focusing cell 3 updates the Result Profile immediately to cell 3's summary columns.
       await cells.nth(2).locator(".cm-content").click();
       await expect(
@@ -251,6 +275,22 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       await expect(page.getByTestId("profiler-row-currency")).toHaveCount(0);
 
       await cells.nth(3).getByTestId("result-subtab").nth(1).click();
+      await expect(page.getByTestId("profiler-row-region")).toBeVisible();
+      await expect(page.getByTestId("profiler-row-currency")).toBeVisible();
+      await expect(page.getByTestId("profiler-row-order_id")).toHaveCount(0);
+
+      // M5: Switching to another tab and back preserves the selected result sub-tab
+      // and keeps the Result Profile synchronized with it.
+      await page.getByTestId("new-scratchpad-button").click();
+      await expect(page.getByTestId("inspector-empty-state")).toBeVisible();
+      await page
+        .locator(
+          '[data-testid="open-tab"][data-tab-path="notebooks/analysis.dsnb"]',
+        )
+        .click();
+      await expect(
+        cells.nth(3).getByTestId("result-subtab").nth(1),
+      ).toHaveAttribute("aria-selected", "true");
       await expect(page.getByTestId("profiler-row-region")).toBeVisible();
       await expect(page.getByTestId("profiler-row-currency")).toBeVisible();
       await expect(page.getByTestId("profiler-row-order_id")).toHaveCount(0);
@@ -325,7 +365,9 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
 
   test("opens Source Schema for workspace files and attached tables, inserts subfolder-relative paths, runs Preview & Describe, and handles errors", async ({
     page,
+    context,
   }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     const instance = await startDsUi({
       rootName: "inspector-schema-e2e",
       files: {
@@ -372,6 +414,15 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
         "datetime",
       );
 
+      // Clicking a schema column copies its name to the clipboard.
+      await page.getByTestId("schema-col-order_id").click();
+      await expect(page.getByTestId("schema-col-order_id")).toContainText(
+        "Copied",
+      );
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+        "order_id",
+      );
+
       // Searchable schema column list.
       await page.getByTestId("schema-filter-input").fill("amount");
       await expect(page.locator('[data-testid^="schema-col-"]')).toHaveCount(1);
@@ -387,6 +438,9 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       ).toContainText("from '../data/sales.csv'");
 
       // `New preview cell` creates a new cell with `| take 100` and runs it immediately.
+      await expect(page.getByTestId("schema-preview-button")).toContainText(
+        "New preview cell",
+      );
       await page.getByTestId("schema-preview-button").click();
       await expect(page.getByTestId("notebook-cell")).toHaveCount(2);
       const previewCell = page.getByTestId("notebook-cell").nth(1);
@@ -398,6 +452,11 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       // and exposes the contextual switch back to Source Schema.
       await expect(page.getByTestId("inspector-result-profile")).toBeVisible();
       await page.getByTestId("inspector-switch-schema").click();
+      await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
+
+      // M6: Clicking Insert while on Source Schema keeps Source Schema open
+      // even though the focused preview cell already has results.
+      await insertBtn.click();
       await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
 
       // `Describe` creates a new cell running `from '../data/sales.csv' | describe`.
@@ -442,12 +501,114 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
         tableDescribeCell.getByTestId("grid-col-header-column_name"),
       ).toBeVisible();
 
-      // Corrupt file shows a designed error banner in Source Schema.
+      // Corrupt file shows a designed error banner in Source Schema, and Retry recovers once fixed.
       await page.getByTestId("tree-row-data/corrupt.json").click();
       await expect(page.getByTestId("schema-error")).toBeVisible();
       await expect(page.getByTestId("schema-error")).toContainText(
         "Could not inspect schema.",
       );
+      fs.writeFileSync(
+        path.join(instance.workspaceDir, "data/corrupt.json"),
+        '[{"ok":true}]\n',
+        "utf8",
+      );
+      await page
+        .getByTestId("schema-error")
+        .getByRole("button", { name: "Retry" })
+        .click();
+      await expect(page.getByTestId("schema-col-ok")).toContainText("bool");
+
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test("handles .ds scripts with trailing comments, live Source Schema refresh, and Markdown Run-all guard", async ({
+    page,
+  }) => {
+    const instance = await startDsUi({
+      rootName: "inspector-script-refresh-e2e",
+      files: {
+        "data/sales.csv": SALES_CSV,
+        "queries/report.ds":
+          "from '../data/sales.csv' | project order_id, amount | take 3\n// trailing note",
+        "notebooks/markdown_first.dsnb": [
+          "# Notes",
+          "",
+          "```ds",
+          "from '../data/sales.csv' | take 2",
+          "```",
+          "",
+        ].join("\n"),
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+      await expect(page.getByTestId("workspace-shell")).toBeVisible();
+
+      // Open a .ds script whose last line is a `//` line comment.
+      await page.getByTestId("tree-row-queries").click();
+      await page.getByTestId("tree-row-queries/report.ds").click();
+      await expect(page.getByTestId("script-run-button")).toBeVisible();
+
+      // Click `data/sales.csv` -> Source Schema shows script-appropriate `Preview query` label.
+      await page.getByTestId("tree-row-data").click();
+      await page.getByTestId("tree-row-data/sales.csv").click();
+      await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
+      await expect(page.getByTestId("schema-preview-button")).toContainText(
+        "Preview query",
+      );
+
+      // M4: Live refresh picks up a newly added column written to disk without closing Source Schema.
+      const updatedSales = SALES_CSV.split("\n")
+        .map((line, i) => {
+          if (!line) return line;
+          return i === 0 ? `${line},channel` : `${line},web`;
+        })
+        .join("\n");
+      fs.writeFileSync(
+        path.join(instance.workspaceDir, "data/sales.csv"),
+        updatedSales,
+        "utf8",
+      );
+      await expect(page.getByTestId("schema-col-channel")).toBeVisible({
+        timeout: 10_000,
+      });
+
+      // M1: Clicking Describe appends `\n;\n\nfrom '../data/sales.csv' | describe`
+      // without commenting out `;`, runs the appended statement cleanly, and profiles `script`.
+      await page.getByTestId("schema-describe-button").click();
+      await expect(
+        page.getByTestId("inspector-header-title"),
+      ).toContainText("Result profile");
+      await expect(
+        page.getByTestId("inspector-header-title"),
+      ).toContainText("script");
+      await expect(
+        page.getByTestId("profiler-row-column_name"),
+      ).toBeVisible();
+      await expect(
+        page.getByTestId("profiler-row-null_percentage"),
+      ).toBeVisible();
+
+      // M6: In a notebook with a Markdown cell focused, Run all keeps Source Schema open
+      // rather than switching to the Markdown empty state.
+      await page.getByTestId("tree-row-notebooks").click();
+      await page.getByTestId("tree-row-notebooks/markdown_first.dsnb").click();
+      const cells = page.getByTestId("notebook-cell");
+      await expect(cells).toHaveCount(2);
+      await page.getByTestId("tree-row-data/sales.csv").click();
+      await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
+      await cells.nth(0).click();
+      await page.getByTestId("run-all-button").click();
+      await expect(
+        cells.nth(1).getByTestId("arrow-results-grid"),
+      ).toBeVisible();
+      await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
 
       expect(await monitor.getViolations()).toEqual([]);
       expect(monitor.pageErrors).toEqual([]);

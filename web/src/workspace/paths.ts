@@ -225,7 +225,7 @@ export function formatSourceSnippet(
 }
 
 /** Strips `//` line comments and `/* ... *\/` block comments while preserving string literals. */
-function stripDataScriptComments(source: string): string {
+export function stripDataScriptComments(source: string): string {
   let out = "";
   let i = 0;
   while (i < source.length) {
@@ -287,6 +287,34 @@ function stripDataScriptComments(source: string): string {
     i += 1;
   }
   return out;
+}
+
+/**
+ * Appends a standalone DataScript statement onto an existing `.ds` script, inserting a `;`
+ * separator when the existing script does not already end with one—and placing `;` on a new
+ * line when the script ends in a `//` line comment so the semicolon is never commented out.
+ */
+export function appendStatementToScript(
+  existingText: string,
+  statement: string,
+): string {
+  const trimmed = existingText.trimEnd();
+  if (trimmed.length === 0) {
+    return statement;
+  }
+  const stripped = stripDataScriptComments(trimmed);
+  const strippedTrimmed = stripped.trimEnd();
+  if (strippedTrimmed.length === 0 || strippedTrimmed.endsWith(";")) {
+    return `${trimmed}\n\n${statement}`;
+  }
+  const lastRawLine = trimmed.slice(trimmed.lastIndexOf("\n") + 1);
+  const lastStrippedLine = stripped.slice(stripped.lastIndexOf("\n") + 1);
+  const endsWithLineComment =
+    lastStrippedLine.trimEnd().length < lastRawLine.trimEnd().length;
+  if (endsWithLineComment) {
+    return `${trimmed}\n;\n\n${statement}`;
+  }
+  return `${trimmed};\n\n${statement}`;
 }
 
 const URI_OR_ABS_RE = /^(?:\/|[a-zA-Z]:[\\/]|[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)/;

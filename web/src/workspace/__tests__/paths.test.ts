@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  appendStatementToScript,
   basenamePosix,
   buildScratchpadSaveWarning,
   dirnamePosix,
@@ -180,6 +181,33 @@ describe("notebook-relative path calculation", () => {
     expect(formatDataScriptIdentifier("live_events")).toBe("live_events");
     expect(formatDataScriptIdentifier("sales-2026")).toBe("['sales-2026']");
     expect(formatDataScriptIdentifier("null")).toBe("['null']");
+  });
+
+  it("appends statements to `.ds` scripts safely across semicolons and trailing line comments (M1)", () => {
+    expect(appendStatementToScript("", "from 'a.csv' | describe")).toBe(
+      "from 'a.csv' | describe",
+    );
+    expect(
+      appendStatementToScript("from 'a.csv' | take 5", "from 'a.csv' | describe"),
+    ).toBe("from 'a.csv' | take 5;\n\nfrom 'a.csv' | describe");
+    expect(
+      appendStatementToScript("from 'a.csv' | take 5;", "from 'a.csv' | describe"),
+    ).toBe("from 'a.csv' | take 5;\n\nfrom 'a.csv' | describe");
+    expect(
+      appendStatementToScript(
+        "from 'a.csv' | take 5 // check rows",
+        "from 'a.csv' | describe",
+      ),
+    ).toBe("from 'a.csv' | take 5 // check rows\n;\n\nfrom 'a.csv' | describe");
+    expect(
+      appendStatementToScript(
+        "from 'a.csv' | take 5; // done",
+        "from 'a.csv' | describe",
+      ),
+    ).toBe("from 'a.csv' | take 5; // done\n\nfrom 'a.csv' | describe");
+    expect(
+      appendStatementToScript("// header comment", "from 'a.csv' | describe"),
+    ).toBe("// header comment\n\nfrom 'a.csv' | describe");
   });
 });
 

@@ -38,6 +38,8 @@ export interface HistogramBin {
 
 export interface ShareSegment {
   readonly label: string;
+  /** Full uncollapsed value for tooltips. */
+  readonly fullLabel: string;
   readonly count: number;
   /** Share of non-null rows in `[0, 1]`. */
   readonly shareOfNonNull: number;
@@ -109,6 +111,8 @@ export interface TemporalProfileStats {
 
 export interface TopValueItem {
   readonly value: string;
+  /** Full uncollapsed value for tooltips. */
+  readonly fullValue: string;
   readonly count: number;
   /** Percentage of total rows (`0..100`). */
   readonly pctOfTotal: number;
@@ -190,7 +194,7 @@ export function formatProfileFooter(
 }
 
 /**
- * Formats a distinct count for the 52px profiler column (`4,512`, `12.4K`, `1.2M`).
+ * Formats a distinct count for the 52px profiler column (`4,512`, `125K`, `1.5M`).
  */
 export function formatCompactCount(n: number): string {
   if (n < 100_000) {
@@ -280,11 +284,17 @@ function formatStatNumber(value: number, preferInteger: boolean): string {
   const normalized = Object.is(value, -0) ? 0 : value;
   const abs = Math.abs(normalized);
 
-  if (abs >= 1_000_000_000) {
-    return `${(normalized / 1_000_000_000).toFixed(1)}B`;
+  if (abs >= 1e15) {
+    return normalized.toExponential(2);
   }
-  if (abs >= 10_000_000) {
-    return `${(normalized / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1e12) {
+    return `${(normalized / 1e12).toFixed(1)}T`;
+  }
+  if (abs >= 1e9) {
+    return `${(normalized / 1e9).toFixed(1)}B`;
+  }
+  if (abs >= 1e7) {
+    return `${(normalized / 1e6).toFixed(1)}M`;
   }
   if (preferInteger && Number.isInteger(normalized)) {
     return normalized.toLocaleString("en-US");
@@ -296,7 +306,7 @@ function formatStatNumber(value: number, preferInteger: boolean): string {
     return normalized.toExponential(2);
   }
   return normalized.toLocaleString("en-US", {
-    minimumFractionDigits: Number.isInteger(normalized) && preferInteger ? 0 : 2,
+    minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
 }
@@ -305,15 +315,18 @@ function formatExactNumber(value: number): string {
   if (!Number.isFinite(value)) {
     return Number.isNaN(value) ? "NaN" : value > 0 ? "Infinity" : "-Infinity";
   }
-  return Object.is(value, -0) ? "0" : value.toLocaleString("en-US", {
-    maximumFractionDigits: 6,
-  });
+  return Object.is(value, -0)
+    ? "0"
+    : value.toLocaleString("en-US", {
+        maximumFractionDigits: 6,
+      });
 }
 
 function formatCompactDatetime(micros: bigint, dateOnly: boolean): string {
   const iso = formatEpochMicrosUtc(micros);
-  if (dateOnly && iso.length >= 10) {
-    return iso.slice(0, 10);
+  if (dateOnly) {
+    const tIdx = iso.indexOf("T");
+    return tIdx >= 0 ? iso.slice(0, tIdx) : iso;
   }
   return iso.replace("T", " ").replace(/Z$/, "");
 }
@@ -324,17 +337,25 @@ function buildHistogram(
   max: number,
   binCount: number,
   formatBound: (v: number) => string,
+  discreteIntegers = false,
 ): HistogramBin[] {
   const count = Math.max(1, Math.min(MAX_HISTOGRAM_BINS, binCount));
   const counts = new Array<number>(count).fill(0);
-  const range = max - min;
+  // Scale by 1/2 so `max - min` cannot overflow to `Infinity` on wide Float64 ranges (`[-1e308, 1e308]`).
+  const halfMin = min / 2;
+  const halfRange = max / 2 - halfMin;
 
   for (let i = 0; i < sortedValues.length; i += 1) {
     const v = sortedValues[i]!;
-    const idx =
-      range <= 0
-        ? 0
-        : Math.min(count - 1, Math.floor(((v - min) / range) * count));
+    let idx: number;
+    if (discreteIntegers) {
+      idx = Math.max(0, Math.min(count - 1, Math.round(v - min)));
+    } else if (halfRange <= 0) {
+      idx = 0;
+    } else {
+      const ratio = (v / 2 - halfMin) / halfRange;
+      idx = Math.max(0, Math.min(count - 1, Math.floor(ratio * count)));
+    }
     counts[idx]! += 1;
   }
 
@@ -345,7 +366,20 @@ function buildHistogram(
     }
   }
 
-  const step = range / count;
+  if (discreteIntegers) {
+    return counts.map((c, i) => {
+      const label = formatBound(min + i);
+      return {
+        count: c,
+        heightRatio: maxCount > 0 ? c / maxCount : 0,
+        startLabel: label,
+        endLabel: label,
+      };
+    });
+  }
+
+  // Divide before subtracting to avoid `max - min` overflow on extreme floats.
+  const step = max / count - min / count;
   return counts.map((c, i) => ({
     count: c,
     heightRatio: maxCount > 0 ? c / maxCount : 0,
@@ -358,6 +392,7 @@ function buildTopValuesAndShares(
   freqMap: Map<string, number>,
   totalCount: number,
   nonNullCount: number,
+  displayByKey?: ReadonlyMap<string, string>,
 ): {
   topValues: TopValuesSummary;
   segments: ShareSegment[];
@@ -376,12 +411,15 @@ function buildTopValuesAndShares(
       ? entries.length
       : MAX_EXPANDED_TOP_VALUES;
 
-  const items: TopValueItem[] = entries.slice(0, showCount).map(([value, count]) => ({
-    value,
-    count,
-    pctOfTotal: totalCount > 0 ? (count / totalCount) * 100 : 0,
-    pctOfNonNull: nonNullCount > 0 ? (count / nonNullCount) * 100 : 0,
-  }));
+  const items: TopValueItem[] = entries
+    .slice(0, showCount)
+    .map(([fullValue, count]) => ({
+      value: displayByKey?.get(fullValue) ?? fullValue,
+      fullValue,
+      count,
+      pctOfTotal: totalCount > 0 ? (count / totalCount) * 100 : 0,
+      pctOfNonNull: nonNullCount > 0 ? (count / nonNullCount) * 100 : 0,
+    }));
 
   const othersEntries = entries.slice(showCount);
   let othersRowCount = 0;
@@ -403,8 +441,9 @@ function buildTopValuesAndShares(
       : MAX_STACKED_TOP_VALUES;
   const segments: ShareSegment[] = entries
     .slice(0, barShowCount)
-    .map(([label, count]) => ({
-      label,
+    .map(([fullLabel, count]) => ({
+      label: displayByKey?.get(fullLabel) ?? fullLabel,
+      fullLabel,
       count,
       shareOfNonNull: nonNullCount > 0 ? count / nonNullCount : 0,
       shareOfTotal: totalCount > 0 ? count / totalCount : 0,
@@ -417,8 +456,10 @@ function buildTopValuesAndShares(
     for (const [, count] of barOthers) {
       barOthersCount += count;
     }
+    const othersLabel = `${barOthers.length.toLocaleString("en-US")} others`;
     segments.push({
-      label: `${barOthers.length.toLocaleString("en-US")} others`,
+      label: othersLabel,
+      fullLabel: othersLabel,
       count: barOthersCount,
       shareOfNonNull: nonNullCount > 0 ? barOthersCount / nonNullCount : 0,
       shareOfTotal: totalCount > 0 ? barOthersCount / totalCount : 0,
@@ -439,7 +480,7 @@ function profileNumericColumn(
   const totalCount = store.totalRows;
   let nullCount = 0;
   let nonFiniteCount = 0;
-  const distinctExact = new Set<string>();
+  const valueCounts = new Map<string, number>();
   const finiteValues: number[] = [];
   let singleDisplay = "";
   let sum = 0;
@@ -459,6 +500,8 @@ function profileNumericColumn(
     }
     const isDecimal = DataType.isDecimal(colData.type);
     const decimalScale = isDecimal ? colData.type.scale : 0;
+    const decimalMod =
+      isDecimal && decimalScale > 0 ? 10n ** BigInt(decimalScale) : 1n;
 
     for (let r = 0; r < chunk.numRows; r += 1) {
       if (isDataNullAt(colData, r)) {
@@ -481,7 +524,7 @@ function profileNumericColumn(
         }
         key = formatDecimalBigInt(unscaled, decimalScale);
         num = Number(key);
-        if (decimalScale > 0 && unscaled % 10n ** BigInt(decimalScale) !== 0n) {
+        if (decimalScale > 0 && unscaled % decimalMod !== 0n) {
           allWholeNumbers = false;
         }
       } else if (typeof raw === "bigint") {
@@ -507,10 +550,10 @@ function profileNumericColumn(
         }
       }
 
-      if (distinctExact.size === 0) {
+      if (valueCounts.size === 0) {
         singleDisplay = key;
       }
-      distinctExact.add(key);
+      valueCounts.set(key, (valueCounts.get(key) ?? 0) + 1);
 
       if (Number.isFinite(num)) {
         finiteValues.push(num);
@@ -528,10 +571,11 @@ function profileNumericColumn(
 
   const nonNullCount = totalCount - nullCount;
   const nullPct = totalCount > 0 ? (nullCount / totalCount) * 100 : 0;
-  const distinctCount = distinctExact.size;
+  const distinctCount = valueCounts.size;
   const intCol = isIntegerColumn(col, arrowField);
 
   let numericStats: NumericProfileStats | undefined;
+  let topValues: TopValuesSummary | undefined;
   let distribution: DistributionSummary;
 
   if (totalCount === 0) {
@@ -544,10 +588,11 @@ function profileNumericColumn(
       const min = finiteValues[0]!;
       const max = finiteValues[finiteValues.length - 1]!;
       const mid = finiteValues.length >>> 1;
+      // Avoid `(a + b) / 2` overflow on extreme finite floats like `[1e308, 1e308]`.
       const p50 =
         finiteValues.length % 2 === 1
           ? finiteValues[mid]!
-          : (finiteValues[mid - 1]! + finiteValues[mid]!) / 2;
+          : finiteValues[mid - 1]! / 2 + finiteValues[mid]! / 2;
       const std = Math.sqrt(m2 / finiteValues.length);
 
       const minExact =
@@ -593,27 +638,45 @@ function profileNumericColumn(
         fullValue: singleDisplay,
         quoted: false,
       };
+      // If the sole value is non-finite (`all NaN` / `all Infinity`), populate `topValues` so
+      // expanding the row still shows a clean summary instead of rendering blank.
+      if (!numericStats) {
+        topValues = buildTopValuesAndShares(
+          valueCounts,
+          totalCount,
+          nonNullCount,
+        ).topValues;
+      }
     } else if (numericStats && numericStats.max > numericStats.min) {
       const span = numericStats.max - numericStats.min;
-      const desiredBins =
-        allWholeNumbers && span + 1 <= MAX_HISTOGRAM_BINS
-          ? Math.round(span) + 1
-          : MAX_HISTOGRAM_BINS;
+      const discreteIntegers =
+        allWholeNumbers &&
+        Number.isFinite(span) &&
+        span >= 0 &&
+        span + 1 <= MAX_HISTOGRAM_BINS;
+      const desiredBins = discreteIntegers
+        ? Math.round(span) + 1
+        : MAX_HISTOGRAM_BINS;
       const bins = buildHistogram(
         finiteValues,
         numericStats.min,
         numericStats.max,
         desiredBins,
         (v) => formatStatNumber(v, intCol && allWholeNumbers),
+        discreteIntegers,
       );
       distribution = { kind: "histogram", bins };
     } else {
-      distribution = {
-        kind: "single_value",
-        displayValue: singleDisplay,
-        fullValue: singleDisplay,
-        quoted: false,
-      };
+      // `distinctCount >= 2` with zero finite range (e.g. `[1.5, NaN]`, `[NaN, Infinity]`, or
+      // high-precision `BigInt`/`Decimal` values rounding to the same Float64): never mislabel
+      // as `single_value`; fall back to exact frequency shares.
+      const built = buildTopValuesAndShares(
+        valueCounts,
+        totalCount,
+        nonNullCount,
+      );
+      topValues = built.topValues;
+      distribution = { kind: "stacked_shares", segments: built.segments };
     }
   }
 
@@ -629,6 +692,7 @@ function profileNumericColumn(
     distinctCount,
     distribution,
     numericStats,
+    topValues,
   };
 }
 
@@ -771,12 +835,18 @@ function profileTemporalColumn(
       const offsets = microsValues.map((m) => Number(m - minMicros));
       const maxOffset = Number(maxMicros - minMicros);
       const desiredBins = Math.min(MAX_HISTOGRAM_BINS, distinctCount);
-      const bins = buildHistogram(offsets, 0, maxOffset, desiredBins, (offset) => {
-        const m = minMicros + BigInt(Math.round(offset));
-        return kind === "datetime"
-          ? formatCompactDatetime(m, allMidnightUtc)
-          : formatTimespanMicros(m);
-      });
+      const bins = buildHistogram(
+        offsets,
+        0,
+        maxOffset,
+        desiredBins,
+        (offset) => {
+          const m = minMicros + BigInt(Math.round(offset));
+          return kind === "datetime"
+            ? formatCompactDatetime(m, allMidnightUtc)
+            : formatTimespanMicros(m);
+        },
+      );
       distribution = { kind: "histogram", bins };
     }
   }
@@ -805,7 +875,10 @@ function profileCategoricalColumn(
 ): ColumnProfile {
   const totalCount = store.totalRows;
   let nullCount = 0;
+  // Key by uncollapsed `fullText` so >80-char `dynamic`/`arrow.json` values sharing a prefix are
+  // never falsely merged into one distinct value (H3).
   const freqMap = new Map<string, number>();
+  const displayByKey = new Map<string, string>();
 
   for (const chunk of store.chunks) {
     const colData = chunk.batch.data.children[colIndex];
@@ -830,7 +903,10 @@ function profileCategoricalColumn(
         nullCount += 1;
         continue;
       }
-      const key = formatted.display;
+      const key = formatted.fullText;
+      if (!displayByKey.has(key)) {
+        displayByKey.set(key, formatted.display);
+      }
       freqMap.set(key, (freqMap.get(key) ?? 0) + 1);
     }
   }
@@ -839,12 +915,14 @@ function profileCategoricalColumn(
   const nullPct = totalCount > 0 ? (nullCount / totalCount) * 100 : 0;
   const distinctCount = freqMap.size;
   const isBool =
-    col.type === "bool" || Boolean(arrowField?.type && DataType.isBool(arrowField.type));
+    col.type === "bool" ||
+    Boolean(arrowField?.type && DataType.isBool(arrowField.type));
   const isStringLike =
     col.type === "string" ||
     Boolean(
       arrowField?.type &&
-        (DataType.isUtf8(arrowField.type) || DataType.isLargeUtf8(arrowField.type)),
+        (DataType.isUtf8(arrowField.type) ||
+          DataType.isLargeUtf8(arrowField.type)),
     );
 
   let distribution: DistributionSummary;
@@ -855,15 +933,20 @@ function profileCategoricalColumn(
   } else if (nonNullCount === 0) {
     distribution = { kind: "all_null" };
   } else {
-    const built = buildTopValuesAndShares(freqMap, totalCount, nonNullCount);
+    const built = buildTopValuesAndShares(
+      freqMap,
+      totalCount,
+      nonNullCount,
+      displayByKey,
+    );
     topValues = built.topValues;
 
     if (distinctCount === 1) {
-      const onlyVal = built.topValues.items[0]!.value;
+      const onlyItem = built.topValues.items[0]!;
       distribution = {
         kind: "single_value",
-        displayValue: onlyVal,
-        fullValue: onlyVal,
+        displayValue: onlyItem.value,
+        fullValue: onlyItem.fullValue,
         quoted: isStringLike,
       };
     } else if (
@@ -922,7 +1005,11 @@ export function profileArrowStore(
     columnCount: store.columns.length,
     truncated,
     rowLimit,
-    rowSummaryLabel: formatProfileRowSummary(store.totalRows, truncated, rowLimit),
+    rowSummaryLabel: formatProfileRowSummary(
+      store.totalRows,
+      truncated,
+      rowLimit,
+    ),
     footerLabel: formatProfileFooter(store.totalRows, truncated, rowLimit),
     columns,
   };

@@ -1,5 +1,6 @@
-import { ArrowUpDown, Search, Columns3 } from "lucide-react";
+import { ArrowUpDown, Columns3, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { ArrowResultStore } from "../results/arrowFormat.ts";
 import { cn } from "../ui/cn.ts";
 import {
   Badge,
@@ -24,7 +25,12 @@ import {
   type DistributionSummary,
   type ProfilerSortOrder,
 } from "./arrowProfiler.ts";
-import type { ArrowResultStore } from "../results/arrowFormat.ts";
+
+export interface FocusedProfilerColumn {
+  readonly name: string;
+  readonly colIndex?: number;
+  readonly nonce: number;
+}
 
 export interface ResultProfilerViewProps {
   /** Loaded Arrow batches for the active query result. */
@@ -41,11 +47,17 @@ export interface ResultProfilerViewProps {
    * Optional externally requested column to select and expand (e.g. when clicking a column's
    * `∅` null indicator or **Inspect column** in the result grid).
    */
-  focusedColumn?: { readonly name: string; readonly nonce: number } | null;
+  focusedColumn?: FocusedProfilerColumn | null;
+  /** Called once an external `focusedColumn` request has been consumed so reopening never replays it. */
+  onConsumeFocusedColumn?: () => void;
 }
 
 const SHARE_BAR_OPACITIES = [0.8, 0.6, 0.45, 0.3, 0.2] as const;
 const SHARE_BAR_SELECTED_OPACITIES = [1, 0.78, 0.58, 0.42, 0.28] as const;
+
+function displayEmptyQuoted(val: string): string {
+  return val === "" ? '""' : val;
+}
 
 function HistogramSparkbar({
   bins,
@@ -110,6 +122,7 @@ function StackedShareSparkbar({
 }: {
   segments: readonly {
     readonly label: string;
+    readonly fullLabel: string;
     readonly count: number;
     readonly shareOfNonNull: number;
     readonly isOthers: boolean;
@@ -118,8 +131,13 @@ function StackedShareSparkbar({
 }) {
   const totalWidth = 64;
   const gap = 1;
-  const availableWidth = Math.max(1, totalWidth - gap * Math.max(0, segments.length - 1));
-  const opacities = selected ? SHARE_BAR_SELECTED_OPACITIES : SHARE_BAR_OPACITIES;
+  const availableWidth = Math.max(
+    1,
+    totalWidth - gap * Math.max(0, segments.length - 1),
+  );
+  const opacities = selected
+    ? SHARE_BAR_SELECTED_OPACITIES
+    : SHARE_BAR_OPACITIES;
 
   let cursor = 0;
   const rects = segments.map((seg, idx) => {
@@ -156,7 +174,7 @@ function StackedShareSparkbar({
           fillOpacity={opacity}
         >
           <title>
-            {`${seg.label}: ${seg.count.toLocaleString("en-US")} (${(seg.shareOfNonNull * 100).toFixed(1)}%)`}
+            {`${displayEmptyQuoted(seg.fullLabel)}: ${seg.count.toLocaleString("en-US")} (${(seg.shareOfNonNull * 100).toFixed(1)}%)`}
           </title>
         </rect>
       ))}
@@ -183,34 +201,24 @@ function DistributionCell({
       );
     case "approx_unique":
       return (
-        <Tooltip
-          content="Distinct values are at least 95% of non-null rows"
-          side="left"
+        <span
+          data-dim="true"
+          className="font-sans text-[11px] leading-4 text-text-tertiary whitespace-nowrap truncate"
         >
-          <span
-            data-dim="true"
-            className="font-sans text-[11px] leading-4 text-text-tertiary whitespace-nowrap truncate"
-          >
-            ≈ unique
-          </span>
-        </Tooltip>
+          ≈ unique
+        </span>
       );
     case "single_value": {
       const text = distribution.quoted
         ? `all "${distribution.displayValue}"`
         : `all ${distribution.displayValue}`;
-      const fullText = distribution.quoted
-        ? `All non-null rows are "${distribution.fullValue}"`
-        : `All non-null rows are ${distribution.fullValue}`;
       return (
-        <Tooltip content={fullText} side="left">
-          <span
-            data-dim="true"
-            className="font-mono text-[11px] leading-4 text-text-tertiary whitespace-nowrap truncate"
-          >
-            {text}
-          </span>
-        </Tooltip>
+        <span
+          data-dim="true"
+          className="font-mono text-[11px] leading-4 text-text-tertiary whitespace-nowrap truncate"
+        >
+          {text}
+        </span>
       );
     }
     case "all_null":
@@ -234,6 +242,30 @@ function DistributionCell({
   }
 }
 
+function buildRowTooltip(colProfile: ColumnProfile): string {
+  const typeText = colProfile.column.arrowType
+    ? `${colProfile.column.type} (arrow: ${colProfile.column.arrowType})`
+    : colProfile.column.type;
+  const parts = [
+    `${colProfile.column.name}: ${typeText}`,
+    `${colProfile.distinctCount.toLocaleString("en-US")} distinct`,
+  ];
+  if (colProfile.nullCount > 0) {
+    parts.push(
+      `${colProfile.nullCount.toLocaleString("en-US")} NULL (${colProfile.nullPct.toFixed(1)}%)`,
+    );
+  }
+  if (colProfile.distribution.kind === "approx_unique") {
+    parts.push("≥95% unique");
+  } else if (colProfile.distribution.kind === "single_value") {
+    const val = colProfile.distribution.quoted
+      ? `"${colProfile.distribution.fullValue}"`
+      : colProfile.distribution.fullValue;
+    parts.push(`all ${val}`);
+  }
+  return parts.join(" · ");
+}
+
 function formatSharePct(pct: number): string {
   if (pct > 0 && pct < 1) {
     return "<1%";
@@ -252,7 +284,7 @@ function ProfilerRowDetail({
     return (
       <div
         data-testid={`profiler-detail-${profile.column.name}`}
-        className="pl-10 pr-3 pb-3 pt-0.5 font-sans text-[12px] leading-4 text-text-secondary"
+        className="pl-10 pr-3 pb-3 pt-1 font-sans text-[12px] leading-4 text-text-secondary"
       >
         0 rows loaded
       </div>
@@ -263,7 +295,7 @@ function ProfilerRowDetail({
     return (
       <div
         data-testid={`profiler-detail-${profile.column.name}`}
-        className="pl-10 pr-3 pb-3 pt-0.5 font-mono text-[12px] leading-4 tabular-nums text-text-secondary"
+        className="pl-10 pr-3 pb-3 pt-1 font-mono text-[12px] leading-4 tabular-nums text-text-secondary"
       >
         {profile.nullCount.toLocaleString("en-US")} NULL (100%)
       </div>
@@ -277,7 +309,7 @@ function ProfilerRowDetail({
         data-testid={`profiler-detail-${profile.column.name}`}
         className="pl-10 pr-3 pb-3 pt-1 flex flex-col gap-1"
       >
-        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 font-mono text-[12px] leading-5 tabular-nums text-text-secondary">
+        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 font-mono text-[12px] leading-5 tabular-nums text-text-primary">
           <span data-dim="true" className="font-sans text-text-tertiary">
             min
           </span>
@@ -335,7 +367,7 @@ function ProfilerRowDetail({
     return (
       <div
         data-testid={`profiler-detail-${profile.column.name}`}
-        className="pl-10 pr-3 pb-3 pt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 font-mono text-[12px] leading-5 tabular-nums text-text-secondary"
+        className="pl-10 pr-3 pb-3 pt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 font-mono text-[12px] leading-5 tabular-nums text-text-primary"
       >
         <span data-dim="true" className="font-sans text-text-tertiary">
           min
@@ -374,34 +406,40 @@ function ProfilerRowDetail({
         data-testid={`profiler-detail-${profile.column.name}`}
         className="pl-10 pr-3 pb-3 pt-1 flex flex-col gap-1"
       >
-        {items.map((item) => (
-          <div
-            key={item.value}
-            className="grid grid-cols-[minmax(0,1fr)_64px_36px] gap-2 items-center font-mono text-[12px] leading-4 text-text-secondary"
-          >
-            <span
-              className="truncate text-text-primary"
-              title={`${item.value} (${item.count.toLocaleString("en-US")} rows)`}
+        {items.map((item, idx) => {
+          const shown = displayEmptyQuoted(item.value);
+          const full = displayEmptyQuoted(item.fullValue);
+          return (
+            <div
+              key={`${idx}:${item.fullValue}`}
+              className="grid grid-cols-[minmax(0,1fr)_64px_36px] gap-2 items-center font-mono text-[12px] leading-4 text-text-secondary"
             >
-              {item.value === "" ? '""' : item.value}
-            </span>
-            <span className="h-1 rounded-[2px] bg-fill-selected relative overflow-hidden">
               <span
-                className={cn(
-                  "absolute inset-y-0 left-0 rounded-[2px]",
-                  selected ? "bg-accent" : "bg-text-tertiary",
-                )}
-                style={{ width: `${Math.min(100, Math.max(2, item.pctOfTotal))}%` }}
-              />
-            </span>
-            <span
-              className="text-right tabular-nums"
-              title={`${item.count.toLocaleString("en-US")} of ${profile.totalCount.toLocaleString("en-US")} rows`}
-            >
-              {formatSharePct(item.pctOfTotal)}
-            </span>
-          </div>
-        ))}
+                className="truncate text-text-primary"
+                title={`${full} (${item.count.toLocaleString("en-US")} ${item.count === 1 ? "row" : "rows"})`}
+              >
+                {shown}
+              </span>
+              <span className="h-1 rounded-[2px] bg-fill-pressed relative overflow-hidden">
+                <span
+                  className={cn(
+                    "absolute inset-y-0 left-0 rounded-[2px]",
+                    selected ? "bg-accent" : "bg-text-tertiary",
+                  )}
+                  style={{
+                    width: `${Math.min(100, Math.max(2, item.pctOfTotal))}%`,
+                  }}
+                />
+              </span>
+              <span
+                className="text-right tabular-nums text-text-primary"
+                title={`${item.count.toLocaleString("en-US")} of ${profile.totalCount.toLocaleString("en-US")} rows`}
+              >
+                {formatSharePct(item.pctOfTotal)}
+              </span>
+            </div>
+          );
+        })}
         {othersDistinctCount > 0 && (
           <div className="grid grid-cols-[minmax(0,1fr)_64px_36px] gap-2 items-center font-mono text-[12px] leading-4 text-text-secondary">
             <span
@@ -412,10 +450,12 @@ function ProfilerRowDetail({
               {othersDistinctCount.toLocaleString("en-US")}{" "}
               {othersDistinctCount === 1 ? "other" : "others"}
             </span>
-            <span className="h-1 rounded-[2px] bg-fill-selected relative overflow-hidden">
+            <span className="h-1 rounded-[2px] bg-fill-pressed relative overflow-hidden">
               <span
                 className="absolute inset-y-0 left-0 rounded-[2px] bg-text-tertiary opacity-60"
-                style={{ width: `${Math.min(100, Math.max(2, othersPctOfTotal))}%` }}
+                style={{
+                  width: `${Math.min(100, Math.max(2, othersPctOfTotal))}%`,
+                }}
               />
             </span>
             <span className="text-right tabular-nums">
@@ -432,10 +472,12 @@ function ProfilerRowDetail({
             >
               NULL
             </span>
-            <span className="h-1 rounded-[2px] bg-fill-selected relative overflow-hidden">
+            <span className="h-1 rounded-[2px] bg-fill-pressed relative overflow-hidden">
               <span
                 className="absolute inset-y-0 left-0 rounded-[2px] bg-warning opacity-80"
-                style={{ width: `${Math.min(100, Math.max(2, nullPctOfTotal))}%` }}
+                style={{
+                  width: `${Math.min(100, Math.max(2, nullPctOfTotal))}%`,
+                }}
               />
             </span>
             <span className="text-right tabular-nums text-warning">
@@ -461,41 +503,56 @@ export function ResultProfilerView({
   rowLimit,
   streaming = false,
   focusedColumn = null,
+  onConsumeFocusedColumn,
 }: ResultProfilerViewProps) {
   const [filterQuery, setFilterQuery] = useState("");
   const [sortOrder, setSortOrder] = useState<ProfilerSortOrder>("default");
-  const [selectedColumn, setSelectedColumn] = useState<string | null>(null);
-  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const [selectedColIndex, setSelectedColIndex] = useState<number | null>(null);
+  const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const prevResultKeyRef = useRef(resultKey);
+  const onConsumeRef = useRef(onConsumeFocusedColumn);
+  onConsumeRef.current = onConsumeFocusedColumn;
 
   // Reset search query and stale column selection when switching to a different result.
   useEffect(() => {
     if (prevResultKeyRef.current !== resultKey) {
       prevResultKeyRef.current = resultKey;
       setFilterQuery("");
-      setSelectedColumn((prev) =>
-        prev && store.columns.some((c) => c.name === prev) ? prev : null,
+      setSelectedColIndex((prev) =>
+        prev !== null && prev < store.columns.length ? prev : null,
       );
     }
-  }, [resultKey, store.columns]);
+  }, [resultKey, store.columns.length]);
 
-  // Honor external focus requests (e.g. clicking a column's `∅` or "Inspect column" in the grid).
+  // Honor external focus requests (e.g. clicking a column's `∅` or "Inspect column" in the grid)
+  // and consume the request so closing/reopening the inspector never replays it.
   const focusedColName = focusedColumn?.name ?? null;
+  const focusedColIndexProp = focusedColumn?.colIndex;
   const focusedColNonce = focusedColumn?.nonce ?? 0;
   useEffect(() => {
-    if (!focusedColName) {
+    if (!focusedColName && focusedColIndexProp === undefined) {
+      return;
+    }
+    const targetIdx =
+      focusedColIndexProp !== undefined &&
+      focusedColIndexProp >= 0 &&
+      focusedColIndexProp < store.columns.length
+        ? focusedColIndexProp
+        : store.columns.findIndex((c) => c.name === focusedColName);
+    if (targetIdx < 0) {
       return;
     }
     setFilterQuery("");
-    setSelectedColumn(focusedColName);
+    setSelectedColIndex(targetIdx);
+    onConsumeRef.current?.();
     const frameId = requestAnimationFrame(() => {
-      const el = rowRefs.current.get(focusedColName);
+      const el = rowRefs.current.get(targetIdx);
       if (el && typeof el.scrollIntoView === "function") {
         el.scrollIntoView({ block: "nearest" });
       }
     });
     return () => cancelAnimationFrame(frameId);
-  }, [focusedColName, focusedColNonce]);
+  }, [focusedColName, focusedColIndexProp, focusedColNonce, store.columns]);
 
   const profile = useMemo(
     () => profileArrowStore(store, { truncated, rowLimit }),
@@ -574,7 +631,7 @@ export function ResultProfilerView({
               aria-label="Sort columns"
               data-testid="profiler-sort-select"
               leadingIcon={<Icon icon={ArrowUpDown} size={12} />}
-              className="shrink-0 w-[108px]"
+              className="shrink-0 w-[112px]"
             >
               <SelectValue />
             </SelectTrigger>
@@ -624,76 +681,71 @@ export function ResultProfilerView({
           />
         ) : (
           visibleColumns.map((colProfile) => {
-            const isSelected = selectedColumn === colProfile.column.name;
-            const typeTooltip = colProfile.column.arrowType
-              ? `${colProfile.column.name}: ${colProfile.column.type} (arrow: ${colProfile.column.arrowType})`
-              : `${colProfile.column.name}: ${colProfile.column.type}`;
+            const isSelected = selectedColIndex === colProfile.colIndex;
             const hasNulls = colProfile.nullCount > 0;
             const nullText = formatNullPct(
               colProfile.nullPct,
               colProfile.nullCount,
               colProfile.totalCount,
             );
+            const rowTooltip = buildRowTooltip(colProfile);
 
             return (
               <div
-                key={colProfile.column.name}
+                key={`${colProfile.colIndex}:${colProfile.column.name}`}
                 ref={(el) => {
                   if (el) {
-                    rowRefs.current.set(colProfile.column.name, el);
+                    rowRefs.current.set(colProfile.colIndex, el);
                   } else {
-                    rowRefs.current.delete(colProfile.column.name);
+                    rowRefs.current.delete(colProfile.colIndex);
                   }
                 }}
                 data-testid={`profiler-row-${colProfile.column.name}`}
                 data-column-name={colProfile.column.name}
+                data-column-index={colProfile.colIndex}
                 data-selected={isSelected ? "true" : undefined}
                 className={cn(
                   "border-b border-border-subtle transition-colors duration-100",
                   isSelected ? "bg-fill-selected" : "hover:bg-fill-hover",
                 )}
               >
-                <button
-                  type="button"
-                  aria-expanded={isSelected}
-                  onClick={() =>
-                    setSelectedColumn((prev) =>
-                      prev === colProfile.column.name
-                        ? null
-                        : colProfile.column.name,
-                    )
-                  }
-                  className="w-full min-h-9 px-3 grid grid-cols-[20px_minmax(0,1fr)_52px_44px_64px] gap-x-2 items-center text-left cursor-pointer active:bg-fill-pressed focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"
-                >
-                  <TypeGlyph glyph={colProfile.glyph} />
-                  <Tooltip content={typeTooltip} side="left">
+                <Tooltip content={rowTooltip} side="left">
+                  <button
+                    type="button"
+                    aria-expanded={isSelected}
+                    onClick={() =>
+                      setSelectedColIndex((prev) =>
+                        prev === colProfile.colIndex
+                          ? null
+                          : colProfile.colIndex,
+                      )
+                    }
+                    className="w-full min-h-9 px-3 grid grid-cols-[20px_minmax(0,1fr)_52px_44px_64px] gap-x-2 items-center text-left cursor-pointer active:bg-fill-pressed focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"
+                  >
+                    <TypeGlyph glyph={colProfile.glyph} />
                     <span className="font-mono text-[12px] font-medium leading-4 text-text-primary truncate">
                       {colProfile.column.name}
                     </span>
-                  </Tooltip>
-                  <span
-                    className="text-right font-mono text-[12px] leading-4 tabular-nums text-text-secondary"
-                    title={`${colProfile.distinctCount.toLocaleString("en-US")} distinct non-null ${colProfile.distinctCount === 1 ? "value" : "values"}`}
-                  >
-                    {formatCompactCount(colProfile.distinctCount)}
-                  </span>
-                  <span
-                    data-dim={hasNulls ? undefined : "true"}
-                    className={cn(
-                      "justify-self-end font-mono text-[11px] leading-4 tabular-nums",
-                      hasNulls ? "text-warning" : "text-text-tertiary",
-                    )}
-                    title={`${colProfile.nullCount.toLocaleString("en-US")} NULL (${colProfile.nullPct.toFixed(1)}%)`}
-                  >
-                    {nullText}
-                  </span>
-                  <div className="min-w-0 flex items-center">
-                    <DistributionCell
-                      distribution={colProfile.distribution}
-                      selected={isSelected}
-                    />
-                  </div>
-                </button>
+                    <span className="text-right font-mono text-[12px] leading-4 tabular-nums text-text-secondary">
+                      {formatCompactCount(colProfile.distinctCount)}
+                    </span>
+                    <span
+                      data-dim={hasNulls ? undefined : "true"}
+                      className={cn(
+                        "justify-self-end font-mono text-[11px] leading-4 tabular-nums",
+                        hasNulls ? "text-warning" : "text-text-tertiary",
+                      )}
+                    >
+                      {nullText}
+                    </span>
+                    <div className="min-w-0 flex items-center">
+                      <DistributionCell
+                        distribution={colProfile.distribution}
+                        selected={isSelected}
+                      />
+                    </div>
+                  </button>
+                </Tooltip>
 
                 {isSelected && (
                   <ProfilerRowDetail profile={colProfile} selected={isSelected} />

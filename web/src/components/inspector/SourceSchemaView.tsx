@@ -29,14 +29,16 @@ export interface SourceSchemaViewProps {
   sourceLabel: string;
   /** `"file"` for workspace data files; `"table"` for `--table` host tables. */
   sourceKind: "file" | "table";
-  /** Optional known byte size from the file tree (used before or if schema omits it). */
-  fallbackSizeBytes?: number;
   /** Formatted `Insert` snippet (`from '<rel>'` or `from <table>`), relative to active notebook. */
   insertSnippet: string;
   /** Formatted `Preview` snippet (`from '<rel>' | take 100`). */
   previewSnippet: string;
   /** Formatted `Describe` snippet (`from '<rel>' | describe`). */
   describeSnippet: string;
+  /** Label for the preview action (`"New preview cell"` for notebooks, `"Preview query"` for `.ds` scripts). */
+  previewActionLabel?: string;
+  /** Disable Insert / Preview / Describe when the active tab is loading or failed to load. */
+  actionsDisabled?: boolean;
   /** Formatted byte size string (e.g. `"48.6 KB"`). */
   formattedSize: string;
   /** Loaded schema response (`null` while loading or on error). */
@@ -61,6 +63,8 @@ export function SourceSchemaView({
   insertSnippet,
   previewSnippet,
   describeSnippet,
+  previewActionLabel = "New preview cell",
+  actionsDisabled = false,
   formattedSize,
   schema,
   loading,
@@ -71,7 +75,7 @@ export function SourceSchemaView({
   onDescribe,
 }: SourceSchemaViewProps) {
   const [filterQuery, setFilterQuery] = useState("");
-  const [copiedColumn, setCopiedColumn] = useState<string | null>(null);
+  const [copiedColIndex, setCopiedColIndex] = useState<number | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -79,7 +83,7 @@ export function SourceSchemaView({
   // Reset search filter when switching to a different source.
   useEffect(() => {
     setFilterQuery("");
-    setCopiedColumn(null);
+    setCopiedColIndex(null);
   }, [sourceLabel, sourceKind]);
 
   useEffect(() => {
@@ -90,35 +94,38 @@ export function SourceSchemaView({
     };
   }, []);
 
-  const handleCopyColumn = (col: SchemaColumn) => {
+  const handleCopyColumn = (col: SchemaColumn, colIndex: number) => {
     void copyTextToClipboard(col.name).then((ok) => {
       if (!ok) {
         return;
       }
-      setCopiedColumn(col.name);
+      setCopiedColIndex(colIndex);
       if (copyTimerRef.current !== undefined) {
         clearTimeout(copyTimerRef.current);
       }
       copyTimerRef.current = setTimeout(() => {
-        setCopiedColumn((cur) => (cur === col.name ? null : cur));
+        setCopiedColIndex((cur) => (cur === colIndex ? null : cur));
       }, 1_600);
     });
   };
 
-  const columns = schema?.columns ?? [];
+  const indexedColumns = useMemo(
+    () => (schema?.columns ?? []).map((col, idx) => ({ col, idx })),
+    [schema?.columns],
+  );
   const trimmedFilter = filterQuery.trim();
   const visibleColumns = useMemo(() => {
     if (trimmedFilter.length === 0) {
-      return columns;
+      return indexedColumns;
     }
     const q = trimmedFilter.toLowerCase();
-    return columns.filter(
-      (col) =>
+    return indexedColumns.filter(
+      ({ col }) =>
         col.name.toLowerCase().includes(q) ||
         col.type.toLowerCase().includes(q) ||
         (col.arrowType?.toLowerCase().includes(q) ?? false),
     );
-  }, [columns, trimmedFilter]);
+  }, [indexedColumns, trimmedFilter]);
 
   const formatBadge =
     sourceKind === "table"
@@ -126,6 +133,9 @@ export function SourceSchemaView({
       : schema?.format
         ? schema.format.toUpperCase()
         : undefined;
+
+  const isInitialLoading = loading && !schema;
+  const isBackgroundRefreshing = loading && schema !== null;
 
   return (
     <div
@@ -143,7 +153,8 @@ export function SourceSchemaView({
           <Tooltip content={sourceLabel} side="left">
             <span
               data-testid="schema-source-path"
-              className="font-mono text-[12px] font-medium leading-4 text-text-primary truncate"
+              tabIndex={0}
+              className="font-mono text-[12px] font-medium leading-4 text-text-primary truncate rounded-sm focus-visible:outline-none focus-visible:shadow-[0_0_0_2px_var(--accent)]"
             >
               {sourceLabel}
             </span>
@@ -180,6 +191,7 @@ export function SourceSchemaView({
             <Button
               variant="secondary"
               size="sm"
+              disabled={actionsDisabled}
               data-testid="schema-insert-button"
               leadingIcon={<Icon icon={Plus} size={12} />}
               onClick={onInsert}
@@ -195,18 +207,20 @@ export function SourceSchemaView({
               <Button
                 variant="secondary"
                 size="sm"
+                disabled={actionsDisabled}
                 data-testid="schema-preview-button"
                 leadingIcon={<Icon icon={Play} size={12} />}
                 onClick={onPreview}
                 className="w-full justify-center"
               >
-                <span className="truncate">New preview cell</span>
+                <span className="truncate">{previewActionLabel}</span>
               </Button>
             </Tooltip>
             <Tooltip content={`Run: ${describeSnippet}`} side="bottom">
               <Button
                 variant="secondary"
                 size="sm"
+                disabled={actionsDisabled}
                 data-testid="schema-describe-button"
                 leadingIcon={<Icon icon={BarChart3} size={12} />}
                 onClick={onDescribe}
@@ -246,7 +260,7 @@ export function SourceSchemaView({
 
       {/* Scrollable schema body */}
       <div className="flex-1 min-h-0 overflow-y-auto">
-        {loading ? (
+        {isInitialLoading ? (
           <div
             data-testid="schema-loading"
             className="px-3 py-6 flex items-center justify-center gap-2 font-sans text-[12px] leading-4 text-text-tertiary"
@@ -294,53 +308,51 @@ export function SourceSchemaView({
             }
           />
         ) : (
-          visibleColumns.map((col) => {
-            const isCopied = copiedColumn === col.name;
+          visibleColumns.map(({ col, idx }) => {
+            const isCopied = copiedColIndex === idx;
             const isProjectionOnly = Boolean(col.arrowType);
+            const rowTooltip = isCopied
+              ? `Copied "${col.name}"`
+              : isProjectionOnly
+                ? `${col.name}: projection-only Arrow type (${col.arrowType}, DS2008) — click to copy`
+                : `${col.name}: ${col.type} — click to copy`;
+
             return (
-              <button
-                key={col.name}
-                type="button"
-                data-testid={`schema-col-${col.name}`}
-                onClick={() => handleCopyColumn(col)}
-                className="w-full min-h-8 px-3 py-1 grid grid-cols-[20px_minmax(0,1fr)_auto] gap-x-2 items-center text-left border-b border-border-subtle hover:bg-fill-hover active:bg-fill-selected transition-colors duration-100 cursor-pointer focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"
+              <Tooltip
+                key={`${idx}:${col.name}`}
+                content={rowTooltip}
+                side="left"
               >
-                <TypeGlyph glyph={typeGlyphForColumn(col)} />
-                <Tooltip
-                  content={
-                    isCopied
-                      ? `Copied "${col.name}"`
-                      : `${col.name} — click to copy`
-                  }
-                  side="left"
+                <button
+                  type="button"
+                  data-testid={`schema-col-${col.name}`}
+                  data-column-index={idx}
+                  onClick={() => handleCopyColumn(col, idx)}
+                  className="w-full min-h-8 px-3 py-1 grid grid-cols-[20px_minmax(0,1fr)_auto] gap-x-2 items-center text-left border-b border-border-subtle hover:bg-fill-hover active:bg-fill-selected transition-colors duration-100 cursor-pointer focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"
                 >
+                  <TypeGlyph glyph={typeGlyphForColumn(col)} />
                   <span className="font-mono text-[12px] font-medium leading-4 text-text-primary truncate">
                     {col.name}
                   </span>
-                </Tooltip>
-                {isCopied ? (
-                  <span className="inline-flex items-center gap-1 font-sans text-[11px] leading-4 text-success shrink-0">
-                    <Icon icon={Check} size={12} />
-                    Copied
-                  </span>
-                ) : isProjectionOnly ? (
-                  <Tooltip
-                    content={`Projection-only Arrow type (${col.arrowType}): no DataScript scalar equivalent (DS2008)`}
-                    side="left"
-                  >
+                  {isCopied ? (
+                    <span className="inline-flex items-center gap-1 font-sans text-[11px] leading-4 text-success shrink-0">
+                      <Icon icon={Check} size={12} />
+                      Copied
+                    </span>
+                  ) : isProjectionOnly ? (
                     <span
                       data-testid={`schema-col-arrow-${col.name}`}
                       className="font-mono text-[11px] leading-4 text-warning truncate max-w-[116px]"
                     >
                       arrow:{col.arrowType}
                     </span>
-                  </Tooltip>
-                ) : (
-                  <span className="font-mono text-[12px] leading-4 text-text-secondary shrink-0">
-                    {col.type}
-                  </span>
-                )}
-              </button>
+                  ) : (
+                    <span className="font-mono text-[12px] leading-4 text-text-secondary shrink-0">
+                      {col.type}
+                    </span>
+                  )}
+                </button>
+              </Tooltip>
             );
           })
         )}
@@ -351,14 +363,23 @@ export function SourceSchemaView({
         data-testid="schema-footer"
         className="h-8 shrink-0 flex items-center justify-between gap-2 px-3 border-t border-border-subtle font-sans text-[11px] leading-4 text-text-tertiary tabular-nums"
       >
-        <span className="truncate">
-          {sourceKind === "table" ? "Attached table" : "Workspace file"}
+        <span className="inline-flex items-center gap-1.5 truncate">
+          {isBackgroundRefreshing && (
+            <Icon icon={Loader2} size={12} className="ds-spin shrink-0" />
+          )}
+          <span className="truncate">
+            {isBackgroundRefreshing
+              ? "Refreshing schema…"
+              : sourceKind === "table"
+                ? "Attached table"
+                : "Workspace file"}
+          </span>
         </span>
         {schema && (
           <span className="shrink-0">
             {trimmedFilter.length > 0
-              ? `${visibleColumns.length.toLocaleString("en-US")} of ${columns.length.toLocaleString("en-US")}`
-              : `${columns.length.toLocaleString("en-US")} ${columns.length === 1 ? "column" : "columns"}`}
+              ? `${visibleColumns.length.toLocaleString("en-US")} of ${indexedColumns.length.toLocaleString("en-US")}`
+              : `${indexedColumns.length.toLocaleString("en-US")} ${indexedColumns.length === 1 ? "column" : "columns"}`}
           </span>
         )}
       </div>

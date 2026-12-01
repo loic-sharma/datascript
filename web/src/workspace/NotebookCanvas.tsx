@@ -247,6 +247,8 @@ export interface NotebookCanvasProps {
   workspaceRowLimit?: number;
   /** Shared CodeMirror `EditorState` cache across tab switches (preserves undo history). */
   editorStateCache: Map<string, EditorState>;
+  /** Persisted selected multi-statement sub-tab index keyed by cell ID or `"script"`. */
+  activeSubTabByTarget?: Readonly<Record<string, number>>;
   /** Shared cache of the last diagnostics array pushed into each CodeMirror editor (M4-32). */
   editorDiagnosticsCache?: Map<string, readonly CellDiagnostic[]>;
   /** Shared scroll-top map keyed by tab ID (preserves scroll position across tab switches). */
@@ -304,11 +306,14 @@ export interface NotebookCanvasProps {
     runStatementIndex?: number,
   ) => void;
   onInspectColumn?: (
+    tabId: string,
     target: string | "script",
     statementIndex: number,
     columnName: string,
+    colIndex: number,
   ) => void;
   onActiveSubTabChange?: (
+    tabId: string,
     target: string | "script",
     subTabIndex: number,
   ) => void;
@@ -453,6 +458,7 @@ export function NotebookCanvas({
   checkState = EMPTY_TAB_CHECK_STATE,
   outputsByCellId = EMPTY_OUTPUTS_BY_CELL,
   scriptOutput = null,
+  activeSubTabByTarget,
   workspaceRowLimit,
   editorStateCache,
   editorDiagnosticsCache,
@@ -1154,14 +1160,21 @@ export function NotebookCanvas({
                       }
                       onInspectColumn={
                         onInspectColumn
-                          ? (colName, stmtIdx) =>
-                              onInspectColumn("script", stmtIdx, colName)
+                          ? (colName, stmtIdx, colIndex) =>
+                              onInspectColumn(
+                                tab.id,
+                                "script",
+                                stmtIdx,
+                                colName,
+                                colIndex,
+                              )
                           : undefined
                       }
+                      initialSubTabIndex={activeSubTabByTarget?.["script"] ?? 0}
                       onActiveSubTabChange={
                         onActiveSubTabChange
                           ? (subTabIdx) =>
-                              onActiveSubTabChange("script", subTabIdx)
+                              onActiveSubTabChange(tab.id, "script", subTabIdx)
                           : undefined
                       }
                       onChangeRowLimit={onChangeRowLimit}
@@ -1877,18 +1890,24 @@ export function NotebookCanvas({
                                   }
                                   onInspectColumn={
                                     onInspectColumn
-                                      ? (colName, stmtIdx) =>
+                                      ? (colName, stmtIdx, colIndex) =>
                                           onInspectColumn(
+                                            tab.id,
                                             cell.id,
                                             stmtIdx,
                                             colName,
+                                            colIndex,
                                           )
                                       : undefined
+                                  }
+                                  initialSubTabIndex={
+                                    activeSubTabByTarget?.[cell.id] ?? 0
                                   }
                                   onActiveSubTabChange={
                                     onActiveSubTabChange
                                       ? (subTabIdx) =>
                                           onActiveSubTabChange(
+                                            tab.id,
                                             cell.id,
                                             subTabIdx,
                                           )

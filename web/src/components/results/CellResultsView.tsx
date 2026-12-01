@@ -111,7 +111,13 @@ export interface CellResultsViewProps {
     statementIndex: number,
     kind: Exclude<RenderKind, "table">,
   ) => void;
-  onInspectColumn?: (columnName: string, statementIndex: number) => void;
+  onInspectColumn?: (
+    columnName: string,
+    statementIndex: number,
+    colIndex: number,
+  ) => void;
+  /** Optional persisted sub-tab index for restoring multi-statement selection across tab switches. */
+  initialSubTabIndex?: number;
   /** Notifies parent shells when the selected multi-statement result sub-tab changes. */
   onActiveSubTabChange?: (subTabIndex: number) => void;
   onChangeRowLimit?: (nextLimit: number) => void;
@@ -161,12 +167,14 @@ export function CellResultsView({
   onSortInQuery,
   onVisualize,
   onInspectColumn,
+  initialSubTabIndex = 0,
   onActiveSubTabChange,
   onChangeRowLimit,
   onFullscreenChange,
   className,
 }: CellResultsViewProps) {
-  const [selectedSubTab, setSelectedSubTab] = useState(0);
+  const [selectedSubTab, setSelectedSubTab] = useState(initialSubTabIndex);
+  const prevRunIdRef = useRef(output.runId);
   // Per-statement Chart/Table view override within the current run; clears when `runId` changes.
   const [viewModeByStmt, setViewModeByStmt] = useState<
     Record<number, OutputViewMode>
@@ -224,8 +232,13 @@ export function CellResultsView({
     }
   }, [chartFullscreenState]);
 
-  // Reset sub-tab index, view mode overrides, saved zoom/legend state, and chart fullscreen when a new run starts.
+  // Reset sub-tab index, view mode overrides, saved zoom/legend state, and chart fullscreen ONLY
+  // when a new run actually starts (not on remount after switching tabs, preserving sub-tab choice).
   useEffect(() => {
+    if (prevRunIdRef.current === output.runId) {
+      return;
+    }
+    prevRunIdRef.current = output.runId;
     setSelectedSubTab(0);
     onActiveSubTabChangeRef.current?.(0);
     setViewModeByStmt({});
@@ -669,8 +682,12 @@ export function CellResultsView({
             }
             onInspectColumn={
               onInspectColumn
-                ? (colName) =>
-                    onInspectColumn(colName, activeResult.statementIndex)
+                ? (colName, colIndex) =>
+                    onInspectColumn(
+                      colName,
+                      activeResult.statementIndex,
+                      colIndex,
+                    )
                 : undefined
             }
             onChangeRowLimit={onChangeRowLimit}
@@ -751,11 +768,17 @@ export function CellResultsView({
                   : undefined
               }
               onInspectColumn={
-              onInspectColumn
-                ? (colName) =>
-                    onInspectColumn(colName, activeResult.statementIndex)
-                : undefined
-            }
+                onInspectColumn
+                  ? (colName, colIndex) => {
+                      setChartFullscreen(false);
+                      onInspectColumn(
+                        colName,
+                        activeResult.statementIndex,
+                        colIndex,
+                      );
+                    }
+                  : undefined
+              }
               onChangeRowLimit={onChangeRowLimit}
             />
           )}

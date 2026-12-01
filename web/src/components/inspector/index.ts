@@ -24,6 +24,7 @@ export {
 export { copyTextToClipboard } from "./clipboard.ts";
 export {
   ResultProfilerView,
+  type FocusedProfilerColumn,
   type ResultProfilerViewProps,
 } from "./ResultProfilerView.tsx";
 export {

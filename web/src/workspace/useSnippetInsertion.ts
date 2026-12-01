@@ -2,6 +2,7 @@ import { useCallback, type RefObject } from "react";
 import type { FileEntry, RunMode } from "../runtime/index.ts";
 import type { CodeMirrorHandle } from "./CodeMirrorEditor.tsx";
 import {
+  appendStatementToScript,
   formatDataFileSnippet,
   formatSourceSnippet,
   isHostTablePosition,
@@ -193,13 +194,7 @@ export function useSnippetInsertion({
       );
 
       if (tab.kind === "script") {
-        const trimmed = tab.scriptText.trimEnd();
-        const nextText =
-          trimmed.length === 0
-            ? snippet
-            : trimmed.endsWith(";")
-              ? `${trimmed}\n\n${snippet}`
-              : `${trimmed};\n\n${snippet}`;
+        const nextText = appendStatementToScript(tab.scriptText, snippet);
         const handle = editorHandlesRef.current.get(tab.scriptEditorId);
         if (handle) {
           handle.replaceDoc(nextText);

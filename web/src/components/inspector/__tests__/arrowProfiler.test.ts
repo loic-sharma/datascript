@@ -1,5 +1,6 @@
 import {
   Bool,
+  DateDay,
   Decimal,
   DurationMicrosecond,
   Field,
@@ -20,6 +21,7 @@ import type { SchemaColumn } from "../../../runtime/types.ts";
 import {
   appendArrowIpcBatch,
   createEmptyArrowStore,
+  typeGlyphForColumn,
   type ArrowResultStore,
 } from "../../results/arrowFormat.ts";
 import {
@@ -155,7 +157,7 @@ describe("arrowProfiler — numeric, temporal, categorical & edge-case columns",
       expect(binSum).toBe(9);
     }
 
-    // Small integer range 1..5 uses 5 exact bins instead of 13 sparse ones.
+    // Small integer range 1..5 uses 5 exact discrete bins with exact integer bounds (L3).
     const count = profile.columns[1]!;
     expect(count.distinctCount).toBe(5);
     expect(count.nullCount).toBe(0);
@@ -164,18 +166,39 @@ describe("arrowProfiler — numeric, temporal, categorical & edge-case columns",
     if (count.distribution.kind === "histogram") {
       expect(count.distribution.bins).toHaveLength(5);
       expect(count.distribution.bins.every((b) => b.count === 2)).toBe(true);
+      expect(count.distribution.bins.map((b) => b.startLabel)).toEqual([
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+      ]);
+      expect(count.distribution.bins.map((b) => b.endLabel)).toEqual([
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+      ]);
     }
   });
 
-  it("handles NaN/Infinity in real columns and Decimal128 values cleanly", () => {
+  it("handles NaN/Infinity, all-non-finite numeric columns, large BigInts, and negative Decimal128 cleanly (H1)", () => {
     const cols: SchemaColumn[] = [
       { name: "ratio", type: "real" },
+      { name: "all_non_finite", type: "real" },
+      { name: "sole_nan", type: "real" },
+      { name: "big_ids", type: "long" },
       { name: "price", type: "decimal" },
     ];
-    // Decimal(10, 2): 1250 -> 12.5, 2500 -> 25
+    // Decimal(10, 2): -1250 -> -12.5, 2500 -> 25
     const decType = new Decimal(2, 10);
     const decValues = new Uint32Array(2 * 4);
-    decValues[0] = 1250;
+    // Two's complement -1250 across 4 little-endian u32 words
+    decValues[0] = (-1250) >>> 0;
+    decValues[1] = 0xffffffff;
+    decValues[2] = 0xffffffff;
+    decValues[3] = 0xffffffff;
     decValues[4] = 2500;
     const decData = makeData({
       type: decType,
@@ -186,28 +209,220 @@ describe("arrowProfiler — numeric, temporal, categorical & edge-case columns",
     const table = new Table(
       new Schema([
         new Field("ratio", new Float64(), true),
+        new Field("all_non_finite", new Float64(), true),
+        new Field("sole_nan", new Float64(), true),
+        new Field("big_ids", new Int64(), false),
         new Field("price", decType, false),
       ]),
       {
         ratio: vectorFromArray([1.5, Number.NaN], new Float64()),
+        all_non_finite: vectorFromArray(
+          [Number.NaN, Number.POSITIVE_INFINITY],
+          new Float64(),
+        ),
+        sole_nan: vectorFromArray([Number.NaN, Number.NaN], new Float64()),
+        big_ids: vectorFromArray(
+          [9007199254740992n, 9007199254740993n],
+          new Int64(),
+        ),
         price: makeVector(decData),
       },
     );
     const store = storeFromTable(cols, [table]);
     const profile = profileArrowStore(store);
 
+    // `[1.5, NaN]` has 2 distinct values -> MUST NOT be mislabelled `single_value`.
     const ratio = profile.columns[0]!;
     expect(ratio.nullCount).toBe(0);
     expect(ratio.nonNullCount).toBe(2);
+    expect(ratio.distinctCount).toBe(2);
+    expect(ratio.distribution.kind).toBe("stacked_shares");
     expect(ratio.numericStats?.nonFiniteCount).toBe(1);
     expect(ratio.numericStats?.min).toBe(1.5);
     expect(ratio.numericStats?.max).toBe(1.5);
 
-    const price = profile.columns[1]!;
+    // `[NaN, Infinity]` has no finite stats, but populates `topValues` so expand never renders blank.
+    const allNonFinite = profile.columns[1]!;
+    expect(allNonFinite.distinctCount).toBe(2);
+    expect(allNonFinite.numericStats).toBeUndefined();
+    expect(allNonFinite.distribution.kind).toBe("stacked_shares");
+    expect(allNonFinite.topValues?.items.map((i) => i.value)).toEqual([
+      "Infinity",
+      "NaN",
+    ]);
+
+    // `[NaN, NaN]` is `single_value` (`all NaN`) and still populates `topValues` for expand detail.
+    const soleNan = profile.columns[2]!;
+    expect(soleNan.distinctCount).toBe(1);
+    expect(soleNan.distribution.kind).toBe("single_value");
+    expect(soleNan.topValues?.items[0]?.value).toBe("NaN");
+
+    // Large BigInts beyond 2^53 stay distinct and never collapse to `single_value`.
+    const bigIds = profile.columns[3]!;
+    expect(bigIds.distinctCount).toBe(2);
+    expect(bigIds.distribution.kind).toBe("stacked_shares");
+    expect(bigIds.numericStats?.minFull).toBe("9007199254740992");
+    expect(bigIds.numericStats?.maxFull).toBe("9007199254740993");
+
+    // Negative Decimal128 (-12.5 and 25)
+    const price = profile.columns[4]!;
     expect(price.kind).toBe("numeric");
-    expect(price.numericStats?.min).toBe(12.5);
+    expect(price.numericStats?.min).toBe(-12.5);
     expect(price.numericStats?.max).toBe(25);
-    expect(price.numericStats?.mean).toBe(18.75);
+    expect(price.numericStats?.mean).toBe(6.25);
+  });
+
+  it("avoids Float64 overflow in histograms and even-length median (H2)", () => {
+    const cols: SchemaColumn[] = [
+      { name: "wide", type: "real" },
+      { name: "huge", type: "real" },
+    ];
+    const table = new Table({
+      wide: vectorFromArray([-1e308, 1e308], new Float64()),
+      huge: vectorFromArray([1e308, 1e308], new Float64()),
+    });
+    const profile = profileArrowStore(storeFromTable(cols, [table]));
+
+    const wide = profile.columns[0]!;
+    expect(wide.distribution.kind).toBe("histogram");
+    if (wide.distribution.kind === "histogram") {
+      const total = wide.distribution.bins.reduce((acc, b) => acc + b.count, 0);
+      expect(total).toBe(2);
+      expect(
+        wide.distribution.bins.every(
+          (b) => b.startLabel !== "NaN" && b.endLabel !== "NaN",
+        ),
+      ).toBe(true);
+    }
+    expect(wide.numericStats?.p50).toBe(0);
+
+    const huge = profile.columns[1]!;
+    expect(huge.numericStats?.p50).toBe(1e308);
+    expect(Number.isFinite(huge.numericStats?.p50 ?? Number.NaN)).toBe(true);
+  });
+
+  it("keeps >80-char dynamic/arrow.json payloads distinct even when sharing a long prefix (H3)", () => {
+    const prefix = `{"service":"analytics-ingestion-pipeline","region":"eu-central-1","payload":"${"x".repeat(40)}`;
+    const j1 = `${prefix}_1"}`;
+    const j2 = `${prefix}_2"}`;
+    const j3 = `${prefix}_3"}`;
+    expect(j1.slice(0, 80)).toBe(j2.slice(0, 80));
+
+    const jsonField = new Field(
+      "meta",
+      new Utf8(),
+      true,
+      new Map([["ARROW:extension:name", "arrow.json"]]),
+    );
+    const table = new Table(new Schema([jsonField]), {
+      meta: vectorFromArray([j1, j2, j3, j1], new Utf8()),
+    });
+    const cols: SchemaColumn[] = [{ name: "meta", type: "dynamic" }];
+    const profile = profileArrowStore(storeFromTable(cols, [table]));
+
+    const meta = profile.columns[0]!;
+    expect(meta.glyph).toBe("{}");
+    expect(meta.distinctCount).toBe(3);
+    expect(meta.distribution.kind).toBe("stacked_shares");
+    expect(meta.topValues?.items[0]?.fullValue).toBe(j1);
+    expect(meta.topValues?.items[0]?.value.endsWith("…")).toBe(true);
+  });
+
+  it("handles sliced Arrow batches (offset > 0), duplicate column names, empty strings, pre-1970 dates, Date32, and negative timespans", () => {
+    // Sliced batch with offset > 0 and nulls in bitmap
+    const fullTable = new Table({
+      a: vectorFromArray([10n, null, 30n, 40n, null], new Int64()),
+      b: vectorFromArray(["", "x", "", null, "y"], new Utf8()),
+    });
+    const sliced = fullTable.slice(1, 5); // [null, 30, 40, null] and ["x", "", null, "y"]
+    const store: ArrowResultStore = {
+      columns: [
+        { name: "dup", type: "long" },
+        { name: "dup", type: "string" },
+      ],
+      chunks: [{ batch: sliced.batches[0]!, rowOffset: 0, numRows: 4 }],
+      totalRows: 4,
+      hasNullByCol: [true, true],
+      arrowFields: sliced.schema.fields,
+    };
+    const profile = profileArrowStore(store);
+    expect(profile.columns).toHaveLength(2);
+    expect(profile.columns[0]!.colIndex).toBe(0);
+    expect(profile.columns[0]!.nullCount).toBe(2);
+    expect(profile.columns[0]!.distinctCount).toBe(2);
+    expect(profile.columns[0]!.numericStats?.min).toBe(30);
+    expect(profile.columns[0]!.numericStats?.max).toBe(40);
+
+    expect(profile.columns[1]!.colIndex).toBe(1);
+    expect(profile.columns[1]!.nullCount).toBe(1);
+    expect(profile.columns[1]!.distinctCount).toBe(3);
+    expect(profile.columns[1]!.topValues?.items.some((i) => i.value === "")).toBe(
+      true,
+    );
+
+    // Pre-1970 timestamp, Date32, and negative timespan
+    const pre1970 = -86_400_000_000n; // 1969-12-31T00:00:00Z
+    const epoch = 0n; // 1970-01-01T00:00:00Z
+    const temporalTable = new Table(
+      new Schema([
+        new Field("old_ts", new TimestampMicrosecond("UTC"), false),
+        new Field("day", new DateDay(), false),
+        new Field("neg_dur", new DurationMicrosecond(), false),
+      ]),
+      {
+        old_ts: makeVector(
+          makeData({
+            type: new TimestampMicrosecond("UTC"),
+            length: 2,
+            data: BigInt64Array.from([pre1970, epoch]),
+          }),
+        ),
+        day: makeVector(
+          makeData({
+            type: new DateDay(),
+            length: 2,
+            data: Int32Array.from([0, 1]),
+          }),
+        ),
+        neg_dur: makeVector(
+          makeData({
+            type: new DurationMicrosecond(),
+            length: 2,
+            data: BigInt64Array.from([-2_000_000n, 4_000_000n]),
+          }),
+        ),
+      },
+    );
+    const tProfile = profileArrowStore(
+      storeFromTable(
+        [
+          { name: "old_ts", type: "datetime" },
+          { name: "day", type: "Date32", arrowType: "Date32" },
+          { name: "neg_dur", type: "timespan" },
+        ],
+        [temporalTable],
+      ),
+    );
+    expect(tProfile.columns[0]!.temporalStats?.minDisplay).toBe("1969-12-31");
+    expect(tProfile.columns[0]!.temporalStats?.maxDisplay).toBe("1970-01-01");
+    expect(tProfile.columns[1]!.glyph).toBe("dt");
+    expect(tProfile.columns[2]!.temporalStats?.minDisplay).toBe("-00:00:02");
+    expect(tProfile.columns[2]!.temporalStats?.secondaryLabel).toBe("mean");
+    expect(tProfile.columns[2]!.temporalStats?.secondaryDisplay).toBe("00:00:01");
+
+    // Projection-only Arrow type glyphs without an Arrow Field (Source Schema view, L4)
+    expect(
+      typeGlyphForColumn({ name: "s", type: "Struct", arrowType: "Struct<a: Int64>" }),
+    ).toBe("{}");
+    expect(
+      typeGlyphForColumn({ name: "l", type: "List", arrowType: "List<Utf8>" }),
+    ).toBe("{}");
+    expect(
+      typeGlyphForColumn({ name: "m", type: "Map", arrowType: "Map<Utf8, Int64>" }),
+    ).toBe("{}");
+    expect(
+      typeGlyphForColumn({ name: "f", type: "Float16", arrowType: "Float16" }),
+    ).toBe("#");
   });
 
   it("profiles datetime and timespan columns with histograms and exact stats", () => {

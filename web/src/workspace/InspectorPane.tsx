@@ -1,6 +1,7 @@
 import {
   BarChart3,
   Check,
+  CircleAlert,
   Copy,
   Database,
   Loader2,
@@ -14,6 +15,7 @@ import {
   SourceSchemaView,
   copyTextToClipboard,
   formatSchemaAsText,
+  type FocusedProfilerColumn,
 } from "../components/inspector/index.ts";
 import type { StatementResultState } from "../components/results/index.ts";
 import { EmptyState, Icon, IconButton, Tooltip } from "../components/ui/index.ts";
@@ -24,7 +26,7 @@ import {
 } from "../runtime/index.ts";
 import { formatBytes, formatSourceSnippet } from "./paths.ts";
 import { formatShortcutKeys } from "./platform.ts";
-import type { SelectedSource } from "./types.ts";
+import type { SelectedSource, TabKind } from "./types.ts";
 
 export type InspectorMode = "profile" | "source";
 
@@ -32,6 +34,8 @@ export type ProfileEmptyReason =
   | "running"
   | "let_only"
   | "markdown"
+  | "error"
+  | "cancelled"
   | "no_results"
   | "no_cell";
 
@@ -59,8 +63,11 @@ export interface InspectorPaneProps {
   /** Incremented by workspace file-change events to refresh Source Schema automatically. */
   schemaRefreshNonce: number;
   activeProfileContext: ActiveProfileContext | null;
-  focusedColumn: { readonly name: string; readonly nonce: number } | null;
+  focusedColumn: FocusedProfilerColumn | null;
+  onConsumeFocusedColumn?: () => void;
   activeFilePath: string | null;
+  activeTabKind?: TabKind;
+  activeTabActionsDisabled?: boolean;
   onClose: () => void;
   onInsertSelectedSource: (source: SelectedSource) => void;
   onPreviewSelectedSource: (source: SelectedSource) => void;
@@ -104,7 +111,10 @@ export function InspectorPane({
   schemaRefreshNonce,
   activeProfileContext,
   focusedColumn,
+  onConsumeFocusedColumn,
   activeFilePath,
+  activeTabKind = "notebook",
+  activeTabActionsDisabled = false,
   onClose,
   onInsertSelectedSource,
   onPreviewSelectedSource,
@@ -137,23 +147,22 @@ export function InspectorPane({
 
   const hasResult = activeProfileContext?.result != null;
   const effectiveMode: InspectorMode =
-    mode === "source" && selectedSource !== null
-      ? "source"
-      : hasResult
-        ? "profile"
-        : selectedSource !== null && mode === "source"
-          ? "source"
-          : mode === "profile"
-            ? "profile"
-            : selectedSource !== null
-              ? "source"
-              : "profile";
+    mode === "source" && selectedSource !== null ? "source" : "profile";
 
   const sourceKey = selectedSource
     ? selectedSource.kind === "table"
       ? selectedSource.name
       : selectedSource.entry.path
     : null;
+
+  // Reset copy feedback whenever the inspected view, source, or result changes.
+  useEffect(() => {
+    setCopiedSchema(false);
+    if (copyTimerRef.current !== undefined) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = undefined;
+    }
+  }, [effectiveMode, sourceKey, activeProfileContext?.resultKey]);
 
   // Fetch schema via `runtime.schemaOf` whenever Source Schema is active or refreshed.
   useEffect(() => {
@@ -241,8 +250,8 @@ export function InspectorPane({
 
   const copyableColumns =
     effectiveMode === "profile"
-      ? activeProfileContext?.result?.store.columns ?? null
-      : currentSchema?.columns ?? null;
+      ? (activeProfileContext?.result?.store.columns ?? null)
+      : (currentSchema?.columns ?? null);
 
   const handleCopySchema = () => {
     if (!copyableColumns || copyableColumns.length === 0) {
@@ -385,6 +394,10 @@ export function InspectorPane({
           insertSnippet={insertSnippet}
           previewSnippet={previewSnippet}
           describeSnippet={describeSnippet}
+          previewActionLabel={
+            activeTabKind === "script" ? "Preview query" : "New preview cell"
+          }
+          actionsDisabled={activeTabActionsDisabled}
           formattedSize={formattedSize}
           schema={currentSchema}
           loading={currentSchemaLoading}
@@ -402,6 +415,7 @@ export function InspectorPane({
           rowLimit={activeProfileContext.rowLimit}
           streaming={activeProfileContext.streaming}
           focusedColumn={focusedColumn}
+          onConsumeFocusedColumn={onConsumeFocusedColumn}
         />
       ) : (
         <div
@@ -413,6 +427,18 @@ export function InspectorPane({
               <Icon icon={Loader2} size={12} className="ds-spin shrink-0" />
               <span>Running {activeProfileContext.label}…</span>
             </div>
+          ) : activeProfileContext?.emptyReason === "error" ? (
+            <EmptyState
+              icon={CircleAlert}
+              title="Query failed"
+              description={`Fix the diagnostics in ${activeProfileContext.label} and re-run to profile its columns.`}
+            />
+          ) : activeProfileContext?.emptyReason === "cancelled" ? (
+            <EmptyState
+              icon={PanelRight}
+              title="Query cancelled"
+              description={`Re-run ${activeProfileContext.label} to profile its columns, or select a data file to view its schema.`}
+            />
           ) : activeProfileContext?.emptyReason === "let_only" ? (
             <EmptyState
               icon={PanelRight}

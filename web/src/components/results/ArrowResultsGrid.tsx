@@ -115,7 +115,7 @@ export interface ArrowResultsGridProps {
    */
   onVisualize?: (kind: Exclude<RenderKind, "table">) => void;
   /** Invoked when the user clicks a column's null indicator (`∅`) or **Inspect column**. */
-  onInspectColumn?: (columnName: string) => void;
+  onInspectColumn?: (columnName: string, colIndex: number) => void;
   /** Invoked when the user changes the workspace default `rowLimit` preference (M4-02 carry-over). */
   onChangeRowLimit?: (nextLimit: number) => void;
   /** Notifies parent shells when the fullscreen overlay opens/closes (so global shortcuts pause). */
@@ -160,7 +160,7 @@ interface GridBodyProps {
   onToggleClientSort: (colIndex: number) => void;
   onSetClientSort: (colIndex: number, direction: SortDirection | null) => void;
   onSortInQuery?: (columnName: string, direction: SortDirection) => void;
-  onInspectColumn?: (columnName: string) => void;
+  onInspectColumn?: (columnName: string, colIndex: number) => void;
   onCopyText: (text: string, label: string) => void;
   onSelectCell: (displayRow: number, colIndex: number, copyText: string) => void;
   onSelectRow: (displayRow: number, logicalRow: number) => void;
@@ -389,7 +389,7 @@ function VirtualizedGridBody({
                       data-testid={`grid-col-null-${col.name}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onInspectColumn?.(col.name);
+                        onInspectColumn?.(col.name, colIndex);
                       }}
                       className="shrink-0 h-5 px-1 rounded-sm font-mono text-[11px] leading-4 text-text-tertiary hover:text-text-primary hover:bg-fill-hover active:bg-fill-selected transition-colors duration-100 cursor-pointer"
                     >
@@ -453,7 +453,7 @@ function VirtualizedGridBody({
                     {onInspectColumn && (
                       <MenuItem
                         icon={<Icon icon={SlidersHorizontal} size={16} />}
-                        onSelect={() => onInspectColumn(col.name)}
+                        onSelect={() => onInspectColumn(col.name, colIndex)}
                       >
                         Inspect column
                       </MenuItem>
@@ -1152,7 +1152,18 @@ export function ArrowResultsGrid({
               </IconButton>
             </Tooltip>
           </div>
-          <VirtualizedGridBody {...bodyProps} fullscreen />
+          <VirtualizedGridBody
+            {...bodyProps}
+            onInspectColumn={
+              onInspectColumn
+                ? (colName, colIndex) => {
+                    setFullscreen(false);
+                    onInspectColumn(colName, colIndex);
+                  }
+                : undefined
+            }
+            fullscreen
+          />
           {footerBar(true)}
         </div>
       )}

@@ -219,6 +219,22 @@ export function typeGlyphForColumn(
           return "{}";
         }
       }
+      const arrowName = col.arrowType ?? col.type;
+      if (/^(?:Struct|List|LargeList|FixedSizeList|Map)\b/i.test(arrowName)) {
+        return "{}";
+      }
+      if (/^(?:Int|UInt|Float|Decimal)\d*/i.test(arrowName)) {
+        return "#";
+      }
+      if (/^(?:Timestamp|Date)/i.test(arrowName)) {
+        return "dt";
+      }
+      if (/^(?:Duration|Interval)/i.test(arrowName)) {
+        return "ts";
+      }
+      if (/^Boolean\b/i.test(arrowName)) {
+        return "b";
+      }
       return "T";
     }
   }
