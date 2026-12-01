@@ -145,11 +145,14 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     // Creating a new Scratchpad synchronously updates tabsRef and activeTabIdRef so an
     // immediate handleInsertDataFile targets the newly created Scratchpad (appending a cell
     // since no editor handle is mounted yet) with a workspace-root-relative path.
+    const tabC = result.current.tabs.find((t) => t.path === entryC.path)!;
+    expect(result.current.activeTabId).toBe(tabC.id);
     act(() => {
       result.current.handleNewScratchpad();
       const scratchId = result.current.activeTabIdRef.current;
       expect(scratchId).not.toBe(tabA.id);
       expect(scratchId).not.toBe(tabB.id);
+      expect(scratchId).not.toBe(tabC.id);
       result.current.handleInsertDataFile(ordersCsv);
     });
 
@@ -219,8 +222,12 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
   });
 
   it("cancels an in-flight close flush when handleSelectTab or handleOpenFile reactivates the tab", async () => {
-    const writeDeferred = makeDeferred<WriteResult>();
-    const writeFile = vi.fn(() => writeDeferred.promise);
+    const firstWriteDeferred = makeDeferred<WriteResult>();
+    const secondWriteDeferred = makeDeferred<WriteResult>();
+    const writeFile = vi
+      .fn<() => Promise<WriteResult>>()
+      .mockImplementationOnce(() => firstWriteDeferred.promise)
+      .mockImplementationOnce(() => secondWriteDeferred.promise);
     const runtime = createMockRuntime({
       readFile: vi.fn(
         async (path: string): Promise<FileDocument> => ({
@@ -248,24 +255,47 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       result.current.handleScriptChange(tabId, "from 'b.csv'");
     });
 
-    let closePromise!: Promise<void>;
+    let closePromise1!: Promise<void>;
     act(() => {
-      closePromise = result.current.handleCloseTab(tabId);
+      closePromise1 = result.current.handleCloseTab(tabId);
     });
     expect(writeFile).toHaveBeenCalledTimes(1);
 
-    // Re-selecting the tab while the flush is in flight cancels the pending close.
+    // Re-selecting the tab via handleSelectTab while the flush is in flight cancels the close.
     act(() => {
       result.current.handleSelectTab(tabId);
     });
 
     await act(async () => {
-      writeDeferred.resolve({ version: "v2" });
-      await closePromise;
+      firstWriteDeferred.resolve({ version: "v2" });
+      await closePromise1;
     });
 
     expect(result.current.tabs.some((t) => t.id === tabId)).toBe(true);
     expect(result.current.activeTab.saveState?.version).toBe("v2");
+
+    // Edit again and trigger a second close flush; reopening via handleOpenFile also cancels it.
+    act(() => {
+      result.current.handleScriptChange(tabId, "from 'c.csv'");
+    });
+
+    let closePromise2!: Promise<void>;
+    act(() => {
+      closePromise2 = result.current.handleCloseTab(tabId);
+    });
+    expect(writeFile).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      result.current.handleOpenFile(entry);
+    });
+
+    await act(async () => {
+      secondWriteDeferred.resolve({ version: "v3" });
+      await closePromise2;
+    });
+
+    expect(result.current.tabs.some((t) => t.id === tabId)).toBe(true);
+    expect(result.current.activeTab.saveState?.version).toBe("v3");
   });
 
   it("flushes pending debounced edits and disposes save queues on unmount via useSaveQueues", async () => {
@@ -303,6 +333,7 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     const cellId = result.current.activeTab.cells[0]!.id;
     const queue = result.current.saveQueues.get(tabId)!;
     expect(queue).toBeDefined();
+    const disposeSpy = vi.spyOn(queue, "dispose");
 
     // Enqueue a debounced edit without letting the 500ms timer fire.
     act(() => {
@@ -314,9 +345,12 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     });
     expect(writeFile).not.toHaveBeenCalled();
 
-    // Unmounting must flush the pending debounced edit instead of silently dropping it.
+    // Unmounting removes the queue from the registry and flushes the pending edit before
+    // disposing the queue in `.finally(...)`.
     unmount();
 
+    expect(result.current.saveQueues.has(tabId)).toBe(false);
+    expect(disposeSpy).not.toHaveBeenCalled();
     expect(writeFile).toHaveBeenCalledTimes(1);
     expect(writeFile).toHaveBeenCalledWith(
       "sales.dsnb",
@@ -326,15 +360,21 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       "v1",
     );
 
-    // Resolving the flush after unmount must dispose the queue cleanly without throwing.
+    // Resolving the flush after unmount disposes the queue cleanly without invoking the
+    // unsubscribed React state listener.
     await act(async () => {
       writeDeferred.resolve({ version: "v2" });
       await Promise.resolve();
+      await Promise.resolve();
     });
-    expect(result.current.saveQueues.has(tabId)).toBe(false);
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect(
+      result.current.tabsRef.current.find((t) => t.id === tabId)?.saveState
+        ?.version,
+    ).toBe("v1");
   });
 
-  it("does not re-flush a conflicted queue on unmount", async () => {
+  it("does not re-flush a conflicted queue on unmount and still disposes it", async () => {
     const writeFile = vi.fn(async (): Promise<WriteResult> => {
       throw new RuntimeError("conflict", "409 changed on disk");
     });
@@ -360,11 +400,14 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     });
 
     const tabId = result.current.activeTab.id;
+    const queue = result.current.saveQueues.get(tabId)!;
+    const disposeSpy = vi.spyOn(queue, "dispose");
+
     act(() => {
       result.current.handleScriptChange(tabId, "from 'b.csv'");
     });
     await act(async () => {
-      await result.current.saveQueues.get(tabId)!.flush();
+      await queue.flush();
     });
 
     expect(result.current.activeTab.saveState?.status).toBe("conflict");
@@ -372,9 +415,13 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
 
     unmount();
     expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.saveQueues.has(tabId)).toBe(false);
   });
 
   it("wires beforeunload/pagehide unload protection with active-tab priority and cleans up listeners on unmount", async () => {
+    const addSpy = vi.spyOn(window, "addEventListener");
+    const removeSpy = vi.spyOn(window, "removeEventListener");
     const writeOrder: string[] = [];
     const writeFile = vi.fn(
       async (
@@ -461,11 +508,27 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       { keepalive: true },
     );
 
-    // After unmount, beforeunload listener is removed so it no longer prevents default.
+    // After unmount, both beforeunload and pagehide listeners are removed cleanly.
     unmount();
+
+    for (const eventType of ["beforeunload", "pagehide"] as const) {
+      const added = addSpy.mock.calls.filter(([type]) => type === eventType);
+      const removed = removeSpy.mock.calls.filter(
+        ([type]) => type === eventType,
+      );
+      expect(added.length).toBeGreaterThanOrEqual(1);
+      expect(removed).toHaveLength(added.length);
+      expect(removed[removed.length - 1]![1]).toBe(
+        added[added.length - 1]![1],
+      );
+    }
+
     const afterUnmountEvent = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(afterUnmountEvent);
     expect(afterUnmountEvent.defaultPrevented).toBe(false);
+
+    addSpy.mockRestore();
+    removeSpy.mockRestore();
   });
 
   it("focuses newly added cells once their editor handle registers and clears caches on cell deletion", () => {

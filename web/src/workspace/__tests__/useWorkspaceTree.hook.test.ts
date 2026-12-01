@@ -64,7 +64,7 @@ describe("useWorkspaceTree (renderHook)", () => {
     // Resolving the active second scan commits entries and clears loadingDirs.
     await act(async () => {
       secondRoot.resolve([dataEntry(".secret.csv"), dataEntry("orders.csv")]);
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(
       result.current.entriesByDir[""]?.map((entry) => entry.path),
@@ -74,16 +74,24 @@ describe("useWorkspaceTree (renderHook)", () => {
 
   it("preserves a mid-scan loadDirectory result when scanWorkspaceTree commits atomically", async () => {
     const subScan = makeDeferred<FileEntry[]>();
+    let extraReads = 0;
     const listFiles = vi.fn(
       async (dir = ""): Promise<FileEntry[]> => {
         if (dir === "") {
-          return [dirEntry("a"), dirEntry("extra")];
+          // Put "extra" before "a" so the background BFS scans "extra" first (getting
+          // extra/before.csv) and then pauses while awaiting "a".
+          return [dirEntry("extra"), dirEntry("a")];
+        }
+        if (dir === "extra") {
+          extraReads += 1;
+          return [
+            dataEntry(
+              extraReads === 1 ? "extra/before.csv" : "extra/mid_scan.csv",
+            ),
+          ];
         }
         if (dir === "a") {
           return subScan.promise;
-        }
-        if (dir === "extra") {
-          return [dataEntry("extra/mid_scan.csv")];
         }
         return [];
       },
@@ -95,24 +103,26 @@ describe("useWorkspaceTree (renderHook)", () => {
       { reactStrictMode: true },
     );
 
-    // Start background scan (pauses on "a").
+    // Start background scan: scans "" and "extra" (seeing before.csv), then pauses on "a".
     let scanPromise!: Promise<void>;
     await act(async () => {
       scanPromise = result.current.scanWorkspaceTree();
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
+    expect(extraReads).toBe(1);
 
-    // While scan is paused on "a", user explicitly expands "extra" which loads immediately.
+    // While scan is paused on "a", an explicit loadDirectory("extra") fetches newer contents
+    // (mid_scan.csv) within the same scan generation.
     await act(async () => {
-      result.current.handleToggleDir("extra");
-      await Promise.resolve();
+      await result.current.loadDirectory("extra");
     });
-    expect(result.current.expandedDirs.has("extra")).toBe(true);
+    expect(extraReads).toBe(2);
     expect(
       result.current.entriesByDir["extra"]?.map((e) => e.path),
     ).toEqual(["extra/mid_scan.csv"]);
 
-    // Finish the background scan; "extra" must remain populated.
+    // Finish the background scan; atomic commit must preserve the mid-scan extra/mid_scan.csv
+    // entry via scanGenExtraDirsRef rather than clobbering it back to extra/before.csv.
     await act(async () => {
       subScan.resolve([dataEntry("a/orders.csv")]);
       await scanPromise;
@@ -125,7 +135,7 @@ describe("useWorkspaceTree (renderHook)", () => {
     ).toEqual(["extra/mid_scan.csv"]);
     expect(
       result.current.workspaceDataFiles.map((e) => e.path),
-    ).toEqual(["a/orders.csv", "extra/mid_scan.csv"]);
+    ).toEqual(["extra/mid_scan.csv", "a/orders.csv"]);
   });
 
   it("expands and loads every ancestor directory via expandAndRefreshParentChain and collapses via handleCollapseAll", async () => {
@@ -152,9 +162,15 @@ describe("useWorkspaceTree (renderHook)", () => {
       "notebooks",
       "notebooks/2026",
     ]);
-    expect(result.current.entriesByDir[""]).toBeDefined();
-    expect(result.current.entriesByDir["notebooks"]).toBeDefined();
-    expect(result.current.entriesByDir["notebooks/2026"]).toBeDefined();
+    expect(result.current.entriesByDir[""]?.map((e) => e.path)).toEqual([
+      "notebooks",
+    ]);
+    expect(
+      result.current.entriesByDir["notebooks"]?.map((e) => e.path),
+    ).toEqual(["notebooks/2026"]);
+    expect(
+      result.current.entriesByDir["notebooks/2026"]?.map((e) => e.path),
+    ).toEqual(["notebooks/2026/q3.csv"]);
 
     act(() => {
       result.current.handleCollapseAll();

@@ -376,6 +376,16 @@ describe("useConflictResolution paired with useOpenTabs (renderHook)", () => {
     });
 
     expect(result.current.conflict.resolvingConflictByTab).toEqual({});
+    expect(writeFile).toHaveBeenLastCalledWith(
+      "sales.dsnb",
+      {
+        cells: [{ kind: "datascript", text: "from 'my_local_edit.csv'" }],
+      },
+      "v2",
+    );
+    expect(result.current.tabsState.activeTab.cells[0]!.text).toBe(
+      "from 'my_local_edit.csv'",
+    );
     expect(result.current.tabsState.activeTab.saveState).toMatchObject({
       status: "idle",
       version: "v3",
@@ -456,6 +466,7 @@ describe("useConflictResolution paired with useOpenTabs (renderHook)", () => {
     });
 
     expect(result.current.conflict.resolvingConflictByTab).toEqual({});
+    expect(writeFile).toHaveBeenCalledTimes(1);
     expect(showToast).not.toHaveBeenCalled();
   });
 

@@ -6,11 +6,6 @@ import {
   type UseGlobalShortcutsOptions,
 } from "../useGlobalShortcuts.ts";
 
-const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(
-  Navigator.prototype,
-  "platform",
-);
-
 function stubNavigatorPlatform(platform: string): void {
   Object.defineProperty(window.navigator, "platform", {
     configurable: true,
@@ -19,14 +14,6 @@ function stubNavigatorPlatform(platform: string): void {
 }
 
 function restoreNavigatorPlatform(): void {
-  if (originalPlatformDescriptor) {
-    Object.defineProperty(
-      Navigator.prototype,
-      "platform",
-      originalPlatformDescriptor,
-    );
-  }
-  // Remove own override on window.navigator if set.
   Reflect.deleteProperty(window.navigator, "platform");
 }
 
@@ -95,37 +82,39 @@ describe("useGlobalShortcuts (renderHook)", () => {
     });
     child.addEventListener("keydown", childListener);
 
-    const beforeUnmount = dispatchKeyDown(child, {
-      key: "b",
-      code: "KeyB",
-      metaKey: true,
-    });
-    expect(beforeUnmount.defaultPrevented).toBe(true);
-    expect(onToggleLeftPane).toHaveBeenCalledTimes(1);
+    try {
+      const beforeUnmount = dispatchKeyDown(child, {
+        key: "b",
+        code: "KeyB",
+        metaKey: true,
+      });
+      expect(beforeUnmount.defaultPrevented).toBe(true);
+      expect(onToggleLeftPane).toHaveBeenCalledTimes(1);
 
-    // Unmounting removes the capture-phase listener so subsequent keydowns are ignored.
-    unmount();
+      // Unmounting removes the capture-phase listener so subsequent keydowns are ignored.
+      unmount();
 
-    const keydownRemoveCalls = removeSpy.mock.calls.filter(
-      ([type]) => type === "keydown",
-    );
-    expect(keydownRemoveCalls.length).toBe(keydownAddCalls.length);
-    const lastAddedListener = keydownAddCalls[keydownAddCalls.length - 1]![1];
-    const lastRemovedCall =
-      keydownRemoveCalls[keydownRemoveCalls.length - 1]!;
-    expect(lastRemovedCall[1]).toBe(lastAddedListener);
-    expect(lastRemovedCall[2]).toBe(true);
+      const keydownRemoveCalls = removeSpy.mock.calls.filter(
+        ([type]) => type === "keydown",
+      );
+      expect(keydownRemoveCalls.length).toBe(keydownAddCalls.length);
+      const lastAddedListener = keydownAddCalls[keydownAddCalls.length - 1]![1];
+      const lastRemovedCall =
+        keydownRemoveCalls[keydownRemoveCalls.length - 1]!;
+      expect(lastRemovedCall[1]).toBe(lastAddedListener);
+      expect(lastRemovedCall[2]).toBe(true);
 
-    const afterUnmount = dispatchKeyDown(child, {
-      key: "b",
-      code: "KeyB",
-      metaKey: true,
-    });
-    expect(afterUnmount.defaultPrevented).toBe(false);
-    expect(onToggleLeftPane).toHaveBeenCalledTimes(1);
-
-    child.removeEventListener("keydown", childListener);
-    child.remove();
+      const afterUnmount = dispatchKeyDown(child, {
+        key: "b",
+        code: "KeyB",
+        metaKey: true,
+      });
+      expect(afterUnmount.defaultPrevented).toBe(false);
+      expect(onToggleLeftPane).toHaveBeenCalledTimes(1);
+    } finally {
+      child.removeEventListener("keydown", childListener);
+      child.remove();
+    }
   });
 
   it("picks up live updates when isReady, isModalOpen, and callbacks change without re-registering the listener", () => {
