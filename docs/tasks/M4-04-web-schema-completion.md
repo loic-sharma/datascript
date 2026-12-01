@@ -37,4 +37,4 @@ M4-17. `/api/schema` already exists from M4-01, and `describe` landed in M2-23.)
 - [x] (from M4-28 planning, 2026-11-29) If M4-28 has landed, single-clicking a data file opens a data file tab as well as selecting it: keep showing the Source Schema for the data file behind the active data file tab (and for attached tables when selected), and update WEB_UI.md §4.1/§4.3 to match. Either way, keep the **Insert `from '<rel>'`** quick action: M4-28 removes double-click and the plus icon for data files, which leaves it as the only way to put a data file into a notebook. *(M4-28 has not landed yet; `Insert from '<rel>'` is present in Source Schema and M4-28 will handle data file tabs when it lands.)*
 
 ## Follow-ups
-- (verified) Linux Playwright visual baselines generated via `update-web-snapshots.yml` (run `46580386009`) and inspected in both dark and light themes at 1280px and 1440px.
+- (verified) Linux Playwright visual baselines generated via `update-web-snapshots.yml` (runs `46580386009` and `46589144534`) and inspected in both dark and light themes at 1280px and 1440px.
