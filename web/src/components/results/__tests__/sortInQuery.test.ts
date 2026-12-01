@@ -18,8 +18,8 @@ describe("rewriteQueryWithSort", () => {
     expect(res.changed).toBe(true);
     expect(res.nextText).toBe("from 'orders.csv' | take 100 | sort by amount desc");
 
-    const asc = rewriteQueryWithSort("from 'orders.csv'", "customerId", "asc");
-    expect(asc.nextText).toBe("from 'orders.csv' | sort by customerId asc");
+    const asc = rewriteQueryWithSort("from 'orders.csv'", "customer_id", "asc");
+    expect(asc.nextText).toBe("from 'orders.csv' | sort by customer_id asc");
   });
 
   it("appends on a new line for multi-line queries", () => {
@@ -73,16 +73,16 @@ describe("rewriteQueryWithSort", () => {
       ].join("\n"),
     );
 
-    const trailingOrderBy = "from orders | order by customerId desc";
+    const trailingOrderBy = "from orders | order by customer_id desc";
     expect(rewriteQueryWithSort(trailingOrderBy, "amount", "asc").nextText).toBe(
       "from orders | sort by amount asc",
     );
   });
 
   it("appends a new sort after `| take N` or `| limit N` instead of rewriting an earlier sort", () => {
-    const withTake = "from orders | order by customerId desc | take 20";
+    const withTake = "from orders | order by customer_id desc | take 20";
     expect(rewriteQueryWithSort(withTake, "amount", "asc").nextText).toBe(
-      "from orders | order by customerId desc | take 20 | sort by amount asc",
+      "from orders | order by customer_id desc | take 20 | sort by amount asc",
     );
 
     const withLimit = "from orders | sort by revenue desc | limit 5";
@@ -101,9 +101,9 @@ describe("rewriteQueryWithSort", () => {
 
   it("ignores `| sort by` inside parenthesized subqueries", () => {
     const joined =
-      "from orders | join (from customers | sort by name asc) on customerId";
+      "from orders | join (from customers | sort by name asc) on customer_id";
     expect(rewriteQueryWithSort(joined, "amount", "desc").nextText).toBe(
-      "from orders | join (from customers | sort by name asc) on customerId | sort by amount desc",
+      "from orders | join (from customers | sort by name asc) on customer_id | sort by amount desc",
     );
   });
 
@@ -111,7 +111,7 @@ describe("rewriteQueryWithSort", () => {
     const cell = [
       "let o = from 'orders.csv';",
       "from o | take 5;",
-      "from o | summarize rev = sum(amount) by customerId | render barchart;",
+      "from o | summarize rev = sum(amount) by customer_id | render barchart;",
     ].join("\n");
 
     const res = rewriteQueryWithSort(cell, "rev", "desc", 1);
@@ -119,7 +119,7 @@ describe("rewriteQueryWithSort", () => {
       [
         "let o = from 'orders.csv';",
         "from o | take 5;",
-        "from o | summarize rev = sum(amount) by customerId | sort by rev desc | render barchart;",
+        "from o | summarize rev = sum(amount) by customer_id | sort by rev desc | render barchart;",
       ].join("\n"),
     );
   });

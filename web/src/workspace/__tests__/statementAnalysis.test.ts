@@ -52,14 +52,14 @@ describe("upstream-let staleness fingerprinting", () => {
       kind: "datascript",
       text: "let orders = from 'orders.csv';\nfrom orders | take 5",
     },
-    { kind: "datascript", text: "let minAmt = 10;" },
-    { kind: "datascript", text: "from orders | where amount > minAmt" },
+    { kind: "datascript", text: "let min_amt = 10;" },
+    { kind: "datascript", text: "from orders | where amount > min_amt" },
   ];
 
   it("extracts only upstream let statements in document order", () => {
     expect(extractUpstreamLetSegments(baseCells, 3)).toEqual([
       "let orders = from 'orders.csv'",
-      "let minAmt = 10",
+      "let min_amt = 10",
     ]);
   });
 
@@ -86,12 +86,12 @@ describe("upstream-let staleness fingerprinting", () => {
     const fpBefore = computeCellRunFingerprint(baseCells, 3);
 
     const editedLet: Cell[] = baseCells.map((c, i) =>
-      i === 2 ? { ...c, text: "let minAmt = 20;" } : c,
+      i === 2 ? { ...c, text: "let min_amt = 20;" } : c,
     );
     expect(computeCellRunFingerprint(editedLet, 3)).not.toBe(fpBefore);
 
     const editedOwn: Cell[] = baseCells.map((c, i) =>
-      i === 3 ? { ...c, text: "from orders | where amount > minAmt | take 5" } : c,
+      i === 3 ? { ...c, text: "from orders | where amount > min_amt | take 5" } : c,
     );
     expect(computeCellRunFingerprint(editedOwn, 3)).not.toBe(fpBefore);
 

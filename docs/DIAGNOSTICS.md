@@ -103,7 +103,7 @@ once, and is now the house style:
   true, a `sort` key without a direction). These lints run on the bound program; their codes and
   default severities are listed in one table, `datascript_compiler::lints::LINTS` (M1-14).
 - `info`: neutral facts (e.g. "render ignored: this runtime cannot draw charts", "join renamed
-  `customerId` to `customerId1`").
+  `customer_id` to `customer_id1`").
 
 At most 50 errors are reported per file; then one note says how many were omitted.
 

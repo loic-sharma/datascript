@@ -12,7 +12,7 @@ rules and formats by extension.
 
 ```ds
 from 'orders.csv'
-| summarize revenue = sum(amount) by customerId
+| summarize revenue = sum(amount) by customer_id
 | output 'out/revenue.csv';                          // format from the extension
 
 from 'orders.csv' | output 'out/orders.ndjson';     // .ndjson and .jsonl: newline-delimited

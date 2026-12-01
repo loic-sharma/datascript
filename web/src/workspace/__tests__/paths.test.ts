@@ -119,7 +119,7 @@ describe("Scratchpad save-location warning", () => {
       text: [
         "// from 'commented.csv'",
         "let orders = from 'data/orders.parquet';",
-        "from orders | lookup 'customers.csv' on customerId",
+        "from orders | lookup 'customers.csv' on customer_id",
       ].join("\n"),
     },
   ];

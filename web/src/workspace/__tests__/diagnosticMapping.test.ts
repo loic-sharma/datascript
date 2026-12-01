@@ -60,7 +60,7 @@ function makeDiag(overrides: Partial<CellDiagnostic> = {}): CellDiagnostic {
         },
       },
     ],
-    notes: ["columns available at this point: amount, customerId"],
+    notes: ["columns available at this point: amount, customer_id"],
     ...overrides,
   };
 }

@@ -33,9 +33,9 @@ async function getBrowserModKey(page: Page): Promise<"Meta" | "Control"> {
 const EDITOR_MOD_KEY = process.platform === "darwin" ? "Meta" : "Control";
 
 const SAMPLE_ORDERS_CSV =
-  "orderId,customerId,amount,timestamp\n1,c-001,120.5,2026-01-10T00:00:00Z\n2,c-002,89.0,2026-01-11T00:00:00Z\n";
+  "order_id,customer_id,amount,timestamp\n1,c-001,120.5,2026-01-10T00:00:00Z\n2,c-002,89.0,2026-01-11T00:00:00Z\n";
 const SAMPLE_CUSTOMERS_CSV =
-  "customerId,name,region\nc-001,Acme,EMEA\nc-002,Northwind,APAC\n";
+  "customer_id,name,region\nc-001,Acme,EMEA\nc-002,Northwind,APAC\n";
 
 test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
   test("multi-cell subfolder notebook: ../ relative path insertion & lossless consecutive auto-saves", async ({
@@ -1096,7 +1096,7 @@ test.describe("M4-02 visual-regression baselines (both themes @ 1280 & 1440)", (
     "",
     "```ds",
     "from orders",
-    "| join kind = inner customers on customerId",
+    "| join kind = inner customers on customer_id",
     "| summarize revenue = sum(amount), orders = count() by region",
     "| sort by revenue desc",
     "```",

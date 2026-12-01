@@ -7,13 +7,13 @@ on [Apache DataFusion](https://datafusion.apache.org/) by default. It works on t
 ```ds
 let orders = 'data/orders/*.parquet';
 
-let topCustomers = from orders
-| summarize revenue = sum(amount) by customerId
+let top_customers = from orders
+| summarize revenue = sum(amount) by customer_id
 | top 10 by revenue desc;
 
 from orders
-| join kind = inner topCustomers on customerId
-| summarize revenue = sum(amount) by customerId, month = startofmonth(timestamp)
+| join kind = inner top_customers on customer_id
+| summarize revenue = sum(amount) by customer_id, month = startofmonth(timestamp)
 | render timechart
 ```
 
@@ -34,16 +34,16 @@ ds run examples/top_customers.ds             # the example above, on the test fi
 Run a query given on the command line:
 
 ```bash
-ds run -e "from 'tests/data/orders.csv' | summarize orders = count(), revenue = sum(amount) by customerId | top 3 by revenue desc"
+ds run -e "from 'tests/data/orders.csv' | summarize orders = count(), revenue = sum(amount) by customer_id | top 3 by revenue desc"
 ```
 
 ```
-customerId | orders | revenue
-string     | long   | real
------------+--------+--------
-c-042      |      7 | 1250.5
-c-007      |      6 |  980.0
-c-113      |      4 |  402.25
+customer_id | orders | revenue
+string      | long   | real
+------------+--------+--------
+c-042       |      7 | 1250.5
+c-007       |      6 |  980.0
+c-113       |      4 |  402.25
 ```
 
 Check a script without running it. Every independent error is reported, with a fix when one is
@@ -58,7 +58,7 @@ error[DS1001]: unknown column `amout`
   |                                              ^^^^^ no column named `amout` here
   |
   = help: a column with a similar name exists: `amount`
-  = note: columns available at this point: orderId, customerId, amount, timestamp
+  = note: columns available at this point: order_id, customer_id, amount, timestamp
 ```
 
 Start the REPL with `ds`. Statements end with `;` or a blank line, `let`s are kept for the
