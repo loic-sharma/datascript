@@ -1,6 +1,6 @@
 # M2-40 — Categorical charts fall back to a `datetime` x-axis
 
-**Status:** done — Categorical charts (`barchart`, `columnchart`, `piechart`) fall back to the first unused `datetime` column when no `string` column is free, with updated `DS5002` wording, web Visualize menu support, shortened datetime category labels with full UTC tooltips, golden/unit tests, and spec/decision updates (D-073).
+**Status:** done — Categorical charts (`barchart`, `columnchart`, `piechart`) fall back to any unused typed column for x (`string` → other non-numeric typed column → numeric, broadened from `datetime`-only during review to match KQL's support for `bool`, `int`/`long`, `decimal`, `guid`, `timespan`, etc.), with updated `DS5002` checks, web Visualize menu support, shortened datetime category labels with full UTC tooltips, golden/unit tests, and spec/decision updates (D-073).
 **Depends on:** M1-10, M4-03
 **Crates:** `datascript-compiler`, `datascript-tests`; `web/`
 **Diagnostic codes:** none new; reuses `DS5002`. If a new code ever turns out to be needed, reserve
@@ -91,3 +91,8 @@ decision.
       pass, and `npm run test:unit` in `web/` passes.
 
 ## Follow-ups
+- Broadened from `datetime`-only to full type-first fallback (`string` → other non-numeric typed
+  column → numeric) during PR #71 review (recorded in D-073); `ds5002_barchart_without_string.dstest`
+  was replaced by `ds5002_barchart_single_numeric.dstest`, and `categorical_fallback_types.dstest`
+  covers `bool`, `timespan`, `int`, `long`, `real`, and `decimal` (`guid` and `dynamic` are
+  arrow-only until M2-10 / M2-03 and will automatically be picked up by the same rule).

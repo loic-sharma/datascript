@@ -576,8 +576,8 @@ an explicit spec on the plan, so the CLI, web UI, VS Code and WASM never disagre
 plots. **Roles and types** (§6.2): every kind gets defaults (the old text covered four of nine);
 defaults never reuse a column; `timespan` is not numeric for charts in M1 because frontends would
 need a unit, and can be added later without breaking specs. *(Amended by D-073: `barchart`,
-`columnchart` and `piechart` fall back to the first `datetime` column when no `string` column is
-available.)* **KQL alignment** (checked against
+`columnchart` and `piechart` fall back to any remaining typed column: first `string`, else first
+non-numeric typed column, else first numeric.)* **KQL alignment** (checked against
 Microsoft's render docs, 2026-11-21): y defaults to all numeric columns for bar, column and scatter
 charts; `card` shows the first row and takes only `title`; `kind = unstacked` is `default`;
 `piechart` takes `xtitle`, `ytitle` and `legend`. KQL kinds and properties DataScript lacks
@@ -1385,21 +1385,26 @@ PascalCase). This supersedes the PascalCase half of D-062 and the `Column1` nami
 - **Pasting KQL.** Queries that read `Count`, `Column1` or `ColumnName` need renaming when pasted
   from Kusto. *(M2-37, 2026-11-30.)*
 
-### D-073 — Categorical charts fall back to a `datetime` x-axis (M2-40)
+### D-073 — Categorical charts fall back to any typed column for the x-axis (M2-40)
 **Accepted.** For `barchart`, `columnchart` and `piechart`, the default x-axis is the first unused
-`string` column, else the first unused `datetime` column (amending D-047 and LANGUAGE.md §6.2).
+`string` column, else the first unused non-numeric typed column (`datetime`, `bool`, `timespan`,
+`guid`, `dynamic`), else the first unused numeric column (`int`, `long`, `real`, `decimal`), with y
+defaulting to all remaining numeric columns (or the first remaining numeric column for `piechart`)
+(amending D-047 and LANGUAGE.md §6.2).
 
-- **Why.** Summarizing by a time bucket and plotting bars (`summarize revenue = sum(amount) by month
-  = startofmonth(timestamp) | render columnchart`) is a common KQL idiom. Previously DataScript
-  only looked for a `string` column by default and rejected `(datetime, real)` with `DS5002`,
-  forcing an explicit `with (xcolumn = month)`.
-- **Why no numeric fallback.** Numeric columns are the default y-axis (all numeric columns for
-  `barchart`/`columnchart`, the first numeric column for `piechart`). Falling back to a numeric x
-  would steal a value column from y or change which column y plots. Users who want a numeric
-  category axis still pass `xcolumn = ...`, which continues to accept any typed column.
-- **Type-first rule preserved.** A result with both a `string` and a `datetime` column still picks
-  the `string` column regardless of column order (`≠ KQL`, which picks by position). When the
-  `string` column is already assigned to `series`, x falls back to the free `datetime` column.
+- **Why.** Grouping by non-string keys and charting bars (`summarize revenue = sum(amount) by month
+  = startofmonth(timestamp)`, `by is_vip`, `by year = datetime_part('year', timestamp)`,
+  `by bin(amount, 100)`, `by elapsed`, `by tenant_id`) is idiomatic KQL. Previously DataScript only
+  looked for a `string` column by default and rejected all of these with `DS5002`, forcing an
+  explicit `with (xcolumn = ...)`.
+- **Why type-first over positional (`≠ KQL`).** Keeps categorical charts consistent with the rest
+  of §6.2 (`timechart`, `linechart`, `areachart`), where defaults are chosen by type rather than
+  column order (D-047). A query with a numeric column before a label column (`project revenue,
+  customer_id | render columnchart` or `project revenue, is_vip | render columnchart`) still picks
+  the label column for x and leaves the numeric column for y instead of failing with `DS5002`.
+- **Single-numeric results.** When a result has only one numeric column and no other typed column,
+  default x takes that numeric column and y reports `DS5002` ("every one already fills another
+  role"), matching `linechart`, `areachart` and `scatterchart`.
 *(M2-40, 2026-11-30.)*
 
 ## Proposed (open questions)

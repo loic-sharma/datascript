@@ -944,7 +944,8 @@ impl Binder<'_> {
                     }
                     ChartKind::Scatterchart => pick(&y_accepts),
                     _ => pick(&|c| is_typed(c) && c.ty == Type::String)
-                        .or_else(|| pick(&|c| is_typed(c) && c.ty == Type::DateTime)),
+                        .or_else(|| pick(&|c| is_typed(c) && !is_numeric(c.ty)))
+                        .or_else(|| pick(&y_accepts)),
                 }
             }
         };
@@ -956,15 +957,10 @@ impl Binder<'_> {
                 }
             }
             None => {
-                let needs = match kind {
-                    ChartKind::Barchart | ChartKind::Columnchart | ChartKind::Piechart => {
-                        "a `string` or `datetime` column"
-                    }
-                    _ => x_needs(kind),
-                };
+                let needs = x_needs(kind);
                 let help = match kind {
                     ChartKind::Barchart | ChartKind::Columnchart | ChartKind::Piechart => {
-                        "name the x-axis column with `xcolumn = ...`; it can have any type"
+                        "add a column with `extend` or `summarize` before `render`"
                     }
                     _ => "convert a column with `extend` before `render`",
                 };
@@ -1045,12 +1041,7 @@ impl Binder<'_> {
     ) {
         let fits = |c: &Column| match role {
             Role::Y => y_accepts(c),
-            _ => match kind {
-                ChartKind::Barchart | ChartKind::Columnchart | ChartKind::Piechart => {
-                    is_typed(c) && matches!(c.ty, Type::String | Type::DateTime)
-                }
-                _ => x_accepts(kind, c),
-            },
+            _ => x_accepts(kind, c),
         };
         let has_some = cols.iter().any(|c| fits(c) && used.contains(&c.name));
         let tail = if has_some {

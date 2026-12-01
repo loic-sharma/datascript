@@ -1,15 +1,27 @@
-# DS5002: when the only string/datetime column already fills `series`, report every one is used.
+# DS5002: when all columns are used by explicit roles, x (or y) cannot be filled.
 mode: check
 schema: t(customer_id: string, revenue: real)
 ---- query
 from t
-| render columnchart with (series = customer_id)
+| render columnchart with (series = customer_id);
+
+from t
+| render columnchart with (series = customer_id, ycolumns = revenue)
 ---- expected
-error[DS5002]: `columnchart` needs a `string` or `datetime` column for the x-axis, but every one already fills another role
+error[DS5002]: `columnchart` needs a numeric column for the y-axis, but every one already fills another role
   --> query:2:10
   |
-2 | | render columnchart with (series = customer_id)
+2 | | render columnchart with (series = customer_id);
+  |          ^^^^^^^^^^^ no column for the y-axis
+  |
+  = help: compute one with `extend` or `summarize` before `render`
+  = note: the result's columns: customer_id: string, revenue: real
+
+error[DS5002]: `columnchart` needs a column with a type for the x-axis, but every one already fills another role
+  --> query:5:10
+  |
+5 | | render columnchart with (series = customer_id, ycolumns = revenue)
   |          ^^^^^^^^^^^ no column for the x-axis
   |
-  = help: name the x-axis column with `xcolumn = ...`; it can have any type
+  = help: add a column with `extend` or `summarize` before `render`
   = note: the result's columns: customer_id: string, revenue: real
