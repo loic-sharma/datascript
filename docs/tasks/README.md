@@ -150,7 +150,7 @@ Two shared files are touched by many tasks:
 | [M4-32](M4-32-web-live-checking.md) | Web UI: DataScript syntax highlighting & live notebook checking (v1) | M4-15 | done |
 | [M4-09](M4-09-web-results-grid.md) | Web UI: cell execution, virtualized Arrow grid & multi-result tabs | M4-32, M4-10 | done |
 | [M4-14](M4-14-export-full-result.md) | Export full result (server & UI) | M4-09 | todo |
-| [M4-03](M4-03-web-charts.md) | Charts from `RenderSpec` (Apache ECharts) | M4-09, M1-10 | todo |
+| [M4-03](M4-03-web-charts.md) | Charts from `RenderSpec` (Apache ECharts) | M4-09, M1-10 | done |
 | [M4-04](M4-04-web-schema-completion.md) | Web UI: Contextual Inspector — Result Profiler & Source Schema | M4-09 | todo |
 | [M4-33](M4-33-web-ide-completion.md) | Web UI & Server: IDE completion, hover & signature help | M4-32, M3-02, M2-13 | todo |
 | [M4-05](M4-05-web-shortcuts-polish.md) | Web UI: Command Mode, Command Palette & Quick Open | M4-09, M4-03, M4-04, M4-33, M4-16, M4-17 | todo |

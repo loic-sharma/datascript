@@ -524,6 +524,11 @@ clicking a column header's stats trigger.
       DataScript code remains the single source of truth (D-064).
     - Unrenderable specs (e.g. >500 distinct series or empty chart data) degrade gracefully with a
       clear explanatory banner and one-click switch to Table view—never hanging the tab.
+    - Inline charts require `Ctrl`/pinch to wheel-zoom so plain mouse-wheel scrolling in notebooks
+      is never hijacked (bare wheel zooms in fullscreen), and zoom/legend selections carry across
+      inline ↔ fullscreen transitions. In `stacked100` charts, shares are computed from all series
+      in the query result, so hiding a series in the legend preserves the remaining series' shares
+      of the total rather than rescaling to 100%.
 
 ### 4.3 Right Pane — Contextual Inspector (Collapsed by Default)
 
