@@ -12,3 +12,4 @@ error[DS4003]: timespan division by zero
   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^ the divisor is zero for at least one row
   |
   = help: filter out the zero divisors with `where`
+  = help: to keep all rows, guard the divisor with `iff(b == 0, null, a / b)`

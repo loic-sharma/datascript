@@ -10,4 +10,5 @@ error[DS4003]: integer modulo by zero
 2 | | extend m = 10 % (strlen(customer_id) - 5)
   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the divisor is zero for at least one row
   |
-  = help: convert to `real` to get `inf` or `NaN` instead, or filter out the zero divisors with `where`
+  = help: filter out the zero divisors with `where`
+  = help: to keep all rows, guard the divisor with `iff(b == 0, null, a % b)`
