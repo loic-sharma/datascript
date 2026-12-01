@@ -1,7 +1,7 @@
 # M4-05 — Web UI: Command Mode, Command Palette & Quick Open
 
 **Status:** todo
-**Depends on:** M4-09, M4-03, M4-04, M4-16, M4-17
+**Depends on:** M4-09, M4-03, M4-04, M4-33, M4-16, M4-17
 **Crates:** `web/`
 **Diagnostic codes:** none
 

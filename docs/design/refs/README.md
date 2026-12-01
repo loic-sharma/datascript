@@ -41,7 +41,7 @@ below are approximate, read from screenshots, and are starting points for `DESIG
 - **M4 v1 main screens:** file tree, notebook with DataScript and Markdown cells, result grid, inspector,
   diagnostics, add-cell dividers, Scratchpad.
 - **Component sheet only (later tasks):** tabs (M4-17), quick open (M4-05), completion and hover cards
-  (M4-04/M4-32). Design these so the language is consistent, but do not put them on the main screens.
+  (M4-33/M4-32). Design these so the language is consistent, but do not put them on the main screens.
 - **Not yet specced** (no task builds these yet; propose only): clicking a grid cell to inspect its value,
   collapsing a query or cell, resizing a result's height, pinned tabs.
 

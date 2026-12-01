@@ -37,7 +37,7 @@ Both need this; do it once, first.
 - In-memory columns go through the same widening as file columns (LANGUAGE.md §5.1, D-012), so a
   pandas `int32` column is `long` and a `Timestamp(ns)` is `datetime`.
 - Host tables are listed with their schemas, for `.tables`-style listings. Offering them in
-  completion is M4-04's "Carried over" item about `ide::complete` and host tables; this listing is
+  completion is M4-33's "Carried over" item about `ide::complete` and host tables; this listing is
   what it can use.
 - Note in ARCHITECTURE.md (§ Engine abstraction) how hosts register tables.
 

@@ -151,8 +151,9 @@ Two shared files are touched by many tasks:
 | [M4-09](M4-09-web-results-grid.md) | Web UI: cell execution, virtualized Arrow grid & multi-result tabs | M4-32, M4-10 | done |
 | [M4-14](M4-14-export-full-result.md) | Export full result (server & UI) | M4-09 | todo |
 | [M4-03](M4-03-web-charts.md) | Charts from `RenderSpec` (Apache ECharts) | M4-09, M1-10 | todo |
-| [M4-04](M4-04-web-schema-completion.md) | Result profiler, source schema inspector & IDE completion | M4-09, M3-02, M2-13 | todo |
-| [M4-05](M4-05-web-shortcuts-polish.md) | Web UI: Command Mode, Command Palette & Quick Open | M4-09, M4-03, M4-04, M4-16, M4-17 | todo |
+| [M4-04](M4-04-web-schema-completion.md) | Web UI: Contextual Inspector — Result Profiler & Source Schema | M4-09 | todo |
+| [M4-33](M4-33-web-ide-completion.md) | Web UI & Server: IDE completion, hover & signature help | M4-32, M3-02, M2-13 | todo |
+| [M4-05](M4-05-web-shortcuts-polish.md) | Web UI: Command Mode, Command Palette & Quick Open | M4-09, M4-03, M4-04, M4-33, M4-16, M4-17 | todo |
 | [M4-16](M4-16-web-file-management.md) | Web UI: safe file & folder management | M4-02, M4-10, M4-20 | todo |
 | [M4-17](M4-17-web-tabs-outline.md) | Web UI: tab pinning, Outline & Scope | M4-09, M4-04 | todo |
 | [M4-06](M4-06-notebook-cli-lsp.md) | `.dsnb` notebooks in CLI (`ds run`/`ds check`) and LSP / VS Code | M4-08, M4-13, M3-01, M3-02 | done |
@@ -176,7 +177,7 @@ Two shared files are touched by many tasks:
 |---|---|---|---|
 | [M5-01](M5-01-wasm-build.md) | Build the engine for wasm32 | M1-13, M2-13 | todo |
 | [M5-02](M5-02-wasm-js-api.md) | JS/TS API (`@datascript/wasm`) | M5-01, M3-02, M4-08, M4-13, M2-13 | todo |
-| [M5-03](M5-03-wasm-playground.md) | WASM runtime adapter and playground | M5-02, M4-02, M4-09, M4-14, M4-03, M4-04, M2-13 | todo |
+| [M5-03](M5-03-wasm-playground.md) | WASM runtime adapter and playground | M5-02, M4-02, M4-09, M4-14, M4-03, M4-04, M4-33, M2-13 | todo |
 | [M5-04](M5-04-parity-tests.md) | CLI ↔ WASM parity tests | M5-02 | todo |
 
 ## M6 — Release readiness
@@ -269,3 +270,14 @@ one test in `datascript-syntax`); and `datascript-lsp`/`lsp_run.rs`/`editors/vsc
 for M2-32, because verifying compiler fixes in the golden harness fails on M2-32's unquoted
 did-you-mean edits. M2-31 and M3-10 both edit `crates/datascript-cli` (`main.rs` and `Cargo.toml`
 respectively); coordinate if both run at once.
+
+M4-04 was split (2026-11-30) into M4-04 (the collapsible right-hand Contextual Inspector:
+client-side Result Profiler over Arrow batches and Source Schema viewer with Insert, Preview and
+Describe, `web/` only, depending on M4-09) and M4-33 (IDE completion, hover and signature help:
+host-table support in `datascript_compiler::ide::complete` and the CLI REPL, `POST /api/complete`,
+`/api/hover` and `/api/signature-help` in `datascript-server`, and CodeMirror 6 wiring in `web/`,
+depending on M4-32, M3-02 and M2-13). M4-04 and M4-33 have no dependency on each other and can run
+in either order or in parallel: they touch mostly disjoint files (`InspectorPane.tsx` and profiler
+modules vs. `datascript-compiler`, `datascript-cli`, `datascript-server`, `web/src/runtime/` and
+`web/src/editor/`), with only minor shared wiring in `WorkspaceShell.tsx` and `Runtime` if both run
+at once. M4-17 needs only M4-04 (not M4-33); M4-05 and M5-03 depend on both M4-04 and M4-33.
