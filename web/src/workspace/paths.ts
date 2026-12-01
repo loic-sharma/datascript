@@ -1,4 +1,15 @@
+import {
+  formatDataScriptIdentifier,
+  quoteDataScriptString,
+  RESERVED_IDENTIFIERS,
+} from "../components/results/identifiers.ts";
 import type { Cell } from "../runtime/types.ts";
+
+export {
+  formatDataScriptIdentifier,
+  quoteDataScriptString,
+  RESERVED_IDENTIFIERS,
+};
 
 /**
  * Sentinel value used in Radix Select for the workspace root folder, because
@@ -90,20 +101,6 @@ export function relativePosixPath(fromDir: string, targetPath: string): string {
 }
 
 /**
- * Escapes and wraps a path as a single-quoted DataScript string literal (`LANGUAGE.md §1`).
- */
-export function quoteDataScriptString(value: string): string {
-  const escaped = value
-    .replace(/\\/g, "\\\\")
-    .replace(/'/g, "\\'")
-    .replace(/\n/g, "\\n")
-    .replace(/\r/g, "\\r")
-    .replace(/\t/g, "\\t")
-    .replace(/\0/g, "\\0");
-  return `'${escaped}'`;
-}
-
-/**
  * Returns true if the cursor offset inside `docText` is right after a clause keyword that accepts
  * a bare table name (`from `, `join `, `lookup `, `union `), excluding file reader calls like
  * `read_csv(` where a host table name is invalid.
@@ -138,7 +135,9 @@ export function isTablePosition(docText: string, cursorOffset: number): boolean 
 export interface FormatDataFileSnippetOptions {
   /** When true, generates a quick preview query (`from '<rel>' | take 100`). */
   preview?: boolean;
-  /** When true (and not `preview`), omits the leading `from ` because the cursor is already in a table position. */
+  /** When true (and not `preview`), generates a describe query (`from '<rel>' | describe`). */
+  describe?: boolean;
+  /** When true (and not `preview`/`describe`), omits the leading `from ` because the cursor is already in a table position. */
   tablePosition?: boolean;
 }
 
@@ -157,14 +156,48 @@ export function formatDataFileSnippet(
   if (options.preview) {
     return `from ${quoted} | take 100`;
   }
+  if (options.describe) {
+    return `from ${quoted} | describe`;
+  }
   if (options.tablePosition) {
     return quoted;
   }
   return `from ${quoted}`;
 }
 
+export type SourceSnippetMode = "insert" | "preview" | "describe";
+
+/**
+ * Formats a DataScript snippet (`from '<rel>'`, `from '<rel>' | take 100`, or
+ * `from '<rel>' | describe`) for either a workspace data file or an attached host table.
+ */
+export function formatSourceSnippet(
+  activeDocumentPath: string | null | undefined,
+  source:
+    | { readonly kind: "file"; readonly path: string }
+    | { readonly kind: "table"; readonly name: string },
+  mode: SourceSnippetMode = "insert",
+  options: { readonly tablePosition?: boolean } = {},
+): string {
+  if (source.kind === "file") {
+    return formatDataFileSnippet(activeDocumentPath, source.path, {
+      preview: mode === "preview",
+      describe: mode === "describe",
+      tablePosition: mode === "insert" && options.tablePosition,
+    });
+  }
+  const ident = formatDataScriptIdentifier(source.name);
+  if (mode === "preview") {
+    return `from ${ident} | take 100`;
+  }
+  if (mode === "describe") {
+    return `from ${ident} | describe`;
+  }
+  return options.tablePosition ? ident : `from ${ident}`;
+}
+
 /** Strips `//` line comments and `/* ... *\/` block comments while preserving string literals. */
-function stripDataScriptComments(source: string): string {
+export function stripDataScriptComments(source: string): string {
   let out = "";
   let i = 0;
   while (i < source.length) {
@@ -226,6 +259,34 @@ function stripDataScriptComments(source: string): string {
     i += 1;
   }
   return out;
+}
+
+/**
+ * Appends a standalone DataScript statement onto an existing `.ds` script, inserting a `;`
+ * separator when the existing script does not already end with one—and placing `;` on a new
+ * line when the script ends in a `//` line comment so the semicolon is never commented out.
+ */
+export function appendStatementToScript(
+  existingText: string,
+  statement: string,
+): string {
+  const trimmed = existingText.trimEnd();
+  if (trimmed.length === 0) {
+    return statement;
+  }
+  const stripped = stripDataScriptComments(trimmed);
+  const strippedTrimmed = stripped.trimEnd();
+  if (strippedTrimmed.length === 0 || strippedTrimmed.endsWith(";")) {
+    return `${trimmed}\n\n${statement}`;
+  }
+  const lastRawLine = trimmed.slice(trimmed.lastIndexOf("\n") + 1);
+  const lastStrippedLine = stripped.slice(stripped.lastIndexOf("\n") + 1);
+  const endsWithLineComment =
+    lastStrippedLine.trimEnd().length < lastRawLine.trimEnd().length;
+  if (endsWithLineComment) {
+    return `${trimmed}\n;\n\n${statement}`;
+  }
+  return `${trimmed};\n\n${statement}`;
 }
 
 const URI_OR_ABS_RE = /^(?:\/|[a-zA-Z]:[\\/]|[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)/;

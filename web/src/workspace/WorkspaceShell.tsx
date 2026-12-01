@@ -45,6 +45,10 @@ import { useConflictResolution } from "./useConflictResolution.ts";
 import { useFileCreation } from "./useFileCreation.ts";
 import { useGlobalShortcuts } from "./useGlobalShortcuts.ts";
 import {
+  DEFAULT_INSPECTOR_WIDTH,
+  useInspectorState,
+} from "./useInspectorState.ts";
+import {
   EMPTY_TAB_CHECK_STATE,
   canApplySuggestionForTab,
   computeCheckSignature,
@@ -59,7 +63,6 @@ const DEFAULT_LEFT_WIDTH = 256;
 const MIN_LEFT_WIDTH = 180;
 const MAX_LEFT_WIDTH = 480;
 
-const DEFAULT_RIGHT_WIDTH = 320;
 const MIN_RIGHT_WIDTH = 240;
 const MAX_RIGHT_WIDTH = 520;
 
@@ -83,7 +86,7 @@ export interface WorkspaceShellProps {
  * - Left pane: working-directory tree, live filter, hidden toggle, New Notebook, Attached Tables
  * - Center pane: multi-file tab bar (D-069), cell list / script editor, Scratchpad quick-preview,
  *   debounced auto-save via `FileSaveQueue`, and 409 conflict banner
- * - Right pane: collapsible inspector shell (starts collapsed; populated in M4-04)
+ * - Right pane: collapsible Contextual Inspector (Result Profiler & Source Schema, starts collapsed)
  */
 export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const { resolved: resolvedTheme, setTheme } = useTheme();
@@ -94,15 +97,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   });
   const [connectAttempt, setConnectAttempt] = useState(0);
 
-  // Pane layout state (right pane starts collapsed per WEB_UI.md §4)
+  // Left pane layout state (right-pane Contextual Inspector state lives in `useInspectorState`)
   const [leftOpen, setLeftOpen] = useState(true);
-  const [rightOpen, setRightOpen] = useState(false);
   const [leftWidth, setLeftWidth] = useState(DEFAULT_LEFT_WIDTH);
-  const [rightWidth, setRightWidth] = useState(DEFAULT_RIGHT_WIDTH);
-  const [selectedSource, setSelectedSource] = useState<SelectedSource | null>(
-    null,
-  );
-  const [inspectedColumn, setInspectedColumn] = useState<string | null>(null);
 
   // Dialogs & toast feedback
   const [newNotebookOpen, setNewNotebookOpen] = useState(false);
@@ -155,6 +152,15 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     defaultRowLimit,
   });
 
+  const inspector = useInspectorState({
+    tabs: tabsState.tabs,
+    activeTab: tabsState.activeTab,
+    tabsRef: tabsState.tabsRef,
+    handleFocusCell: tabsState.handleFocusCell,
+    execution,
+    defaultRowLimit,
+  });
+
   const snippets = useSnippetInsertion({
     tabsRef: tabsState.tabsRef,
     activeTabIdRef: tabsState.activeTabIdRef,
@@ -163,9 +169,21 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     saveQueues: tabsState.saveQueues,
     requestEditorFocus: tabsState.requestEditorFocus,
     handleCellChange: tabsState.handleCellChange,
-    onRunCellAfterPreview: (tabId, cellId, cellsOverride) => {
-      void execution.runCell(tabId, cellId, { mode: "cell", cellsOverride });
-    },
+    handleScriptChange: tabsState.handleScriptChange,
+    onRunCellAfterPreview: inspector.withProfileFocusReset(
+      (tabId, cellId, cellsOverride) => {
+        void execution.runCell(tabId, cellId, { mode: "cell", cellsOverride });
+      },
+    ),
+    onRunScriptAfterSnippet: inspector.withProfileFocusReset(
+      (tabId, scriptTextOverride, mode, statementIndex) => {
+        void execution.runScript(tabId, {
+          mode,
+          statementIndex,
+          scriptTextOverride,
+        });
+      },
+    ),
   });
 
   const fileCreation = useFileCreation({
@@ -210,6 +228,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     scanWorkspaceTree: tree.scanWorkspaceTree,
     refreshDirsForChanges: tree.refreshDirsForChanges,
     triggerImmediateCheck: liveCheck.triggerImmediateCheck,
+    onWorkspaceChanged: inspector.handleWorkspaceChanged,
   });
 
   const {
@@ -593,15 +612,28 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     [runtime, showToast],
   );
 
-  const handleSelectSource = useCallback((source: SelectedSource) => {
-    setInspectedColumn(null);
-    setSelectedSource(source);
-  }, []);
+  const { runKeepingInspectorMode } = inspector;
 
-  const handleInspectColumn = useCallback((columnName: string) => {
-    setInspectedColumn(columnName);
-    setRightOpen(true);
-  }, []);
+  const handleInsertSelectedSourceKeepingMode = useCallback(
+    (source: SelectedSource) => {
+      runKeepingInspectorMode(() => snippets.handleInsertSelectedSource(source));
+    },
+    [runKeepingInspectorMode, snippets],
+  );
+
+  const handleInsertDataFileKeepingMode = useCallback(
+    (entry: Parameters<typeof snippets.handleInsertDataFile>[0]) => {
+      runKeepingInspectorMode(() => snippets.handleInsertDataFile(entry));
+    },
+    [runKeepingInspectorMode, snippets],
+  );
+
+  const handleInsertHostTableKeepingMode = useCallback(
+    (tableName: string) => {
+      runKeepingInspectorMode(() => snippets.handleInsertHostTable(tableName));
+    },
+    [runKeepingInspectorMode, snippets],
+  );
 
   // Initial workspace connection
   const { scanWorkspaceTree, scanFoldersForPicker, treeScanTruncated } = tree;
@@ -681,7 +713,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       gridFullscreenOpen ||
       tabsState.pendingDiscardTab !== null,
     onToggleLeftPane: () => setLeftOpen((v) => !v),
-    onToggleRightPane: () => setRightOpen((v) => !v),
+    onToggleRightPane: inspector.handleToggleRightPane,
     onSave: () => {
       tabsState.handleSaveActiveTab({
         canSaveScratchpad:
@@ -690,9 +722,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         onOpenSaveScratchpad: openSaveScratchpadDialog,
       });
     },
-    onRunAll: () => {
-      void execution.runAll(tabsState.activeTabIdRef.current);
-    },
+    onRunAll: () =>
+      inspector.handleRunAllWithInspector(tabsState.activeTabIdRef.current),
     onCancelRun: () => {
       execution.cancelTabRuns(tabsState.activeTabIdRef.current);
     },
@@ -767,17 +798,20 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             treeScanTruncated={tree.treeScanTruncated}
             treeError={tree.treeError}
             activeFilePath={activeTab.path}
-            selectedSource={selectedSource}
+            selectedSource={inspector.selectedSource}
             hostTables={info.hostTables}
             onToggleDir={tree.handleToggleDir}
             onCollapseAll={tree.handleCollapseAll}
             onToggleHidden={tree.handleToggleHidden}
             onNewNotebook={openNewNotebookDialog}
             onRetryLoad={() => void tree.scanWorkspaceTree()}
-            onOpenFile={tabsState.handleOpenFile}
-            onSelectSource={handleSelectSource}
-            onInsertDataFile={snippets.handleInsertDataFile}
-            onInsertHostTable={snippets.handleInsertHostTable}
+            onOpenFile={(entry) => {
+              inspector.clearFocusedColumn();
+              tabsState.handleOpenFile(entry);
+            }}
+            onSelectSource={inspector.handleSelectSource}
+            onInsertDataFile={handleInsertDataFileKeepingMode}
+            onInsertHostTable={handleInsertHostTableKeepingMode}
           />
           <Splitter
             aria-label="Resize files sidebar"
@@ -796,17 +830,26 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           tabs={tabsState.tabs}
           activeTabId={activeTab.id}
           leftOpen={leftOpen}
-          rightOpen={rightOpen}
+          rightOpen={inspector.rightOpen}
           resolvedTheme={resolvedTheme}
           isActiveTabRunning={execution.isTabRunning(activeTab.id)}
-          onSelectTab={tabsState.handleSelectTab}
-          onCloseTab={(id) => void tabsState.handleCloseTab(id)}
-          onNewScratchpad={tabsState.handleNewScratchpad}
+          onSelectTab={(id) => {
+            inspector.clearFocusedColumn();
+            tabsState.handleSelectTab(id);
+          }}
+          onCloseTab={(id) => {
+            inspector.clearFocusedColumn();
+            void tabsState.handleCloseTab(id);
+          }}
+          onNewScratchpad={() => {
+            inspector.clearFocusedColumn();
+            tabsState.handleNewScratchpad();
+          }}
           onSaveScratchpad={openSaveScratchpadDialog}
-          onRunAll={() => void execution.runAll(activeTab.id)}
+          onRunAll={() => inspector.handleRunAllWithInspector(activeTab.id)}
           onCancelActiveTab={() => execution.cancelTabRuns(activeTab.id)}
           onToggleLeft={() => setLeftOpen((v) => !v)}
-          onToggleRight={() => setRightOpen((v) => !v)}
+          onToggleRight={inspector.handleToggleRightPane}
           onToggleTheme={handleToggleTheme}
         />
 
@@ -821,6 +864,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           scriptOutput={
             execution.outputsByTabId[activeTab.id]?.[SCRIPT_OUTPUT_KEY] ?? null
           }
+          activeSubTabByTarget={inspector.activeTabSubTabs}
           workspaceRowLimit={info.prefs.rowLimit}
           editorStateCache={tabsState.editorStateCacheRef.current}
           editorDiagnosticsCache={tabsState.editorDiagnosticsCacheRef.current}
@@ -832,7 +876,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onRegisterEditorHandle={tabsState.handleRegisterEditorHandle}
           onCellChange={tabsState.handleCellChange}
           onScriptChange={tabsState.handleScriptChange}
-          onFocusCell={tabsState.handleFocusCell}
+          onFocusCell={inspector.handleFocusCellWithInspector}
           onAddCell={tabsState.handleAddCell}
           onDeleteCell={tabsState.handleDeleteCell}
           onMoveCell={tabsState.handleMoveCell}
@@ -841,19 +885,18 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onApplyFix={handleApplyFix}
           onJumpToSpan={handleJumpToSpan}
           onJumpToSpanFromRun={handleJumpToSpanFromRun}
-          onRunCell={(tabId, cellId) => void execution.runCell(tabId, cellId)}
-          onRunStatementAtCursor={(tabId, target) =>
-            void execution.runStatementAtCursor(tabId, target)
+          onRunCell={inspector.handleRunCellWithInspector}
+          onRunStatementAtCursor={
+            inspector.handleRunStatementAtCursorWithInspector
           }
-          onRunCellAndBelow={(tabId, cellId) =>
-            void execution.runCellAndBelow(tabId, cellId)
-          }
-          onRunScript={(tabId) => void execution.runScript(tabId)}
+          onRunCellAndBelow={inspector.handleRunCellAndBelowWithInspector}
+          onRunScript={inspector.handleRunScriptWithInspector}
           onCancelRun={execution.cancelTarget}
-          onClearCellOutput={execution.clearCellOutput}
+          onClearCellOutput={inspector.handleClearCellOutput}
           onSortInQuery={handleSortInQuery}
           onVisualizeQuery={handleVisualizeQuery}
-          onInspectColumn={handleInspectColumn}
+          onInspectColumn={inspector.handleInspectColumn}
+          onActiveSubTabChange={inspector.handleActiveSubTabChange}
           onChangeRowLimit={handleChangeRowLimit}
           onGridFullscreenChange={setGridFullscreenOpen}
           onPreviewDataFile={snippets.handlePreviewDataFile}
@@ -867,24 +910,36 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       </main>
 
       {/* Right pane + splitter (collapsed by default) */}
-      {rightOpen && (
+      {inspector.rightOpen && (
         <>
           <Splitter
             aria-label="Resize inspector sidebar"
             inverted
-            value={rightWidth}
+            value={inspector.rightWidth}
             min={MIN_RIGHT_WIDTH}
             max={MAX_RIGHT_WIDTH}
-            onResize={setRightWidth}
-            onReset={() => setRightWidth(DEFAULT_RIGHT_WIDTH)}
+            onResize={inspector.setRightWidth}
+            onReset={() => inspector.setRightWidth(DEFAULT_INSPECTOR_WIDTH)}
           />
           <InspectorPane
-            width={rightWidth}
-            selectedSource={selectedSource}
-            inspectedColumn={inspectedColumn}
+            runtime={runtime}
+            width={inspector.rightWidth}
+            mode={inspector.inspectorMode}
+            onModeChange={inspector.setInspectorMode}
+            selectedSource={inspector.selectedSource}
+            schemaRefreshNonce={inspector.schemaRefreshNonce}
+            activeProfileContext={inspector.activeProfileContext}
+            focusedColumn={inspector.focusedProfileColumn}
+            onConsumeFocusedColumn={inspector.clearFocusedColumn}
             activeFilePath={activeTab.path}
-            onClose={() => setRightOpen(false)}
-            onInsertSelectedSource={snippets.handleInsertSelectedSource}
+            activeTabKind={activeTab.kind}
+            activeTabActionsDisabled={
+              activeTab.loading || activeTab.loadError !== null
+            }
+            onClose={inspector.handleCloseRightPane}
+            onInsertSelectedSource={handleInsertSelectedSourceKeepingMode}
+            onPreviewSelectedSource={snippets.handlePreviewSelectedSource}
+            onDescribeSelectedSource={snippets.handleDescribeSelectedSource}
           />
         </>
       )}

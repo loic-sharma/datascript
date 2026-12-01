@@ -219,6 +219,22 @@ export function typeGlyphForColumn(
           return "{}";
         }
       }
+      const arrowName = col.arrowType ?? col.type;
+      if (/^(?:Struct|List|LargeList|FixedSizeList|Map)\b/i.test(arrowName)) {
+        return "{}";
+      }
+      if (/^(?:Int|UInt|Float|Decimal)\d*/i.test(arrowName)) {
+        return "#";
+      }
+      if (/^(?:Timestamp|Date)/i.test(arrowName)) {
+        return "dt";
+      }
+      if (/^(?:Duration|Interval)/i.test(arrowName)) {
+        return "ts";
+      }
+      if (/^Boolean\b/i.test(arrowName)) {
+        return "b";
+      }
       return "T";
     }
   }
@@ -360,7 +376,7 @@ export function formatDecimalBigInt(unscaled: bigint, scale: number): string {
   return `${sign}${intPart}.${fracPart}`;
 }
 
-function readDecimalBigInt(value: unknown): bigint | null {
+export function readDecimalBigInt(value: unknown): bigint | null {
   if (value instanceof Uint32Array) {
     return decimalWordsToBigInt(value);
   }
@@ -413,7 +429,7 @@ export function formatDynamicJsonValue(
   };
 }
 
-function readTimestampMicrosFromData(
+export function readTimestampMicrosFromData(
   colData: Data,
   localRow: number,
 ): bigint | null {
@@ -445,7 +461,7 @@ function readTimestampMicrosFromData(
   }
 }
 
-function readDurationMicrosFromData(
+export function readDurationMicrosFromData(
   colData: Data,
   fallbackValue: unknown,
 ): bigint | null {
@@ -476,7 +492,7 @@ function readDurationMicrosFromData(
   }
 }
 
-function isDataNullAt(colData: Data, localRow: number): boolean {
+export function isDataNullAt(colData: Data, localRow: number): boolean {
   if (DataType.isNull(colData.type)) {
     return true;
   }

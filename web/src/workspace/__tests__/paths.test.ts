@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  appendStatementToScript,
   basenamePosix,
   buildScratchpadSaveWarning,
   dirnamePosix,
@@ -7,6 +8,8 @@ import {
   extractRelativeSourcePaths,
   formatBytes,
   formatDataFileSnippet,
+  formatDataScriptIdentifier,
+  formatSourceSnippet,
   isHostTablePosition,
   isTablePosition,
   normalizeNewWorkspaceFilePath,
@@ -108,6 +111,147 @@ describe("notebook-relative path calculation", () => {
         tablePosition: true,
       }),
     ).toBe("'../data/orders.parquet'");
+  });
+
+  it("formats subfolder-relative Insert, Preview, and Describe snippets for files and host tables", () => {
+    expect(
+      formatDataFileSnippet("notebooks/sales.dsnb", "data/orders.csv", {
+        describe: true,
+      }),
+    ).toBe("from '../data/orders.csv' | describe");
+    expect(
+      formatDataFileSnippet(
+        "notebooks/2026/q3/sales.dsnb",
+        "data/orders.parquet",
+        { describe: true },
+      ),
+    ).toBe("from '../../../data/orders.parquet' | describe");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "file", path: "data/orders.csv" },
+        "insert",
+      ),
+    ).toBe("from '../data/orders.csv'");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "file", path: "data/orders.csv" },
+        "preview",
+      ),
+    ).toBe("from '../data/orders.csv' | take 100");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "file", path: "data/orders.csv" },
+        "describe",
+      ),
+    ).toBe("from '../data/orders.csv' | describe");
+
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "live_events" },
+        "insert",
+      ),
+    ).toBe("from live_events");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "live_events" },
+        "insert",
+        { tablePosition: true },
+      ),
+    ).toBe("live_events");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "live_events" },
+        "preview",
+      ),
+    ).toBe("from live_events | take 100");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "live_events" },
+        "describe",
+      ),
+    ).toBe("from live_events | describe");
+
+    expect(formatDataScriptIdentifier("live_events")).toBe("live_events");
+    expect(formatDataScriptIdentifier("sales-2026")).toBe("['sales-2026']");
+    expect(formatDataScriptIdentifier("order id")).toBe("['order id']");
+    // Exact LANGUAGE.md §1.1 case-sensitive reserved words
+    for (const kw of ["let", "true", "false", "null", "and", "or", "not"]) {
+      expect(formatDataScriptIdentifier(kw)).toBe(`['${kw}']`);
+    }
+    // Case-sensitive: uppercase variants and contextual keywords remain bare identifiers
+    expect(formatDataScriptIdentifier("NULL")).toBe("NULL");
+    expect(formatDataScriptIdentifier("True")).toBe("True");
+    expect(formatDataScriptIdentifier("LET")).toBe("LET");
+    expect(formatDataScriptIdentifier("in")).toBe("in");
+    expect(formatDataScriptIdentifier("between")).toBe("between");
+
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "let" },
+        "insert",
+      ),
+    ).toBe("from ['let']");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "let" },
+        "preview",
+      ),
+    ).toBe("from ['let'] | take 100");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "let" },
+        "describe",
+      ),
+    ).toBe("from ['let'] | describe");
+  });
+
+  it("appends statements to `.ds` scripts safely across semicolons and trailing line comments (M1)", () => {
+    expect(appendStatementToScript("", "from 'a.csv' | describe")).toBe(
+      "from 'a.csv' | describe",
+    );
+    expect(
+      appendStatementToScript("from 'a.csv' | take 5", "from 'a.csv' | describe"),
+    ).toBe("from 'a.csv' | take 5;\n\nfrom 'a.csv' | describe");
+    expect(
+      appendStatementToScript("from 'a.csv' | take 5;", "from 'a.csv' | describe"),
+    ).toBe("from 'a.csv' | take 5;\n\nfrom 'a.csv' | describe");
+    expect(
+      appendStatementToScript(
+        "from 'a.csv' | take 5 // check rows",
+        "from 'a.csv' | describe",
+      ),
+    ).toBe("from 'a.csv' | take 5 // check rows\n;\n\nfrom 'a.csv' | describe");
+    expect(
+      appendStatementToScript(
+        "from 'a.csv' | take 5; // done",
+        "from 'a.csv' | describe",
+      ),
+    ).toBe("from 'a.csv' | take 5; // done\n\nfrom 'a.csv' | describe");
+    expect(
+      appendStatementToScript("// header comment", "from 'a.csv' | describe"),
+    ).toBe("// header comment\n\nfrom 'a.csv' | describe");
+    expect(
+      appendStatementToScript(
+        "from 'a.csv' | take 5 /* block note */",
+        "from 'a.csv' | describe",
+      ),
+    ).toBe("from 'a.csv' | take 5 /* block note */\n;\n\nfrom 'a.csv' | describe");
+    expect(
+      appendStatementToScript(
+        "from 'a.csv' | take 5; /* block note */",
+        "from 'a.csv' | describe",
+      ),
+    ).toBe("from 'a.csv' | take 5; /* block note */\n\nfrom 'a.csv' | describe");
   });
 });
 

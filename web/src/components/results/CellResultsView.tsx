@@ -111,7 +111,15 @@ export interface CellResultsViewProps {
     statementIndex: number,
     kind: Exclude<RenderKind, "table">,
   ) => void;
-  onInspectColumn?: (columnName: string) => void;
+  onInspectColumn?: (
+    columnName: string,
+    statementIndex: number,
+    colIndex: number,
+  ) => void;
+  /** Optional persisted sub-tab index for restoring multi-statement selection across tab switches. */
+  initialSubTabIndex?: number;
+  /** Notifies parent shells when the selected multi-statement result sub-tab changes. */
+  onActiveSubTabChange?: (subTabIndex: number) => void;
   onChangeRowLimit?: (nextLimit: number) => void;
   onFullscreenChange?: (open: boolean) => void;
   className?: string;
@@ -159,11 +167,14 @@ export function CellResultsView({
   onSortInQuery,
   onVisualize,
   onInspectColumn,
+  initialSubTabIndex = 0,
+  onActiveSubTabChange,
   onChangeRowLimit,
   onFullscreenChange,
   className,
 }: CellResultsViewProps) {
-  const [selectedSubTab, setSelectedSubTab] = useState(0);
+  const [selectedSubTab, setSelectedSubTab] = useState(initialSubTabIndex);
+  const prevRunIdRef = useRef(output.runId);
   // Per-statement Chart/Table view override within the current run; clears when `runId` changes.
   const [viewModeByStmt, setViewModeByStmt] = useState<
     Record<number, OutputViewMode>
@@ -185,6 +196,8 @@ export function CellResultsView({
   const lastReportedFullscreenRef = useRef(false);
   const onFullscreenChangeRef = useRef(onFullscreenChange);
   onFullscreenChangeRef.current = onFullscreenChange;
+  const onActiveSubTabChangeRef = useRef(onActiveSubTabChange);
+  onActiveSubTabChangeRef.current = onActiveSubTabChange;
 
   const snapshotActiveChartViewState = useCallback(() => {
     const stmtIdx = activeStmtIndexRef.current;
@@ -219,9 +232,15 @@ export function CellResultsView({
     }
   }, [chartFullscreenState]);
 
-  // Reset sub-tab index, view mode overrides, saved zoom/legend state, and chart fullscreen when a new run starts.
+  // Reset sub-tab index, view mode overrides, saved zoom/legend state, and chart fullscreen ONLY
+  // when a new run actually starts (not on remount after switching tabs, preserving sub-tab choice).
   useEffect(() => {
+    if (prevRunIdRef.current === output.runId) {
+      return;
+    }
+    prevRunIdRef.current = output.runId;
     setSelectedSubTab(0);
+    onActiveSubTabChangeRef.current?.(0);
     setViewModeByStmt({});
     savedChartViewStateByStmtRef.current = {};
     setChartCaps(INITIAL_CHART_CAPS);
@@ -524,6 +543,7 @@ export function CellResultsView({
                 onClick={() => {
                   snapshotActiveChartViewState();
                   setSelectedSubTab(idx);
+                  onActiveSubTabChangeRef.current?.(idx);
                 }}
                 className={cn(
                   "relative px-2 flex items-center gap-1.5 font-sans text-[12px] leading-4 whitespace-nowrap transition-colors duration-100 cursor-pointer active:bg-fill-selected",
@@ -660,7 +680,16 @@ export function CellResultsView({
                 ? (kind) => onVisualize(activeResult.statementIndex, kind)
                 : undefined
             }
-            onInspectColumn={onInspectColumn}
+            onInspectColumn={
+              onInspectColumn
+                ? (colName, colIndex) =>
+                    onInspectColumn(
+                      colName,
+                      activeResult.statementIndex,
+                      colIndex,
+                    )
+                : undefined
+            }
             onChangeRowLimit={onChangeRowLimit}
             onFullscreenChange={onFullscreenChange}
           />
@@ -738,7 +767,18 @@ export function CellResultsView({
                       onSortInQuery(activeResult.statementIndex, colName, dir)
                   : undefined
               }
-              onInspectColumn={onInspectColumn}
+              onInspectColumn={
+                onInspectColumn
+                  ? (colName, colIndex) => {
+                      setChartFullscreen(false);
+                      onInspectColumn(
+                        colName,
+                        activeResult.statementIndex,
+                        colIndex,
+                      );
+                    }
+                  : undefined
+              }
               onChangeRowLimit={onChangeRowLimit}
             />
           )}

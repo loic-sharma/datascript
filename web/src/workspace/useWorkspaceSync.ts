@@ -20,6 +20,8 @@ export interface UseWorkspaceSyncOptions {
     changes: readonly WorkspaceFileChange[],
   ) => Promise<void>;
   readonly triggerImmediateCheck: (tabId: string) => void;
+  /** Optional listener invoked on every `workspaceChanged` event (e.g. to refresh Source Schema). */
+  readonly onWorkspaceChanged?: (ev: WorkspaceEvent) => void;
 }
 
 function tabToDocInput(tab: OpenTab): FileDocumentInput {
@@ -48,16 +50,19 @@ export function useWorkspaceSync({
   scanWorkspaceTree,
   refreshDirsForChanges,
   triggerImmediateCheck,
+  onWorkspaceChanged,
 }: UseWorkspaceSyncOptions): void {
   const callbacksRef = useRef({
     scanWorkspaceTree,
     refreshDirsForChanges,
     triggerImmediateCheck,
+    onWorkspaceChanged,
   });
   callbacksRef.current = {
     scanWorkspaceTree,
     refreshDirsForChanges,
     triggerImmediateCheck,
+    onWorkspaceChanged,
   };
 
   useEffect(() => {
@@ -71,6 +76,8 @@ export function useWorkspaceSync({
       if (!active) {
         return;
       }
+
+      callbacksRef.current.onWorkspaceChanged?.(ev);
 
       if (ev.rescan) {
         void callbacksRef.current.scanWorkspaceTree();

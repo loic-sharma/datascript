@@ -133,7 +133,10 @@ export async function startDsUi(
   const args = ["ui", workspaceDir, "--no-open"];
   if (options.tables) {
     for (const [name, tablePath] of Object.entries(options.tables)) {
-      args.push("--table", `${name}=${tablePath}`);
+      const resolvedPath = path.isAbsolute(tablePath)
+        ? tablePath
+        : path.join(workspaceDir, ...tablePath.split("/"));
+      args.push("--table", `${name}=${resolvedPath}`);
     }
   }
 
