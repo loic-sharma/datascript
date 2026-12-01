@@ -393,6 +393,17 @@ fn extract_aggregates(e: ir::Expr, hide: &mut impl FnMut(ir::Expr) -> ir::Expr) 
             op,
             operand: go(operand),
         },
+        ir::ExprKind::DynamicField { base, field } => ir::ExprKind::DynamicField {
+            base: go(base),
+            field,
+        },
+        ir::ExprKind::DynamicIndex { base, index } => {
+            let base = go(base);
+            ir::ExprKind::DynamicIndex {
+                base,
+                index: go(index),
+            }
+        }
         ir::ExprKind::Cast(inner) => ir::ExprKind::Cast(go(inner)),
         ir::ExprKind::Call { function, args } => ir::ExprKind::Call {
             function,
@@ -745,6 +756,14 @@ fn expr(e: &hir::Expr) -> Result<ir::Expr, Diagnostic> {
             low: boxed(low)?,
             high: boxed(high)?,
             negated: *negated,
+        },
+        hir::ExprKind::DynamicField { base, field } => ir::ExprKind::DynamicField {
+            base: boxed(base)?,
+            field: field.clone(),
+        },
+        hir::ExprKind::DynamicIndex { base, index } => ir::ExprKind::DynamicIndex {
+            base: boxed(base)?,
+            index: boxed(index)?,
         },
         hir::ExprKind::Cast(inner) => {
             let inner = expr(inner)?;

@@ -103,12 +103,13 @@ const fn rule(
 }
 
 use OpGroup as G;
-use TypeClass::{Any, Comparable, Exact, Integer, Numeric};
+use TypeClass::{Any, Comparable, Exact, Integer, JsonNative, Numeric, Scalar};
 
 const TIMESPAN: TypeClass = Exact(Type::TimeSpan);
 const DATETIME: TypeClass = Exact(Type::DateTime);
 const STRING: TypeClass = Exact(Type::String);
 const BOOL: TypeClass = Exact(Type::Bool);
+const DYNAMIC: TypeClass = Exact(Type::Dynamic);
 
 /// LANGUAGE.md §4.1, in order. The first matching row wins, so the integer rows come before the
 /// general numeric ones. Integer arithmetic yields `long` (D-021).
@@ -186,6 +187,20 @@ pub const BINARY_RULES: &[BinaryRule] = &[
     rule(&[G::Mul], Numeric, TIMESPAN, Operands::Keep, Type::TimeSpan),
     rule(&[G::Div], TIMESPAN, TIMESPAN, Operands::Keep, Type::Real),
     rule(&[G::Eq, G::NotEq], Any, Any, Operands::Common, Type::Bool),
+    rule(
+        &[G::Eq, G::NotEq],
+        DYNAMIC,
+        JsonNative,
+        Operands::Keep,
+        Type::Bool,
+    ),
+    rule(
+        &[G::Eq, G::NotEq],
+        JsonNative,
+        DYNAMIC,
+        Operands::Keep,
+        Type::Bool,
+    ),
     rule(
         &[G::Lt, G::LtEq, G::Gt, G::GtEq],
         Comparable,
@@ -295,7 +310,7 @@ fn resolve_null(ty: Type, class: TypeClass, other: Type) -> Type {
     match (ty, class) {
         (Type::Null, Exact(target)) => target,
         (Type::Null, Integer | Numeric) => Type::Long,
-        (Type::Null, Comparable | Any) => other,
+        (Type::Null, Comparable | JsonNative | Scalar | Any) => other,
         _ => ty,
     }
 }
@@ -469,6 +484,87 @@ impl BinaryTypeError {
                     .to_string(),
             );
         }
+        // `dynamic` only supports `==`/`!=` with `dynamic` or JSON-native scalars (D-075).
+        if l == Type::Dynamic || r == Type::Dynamic {
+            if matches!(group, G::EqCi | G::NotEqCi | G::StringOp) {
+                if l == Type::Dynamic && r == Type::Dynamic {
+                    return Some(format!(
+                        "convert both sides to strings first: `tostring({})` and `tostring({})`",
+                        left.text, right.text
+                    ));
+                }
+                let text = if l == Type::Dynamic {
+                    left.text
+                } else {
+                    right.text
+                };
+                return Some(format!("convert it to a string first: `tostring({text})`"));
+            }
+            if matches!(group, G::And | G::Or) {
+                if l == Type::Dynamic && r == Type::Dynamic {
+                    return Some(format!(
+                        "convert both `dynamic` values to `bool` first: `tobool({})` and `tobool({})`",
+                        left.text, right.text
+                    ));
+                }
+                let text = if l == Type::Dynamic {
+                    left.text
+                } else {
+                    right.text
+                };
+                return Some(format!(
+                    "convert the `dynamic` value to `bool` first: `tobool({text})`"
+                ));
+            }
+            if l == Type::Dynamic && r == Type::Dynamic {
+                if matches!(group, G::Lt | G::LtEq | G::Gt | G::GtEq) {
+                    return Some(
+                        "`dynamic` values have no order; convert both sides first, e.g. \
+                         `tolong(...)`, `toreal(...)` or `tostring(...)`"
+                            .to_string(),
+                    );
+                }
+                if arithmetic {
+                    let conv = if group == G::Mod {
+                        "`tolong(...)`"
+                    } else {
+                        "`tolong(...)` or `toreal(...)`"
+                    };
+                    return Some(format!(
+                        "convert both `dynamic` values to numbers first, e.g. {conv}"
+                    ));
+                }
+            } else {
+                let (dyn_is_left, other) = if l == Type::Dynamic {
+                    (true, r)
+                } else {
+                    (false, l)
+                };
+                let conv = if arithmetic {
+                    if group == G::Mod {
+                        other.is_integer().then_some("tolong")
+                    } else if other.is_integer() {
+                        Some("tolong")
+                    } else if other.is_numeric() {
+                        Some("toreal")
+                    } else {
+                        None
+                    }
+                } else if other == Type::String {
+                    Some("tostring")
+                } else {
+                    conversion_to(other)
+                };
+                if let Some(conv) = conv {
+                    let rewrite = if dyn_is_left {
+                        format!("{conv}({}) {symbol} {}", left.text, right.text)
+                    } else {
+                        format!("{} {symbol} {conv}({})", left.text, right.text)
+                    };
+                    return Some(format!("convert the `dynamic` value first: `{rewrite}`"));
+                }
+            }
+        }
         // `decimal` mixes with nothing until M2 (D-039).
         if l == Type::Decimal || r == Type::Decimal {
             let text = if l == Type::Decimal {
@@ -551,6 +647,18 @@ impl UnaryTypeError {
                 "if `{}` holds numbers, convert it first: `-toreal({})`",
                 operand.text, operand.text
             ));
+        } else if ty == Type::Dynamic {
+            let help = match self.op {
+                PrefixOp::Neg => format!(
+                    "convert the `dynamic` value first, e.g. `-tolong({})` or `-toreal({})`",
+                    operand.text, operand.text
+                ),
+                PrefixOp::Not => format!(
+                    "convert the `dynamic` value first: `not tobool({})`",
+                    operand.text
+                ),
+            };
+            diagnostic = diagnostic.help(help);
         }
         diagnostic
     }
@@ -860,7 +968,7 @@ mod tests {
         match class {
             Exact(ty) => ty,
             Integer | Numeric => Long,
-            Comparable | Any => String,
+            Comparable | JsonNative | Scalar | Any => String,
         }
     }
 

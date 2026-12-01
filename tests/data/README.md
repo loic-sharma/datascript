@@ -175,3 +175,6 @@ errors.
 | `bad/broken.json` | One good line, then a truncated object | `DS3008`: malformed JSON |
 | `bad/not_parquet.parquet` | Plain text | `DS3008`: not a Parquet file |
 | `uint64.parquet` | `id` Int64 (1–3); `big` UInt64: 1, `i64::MAX`, `u64::MAX` | `DS4003`: `UInt64` above `i64::MAX` |
+| `json/dynamic_cases.ndjson` | 4 rows of NDJSON with nested objects/arrays, special keys (spaces, `""`, Unicode `\u00e9`), duplicate keys, nested/top-level `null`, `18446744073709551615`, `1e400`, `-0.0`, and ISO/timespan strings | `dynamic` access, canonical equality, conversions, and `isempty` (M2-03) |
+| `parquet_nested/part1.parquet`, `parquet_nested/part2.parquet` | Two Parquet files with `Struct` (containing `UInt64` `u64::MAX`, `Float64` `NaN`/`inf`, `Timestamp`, `Duration`, `Decimal128`), `List`, `LargeList`, `Map<Utf8, Int64>` (duplicate keys), `Map<Int64, Utf8>`, and `Utf8` (`arrow.json`) columns | Parquet nested columns and glob `Merged` keeping `dynamic` (`arrow.json`) (M2-03) |
+| `parquet_nested_unsupported.parquet` | Parquet file with `FixedSizeList<Int64, 2>` and `Struct { raw: Binary }` | `DS2008` on unsupported nested Parquet columns (M2-03) |

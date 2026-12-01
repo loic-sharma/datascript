@@ -1,6 +1,6 @@
 # M2-03 — `dynamic` type: representation, literals, access and sources
 
-**Status:** todo
+**Status:** done — `dynamic` (`Utf8` + `arrow.json` behind `datascript-datafusion::dynamic`), `dynamic(...)` literals, member/index access, canonical equality/`in`, conversions, Parquet nested/glob `arrow.json` sources, IDE hover/tokens, and CLI/JSON/NDJSON/web output landed (D-074, D-075).
 **Depends on:** M1-13, M2-13
 **Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-datafusion`, `datascript-engine` (table and JSON output), `datascript-tests`
 **Diagnostic codes:** DS0230–DS0236 (syntax), DS2230–DS2239 (types); also rewords the registered DS2012 (D-018)
@@ -81,29 +81,30 @@ second file with the same nested schema, so the glob (`Merged`) path can be test
 
 ## Acceptance criteria
 - [x] Q-003 is closed in DECISIONS.md and every rule in "Settle the semantics" is in LANGUAGE.md.
-- [ ] The `dynamic` representation lives behind one internal module in `datascript-datafusion`
+- [x] The `dynamic` representation lives behind one internal module in `datascript-datafusion`
       (parse, path access, canonical compare, conversion to and from Arrow, display as JSON text).
       Functions, operators (M2-35, M2-36) and source conversion go through it and never touch the
       storage format directly, so a later switch (e.g. JSON text to Variant) changes that module
       and the readers only. The decision record for Q-003 says so.
-- [ ] Golden cases over JSON data: member access, nested paths, indexing (including missing key,
+- [x] Golden cases over JSON data: member access, nested paths, indexing (including missing key,
       out-of-range and negative index), `dynamic(...)` literals, equality between two `dynamic`
       values that differ only in escapes or key order, and `getschema` showing `dynamic`.
-- [ ] Golden cases over Parquet Struct, List and Map columns, and over a Parquet glob whose
+- [x] Golden cases over Parquet Struct, List and Map columns, and over a Parquet glob whose
       `arrow.json` column stays `dynamic` (not `string`).
-- [ ] Type errors when using `dynamic` values in typed contexts suggest the right conversion.
-- [ ] Syntax errors for malformed `dynamic(...)` bodies (unclosed, non-literal element, bad key)
+- [x] Type errors when using `dynamic` values in typed contexts suggest the right conversion.
+- [x] Syntax errors for malformed `dynamic(...)` bodies (unclosed, non-literal element, bad key)
       and type errors for indexing with the wrong type, each with a golden case.
-- [ ] CLI table and JSON output for `dynamic` columns are covered by tests.
+- [x] CLI table and JSON output for `dynamic` columns are covered by tests.
 
 ## Carried over
-- [ ] (from planning, 2026-11-22) If M3-02 or M4-09 is done, show `dynamic` values in hover and in the web results grid (as JSON text, collapsed when long), with tests. (M3-02 is done, so hover is in scope. M4-09 owns the grid; its "Carried over" item covers it if M4-09 lands after this task.)
-- [ ] (from M1-01) Inside `dynamic(...)`, read a `QUOTED_IDENT` token such as `["a"]` as a one-element array (D-028).
-- [ ] (from M1-02) `a['key']` lexes the index as a `QUOTED_IDENT`, so it does not parse as indexing yet; `dynamic([...])` bodies are not parsed. (The `mv-expand` part of this item moved to M2-36.)
-- [ ] (from M1-23) `arrow::from_arrow_source` returns `UnsupportedArrowType` (DS2008) for Struct, List, LargeList, Map and Utf8 with `arrow.json` in M1 (D-039). Map them to `dynamic` again, update LANGUAGE.md §5.1, and flip the `nested_is_unsupported_until_m2`, `json_text_is_unsupported_until_m2` and `canonical_round_trip` tests in `arrow.rs`.
-- [ ] (from M2-13) Reword `DS2012` (`needs_dynamic` in `crates/datascript-compiler/src/binder.rs`): remove its note saying "`dynamic` values are not available yet; they are planned for M2", and update the registry line in DIAGNOSTICS.md. Do not suggest `todynamic(x)` / `parse_json(x)` yet (DIAGNOSTICS.md style rules: never suggest syntax that does not exist yet); M2-35 owns adding them to `DS2012` help when those functions land.
-- [ ] (from M2-19) Accept optional trailing commas in `dynamic([...])` arrays and `dynamic({...})` objects (including `}` as a list terminator) by parsing them with `list()` (or matching terminator logic). (The `mv-expand` part of this item moved to M2-36.)
-- [ ] (from M2-33) The JSON reader now produces `Utf8` + `arrow.json` for nested and mixed columns, never `Struct`/`List` (Parquet still produces `Struct`/`List`, so mapping those stays in scope); remove the `Type::Dynamic` guard in `crates/datascript-compiler/src/binder/sources.rs`, `crates/datascript-compiler/src/ide/mod.rs`, and `crates/datascript-datafusion/src/lower.rs` (line 303, used by `describe`) when `from_arrow_source` maps `arrow.json`; nested values are stored as written minus whitespace, so `dynamic` equality (`==`/`!=`/`in`) and duplicate-key handling must work on parsed values (see D-061, D-075); JSON sources skip the glob merge, but Parquet columns carrying `arrow.json` still go through `Merged`, whose `Merged::Arrow` drops field metadata so they read as `string`: make `Merged` keep `arrow.json` (`dynamic`) when `from_arrow_source` maps it.
-- [ ] (from M2-40, amended by D-075) Because D-075 rejects `dynamic` on chart axes (`xcolumn`/`ycolumns`) and `series` (amending D-073), keep `"dynamic"` **out** of `TYPED_COLUMN_TYPES` in `web/src/components/results/visualizeQuery.ts` (update its comment/tests in `visualizeQuery.test.ts` to cite D-075, and update `tests/cases/render/ds5002_categorical_arrow_only.dstest` once `arrow.json` columns are typed as `dynamic` instead of arrow-only).
+- [x] (from planning, 2026-11-22) If M3-02 or M4-09 is done, show `dynamic` values in hover and in the web results grid (as JSON text, collapsed when long), with tests. (M3-02 is done, so hover is in scope. M4-09 owns the grid; its "Carried over" item covers it if M4-09 lands after this task.)
+- [x] (from M1-01) Inside `dynamic(...)`, read a `QUOTED_IDENT` token such as `["a"]` as a one-element array (D-028).
+- [x] (from M1-02) `a['key']` lexes the index as a `QUOTED_IDENT`, so it does not parse as indexing yet; `dynamic([...])` bodies are not parsed. (The `mv-expand` part of this item moved to M2-36.)
+- [x] (from M1-23) `arrow::from_arrow_source` returns `UnsupportedArrowType` (DS2008) for Struct, List, LargeList, Map and Utf8 with `arrow.json` in M1 (D-039). Map them to `dynamic` again, update LANGUAGE.md §5.1, and flip the `nested_is_unsupported_until_m2`, `json_text_is_unsupported_until_m2` and `canonical_round_trip` tests in `arrow.rs`.
+- [x] (from M2-13) Reword `DS2012` (`needs_dynamic` in `crates/datascript-compiler/src/binder.rs`): remove its note saying "`dynamic` values are not available yet; they are planned for M2", and update the registry line in DIAGNOSTICS.md. Do not suggest `todynamic(x)` / `parse_json(x)` yet (DIAGNOSTICS.md style rules: never suggest syntax that does not exist yet); M2-35 owns adding them to `DS2012` help when those functions land.
+- [x] (from M2-19) Accept optional trailing commas in `dynamic([...])` arrays and `dynamic({...})` objects (including `}` as a list terminator) by parsing them with `list()` (or matching terminator logic). (The `mv-expand` part of this item moved to M2-36.)
+- [x] (from M2-33) The JSON reader now produces `Utf8` + `arrow.json` for nested and mixed columns, never `Struct`/`List` (Parquet still produces `Struct`/`List`, so mapping those stays in scope); remove the `Type::Dynamic` guard in `crates/datascript-compiler/src/binder/sources.rs`, `crates/datascript-compiler/src/ide/mod.rs`, and `crates/datascript-datafusion/src/lower.rs` (line 303, used by `describe`) when `from_arrow_source` maps `arrow.json`; nested values are stored as written minus whitespace, so `dynamic` equality (`==`/`!=`/`in`) and duplicate-key handling must work on parsed values (see D-061, D-075); JSON sources skip the glob merge, but Parquet columns carrying `arrow.json` still go through `Merged`, whose `Merged::Arrow` drops field metadata so they read as `string`: make `Merged` keep `arrow.json` (`dynamic`) when `from_arrow_source` maps it.
+- [x] (from M2-40, amended by D-075) Because D-075 rejects `dynamic` on chart axes (`xcolumn`/`ycolumns`) and `series` (amending D-073), keep `"dynamic"` **out** of `TYPED_COLUMN_TYPES` in `web/src/components/results/visualizeQuery.ts` (update its comment/tests in `visualizeQuery.test.ts` to cite D-075, and update `tests/cases/render/ds5002_categorical_arrow_only.dstest` once `arrow.json` columns are typed as `dynamic` instead of arrow-only).
 
 ## Follow-ups
+- None (all `dynamic` functions and `DS2012` `todynamic`/`parse_json` help belong to M2-35; `mv-expand` belongs to M2-36).

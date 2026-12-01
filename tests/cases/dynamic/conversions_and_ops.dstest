@@ -1,0 +1,95 @@
+# Conversions, predicates, conditionals, aggregates, schema/describe, and render on `dynamic`.
+mode: run
+---- query
+from '../../data/json/dynamic_cases.ndjson'
+| project
+    id,
+    s_val = tostring(val),
+    s_big = tostring(big),
+    s_cat = strcat("v=", val, ":", doc.user.name),
+    l_val = tolong(val),
+    l_big = tolong(big),
+    i_val = toint(val),
+    r_big = toreal(big),
+    b_val = tobool(val),
+    b_big = tobool(big),
+    dt = todatetime(ts),
+    sp = totimespan(dur),
+    emp = isempty(empty),
+    nemp = isnotempty(empty),
+    picked = coalesce(doc.nil, doc.user.name, dynamic("fallback"));
+
+from '../../data/json/lines.json'
+| take 1
+| project
+    exact_max = tolong(dynamic(9223372036854775807.0)),
+    exact_53 = tolong(dynamic(9007199254740993.5)),
+    int_over = toint(dynamic(3000000000)),
+    str_num = tostring(dynamic(2.0)),
+    str_neg0 = tostring(dynamic(-0.0)),
+    str_arr = tostring(dynamic([1, 2])),
+    bool_str = tobool(dynamic("TRUE")),
+    bool_arr = tobool(dynamic([])),
+    iff_dyn = iff(true, dynamic({"k": 1}), dynamic({"k": 2})),
+    case_dyn = case(false, dynamic(1), true, dynamic(2), dynamic(3));
+
+from '../../data/json/dynamic_cases.ndjson'
+| summarize any_doc = take_any(doc);
+
+from '../../data/json/dynamic_cases.ndjson'
+| getschema;
+
+from '../../data/json/dynamic_cases.ndjson'
+| project id, doc
+| render table;
+
+from '../../data/json/dynamic_cases.ndjson'
+| project doc
+| render card
+---- expected
+id   | s_val  | s_big                | s_cat   | l_val | l_big            | i_val | r_big                                | b_val | b_big | dt                   | sp         | emp   | nemp  | picked
+long | string | string               | string  | long  | long             | int   | real                                 | bool  | bool  | datetime             | timespan   | bool  | bool  | dynamic
+-----+--------+----------------------+---------+-------+------------------+-------+--------------------------------------+-------+-------+----------------------+------------+-------+-------+-----------
+   1 | 1      | 9007199254740992     | v=1:Ana |     1 | 9007199254740992 |     1 | 9007199254740992.0                   | true  | true  | 2024-01-05T10:00:00Z | 1.02:03:04 | true  | false | "Ana"
+   2 | 1      | 9007199254740993     | v=1:Ben |     1 | 9007199254740993 |     1 | 9007199254740992.0                   | true  | true  | null                 | 01:30:00   | false | true  | "Ben"
+   3 | 1      | 18446744073709551615 | v=1:    |     1 |             null |     1 |                1.8446744073709552e19 | null  | true  | null                 | null       | false | true  | "fallback"
+   4 | 0      | 1e400                | v=0:    |     0 |             null |     0 |             null                     | false | true  | null                 | null       | true  | false | "fallback"
+
+exact_max           | exact_53         | int_over | str_num | str_neg0 | str_arr | bool_str | bool_arr | iff_dyn | case_dyn
+long                | long             | int      | string  | string   | string  | bool     | bool     | dynamic | dynamic
+--------------------+------------------+----------+---------+----------+---------+----------+----------+---------+---------
+9223372036854775807 | 9007199254740993 |     null | 2       | 0        | [1,2]   | true     | null     | {"k":1} | 2
+
+any_doc
+dynamic
+----------
+[10,20,30]
+
+column_name | column_ordinal | data_type
+string      | long           | string
+------------+----------------+----------
+id          |              0 | long
+doc         |              1 | dynamic
+val         |              2 | dynamic
+big         |              3 | dynamic
+ts          |              4 | dynamic
+dur         |              5 | dynamic
+empty       |              6 | dynamic
+
+id   | doc
+long | dynamic
+-----+---------------------------------------------------------------------------------------------------------------------
+   1 | {"user":{"name":"Ana","roles":["admin","ops"]},"order id":101,"":"empty-key","café":"c1","dup":1,"dup":2,"nil":null}
+   2 | {"user":{"name":"Ben","roles":["viewer"]},"order id":202,"caf\u00e9":"c2","list":[null,10,20]}
+   3 | [10,20,30]
+   4 | null
+render: table
+
+doc
+dynamic
+--------------------------------------------------------------------------------------------------------------------
+{"user":{"name":"Ana","roles":["admin","ops"]},"order id":101,"":"empty-key","café":"c1","dup":1,"dup":2,"nil":null}
+{"user":{"name":"Ben","roles":["viewer"]},"order id":202,"caf\u00e9":"c2","list":[null,10,20]}
+[10,20,30]
+null
+render: card y=[doc]

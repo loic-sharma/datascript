@@ -697,6 +697,7 @@ ast_enum!(
     Expr {
         Literal(Literal),
         TypedNull(TypedNull),
+        Dynamic(DynamicLiteral),
         NameRef(NameRef),
         Paren(ParenExpr),
         Call(CallExpr),
@@ -762,6 +763,83 @@ impl TypedNull {
     /// The type name token, such as `long`.
     pub fn type_token(&self) -> Option<SyntaxToken> {
         token(&self.syntax, IDENT)
+    }
+}
+
+ast_node!(
+    /// `dynamic(value)`: a JSON-like `dynamic` literal.
+    DynamicLiteral,
+    DYNAMIC_LITERAL
+);
+
+impl DynamicLiteral {
+    /// The `dynamic` keyword token.
+    pub fn keyword_token(&self) -> Option<SyntaxToken> {
+        token(&self.syntax, IDENT)
+    }
+
+    /// The JSON value inside `dynamic(...)`.
+    pub fn value(&self) -> Option<DynamicValue> {
+        child(&self.syntax)
+    }
+}
+
+ast_enum!(
+    /// A value inside a `dynamic(...)` literal.
+    DynamicValue {
+        Literal(Literal),
+        Neg(PrefixExpr),
+        Array(DynamicArray),
+        Object(DynamicObject),
+    }
+);
+
+ast_node!(
+    /// `[v1, v2]` (or a single `QUOTED_IDENT` such as `["a"]`) inside `dynamic(...)`.
+    DynamicArray,
+    DYNAMIC_ARRAY
+);
+
+impl DynamicArray {
+    /// When the array was lexed as a single `QUOTED_IDENT` token (`["a"]`, `[""]`), returns it.
+    pub fn quoted_element_token(&self) -> Option<SyntaxToken> {
+        token(&self.syntax, QUOTED_IDENT)
+    }
+
+    /// The elements of a bracketed `[...]` array.
+    pub fn elements(&self) -> impl Iterator<Item = DynamicValue> + use<> {
+        children(&self.syntax)
+    }
+}
+
+ast_node!(
+    /// `{"k": v, ...}` inside `dynamic(...)`.
+    DynamicObject,
+    DYNAMIC_OBJECT
+);
+
+impl DynamicObject {
+    /// The key-value entries in written order.
+    pub fn entries(&self) -> impl Iterator<Item = DynamicEntry> + use<> {
+        children(&self.syntax)
+    }
+}
+
+ast_node!(
+    /// `"k": v` inside a [`DynamicObject`].
+    DynamicEntry,
+    DYNAMIC_ENTRY
+);
+
+impl DynamicEntry {
+    /// The string key token.
+    pub fn key_token(&self) -> Option<SyntaxToken> {
+        token(&self.syntax, STRING)
+    }
+
+    /// The entry's value.
+    pub fn value(&self) -> Option<DynamicValue> {
+        child(&self.syntax)
     }
 }
 
@@ -840,10 +918,19 @@ impl FieldExpr {
 }
 
 ast_node!(
-    /// `base[index]`
+    /// `base[index]` or `base['key']`
     IndexExpr,
     INDEX_EXPR
 );
+
+/// The index part of an [`IndexExpr`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum IndexKey {
+    /// `base[expr]`
+    Expr(Expr),
+    /// `base['key']` / `base["key"]` / `base['']` lexed as a single `QUOTED_IDENT` token.
+    Quoted(SyntaxToken),
+}
 
 impl IndexExpr {
     /// The expression before `[`.
@@ -851,9 +938,23 @@ impl IndexExpr {
         child(&self.syntax)
     }
 
-    /// The expression inside the brackets.
+    /// The expression inside `[ ... ]`, when not lexed as a `QUOTED_IDENT`.
     pub fn index(&self) -> Option<Expr> {
         children(&self.syntax).nth(1)
+    }
+
+    /// The `['key']` / `["key"]` token, when lexed as a `QUOTED_IDENT`.
+    pub fn quoted_key_token(&self) -> Option<SyntaxToken> {
+        token(&self.syntax, QUOTED_IDENT)
+    }
+
+    /// The index key: either an expression or a bracketed string token.
+    pub fn key(&self) -> Option<IndexKey> {
+        if let Some(tok) = self.quoted_key_token() {
+            Some(IndexKey::Quoted(tok))
+        } else {
+            self.index().map(IndexKey::Expr)
+        }
     }
 }
 

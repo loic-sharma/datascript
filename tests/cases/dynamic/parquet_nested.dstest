@@ -1,0 +1,57 @@
+# Parquet nested columns (`Struct`, `List`, `LargeList`, `Map`) and Parquet `arrow.json` columns
+# read as `dynamic`, including `UInt64` > `i64::MAX`, non-finite floats -> `null`, `Timestamp`,
+# `Duration`, `Decimal128`, duplicate `Map` keys, non-string `Map` keys, and Parquet glob merging.
+mode: run
+---- query
+from '../../data/parquet_nested/part1.parquet'
+| project
+    id,
+    name = info.name,
+    cnt = info.count,
+    cnt_str = tostring(info.count),
+    score = info.score,
+    when_dt = todatetime(info.when),
+    span_ts = totimespan(info.span),
+    dec = toreal(info.dec),
+    tags,
+    tag0 = tags[0],
+    tag1 = tags[1],
+    num_last = nums[-1],
+    labels,
+    label_k = labels.k,
+    int_key = int_map['7'],
+    raw_json,
+    raw_x = raw_json.x;
+
+from '../../data/parquet_nested/*.parquet'
+| sort by id asc
+| project id, name = info.name, extra = info.extra, tag0 = tags[0], raw_json;
+
+from '../../data/parquet_nested/*.parquet'
+| getschema
+---- expected
+id   | name    | cnt                  | cnt_str              | score   | when_dt              | span_ts  | dec     | tags           | tag0    | tag1    | num_last | labels           | label_k | int_key | raw_json          | raw_x
+long | dynamic | dynamic              | string               | dynamic | datetime             | timespan | real    | dynamic        | dynamic | dynamic | dynamic  | dynamic          | dynamic | dynamic | dynamic           | dynamic
+-----+---------+----------------------+----------------------+---------+----------------------+----------+---------+----------------+---------+---------+----------+------------------+---------+---------+-------------------+--------
+   1 | "alpha" | 42                   | 42                   | 1.5     | 2024-01-05T10:00:00Z | 01:30:00 |  123.45 | ["a",null,"b"] | "a"     | null    | 20       | {"k":2,"m":null} | 2       | "seven" | {"x":1,"y":[2,3]} | 1
+   2 | "beta"  | 18446744073709551615 | 18446744073709551615 | null    | null                 | null     |   -0.5  | []             | null    | null    | -5       | {}               | null    | null    | null              | null
+   3 | null    | null                 | null                 | null    | null                 | null     | null    | null           | null    | null    | null     | null             | null    | null    | null              | null
+
+id   | name    | extra   | tag0    | raw_json
+long | dynamic | dynamic | dynamic | dynamic
+-----+---------+---------+---------+------------------
+   1 | "alpha" | null    | "a"     | {"x":1,"y":[2,3]}
+   2 | "beta"  | null    | null    | null
+   3 | null    | null    | null    | null
+   4 | "gamma" | true    | "c"     | {"from":"part2"}
+
+column_name | column_ordinal | data_type
+string      | long           | string
+------------+----------------+----------
+id          |              0 | long
+info        |              1 | dynamic
+tags        |              2 | dynamic
+nums        |              3 | dynamic
+labels      |              4 | dynamic
+int_map     |              5 | dynamic
+raw_json    |              6 | dynamic

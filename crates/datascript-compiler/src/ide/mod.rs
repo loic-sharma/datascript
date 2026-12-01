@@ -375,9 +375,7 @@ pub(crate) fn columns(schema: &SchemaRef) -> Vec<Col> {
         .map(|f| Col {
             name: f.name().clone(),
             ty: match from_arrow(f) {
-                Ok(t) if !matches!(t, crate::Type::Dynamic | crate::Type::Guid) => {
-                    t.name().to_owned()
-                }
+                Ok(t) if t != crate::Type::Guid => t.name().to_owned(),
                 _ => UnsupportedArrowType {
                     data_type: f.data_type().clone(),
                     extension: f.extension_type_name().map(str::to_string),

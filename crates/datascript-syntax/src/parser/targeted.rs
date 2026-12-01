@@ -548,8 +548,8 @@ impl Parser<'_> {
         while i < end {
             let t = self.tokens[i];
             match t.kind {
-                L_PAREN | L_BRACK => depth += 1,
-                R_PAREN | R_BRACK => depth = depth.saturating_sub(1),
+                L_PAREN | L_BRACK | L_BRACE => depth += 1,
+                R_PAREN | R_BRACK | R_BRACE => depth = depth.saturating_sub(1),
                 _ => {}
             }
             let word = (t.kind == IDENT && depth == 0).then(|| t.text(self.text).to_lowercase());
@@ -1636,8 +1636,8 @@ impl Parser<'_> {
         let mut depth = 0usize;
         for (i, t) in self.tokens.iter().enumerate().skip(open) {
             match t.kind {
-                L_PAREN | L_BRACK => depth += 1,
-                R_PAREN | R_BRACK => {
+                L_PAREN | L_BRACK | L_BRACE => depth += 1,
+                R_PAREN | R_BRACK | R_BRACE => {
                     depth -= 1;
                     if depth == 0 {
                         return Some(i);
@@ -2224,10 +2224,10 @@ impl Parser<'_> {
             return;
         }
         let open_token = self.tokens[open];
-        let (open_text, close_text) = if open_token.kind == L_BRACK {
-            ("[", "]")
-        } else {
-            ("(", ")")
+        let (open_text, close_text) = match open_token.kind {
+            L_BRACK => ("[", "]"),
+            L_BRACE => ("{", "}"),
+            _ => ("(", ")"),
         };
         // Several brackets left open at the same place: one error, a label for each.
         if let Some((pos, index)) = self.last_unclosed
@@ -2255,12 +2255,12 @@ impl Parser<'_> {
         self.errors.push(d);
     }
 
-    /// DS0112 for a `)` or `]` with nothing to close. The current token is the bracket.
+    /// DS0112 for a `)`, `]`, or `}` with nothing to close. The current token is the bracket.
     pub(super) fn stray_close_bracket(&mut self) {
-        let (open_text, close_text) = if self.at(R_BRACK) {
-            ("[", "]")
-        } else {
-            ("(", ")")
+        let (open_text, close_text) = match self.current() {
+            R_BRACK => ("[", "]"),
+            R_BRACE => ("{", "}"),
+            _ => ("(", ")"),
         };
         let d = Diagnostic::error(codes::DS0112, format!("unmatched `{close_text}`"))
             .primary(
@@ -2366,7 +2366,7 @@ fn with_gaps(word: &str, left: &str, right: &str) -> String {
     format!("{before}{word}{after}")
 }
 
-/// Whether `kind` closes a bracket.
+/// Whether `kind` closes a bracket or brace.
 pub(super) fn is_close_bracket(kind: SyntaxKind) -> bool {
-    matches!(kind, R_PAREN | R_BRACK)
+    matches!(kind, R_PAREN | R_BRACK | R_BRACE)
 }

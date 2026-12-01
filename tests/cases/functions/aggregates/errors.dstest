@@ -74,7 +74,7 @@ error[DS2002]: `dcount` takes 1 argument, found 0
 9 |     dcount(),
   |     ^^^^^^^^ missing `x`
   |
-  = note: signature: `dcount(x: any) -> long`
+  = note: signature: `dcount(x: scalar) -> long`
 
 error[DS2002]: `percentile` takes 2 arguments, found 1
    --> query:10:5

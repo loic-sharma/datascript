@@ -80,7 +80,7 @@ Two shared files are touched by many tasks:
 |---|---|---|---|
 | [M2-01](M2-01-tabular-operators.md) | Remaining tabular operators | M1-13, M2-13 | todo |
 | [M2-02](M2-02-parse-operator.md) | `parse` operator | M1-13, M2-13 | todo |
-| [M2-03](M2-03-dynamic-type.md) | `dynamic` type: representation, literals, access, sources | M1-13, M2-13 | todo |
+| [M2-03](M2-03-dynamic-type.md) | `dynamic` type: representation, literals, access, sources | M1-13, M2-13 | done |
 | [M2-04](M2-04-make-series.md) | `make-series` | M2-03, M2-35, M2-13 | todo |
 | [M2-05](M2-05-user-defined-functions.md) | User-defined functions | M1-13, M2-13 | todo |
 | [M2-06](M2-06-function-library.md) | Complete the function library | M1-13, M2-13 | todo |

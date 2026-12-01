@@ -1,0 +1,163 @@
+# DS0230: invalid or non-literal values inside `dynamic(...)`, including empty `dynamic()`,
+# expressions, multiple values, and `datetime(...)` / `timespan(...)` literals.
+mode: syntax
+---- query
+let a = dynamic();
+let b = dynamic(x);
+let c = dynamic(1 + 2);
+let d = dynamic(1, 2);
+let e = dynamic(datetime(2024-01-05));
+let f = dynamic(timespan(1h));
+---- expected
+PROGRAM@0..156
+  LET_STMT@0..17
+    LET_KW@0..3 "let"
+    WHITESPACE@3..4 " "
+    NAME@4..5
+      IDENT@4..5 "a"
+    WHITESPACE@5..6 " "
+    EQ@6..7 "="
+    WHITESPACE@7..8 " "
+    DYNAMIC_LITERAL@8..17
+      IDENT@8..15 "dynamic"
+      L_PAREN@15..16 "("
+      R_PAREN@16..17 ")"
+  SEMICOLON@17..18 ";"
+  WHITESPACE@18..19 "\n"
+  LET_STMT@19..37
+    LET_KW@19..22 "let"
+    WHITESPACE@22..23 " "
+    NAME@23..24
+      IDENT@23..24 "b"
+    WHITESPACE@24..25 " "
+    EQ@25..26 "="
+    WHITESPACE@26..27 " "
+    DYNAMIC_LITERAL@27..37
+      IDENT@27..34 "dynamic"
+      L_PAREN@34..35 "("
+      ERROR@35..36
+        IDENT@35..36 "x"
+      R_PAREN@36..37 ")"
+  SEMICOLON@37..38 ";"
+  WHITESPACE@38..39 "\n"
+  LET_STMT@39..61
+    LET_KW@39..42 "let"
+    WHITESPACE@42..43 " "
+    NAME@43..44
+      IDENT@43..44 "c"
+    WHITESPACE@44..45 " "
+    EQ@45..46 "="
+    WHITESPACE@46..47 " "
+    DYNAMIC_LITERAL@47..61
+      IDENT@47..54 "dynamic"
+      L_PAREN@54..55 "("
+      LITERAL@55..56
+        LONG@55..56 "1"
+      WHITESPACE@56..57 " "
+      ERROR@57..60
+        PLUS@57..58 "+"
+        WHITESPACE@58..59 " "
+        LONG@59..60 "2"
+      R_PAREN@60..61 ")"
+  SEMICOLON@61..62 ";"
+  WHITESPACE@62..63 "\n"
+  LET_STMT@63..84
+    LET_KW@63..66 "let"
+    WHITESPACE@66..67 " "
+    NAME@67..68
+      IDENT@67..68 "d"
+    WHITESPACE@68..69 " "
+    EQ@69..70 "="
+    WHITESPACE@70..71 " "
+    DYNAMIC_LITERAL@71..84
+      IDENT@71..78 "dynamic"
+      L_PAREN@78..79 "("
+      LITERAL@79..80
+        LONG@79..80 "1"
+      ERROR@80..83
+        COMMA@80..81 ","
+        WHITESPACE@81..82 " "
+        LONG@82..83 "2"
+      R_PAREN@83..84 ")"
+  SEMICOLON@84..85 ";"
+  WHITESPACE@85..86 "\n"
+  LET_STMT@86..123
+    LET_KW@86..89 "let"
+    WHITESPACE@89..90 " "
+    NAME@90..91
+      IDENT@90..91 "e"
+    WHITESPACE@91..92 " "
+    EQ@92..93 "="
+    WHITESPACE@93..94 " "
+    DYNAMIC_LITERAL@94..123
+      IDENT@94..101 "dynamic"
+      L_PAREN@101..102 "("
+      ERROR@102..122
+        DATETIME@102..122 "datetime(2024-01-05)"
+      R_PAREN@122..123 ")"
+  SEMICOLON@123..124 ";"
+  WHITESPACE@124..125 "\n"
+  LET_STMT@125..154
+    LET_KW@125..128 "let"
+    WHITESPACE@128..129 " "
+    NAME@129..130
+      IDENT@129..130 "f"
+    WHITESPACE@130..131 " "
+    EQ@131..132 "="
+    WHITESPACE@132..133 " "
+    DYNAMIC_LITERAL@133..154
+      IDENT@133..140 "dynamic"
+      L_PAREN@140..141 "("
+      ERROR@141..153
+        TIMESPAN@141..153 "timespan(1h)"
+      R_PAREN@153..154 ")"
+  SEMICOLON@154..155 ";"
+  WHITESPACE@155..156 "\n"
+
+error[DS0230]: `dynamic(...)` needs a literal value
+  --> query:1:16
+  |
+1 | let a = dynamic();
+  |                ^^ missing value inside `dynamic(...)`
+  |
+  = help: write a JSON literal inside, such as `dynamic(null)`, `dynamic([])`, or `dynamic({})`
+
+error[DS0230]: `dynamic(...)` only accepts literal values, not expressions
+  --> query:2:17
+  |
+2 | let b = dynamic(x);
+  |                 ^ expected a JSON literal, found `x`
+  |
+  = help: write a JSON literal inside `dynamic(...)`, such as `dynamic({"a": 1})` or `dynamic([1, 2])`
+
+error[DS0230]: `dynamic(...)` only accepts literal values, not expressions
+  --> query:3:19
+  |
+3 | let c = dynamic(1 + 2);
+  |                   ^ expressions are not allowed inside `dynamic(...)`
+  |
+  = help: write a JSON literal inside `dynamic(...)`, such as `dynamic({"a": 1})` or `dynamic([1, 2])`
+
+error[DS0230]: `dynamic(...)` takes a single literal value
+  --> query:4:18
+  |
+4 | let d = dynamic(1, 2);
+  |                  ^ unexpected `,` inside `dynamic(...)`
+  |
+  = help: wrap multiple values in an array: `dynamic([1, 2])`
+
+error[DS0230]: `datetime` literals are not allowed inside `dynamic(...)`
+  --> query:5:17
+  |
+5 | let e = dynamic(datetime(2024-01-05));
+  |                 ^^^^^^^^^^^^^^^^^^^^ not a JSON literal
+  |
+  = help: write it as an ISO 8601 string instead, e.g. `"2024-01-05T10:00:00Z"`
+
+error[DS0230]: `timespan` literals are not allowed inside `dynamic(...)`
+  --> query:6:17
+  |
+6 | let f = dynamic(timespan(1h));
+  |                 ^^^^^^^^^^^^ not a JSON literal
+  |
+  = help: write it as a string instead, e.g. `"1h"`

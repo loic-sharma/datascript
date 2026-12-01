@@ -853,16 +853,25 @@ fn unknown_escapes(
     d.note("valid escapes are `\\\\`, `\\\"`, `\\'`, `\\n`, `\\r`, `\\t`, `\\0` and `\\u{...}`")
 }
 
+/// The string inside a [`QUOTED_IDENT`](crate::SyntaxKind::QUOTED_IDENT) token: `['order id']` is
+/// `order id` and `['']` is `""`. The quoted part follows the [`string`] rules.
+///
+/// Unlike [`quoted_ident`], this allows an empty string so `d['']`, `d[""]`, and `dynamic([""])`
+/// can use empty string keys and elements (D-075).
+pub fn quoted_ident_string(text: &str, span: Span) -> LiteralResult<String> {
+    let inner = text
+        .strip_prefix('[')
+        .and_then(|t| t.strip_suffix(']'))
+        .unwrap_or(text);
+    string(inner, sub(span, 1..1 + inner.len()))
+}
+
 /// The name in a [`QUOTED_IDENT`](crate::SyntaxKind::QUOTED_IDENT) token: `['order id']` is
 /// `order id`. The quoted part follows the [`string`] rules.
 ///
 /// An empty name (`['']`) is DS0007: no column, table or `let` can be called that.
 pub fn quoted_ident(text: &str, span: Span) -> LiteralResult<String> {
-    let inner = text
-        .strip_prefix('[')
-        .and_then(|t| t.strip_suffix(']'))
-        .unwrap_or(text);
-    let name = string(inner, sub(span, 1..1 + inner.len()))?;
+    let name = quoted_ident_string(text, span)?;
     if name.is_empty() {
         return Err(vec![
             Diagnostic::error(codes::DS0007, "a name cannot be empty")

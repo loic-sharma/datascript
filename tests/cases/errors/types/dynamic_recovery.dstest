@@ -1,0 +1,32 @@
+# Recovery: two independent `dynamic` errors in one query are both reported.
+mode: check
+schema: 'events.ndjson'(id: long, ratio: real, props: dynamic)
+---- query
+from 'events.ndjson'
+| where props < 1
+| project a = props[ratio], b = id.field
+---- expected
+error[DS2003]: cannot compare `dynamic` with `long`
+  --> query:2:9
+  |
+2 | | where props < 1
+  |         ^^^^^   - this is `long`
+  |         |
+  |         this is `dynamic` (column `props` was read from events.ndjson)
+  |
+  = help: convert the `dynamic` value first: `tolong(props) < 1`
+
+error[DS2230]: cannot index a `dynamic` value with `real`
+  --> query:3:21
+  |
+3 | | project a = props[ratio], b = id.field
+  |                     ^^^^^ this is `real`
+  |
+  = help: convert the index first: `tolong(ratio)` for an array, or `tostring(ratio)` for an object
+  = note: index a `dynamic` array with an integer (`int` or `long`), or an object with a `string`
+
+error[DS2012]: field access needs a `dynamic` value
+  --> query:3:33
+  |
+3 | | project a = props[ratio], b = id.field
+  |                                 ^^ this is `long`

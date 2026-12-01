@@ -443,7 +443,10 @@ impl Lexer<'_> {
             return L_BRACK;
         }
         let text = &self.src[start..self.pos];
-        if let Err(diagnostics) = literal::quoted_ident(text, self.span(start, self.pos)) {
+        // Validate the inner string escapes/quotes here, but allow empty `['']` / `[""]` at lex
+        // time: `d['']` and `dynamic([""])` are valid, while empty names are DS0007 in the parser
+        // (D-034 amended by D-075).
+        if let Err(diagnostics) = literal::quoted_ident_string(text, self.span(start, self.pos)) {
             self.report(diagnostics);
         }
         QUOTED_IDENT
@@ -1006,9 +1009,12 @@ mod tests {
     }
 
     #[test]
-    fn empty_quoted_name() {
-        let d = &errors("['']")[0];
-        assert_eq!(d.code, codes::DS0007);
+    fn empty_quoted_name_lexes_for_dynamic_index_and_array() {
+        // Empty `['']` / `[""]` lexes cleanly so `d['']`, `d[""]`, and `dynamic([""])` work;
+        // the parser reports DS0007 when it appears in a name position (D-075).
+        assert!(errors("['']").is_empty());
+        assert!(errors(r#"[""]"#).is_empty());
         assert_eq!(kinds("['']"), [(QUOTED_IDENT, "['']")]);
+        assert_eq!(kinds(r#"[""]"#), [(QUOTED_IDENT, r#"[""]"#)]);
     }
 }

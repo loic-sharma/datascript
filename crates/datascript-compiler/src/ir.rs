@@ -165,7 +165,8 @@ pub enum ExprKind {
         function: String,
         args: Vec<Expr>,
     },
-    /// `expr in (list)`; every operand has one type.
+    /// `expr in (list)`; list items share one type, and each is equality-comparable with `expr`
+    /// (same type, or `dynamic` with a JSON-native scalar).
     In {
         expr: Box<Expr>,
         list: Vec<Expr>,
@@ -178,6 +179,16 @@ pub enum ExprKind {
         low: Box<Expr>,
         high: Box<Expr>,
         negated: bool,
+    },
+    /// `base.field` on a `dynamic` value.
+    DynamicField {
+        base: Box<Expr>,
+        field: String,
+    },
+    /// `base[index]` on a `dynamic` value (`index` is `int`, `long`, or `string`).
+    DynamicIndex {
+        base: Box<Expr>,
+        index: Box<Expr>,
     },
     /// Converts the operand to [`Expr::ty`].
     Cast(Box<Expr>),
@@ -194,6 +205,8 @@ pub enum Value {
     DateTime(i64),
     /// Microseconds.
     TimeSpan(i64),
+    /// Compact RFC 8259 JSON text (never `"null"`; top-level `null` is [`Value::Null`]).
+    Dynamic(String),
     /// A null of the expression's type.
     Null,
 }
@@ -207,6 +220,7 @@ impl fmt::Display for Value {
             Value::String(s) => write!(f, "{s:?}"),
             Value::DateTime(us) => write!(f, "datetime({})", format_datetime(*us)),
             Value::TimeSpan(us) => write!(f, "{}", format_timespan(*us)),
+            Value::Dynamic(json) => write!(f, "dynamic({json})"),
             Value::Null => f.write_str("null"),
         }
     }
@@ -307,6 +321,14 @@ impl fmt::Display for Expr {
                 write_operand(f, expr)?;
                 let bang = if *negated { "!" } else { "" };
                 write!(f, " {bang}between ({low} .. {high})")
+            }
+            ExprKind::DynamicField { base, field } => {
+                write_operand(f, base)?;
+                write!(f, ".{field}")
+            }
+            ExprKind::DynamicIndex { base, index } => {
+                write_operand(f, base)?;
+                write!(f, "[{index}]")
             }
             ExprKind::Cast(inner) => write!(f, "cast({inner}, {})", self.ty),
         }

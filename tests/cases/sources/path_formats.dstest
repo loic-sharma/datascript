@@ -28,7 +28,7 @@ query 3 columns:
   user: string
   event: string
   duration_ms: long
-  props: (error)
+  props: dynamic
 
 query 4 columns:
   id: long

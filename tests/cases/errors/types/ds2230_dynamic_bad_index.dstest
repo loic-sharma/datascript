@@ -1,0 +1,53 @@
+# DS2230: indexing a `dynamic` value with a non-integer, non-string type; plus DS2009 on `d[null]`.
+mode: check
+schema: 'events.ndjson'(id: long, flag: bool, ratio: real, when: datetime, props: dynamic)
+---- query
+from 'events.ndjson' | project props[ratio];
+from 'events.ndjson' | project props[flag];
+from 'events.ndjson' | project props[props];
+from 'events.ndjson' | project props[when];
+from 'events.ndjson' | project props[null]
+---- expected
+error[DS2230]: cannot index a `dynamic` value with `real`
+  --> query:1:38
+  |
+1 | from 'events.ndjson' | project props[ratio];
+  |                                      ^^^^^ this is `real`
+  |
+  = help: convert the index first: `tolong(ratio)` for an array, or `tostring(ratio)` for an object
+  = note: index a `dynamic` array with an integer (`int` or `long`), or an object with a `string`
+
+error[DS2230]: cannot index a `dynamic` value with `bool`
+  --> query:2:38
+  |
+2 | from 'events.ndjson' | project props[flag];
+  |                                      ^^^^ this is `bool`
+  |
+  = help: convert the index to a string for an object key: `tostring(flag)`
+  = note: index a `dynamic` array with an integer (`int` or `long`), or an object with a `string`
+
+error[DS2230]: cannot index a `dynamic` value with `dynamic`
+  --> query:3:38
+  |
+3 | from 'events.ndjson' | project props[props];
+  |                                      ^^^^^ this is `dynamic`
+  |
+  = help: convert the index first: `tolong(props)` for an array, or `tostring(props)` for an object
+  = note: index a `dynamic` array with an integer (`int` or `long`), or an object with a `string`
+
+error[DS2230]: cannot index a `dynamic` value with `datetime`
+  --> query:4:38
+  |
+4 | from 'events.ndjson' | project props[when];
+  |                                      ^^^^ this is `datetime`
+  |
+  = help: convert the index to a string for an object key: `tostring(when)`
+  = note: index a `dynamic` array with an integer (`int` or `long`), or an object with a `string`
+
+error[DS2009]: cannot tell what type this `null` has
+  --> query:5:38
+  |
+5 | from 'events.ndjson' | project props[null]
+  |                                      ^^^^ nothing here gives this `null` a type
+  |
+  = help: write a typed null instead, such as `long(null)`, `string(null)` or `datetime(null)`

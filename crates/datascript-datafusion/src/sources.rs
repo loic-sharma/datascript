@@ -120,8 +120,13 @@ impl Reader {
                 json.compression,
             )),
             // Without view types, columns keep the types the file has (`Binary`, not
-            // `BinaryView`), which is what DS2008 shows the user.
-            Reader::Parquet => Arc::new(ParquetFormat::default().with_force_view_types(false)),
+            // `BinaryView`), which is what DS2008 shows the user. Keep Arrow schema metadata so
+            // canonical extension types (`arrow.json`, `arrow.uuid`) survive Parquet round-trips.
+            Reader::Parquet => Arc::new(
+                ParquetFormat::default()
+                    .with_force_view_types(false)
+                    .with_skip_metadata(false),
+            ),
         };
         // Each table lists exactly the files resolved here, so no extension filter is needed
         // (and a filter would have to know about compression suffixes).
@@ -446,8 +451,8 @@ enum Merged {
     /// files, and is `string` if none has one.
     Null,
     Typed(Type),
-    /// No DataScript type: merges only with the same Arrow type.
-    Arrow(DataType),
+    /// No DataScript type: merges only with the same Arrow type and extension metadata.
+    Arrow(DataType, Option<String>),
 }
 
 impl Merged {
@@ -457,7 +462,10 @@ impl Merged {
         }
         match from_arrow_source(field) {
             Ok(ty) => Merged::Typed(ty),
-            Err(_) => Merged::Arrow(field.data_type().clone()),
+            Err(_) => Merged::Arrow(
+                field.data_type().clone(),
+                field.extension_type_name().map(str::to_string),
+            ),
         }
     }
 
@@ -465,7 +473,8 @@ impl Merged {
         match self {
             Merged::Null => "null".to_string(),
             Merged::Typed(ty) => ty.to_string(),
-            Merged::Arrow(dt) => dt.to_string(),
+            Merged::Arrow(dt, Some(ext)) => format!("{dt} (extension type `{ext}`)"),
+            Merged::Arrow(dt, None) => dt.to_string(),
         }
     }
 
@@ -473,7 +482,9 @@ impl Merged {
         match (self, other) {
             (Merged::Null, x) | (x, Merged::Null) => Some(x.clone()),
             (Merged::Typed(a), Merged::Typed(b)) => a.common(*b).map(Merged::Typed),
-            (Merged::Arrow(a), Merged::Arrow(b)) if a == b => Some(self.clone()),
+            (Merged::Arrow(a, ea), Merged::Arrow(b, eb)) if a == b && ea == eb => {
+                Some(self.clone())
+            }
             _ => None,
         }
     }
@@ -482,7 +493,15 @@ impl Merged {
         match self {
             Merged::Null => to_arrow(name, Type::String),
             Merged::Typed(ty) => to_arrow(name, *ty),
-            Merged::Arrow(dt) => Field::new(name, dt.clone(), true),
+            Merged::Arrow(dt, Some(ext)) => Field::new(name, dt.clone(), true).with_metadata(
+                [(
+                    arrow_schema::extension::EXTENSION_TYPE_NAME_KEY.to_string(),
+                    ext.clone(),
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            Merged::Arrow(dt, None) => Field::new(name, dt.clone(), true),
         }
     }
 }

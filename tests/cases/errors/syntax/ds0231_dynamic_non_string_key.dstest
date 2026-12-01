@@ -1,0 +1,84 @@
+# DS0231: unquoted or non-string object keys inside `dynamic({...})`.
+mode: syntax
+---- query
+let a = dynamic({foo: 1});
+let b = dynamic({1: "x"});
+---- expected
+PROGRAM@0..54
+  LET_STMT@0..25
+    LET_KW@0..3 "let"
+    WHITESPACE@3..4 " "
+    NAME@4..5
+      IDENT@4..5 "a"
+    WHITESPACE@5..6 " "
+    EQ@6..7 "="
+    WHITESPACE@7..8 " "
+    DYNAMIC_LITERAL@8..25
+      IDENT@8..15 "dynamic"
+      L_PAREN@15..16 "("
+      DYNAMIC_OBJECT@16..24
+        L_BRACE@16..17 "{"
+        DYNAMIC_ENTRY@17..23
+          ERROR@17..20
+            IDENT@17..20 "foo"
+          COLON@20..21 ":"
+          WHITESPACE@21..22 " "
+          LITERAL@22..23
+            LONG@22..23 "1"
+        R_BRACE@23..24 "}"
+      R_PAREN@24..25 ")"
+  SEMICOLON@25..26 ";"
+  WHITESPACE@26..27 "\n"
+  LET_STMT@27..52
+    LET_KW@27..30 "let"
+    WHITESPACE@30..31 " "
+    NAME@31..32
+      IDENT@31..32 "b"
+    WHITESPACE@32..33 " "
+    EQ@33..34 "="
+    WHITESPACE@34..35 " "
+    DYNAMIC_LITERAL@35..52
+      IDENT@35..42 "dynamic"
+      L_PAREN@42..43 "("
+      DYNAMIC_OBJECT@43..51
+        L_BRACE@43..44 "{"
+        DYNAMIC_ENTRY@44..50
+          ERROR@44..45
+            LONG@44..45 "1"
+          COLON@45..46 ":"
+          WHITESPACE@46..47 " "
+          LITERAL@47..50
+            STRING@47..50 "\"x\""
+        R_BRACE@50..51 "}"
+      R_PAREN@51..52 ")"
+  SEMICOLON@52..53 ";"
+  WHITESPACE@53..54 "\n"
+
+error[DS0231]: object keys in `dynamic(...)` must be quoted strings
+  --> query:1:18
+  |
+1 | let a = dynamic({foo: 1});
+  |                  ^^^ expected a string key, found `foo`
+  |
+  = help: quote the key: `"foo"`
+
+error[DS0231]: object keys in `dynamic(...)` must be quoted strings
+  --> query:2:18
+  |
+2 | let b = dynamic({1: "x"});
+  |                  ^ expected a string key, found `1`
+  |
+  = help: write object keys as strings, such as `"key": value`
+
+with the machine-applicable fixes applied:
+    let a = dynamic({"foo": 1});
+    let b = dynamic({1: "x"});
+which still has errors:
+
+error[DS0231]: object keys in `dynamic(...)` must be quoted strings
+  --> fixed:2:18
+  |
+2 | let b = dynamic({1: "x"});
+  |                  ^ expected a string key, found `1`
+  |
+  = help: write object keys as strings, such as `"key": value`

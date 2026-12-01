@@ -18,10 +18,10 @@ export interface VisualizeRewriteResult {
 }
 
 const NUMERIC_TYPES = new Set(["int", "long", "real", "decimal"]);
-// Mirrors `is_typed` in `datascript-compiler`: `guid` (M2-10) and `dynamic` (M2-03) are
-// projection-only (`arrow_only`) in the compiler until those tasks land, while WS query results
-// (`datascript-server/src/ws.rs`) send them as `type: "dynamic"` / `"guid"` without `arrowType`.
-// Omit them here so we never suggest `DS5002`-invalid charts (e.g. `arrow.json` + 1 numeric col).
+// Scalar types accepted on chart axes (D-075, `LANGUAGE.md §6.2`).
+// `dynamic` is rejected on chart axes and series (`DS5002`) — users convert fields with
+// `tostring(...)`/`tolong(...)`/`toreal(...)` first — though `render card` accepts `dynamic`.
+// `guid` remains projection-only until M2-10.
 const TYPED_COLUMN_TYPES = new Set([
   "string",
   "int",
@@ -39,6 +39,10 @@ function isNumericSchemaColumn(col: SchemaColumn): boolean {
 
 function isTypedSchemaColumn(col: SchemaColumn): boolean {
   return !col.arrowType && TYPED_COLUMN_TYPES.has(col.type);
+}
+
+function isCardSchemaColumn(col: SchemaColumn): boolean {
+  return !col.arrowType && (TYPED_COLUMN_TYPES.has(col.type) || col.type === "dynamic");
 }
 
 /**
@@ -67,8 +71,8 @@ export function suggestRenderKinds(
   const canPie = (hasNonNumericTyped && numCount >= 1) || numCount >= 2;
   // scatterchart defaults x to first numeric (so needs >=2 numeric), or datetime x if numeric absent (only default picks numeric first).
   const canScatter = numCount >= 2;
-  // card shows first row's typed columns.
-  const canCard = typedCols.length >= 1;
+  // card shows first row's typed columns, including `dynamic` (D-075).
+  const canCard = columns.some(isCardSchemaColumn);
 
   // Choose the single best starter recommendation.
   let best: Exclude<RenderKind, "table"> | null = null;
