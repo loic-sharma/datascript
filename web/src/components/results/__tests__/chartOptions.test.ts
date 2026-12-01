@@ -1099,9 +1099,58 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
     expect(data).toEqual([
       { name: "EMEA", value: 35 },
       { name: "NULL", value: 5 },
-      { name: "NULL", value: 7 },
+      { name: "NULL (2)", value: 7 },
       { name: "APAC", value: 20 },
     ]);
+  });
+
+  it("requires Ctrl/pinch for inline wheel zoom by default and allows bare wheel zoom when wheelZoom is 'always'", () => {
+    const store = buildStoreFromVectors(
+      [
+        { name: "cat", type: "string" },
+        { name: "x", type: "long" },
+        { name: "y", type: "real" },
+      ],
+      {
+        cat: vectorFromArray(["A", "B"], new Utf8()),
+        x: vectorFromArray([1n, 2n], new Int64()),
+        y: vectorFromArray([10, 20], new Float64()),
+      },
+    );
+
+    const inlineScatter = buildChartFromRenderSpec(
+      { kind: "scatterchart", x: "x", y: ["y"] },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(inlineScatter.kind).toBe("echarts");
+    if (inlineScatter.kind === "echarts") {
+      const dz = inlineScatter.option.dataZoom as Array<{
+        zoomOnMouseWheel?: boolean | string;
+        moveOnMouseWheel?: boolean;
+      }>;
+      expect(dz).toHaveLength(2);
+      expect(dz[0]!.zoomOnMouseWheel).toBe("ctrl");
+      expect(dz[0]!.moveOnMouseWheel).toBe(false);
+      expect(dz[1]!.zoomOnMouseWheel).toBe("ctrl");
+      expect(dz[1]!.moveOnMouseWheel).toBe(false);
+    }
+
+    const fullscreenBar = buildChartFromRenderSpec(
+      { kind: "barchart", x: "cat", y: ["y"] },
+      store,
+      DARK_CHART_PALETTE,
+      { wheelZoom: "always" },
+    );
+    expect(fullscreenBar.kind).toBe("echarts");
+    if (fullscreenBar.kind === "echarts") {
+      const dz = fullscreenBar.option.dataZoom as Array<{
+        zoomOnMouseWheel?: boolean | string;
+        moveOnMouseWheel?: boolean;
+      }>;
+      expect(dz[0]!.zoomOnMouseWheel).toBe(true);
+      expect(dz[0]!.moveOnMouseWheel).toBe(false);
+    }
   });
 
   it("reports `unsupported-kind` for unknown forward-compatible render kinds", () => {
@@ -1143,8 +1192,17 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
     );
     expect(res.kind).toBe("echarts");
     if (res.kind !== "echarts") return;
-    // All 4 combinations must remain 4 distinct series (no collision between null/"NULL" or " · ").
+    // All 4 combinations must remain 4 distinct series with unique legend names.
     expect(res.seriesCount).toBe(4);
+    const names = (res.option.series as Array<{ name: string }>).map(
+      (s) => s.name,
+    );
+    expect(names).toEqual([
+      "NULL · k",
+      "NULL · k (2)",
+      "A · B · C",
+      "A · B · C (2)",
+    ]);
   });
 
   it("escapes HTML in tooltip formatters and uses y column name (not series name) in scatter tooltips", () => {

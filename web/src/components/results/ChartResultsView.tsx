@@ -35,6 +35,11 @@ export interface ChartExportCapabilities {
   readonly isDegraded: boolean;
 }
 
+export interface ChartViewState {
+  readonly dataZoom?: ReadonlyArray<{ start?: number; end?: number }>;
+  readonly legendSelected?: Readonly<Record<string, boolean>>;
+}
+
 export interface ChartResultsHandle {
   /** Exports the chart as a 2x PNG via the Canvas renderer and triggers browser download. */
   exportPng(): boolean;
@@ -42,6 +47,8 @@ export interface ChartResultsHandle {
   exportSvg(): boolean;
   /** Resets interactive inside `dataZoom` back to 0%..100%. */
   resetZoom(): void;
+  /** Snapshots the live ECharts zoom window and legend selections (for fullscreen / view toggles). */
+  getViewState(): ChartViewState | null;
 }
 
 export interface ChartResultsViewProps {
@@ -55,9 +62,77 @@ export interface ChartResultsViewProps {
   readonly fullscreen?: boolean;
   /** Inline chart height in pixels (default `320`, ignored when `fullscreen` is true). */
   readonly height?: number;
+  /** Optional zoom/legend state restored when mounting (e.g. moving between inline and fullscreen). */
+  readonly initialViewState?: ChartViewState | null;
   readonly onSwitchToTable?: () => void;
   readonly onCapabilitiesChange?: (caps: ChartExportCapabilities) => void;
   readonly className?: string;
+}
+
+function readLiveViewState(instance: EChartsInstance): ChartViewState {
+  const liveOpt = instance.getOption() as {
+    dataZoom?: Array<{ start?: number; end?: number }>;
+    legend?: Array<{ selected?: Record<string, boolean> }>;
+  };
+  const dataZoom = liveOpt.dataZoom?.map((z) => ({
+    ...(typeof z.start === "number" ? { start: z.start } : {}),
+    ...(typeof z.end === "number" ? { end: z.end } : {}),
+  }));
+  const legendSelected = liveOpt.legend?.[0]?.selected
+    ? { ...liveOpt.legend[0]!.selected }
+    : undefined;
+  return {
+    ...(dataZoom && dataZoom.length > 0 ? { dataZoom } : {}),
+    ...(legendSelected ? { legendSelected } : {}),
+  };
+}
+
+function applyViewStateToOption(
+  option: DataScriptChartOption,
+  viewState: ChartViewState | null | undefined,
+): DataScriptChartOption {
+  if (!viewState) {
+    return option;
+  }
+  const mergedZoom =
+    Array.isArray(option.dataZoom) &&
+    Array.isArray(viewState.dataZoom) &&
+    viewState.dataZoom.length > 0
+      ? option.dataZoom.map((dz, idx) => ({
+          ...dz,
+          ...(typeof viewState.dataZoom![idx]?.start === "number"
+            ? { start: viewState.dataZoom![idx]!.start }
+            : {}),
+          ...(typeof viewState.dataZoom![idx]?.end === "number"
+            ? { end: viewState.dataZoom![idx]!.end }
+            : {}),
+        }))
+      : option.dataZoom;
+
+  const mergedLegend =
+    viewState.legendSelected &&
+    option.legend &&
+    !Array.isArray(option.legend)
+      ? { ...option.legend, selected: { ...viewState.legendSelected } }
+      : option.legend;
+
+  return {
+    ...option,
+    dataZoom: mergedZoom,
+    legend: mergedLegend,
+  };
+}
+
+function isViewStateZoomed(
+  viewState: ChartViewState | null | undefined,
+): boolean {
+  return (
+    viewState?.dataZoom?.some(
+      (z) =>
+        (typeof z.start === "number" && z.start > 0.01) ||
+        (typeof z.end === "number" && z.end < 99.99),
+    ) ?? false
+  );
 }
 
 /** Builds a clean kebab-case export filename for PNG/SVG downloads. */
@@ -175,6 +250,7 @@ export const ChartResultsView = forwardRef<
     streaming = false,
     fullscreen = false,
     height = 320,
+    initialViewState,
     onSwitchToTable,
     onCapabilitiesChange,
     className,
@@ -214,8 +290,13 @@ export const ChartResultsView = forwardRef<
   // Defer building and rendering the chart until streaming completes so multi-batch runs
   // never trigger repeated full-dataset option rebuilds or mid-stream ECharts redraws.
   const plan: ChartBuildResult | null = useMemo(
-    () => (streaming ? null : buildChartFromRenderSpec(spec, store, palette)),
-    [streaming, spec, store, palette],
+    () =>
+      streaming
+        ? null
+        : buildChartFromRenderSpec(spec, store, palette, {
+            wheelZoom: fullscreen ? "always" : "ctrl",
+          }),
+    [streaming, spec, store, palette, fullscreen],
   );
 
   const chartHostRef = useRef<HTMLDivElement | null>(null);
@@ -226,6 +307,13 @@ export const ChartResultsView = forwardRef<
   latestPaletteRef.current = palette;
   const latestSpecRef = useRef<RenderSpec>(spec);
   latestSpecRef.current = spec;
+  const pendingInitialStateRef = useRef<ChartViewState | null | undefined>(
+    initialViewState,
+  );
+  const lastRenderedDataRef = useRef<{
+    spec: RenderSpec;
+    store: ArrowResultStore;
+  } | null>(null);
 
   const isECharts = plan?.kind === "echarts";
   const supportsZoom = plan?.kind === "echarts" && plan.supportsZoom;
@@ -242,11 +330,6 @@ export const ChartResultsView = forwardRef<
     });
   }, [isECharts, supportsZoom, isZoomed, plan?.kind]);
 
-  // Reset zoom indicator whenever the rendered option plan changes (including theme rebuilds).
-  useEffect(() => {
-    setIsZoomed(false);
-  }, [plan]);
-
   // Mount & update the Canvas ECharts instance.
   useEffect(() => {
     if (!plan || plan.kind !== "echarts") {
@@ -254,6 +337,8 @@ export const ChartResultsView = forwardRef<
         chartInstanceRef.current.dispose();
         chartInstanceRef.current = null;
       }
+      lastRenderedDataRef.current = null;
+      setIsZoomed(false);
       return;
     }
 
@@ -262,26 +347,36 @@ export const ChartResultsView = forwardRef<
       return;
     }
 
+    const sameData =
+      lastRenderedDataRef.current !== null &&
+      lastRenderedDataRef.current.spec === spec &&
+      lastRenderedDataRef.current.store === store;
+
     let instance = chartInstanceRef.current;
+    let preservedState: ChartViewState | null = null;
+    if (instance && !instance.isDisposed() && sameData) {
+      preservedState = readLiveViewState(instance);
+    } else if (pendingInitialStateRef.current) {
+      preservedState = pendingInitialStateRef.current;
+      pendingInitialStateRef.current = null;
+    }
+
     if (!instance || instance.isDisposed()) {
       instance = echarts.init(host, undefined, { renderer: "canvas" });
       chartInstanceRef.current = instance;
     }
 
-    instance.setOption(plan.option, true);
+    const optionToRender = applyViewStateToOption(plan.option, preservedState);
+    instance.setOption(optionToRender, true);
     instance.resize();
+    lastRenderedDataRef.current = { spec, store };
+    setIsZoomed(isViewStateZoomed(preservedState));
 
     const handleDataZoom = () => {
-      const currentOpt = instance?.getOption() as
-        | { dataZoom?: Array<{ start?: number; end?: number }> }
-        | undefined;
-      const zooms = currentOpt?.dataZoom ?? [];
-      const zoomed = zooms.some(
-        (z) =>
-          (typeof z.start === "number" && z.start > 0.01) ||
-          (typeof z.end === "number" && z.end < 99.99),
-      );
-      setIsZoomed(zoomed);
+      if (!instance || instance.isDisposed()) {
+        return;
+      }
+      setIsZoomed(isViewStateZoomed(readLiveViewState(instance)));
     };
 
     instance.off("datazoom");
@@ -314,7 +409,7 @@ export const ChartResultsView = forwardRef<
       }
       resizeObserver?.disconnect();
     };
-  }, [plan, fullscreen, height]);
+  }, [plan, spec, store, fullscreen, height]);
 
   // Dispose ECharts instance cleanly on unmount.
   useEffect(() => {
@@ -363,43 +458,14 @@ export const ChartResultsView = forwardRef<
         const h = rect && rect.height > 0 ? rect.height : 360;
 
         // Preserve interactive zoom window and legend selections from the live canvas instance.
-        let optionToExport: DataScriptChartOption = currentPlan.option;
         const liveInstance = chartInstanceRef.current;
-        if (liveInstance && !liveInstance.isDisposed()) {
-          const liveOpt = liveInstance.getOption() as {
-            dataZoom?: Array<{ start?: number; end?: number }>;
-            legend?: Array<{ selected?: Record<string, boolean> }>;
-          };
-          const liveZooms = liveOpt.dataZoom;
-          const liveLegendSelected = liveOpt.legend?.[0]?.selected;
-
-          const mergedZoom =
-            Array.isArray(currentPlan.option.dataZoom) &&
-            Array.isArray(liveZooms)
-              ? currentPlan.option.dataZoom.map((dz, idx) => ({
-                  ...dz,
-                  ...(typeof liveZooms[idx]?.start === "number"
-                    ? { start: liveZooms[idx]!.start }
-                    : {}),
-                  ...(typeof liveZooms[idx]?.end === "number"
-                    ? { end: liveZooms[idx]!.end }
-                    : {}),
-                }))
-              : currentPlan.option.dataZoom;
-
-          const mergedLegend =
-            liveLegendSelected &&
-            currentPlan.option.legend &&
-            !Array.isArray(currentPlan.option.legend)
-              ? { ...currentPlan.option.legend, selected: liveLegendSelected }
-              : currentPlan.option.legend;
-
-          optionToExport = {
-            ...currentPlan.option,
-            dataZoom: mergedZoom,
-            legend: mergedLegend,
-          };
-        }
+        const optionToExport =
+          liveInstance && !liveInstance.isDisposed()
+            ? applyViewStateToOption(
+                currentPlan.option,
+                readLiveViewState(liveInstance),
+              )
+            : currentPlan.option;
 
         const svgStr = renderChartOptionToSvgString(
           optionToExport,
@@ -446,6 +512,14 @@ export const ChartResultsView = forwardRef<
           });
         }
         setIsZoomed(false);
+      },
+
+      getViewState(): ChartViewState | null {
+        const instance = chartInstanceRef.current;
+        if (!instance || instance.isDisposed()) {
+          return null;
+        }
+        return readLiveViewState(instance);
       },
     }),
     [],

@@ -52,6 +52,16 @@ export type ChartDegradeReason =
   | "unsupported-kind"
   | "invalid-pie-values";
 
+export interface ChartBuildOptions {
+  /**
+   * Controls mouse-wheel zoom on ECharts `dataZoom` inside components:
+   * - `"ctrl"` (default): requires Ctrl / trackpad pinch so plain wheel scrolling in notebooks is
+   *   never hijacked by inline charts.
+   * - `"always"`: bare mouse wheel zooms directly (used inside fullscreen chart overlays).
+   */
+  readonly wheelZoom?: "ctrl" | "always";
+}
+
 export interface KpiCardItem {
   readonly columnName: string;
   readonly columnType: string;
@@ -229,6 +239,29 @@ function formatSeriesDisplayName(
     return groupLabel;
   }
   return `${groupLabel} · ${yColName}`;
+}
+
+/**
+ * Ensures distinct series or pie slices never share an identical display `name` (for example
+ * SQL `NULL` vs. literal `"NULL"`, or `["A · B", "C"]` vs. `["A", "B · C"]`), because ECharts
+ * groups legend items by `name`.
+ */
+function disambiguateDisplayNames(labels: readonly string[]): string[] {
+  const used = new Set<string>();
+  return labels.map((base) => {
+    if (!used.has(base)) {
+      used.add(base);
+      return base;
+    }
+    let suffix = 2;
+    let candidate = `${base} (${suffix})`;
+    while (used.has(candidate)) {
+      suffix += 1;
+      candidate = `${base} (${suffix})`;
+    }
+    used.add(candidate);
+    return candidate;
+  });
 }
 
 function formatTooltipNumber(val: number): string {
@@ -446,6 +479,7 @@ function buildContinuousCartesianChart(
   spec: RenderSpec,
   store: ArrowResultStore,
   palette: ChartThemePalette,
+  wheelZoom: "ctrl" | "always",
 ): ChartBuildResult {
   const xColIndex = findColumnIndex(store.columns, spec.x);
   if (xColIndex < 0) {
@@ -611,6 +645,9 @@ function buildContinuousCartesianChart(
   const isStacked100 = isArea && spec.stacking === "stacked100";
 
   const buckets = [...seriesBuckets.values()];
+  const uniqueSeriesNames = disambiguateDisplayNames(
+    buckets.map((b) => b.label),
+  );
 
   // Sort x ascending for time/line/area charts so lines never zig-zag across out-of-order rows.
   if (!isScatter) {
@@ -678,7 +715,7 @@ function buildContinuousCartesianChart(
         })
       : null;
 
-    seriesOptions = buckets.map((bucket, sIdx) => {
+    seriesOptions = buckets.map((_bucket, sIdx) => {
       const rawRow = alignedRaw[sIdx]!;
       const data = sortedXs.map((x, xi): [number, number, number | null] => {
         const rawVal = rawRow[xi] ?? null;
@@ -691,7 +728,7 @@ function buildContinuousCartesianChart(
         return [x, numericRaw, rawVal];
       });
       return {
-        name: bucket.label,
+        name: uniqueSeriesNames[sIdx]!,
         type: "line",
         stack: "total",
         showSymbol: data.length <= 16,
@@ -705,12 +742,12 @@ function buildContinuousCartesianChart(
       } satisfies LineSeriesOption;
     });
   } else if (isScatter) {
-    seriesOptions = buckets.map((bucket) => {
+    seriesOptions = buckets.map((bucket, sIdx) => {
       const cleanPts = bucket.points.filter(
         (p): p is [number, number] => p[1] !== null,
       );
       return {
-        name: bucket.label,
+        name: uniqueSeriesNames[sIdx]!,
         type: "scatter",
         large: true,
         largeThreshold: 2_000,
@@ -721,8 +758,8 @@ function buildContinuousCartesianChart(
       } satisfies ScatterSeriesOption;
     });
   } else {
-    seriesOptions = buckets.map((bucket) => ({
-      name: bucket.label,
+    seriesOptions = buckets.map((bucket, sIdx) => ({
+      name: uniqueSeriesNames[sIdx]!,
       type: "line",
       showSymbol: bucket.points.length <= 20,
       symbol: "circle",
@@ -921,10 +958,27 @@ function buildContinuousCartesianChart(
     },
     dataZoom: isScatter
       ? [
-          { type: "inside", xAxisIndex: 0 },
-          { type: "inside", yAxisIndex: 0 },
+          {
+            type: "inside",
+            xAxisIndex: 0,
+            zoomOnMouseWheel: wheelZoom === "always" ? true : "ctrl",
+            moveOnMouseWheel: false,
+          },
+          {
+            type: "inside",
+            yAxisIndex: 0,
+            zoomOnMouseWheel: wheelZoom === "always" ? true : "ctrl",
+            moveOnMouseWheel: false,
+          },
         ]
-      : [{ type: "inside", xAxisIndex: 0 }],
+      : [
+          {
+            type: "inside",
+            xAxisIndex: 0,
+            zoomOnMouseWheel: wheelZoom === "always" ? true : "ctrl",
+            moveOnMouseWheel: false,
+          },
+        ],
     series: seriesOptions,
   };
 
@@ -946,6 +1000,7 @@ function buildCategoryBarChart(
   spec: RenderSpec,
   store: ArrowResultStore,
   palette: ChartThemePalette,
+  wheelZoom: "ctrl" | "always",
 ): ChartBuildResult {
   const isHorizontal = spec.kind === "barchart";
   const xColIndex = findColumnIndex(store.columns, spec.x);
@@ -1108,15 +1163,19 @@ function buildCategoryBarChart(
     }
   }
 
-  const seriesEntries = [...seriesBuckets.values()].map((bucket) => {
-    const values = categories.map((_, idx) => {
-      const v = bucket.byCat.get(idx) ?? null;
+  const bucketList = [...seriesBuckets.values()];
+  const uniqueSeriesNames = disambiguateDisplayNames(
+    bucketList.map((b) => b.label),
+  );
+  const seriesEntries = bucketList.map((bucket, idx) => {
+    const values = categories.map((_, catIdx) => {
+      const v = bucket.byCat.get(catIdx) ?? null;
       if (v !== null) {
         nonNullPointCount += 1;
       }
       return v;
     });
-    return { name: bucket.label, values };
+    return { name: uniqueSeriesNames[idx]!, values };
   });
 
   if (nonNullPointCount === 0) {
@@ -1339,6 +1398,8 @@ function buildCategoryBarChart(
       {
         type: "inside",
         ...(isHorizontal ? { yAxisIndex: 0 } : { xAxisIndex: 0 }),
+        zoomOnMouseWheel: wheelZoom === "always" ? true : "ctrl",
+        moveOnMouseWheel: false,
       },
     ],
     series: barSeries,
@@ -1451,6 +1512,12 @@ function buildPieChart(
     };
   }
 
+  const uniqueSliceNames = disambiguateDisplayNames(slices.map((s) => s.name));
+  const namedSlices = slices.map((slice, idx) => ({
+    name: uniqueSliceNames[idx]!,
+    value: slice.value,
+  }));
+
   const hasTitle = Boolean(spec.title && spec.title.trim().length > 0);
   const showLegend = spec.legend !== "hidden";
   const pieSeries: PieSeriesOption = {
@@ -1467,7 +1534,7 @@ function buildPieChart(
       borderWidth: 1.5,
     },
     label: {
-      show: slices.length <= 12,
+      show: namedSlices.length <= 12,
       color: palette.textSecondary,
       fontFamily: palette.fontSans,
       fontSize: 12,
@@ -1476,7 +1543,7 @@ function buildPieChart(
       formatter: "{b}: {d}%",
     },
     labelLine: {
-      show: slices.length <= 12,
+      show: namedSlices.length <= 12,
       lineStyle: { color: palette.borderStrong },
     },
     emphasis: {
@@ -1485,7 +1552,7 @@ function buildPieChart(
         borderWidth: 1.5,
       },
     },
-    data: slices,
+    data: namedSlices,
   };
 
   const option: DataScriptChartOption = {
@@ -1544,7 +1611,9 @@ export function buildChartFromRenderSpec(
   spec: RenderSpec,
   store: ArrowResultStore,
   palette: ChartThemePalette,
+  options?: ChartBuildOptions,
 ): ChartBuildResult {
+  const wheelZoom = options?.wheelZoom ?? "ctrl";
   switch (spec.kind) {
     case "table":
       return { kind: "table", title: spec.title };
@@ -1554,10 +1623,10 @@ export function buildChartFromRenderSpec(
     case "linechart":
     case "areachart":
     case "scatterchart":
-      return buildContinuousCartesianChart(spec, store, palette);
+      return buildContinuousCartesianChart(spec, store, palette, wheelZoom);
     case "columnchart":
     case "barchart":
-      return buildCategoryBarChart(spec, store, palette);
+      return buildCategoryBarChart(spec, store, palette, wheelZoom);
     case "piechart":
       return buildPieChart(spec, store, palette);
     default: {

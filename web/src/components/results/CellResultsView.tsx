@@ -43,6 +43,7 @@ import {
   ChartResultsView,
   type ChartExportCapabilities,
   type ChartResultsHandle,
+  type ChartViewState,
 } from "./ChartResultsView.tsx";
 import type { ChartResolvedTheme } from "./chartTheme.ts";
 import type { SortDirection } from "./sortInQuery.ts";
@@ -173,6 +174,10 @@ export function CellResultsView({
 
   const inlineChartRef = useRef<ChartResultsHandle | null>(null);
   const fullscreenChartRef = useRef<ChartResultsHandle | null>(null);
+  const savedChartViewStateByStmtRef = useRef<
+    Record<number, ChartViewState | null>
+  >({});
+  const activeStmtIndexRef = useRef<number | null>(null);
   const fullscreenDialogRef = useRef<HTMLDivElement | null>(null);
   const fullscreenCloseBtnRef = useRef<HTMLButtonElement | null>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
@@ -180,24 +185,40 @@ export function CellResultsView({
   const onFullscreenChangeRef = useRef(onFullscreenChange);
   onFullscreenChangeRef.current = onFullscreenChange;
 
+  const snapshotActiveChartViewState = useCallback(() => {
+    const stmtIdx = activeStmtIndexRef.current;
+    if (stmtIdx === null) {
+      return;
+    }
+    const handle = isFullscreenRef.current
+      ? fullscreenChartRef.current
+      : inlineChartRef.current;
+    const live = handle?.getViewState();
+    if (live) {
+      savedChartViewStateByStmtRef.current[stmtIdx] = live;
+    }
+  }, []);
+
   const setChartFullscreen = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
       setChartFullscreenState((prev) => {
         const resolved = typeof next === "function" ? next(prev) : next;
         if (resolved !== prev) {
+          snapshotActiveChartViewState();
           isFullscreenRef.current = resolved;
           onFullscreenChangeRef.current?.(resolved);
         }
         return resolved;
       });
     },
-    [],
+    [snapshotActiveChartViewState],
   );
 
-  // Reset sub-tab index, view mode overrides, and chart fullscreen when a new run starts.
+  // Reset sub-tab index, view mode overrides, saved zoom/legend state, and chart fullscreen when a new run starts.
   useEffect(() => {
     setSelectedSubTab(0);
     setViewModeByStmt({});
+    savedChartViewStateByStmtRef.current = {};
     setChartCaps(INITIAL_CHART_CAPS);
     setChartFullscreen(false);
   }, [output.runId, setChartFullscreen]);
@@ -222,7 +243,7 @@ export function CellResultsView({
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    requestAnimationFrame(() => {
+    const focusRafId = requestAnimationFrame(() => {
       fullscreenCloseBtnRef.current?.focus();
     });
 
@@ -254,6 +275,7 @@ export function CellResultsView({
     };
     window.addEventListener("keydown", onKeyDown, false);
     return () => {
+      cancelAnimationFrame(focusRafId);
       window.removeEventListener("keydown", onKeyDown, false);
       const prev = previouslyFocusedRef.current;
       previouslyFocusedRef.current = null;
@@ -268,6 +290,7 @@ export function CellResultsView({
       ? Math.min(selectedSubTab, output.results.length - 1)
       : 0;
   const activeResult = output.results[clampedSubTab] ?? null;
+  activeStmtIndexRef.current = activeResult?.statementIndex ?? null;
   const activeRender = activeResult?.render;
   const hasVisualChart = isVisualRenderSpec(activeRender);
   const activeViewMode: OutputViewMode = hasVisualChart
@@ -286,12 +309,15 @@ export function CellResultsView({
       if (!activeResult) {
         return;
       }
+      if (mode === "table") {
+        snapshotActiveChartViewState();
+      }
       setViewModeByStmt((prev) => ({
         ...prev,
         [activeResult.statementIndex]: mode,
       }));
     },
-    [activeResult],
+    [activeResult, snapshotActiveChartViewState],
   );
 
   const activeChartHandle = () =>
@@ -489,7 +515,10 @@ export function CellResultsView({
                 aria-selected={isSelected}
                 data-testid="result-subtab"
                 data-statement-index={res.statementIndex}
-                onClick={() => setSelectedSubTab(idx)}
+                onClick={() => {
+                  snapshotActiveChartViewState();
+                  setSelectedSubTab(idx);
+                }}
                 className={cn(
                   "relative px-2 flex items-center gap-1.5 font-sans text-[12px] leading-4 whitespace-nowrap transition-colors duration-100 cursor-pointer active:bg-fill-selected",
                   isSelected
@@ -591,11 +620,15 @@ export function CellResultsView({
         activeRender &&
         activeViewMode === "chart" ? (
         <ChartResultsView
+          key={`${output.runId}:${activeResult.statementIndex}:inline`}
           ref={inlineChartRef}
           spec={activeRender}
           store={activeResult.store}
           theme={theme}
           streaming={!activeResult.done && output.status === "running"}
+          initialViewState={
+            savedChartViewStateByStmtRef.current[activeResult.statementIndex]
+          }
           onSwitchToTable={() => setActiveViewMode("table")}
           onCapabilitiesChange={setChartCaps}
         />
@@ -670,12 +703,16 @@ export function CellResultsView({
           </div>
           {activeViewMode === "chart" ? (
             <ChartResultsView
+              key={`${output.runId}:${activeResult.statementIndex}:fullscreen`}
               ref={fullscreenChartRef}
               spec={activeRender}
               store={activeResult.store}
               theme={theme}
               streaming={!activeResult.done && output.status === "running"}
               fullscreen
+              initialViewState={
+                savedChartViewStateByStmtRef.current[activeResult.statementIndex]
+              }
               onSwitchToTable={() => setActiveViewMode("table")}
               onCapabilitiesChange={setChartCaps}
             />

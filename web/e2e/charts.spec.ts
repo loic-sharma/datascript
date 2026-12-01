@@ -236,7 +236,8 @@ test.describe("M4-03 charts from RenderSpec (Apache ECharts, KPI card, exports, 
       await timeCell.getByTestId("view-toggle-chart").click();
       await expect(timeCell.getByTestId("chart-canvas-container")).toBeVisible();
 
-      // Wheel zoom on scatterchart triggers Reset zoom button, and clicking it resets zoom cleanly.
+      // Plain wheel over inline chart must not hijack page scrolling; Ctrl+wheel zooms inline,
+      // fullscreen preserves zoom (and allows bare-wheel zoom), and Reset zoom clears it.
       const scatterCell = cells.nth(7);
       const scatterCanvas = scatterCell
         .getByTestId("chart-canvas-container")
@@ -247,6 +248,40 @@ test.describe("M4-03 charts from RenderSpec (Apache ECharts, KPI card, exports, 
       await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
       await page.mouse.wheel(0, -240);
       const resetZoomBtn = scatterCell.getByTestId("chart-reset-zoom");
+      await expect(resetZoomBtn).toHaveCount(0);
+
+      // Re-center in case plain wheel scrolled the canvas, then Ctrl+wheel to zoom inline.
+      await scatterCanvas.scrollIntoViewIfNeeded();
+      const zoomedBox = await scatterCanvas.boundingBox();
+      expect(zoomedBox).toBeTruthy();
+      await page.mouse.move(
+        zoomedBox!.x + zoomedBox!.width / 2,
+        zoomedBox!.y + zoomedBox!.height / 2,
+      );
+      await page.keyboard.down("Control");
+      await page.mouse.wheel(0, -240);
+      await page.keyboard.up("Control");
+      await expect(resetZoomBtn).toBeVisible();
+
+      // Expanding to fullscreen preserves the active zoom state; resetting in fullscreen persists back.
+      await scatterCell.getByTestId("chart-expand-fullscreen").click();
+      const scatterOverlay = page.getByTestId("chart-fullscreen-overlay");
+      await expect(scatterOverlay).toBeVisible();
+      await expect(scatterOverlay.getByTestId("chart-reset-zoom")).toBeVisible();
+      await scatterOverlay.getByTestId("chart-reset-zoom").click();
+      await expect(scatterOverlay.getByTestId("chart-reset-zoom")).toHaveCount(0);
+
+      // Inside fullscreen, bare wheel zooms directly without Ctrl.
+      const fsCanvas = scatterOverlay.locator("canvas");
+      const fsBox = await fsCanvas.boundingBox();
+      expect(fsBox).toBeTruthy();
+      await page.mouse.move(fsBox!.x + fsBox!.width / 2, fsBox!.y + fsBox!.height / 2);
+      await page.mouse.wheel(0, -240);
+      await expect(scatterOverlay.getByTestId("chart-reset-zoom")).toBeVisible();
+
+      // Closing fullscreen preserves zoom back to inline, where Reset zoom clears it.
+      await page.keyboard.press("Escape");
+      await expect(scatterOverlay).toBeHidden();
       await expect(resetZoomBtn).toBeVisible();
       await resetZoomBtn.click();
       await expect(resetZoomBtn).toHaveCount(0);

@@ -16,6 +16,7 @@ export {
   type ChartExportCapabilities,
   type ChartResultsHandle,
   type ChartResultsViewProps,
+  type ChartViewState,
 } from "./ChartResultsView.tsx";
 export { KpiCardView, type KpiCardViewProps } from "./KpiCardView.tsx";
 export {
@@ -56,6 +57,7 @@ export {
   extractChartNumber,
   extractChartTimestampMs,
   isVisualRenderSpec,
+  type ChartBuildOptions,
   type ChartBuildResult,
   type ChartDegradeReason,
   type KpiCardItem,
