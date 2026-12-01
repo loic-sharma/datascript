@@ -1536,7 +1536,7 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
       ]),
     ).toContain("2024-01-02T14:30:15Z");
 
-    // Cross-year non-midnight timestamps retain the year
+    // Cross-year non-midnight timestamps retain the year and get 120px width on columnchart too
     const y2023 = 1_704_063_600_000_000n; // 2023-12-31T23:00:00Z
     const y2024 = 1_704_070_800_000_000n; // 2024-01-01T01:00:00Z
     const crossYearStore = buildStoreFromVectors(
@@ -1554,17 +1554,173 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
         v: vectorFromArray([12, 18], new Float64()),
       },
     );
-    const crossYearBar = buildChartFromRenderSpec(
-      { kind: "barchart", x: "ts", y: ["v"] },
+    const crossYearCol = buildChartFromRenderSpec(
+      { kind: "columnchart", x: "ts", y: ["v"] },
       crossYearStore,
       DARK_CHART_PALETTE,
     );
-    expect(crossYearBar.kind).toBe("echarts");
-    if (crossYearBar.kind !== "echarts") return;
-    expect((crossYearBar.option.yAxis as { data: string[] }).data).toEqual([
+    expect(crossYearCol.kind).toBe("echarts");
+    if (crossYearCol.kind !== "echarts") return;
+    const crossYearXAxis = crossYearCol.option.xAxis as {
+      data: string[];
+      axisLabel: { width: number };
+    };
+    expect(crossYearXAxis.data).toEqual([
       "2023-12-31 23:00",
       "2024-01-01 01:00",
     ]);
+    expect(crossYearXAxis.axisLabel.width).toBe(120);
+
+    // Single non-midnight row retains the date rather than collapsing to HH:mm
+    const singleTs = 1_705_329_000_000_000n; // 2024-01-15T14:30:00Z
+    const singleStore = buildStoreFromVectors(
+      [
+        { name: "ts", type: "datetime" },
+        { name: "v", type: "real" },
+      ],
+      {
+        ts: makeVector(
+          makeData({
+            type: new TimestampMicrosecond(),
+            data: new BigInt64Array([singleTs]),
+          }),
+        ),
+        v: vectorFromArray([42], new Float64()),
+      },
+    );
+    const singleCol = buildChartFromRenderSpec(
+      { kind: "columnchart", x: "ts", y: ["v"] },
+      singleStore,
+      DARK_CHART_PALETTE,
+    );
+    expect(singleCol.kind).toBe("echarts");
+    if (singleCol.kind !== "echarts") return;
+    expect((singleCol.option.xAxis as { data: string[] }).data).toEqual([
+      "2024-01-15 14:30",
+    ]);
+
+    // Fractional seconds keep seconds + fraction so distinct timestamps never collide
+    const frac0 = 1_704_067_200_000_000n; // 2024-01-01T00:00:00Z
+    const frac25 = 1_704_067_200_250_000n; // 2024-01-01T00:00:00.25Z
+    const fracStore = buildStoreFromVectors(
+      [
+        { name: "ts", type: "datetime" },
+        { name: "v", type: "real" },
+      ],
+      {
+        ts: makeVector(
+          makeData({
+            type: new TimestampMicrosecond(),
+            data: new BigInt64Array([frac0, frac25]),
+          }),
+        ),
+        v: vectorFromArray([3, 7], new Float64()),
+      },
+    );
+    const fracCol = buildChartFromRenderSpec(
+      { kind: "columnchart", x: "ts", y: ["v"] },
+      fracStore,
+      DARK_CHART_PALETTE,
+    );
+    expect(fracCol.kind).toBe("echarts");
+    if (fracCol.kind !== "echarts") return;
+    expect((fracCol.option.xAxis as { data: string[] }).data).toEqual([
+      "00:00:00",
+      "00:00:00.25",
+    ]);
+    const fracTip = (
+      fracCol.option.tooltip as { formatter: (p: unknown) => string }
+    ).formatter([
+      {
+        axisValueLabel: "00:00:00.25",
+        dataIndex: 1,
+        seriesName: "v",
+        value: 7,
+      },
+    ]);
+    expect(fracTip).toContain("2024-01-01T00:00:00.25Z");
+
+    // ISO-like string columns are not treated as datetime: labels stay verbatim with fontSans/96px
+    const strIsoStore = buildStoreFromVectors(
+      [
+        { name: "label", type: "string" },
+        { name: "v", type: "real" },
+      ],
+      {
+        label: vectorFromArray(["2024-01-01T00:00:00Z"], new Utf8()),
+        v: vectorFromArray([10], new Float64()),
+      },
+    );
+    const strIsoCol = buildChartFromRenderSpec(
+      { kind: "columnchart", x: "label", y: ["v"] },
+      strIsoStore,
+      DARK_CHART_PALETTE,
+    );
+    expect(strIsoCol.kind).toBe("echarts");
+    if (strIsoCol.kind !== "echarts") return;
+    const strIsoXAxis = strIsoCol.option.xAxis as {
+      data: string[];
+      axisLabel: { fontFamily: string; width: number };
+    };
+    expect(strIsoXAxis.data).toEqual(["2024-01-01T00:00:00Z"]);
+    expect(strIsoXAxis.axisLabel.fontFamily).toBe(DARK_CHART_PALETTE.fontSans);
+    expect(strIsoXAxis.axisLabel.width).toBe(96);
+
+    // stacked100 columnchart with datetime x keeps full UTC ISO header alongside `% (raw)`
+    const jan = 1_704_067_200_000_000n; // 2024-01-01T00:00:00Z
+    const stackedStore = buildStoreFromVectors(
+      [
+        { name: "month", type: "datetime" },
+        { name: "a", type: "real" },
+        { name: "b", type: "real" },
+      ],
+      {
+        month: makeVector(
+          makeData({
+            type: new TimestampMicrosecond(),
+            data: new BigInt64Array([jan]),
+          }),
+        ),
+        a: vectorFromArray([25], new Float64()),
+        b: vectorFromArray([75], new Float64()),
+      },
+    );
+    const stacked100Col = buildChartFromRenderSpec(
+      {
+        kind: "columnchart",
+        x: "month",
+        y: ["a", "b"],
+        stacking: "stacked100",
+      },
+      stackedStore,
+      DARK_CHART_PALETTE,
+    );
+    expect(stacked100Col.kind).toBe("echarts");
+    if (stacked100Col.kind !== "echarts") return;
+    expect((stacked100Col.option.xAxis as { data: string[] }).data).toEqual([
+      "2024-01-01",
+    ]);
+    const stacked100Tip = (
+      stacked100Col.option.tooltip as { formatter: (p: unknown) => string }
+    ).formatter([
+      {
+        axisValueLabel: "2024-01-01",
+        dataIndex: 0,
+        seriesIndex: 0,
+        seriesName: "a",
+        value: 25,
+      },
+      {
+        axisValueLabel: "2024-01-01",
+        dataIndex: 0,
+        seriesIndex: 1,
+        seriesName: "b",
+        value: 75,
+      },
+    ]);
+    expect(stacked100Tip).toContain("2024-01-01T00:00:00Z");
+    expect(stacked100Tip).toContain("25.0% (25)");
+    expect(stacked100Tip).toContain("75.0% (75)");
   });
 });
 

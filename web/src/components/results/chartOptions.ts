@@ -1406,7 +1406,7 @@ function buildCategoryBarChart(
       color: palette.textTertiary,
       fontFamily: isDatetimeX ? palette.fontMono : palette.fontSans,
       fontSize: 11,
-      width: isHorizontal ? 120 : 96,
+      width: isHorizontal || isDatetimeX ? 120 : 96,
       overflow: "truncate" as const,
     },
   };
