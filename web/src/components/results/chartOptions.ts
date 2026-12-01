@@ -203,7 +203,8 @@ function extractCategoryWithKey(
   if (formatted.isNull) {
     return { key: "\0NULL", label: "NULL" };
   }
-  return { key: `\0V:${formatted.display}`, label: formatted.display };
+  // Key on full untruncated text so long values (e.g. `dynamic` JSON > 80 chars) never merge.
+  return { key: `\0V:${formatted.fullText}`, label: formatted.display };
 }
 
 function buildSeriesGroupWithKey(

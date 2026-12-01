@@ -1169,6 +1169,52 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
     }
   });
 
+  it("keys categories and pie slices on full text so long dynamic JSON values (>80 chars) never merge", () => {
+    const sharedPrefix = `{"payload":"${"x".repeat(80)}`;
+    const jsonA = `${sharedPrefix}_A"}`;
+    const jsonB = `${sharedPrefix}_B"}`;
+    const store = buildStoreFromVectors(
+      [
+        { name: "meta", type: "dynamic" },
+        { name: "n", type: "long" },
+      ],
+      {
+        meta: vectorFromArray([jsonA, jsonB], new Utf8()),
+        n: vectorFromArray([1n, 2n], new Int64()),
+      },
+    );
+
+    const col = buildChartFromRenderSpec(
+      { kind: "columnchart", x: "meta", y: ["n"] },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(col.kind).toBe("echarts");
+    if (col.kind === "echarts") {
+      expect((col.option.xAxis as { data: string[] }).data).toHaveLength(2);
+      expect(
+        (col.option.series as Array<{ data: number[] }>)[0]!.data,
+      ).toEqual([1, 2]);
+    }
+
+    const pie = buildChartFromRenderSpec(
+      { kind: "piechart", x: "meta", y: ["n"] },
+      store,
+      DARK_CHART_PALETTE,
+    );
+    expect(pie.kind).toBe("echarts");
+    if (pie.kind === "echarts") {
+      const slices = (
+        pie.option.series as Array<{
+          data: Array<{ name: string; value: number }>;
+        }>
+      )[0]!.data;
+      expect(slices).toHaveLength(2);
+      expect(slices.map((s) => s.value)).toEqual([1, 2]);
+      expect(slices[0]!.name).not.toBe(slices[1]!.name);
+    }
+  });
+
   it("keeps SQL NULL distinct from literal 'NULL' and avoids multi-column series key collisions", () => {
     const store = buildStoreFromVectors(
       [

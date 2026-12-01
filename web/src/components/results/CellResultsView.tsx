@@ -182,6 +182,7 @@ export function CellResultsView({
   const fullscreenCloseBtnRef = useRef<HTMLButtonElement | null>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const isFullscreenRef = useRef(false);
+  const lastReportedFullscreenRef = useRef(false);
   const onFullscreenChangeRef = useRef(onFullscreenChange);
   onFullscreenChangeRef.current = onFullscreenChange;
 
@@ -200,19 +201,23 @@ export function CellResultsView({
   }, []);
 
   const setChartFullscreen = useCallback(
-    (next: boolean | ((prev: boolean) => boolean)) => {
-      setChartFullscreenState((prev) => {
-        const resolved = typeof next === "function" ? next(prev) : next;
-        if (resolved !== prev) {
-          snapshotActiveChartViewState();
-          isFullscreenRef.current = resolved;
-          onFullscreenChangeRef.current?.(resolved);
-        }
-        return resolved;
-      });
+    (next: boolean) => {
+      if (next !== isFullscreenRef.current) {
+        snapshotActiveChartViewState();
+      }
+      setChartFullscreenState(next);
     },
     [snapshotActiveChartViewState],
   );
+
+  // Notify parent of fullscreen changes outside state updaters (React StrictMode-safe).
+  useEffect(() => {
+    isFullscreenRef.current = chartFullscreenState;
+    if (lastReportedFullscreenRef.current !== chartFullscreenState) {
+      lastReportedFullscreenRef.current = chartFullscreenState;
+      onFullscreenChangeRef.current?.(chartFullscreenState);
+    }
+  }, [chartFullscreenState]);
 
   // Reset sub-tab index, view mode overrides, saved zoom/legend state, and chart fullscreen when a new run starts.
   useEffect(() => {
@@ -220,13 +225,14 @@ export function CellResultsView({
     setViewModeByStmt({});
     savedChartViewStateByStmtRef.current = {};
     setChartCaps(INITIAL_CHART_CAPS);
-    setChartFullscreen(false);
-  }, [output.runId, setChartFullscreen]);
+    setChartFullscreenState(false);
+  }, [output.runId]);
 
   // Clear global fullscreen state on unmount only when this instance owned it.
   useEffect(() => {
     return () => {
-      if (isFullscreenRef.current) {
+      if (lastReportedFullscreenRef.current) {
+        lastReportedFullscreenRef.current = false;
         isFullscreenRef.current = false;
         onFullscreenChangeRef.current?.(false);
       }

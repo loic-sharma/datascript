@@ -307,9 +307,10 @@ export const ChartResultsView = forwardRef<
   latestPaletteRef.current = palette;
   const latestSpecRef = useRef<RenderSpec>(spec);
   latestSpecRef.current = spec;
-  const pendingInitialStateRef = useRef<ChartViewState | null | undefined>(
+  const initialViewStateRef = useRef<ChartViewState | null | undefined>(
     initialViewState,
   );
+  initialViewStateRef.current = initialViewState;
   const lastRenderedDataRef = useRef<{
     spec: RenderSpec;
     store: ArrowResultStore;
@@ -356,9 +357,13 @@ export const ChartResultsView = forwardRef<
     let preservedState: ChartViewState | null = null;
     if (instance && !instance.isDisposed() && sameData) {
       preservedState = readLiveViewState(instance);
-    } else if (pendingInitialStateRef.current) {
-      preservedState = pendingInitialStateRef.current;
-      pendingInitialStateRef.current = null;
+    } else if (
+      (!instance || instance.isDisposed()) &&
+      (lastRenderedDataRef.current === null || sameData) &&
+      initialViewStateRef.current
+    ) {
+      // Keeps `initialViewState` intact across React StrictMode mount -> dispose -> remount cycles.
+      preservedState = initialViewStateRef.current;
     }
 
     if (!instance || instance.isDisposed()) {

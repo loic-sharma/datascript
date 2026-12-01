@@ -980,8 +980,8 @@ export function ArrowResultsGrid({
 
       <span className="flex-1" />
 
-      {/* Quiet Visualize (`| render`) helper for plain table queries (D-064, M4-03) */}
-      {onVisualize && visualizeOptions.length > 0 && (
+      {/* Quiet Visualize (`| render`) helper for non-empty plain table queries (D-064, M4-03) */}
+      {onVisualize && store.totalRows > 0 && visualizeOptions.length > 0 && (
         <Menu>
           <MenuTrigger asChild>
             <Button

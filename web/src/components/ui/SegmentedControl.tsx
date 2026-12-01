@@ -44,6 +44,12 @@ export function SegmentedControl<T extends string = string>({
 }: SegmentedControlProps<T>) {
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const firstUnselectedIdx = options.findIndex((o) => o.value !== value);
+  const selectedEnabledIdx = options.findIndex(
+    (o) => o.value === value && !disabled && !o.disabled,
+  );
+  const firstEnabledIdx = options.findIndex((o) => !disabled && !o.disabled);
+  const rovingTabIndex =
+    selectedEnabledIdx >= 0 ? selectedEnabledIdx : firstEnabledIdx;
 
   const moveSelection = (currentIndex: number, delta: -1 | 1 | "home" | "end") => {
     const enabledIndices = options
@@ -124,6 +130,7 @@ export function SegmentedControl<T extends string = string>({
             }}
             type="button"
             disabled={isDisabled}
+            tabIndex={isDisabled ? undefined : index === rovingTabIndex ? 0 : -1}
             aria-pressed={isSelected}
             data-testid={opt["data-testid"]}
             data-value={opt.value}
