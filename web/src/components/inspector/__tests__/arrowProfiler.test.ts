@@ -464,6 +464,8 @@ describe("arrowProfiler — numeric, temporal, categorical & edge-case columns",
     expect(tProfile.columns[0]!.temporalStats?.p50Display).toBe("1969-12-31");
     expect(tProfile.columns[0]!.temporalStats?.maxDisplay).toBe("1970-01-01");
     expect(tProfile.columns[1]!.glyph).toBe("dt");
+    expect(tProfile.columns[1]!.temporalStats?.minDisplay).toBe("1970-01-01");
+    expect(tProfile.columns[1]!.temporalStats?.maxDisplay).toBe("1970-01-03");
     expect(tProfile.columns[2]!.temporalStats?.minDisplay).toBe("-00:00:02");
     expect(tProfile.columns[2]!.temporalStats?.secondaryLabel).toBe("mean");
     expect(tProfile.columns[2]!.temporalStats?.secondaryDisplay).toBe("00:00:01");

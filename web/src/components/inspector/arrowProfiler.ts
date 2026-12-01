@@ -780,7 +780,12 @@ function profileTemporalColumn(
           }
           micros = BigInt(Math.round(raw)) * 1_000n;
         } else if (raw instanceof Date) {
-          micros = BigInt(raw.getTime()) * 1_000n;
+          const ms = raw.getTime();
+          if (!Number.isFinite(ms)) {
+            nullCount += 1;
+            continue;
+          }
+          micros = BigInt(ms) * 1_000n;
         }
       }
       if (micros === null) {

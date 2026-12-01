@@ -1,3 +1,4 @@
+import { formatDataScriptIdentifier } from "./identifiers.ts";
 import {
   scanStringLiteral,
   skipTrivia,
@@ -12,24 +13,15 @@ export interface SortInQueryResult {
 }
 
 /**
- * Reserved words (`crates/datascript-syntax/src/syntax_kind.rs`) plus contextual sort words
- * that should be bracket-quoted if used as column names in `sort by <col> <dir>`.
+ * Contextual sort keywords quoted in addition to `RESERVED_IDENTIFIERS` when used as column names
+ * in `sort by <col> <dir>`.
  */
-const MUST_QUOTE_SORT_NAMES = new Set([
-  "let",
-  "true",
-  "false",
-  "null",
-  "and",
-  "or",
-  "not",
+const CONTEXTUAL_SORT_NAMES: ReadonlySet<string> = new Set([
   "asc",
   "desc",
   "nulls",
   "by",
 ]);
-
-const PLAIN_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * Trailing pipeline stages that preserve the exact output row set and column visibility after a
@@ -40,23 +32,11 @@ const PLAIN_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SAFE_TRAILING_AFTER_SORT = new Set(["render"]);
 
 /**
- * Formats a column name for DataScript `sort by <col> <dir>`, quoting non-identifiers and
- * reserved words as `['...']`.
+ * Formats a column name for DataScript `sort by <col> <dir>`, quoting non-identifiers, reserved
+ * words (`LANGUAGE.md §1.1`), and contextual sort keywords as `['...']`.
  */
 export function formatSortColumnName(columnName: string): string {
-  if (
-    PLAIN_IDENT_RE.test(columnName) &&
-    !MUST_QUOTE_SORT_NAMES.has(columnName)
-  ) {
-    return columnName;
-  }
-  const escaped = columnName
-    .replace(/\\/g, "\\\\")
-    .replace(/'/g, "\\'")
-    .replace(/\r/g, "\\r")
-    .replace(/\n/g, "\\n")
-    .replace(/\t/g, "\\t");
-  return `['${escaped}']`;
+  return formatDataScriptIdentifier(columnName, CONTEXTUAL_SORT_NAMES);
 }
 
 interface PipelineStage {

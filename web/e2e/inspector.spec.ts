@@ -299,6 +299,27 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       await expect(page.getByTestId("profiler-row-currency")).toBeVisible();
       await expect(page.getByTestId("profiler-row-order_id")).toHaveCount(0);
 
+      // Starting a new Run All while switching away to another tab resets cell 4's
+      // persisted sub-tab back to Result 1 for the new runId (no stale sub-tab leak).
+      await page.getByTestId("run-all-button").click();
+      await page
+        .locator('[data-testid="open-tab"][data-tab-path=""]')
+        .first()
+        .click();
+      await page
+        .locator(
+          '[data-testid="open-tab"][data-tab-path="notebooks/analysis.dsnb"]',
+        )
+        .click();
+      await expect(
+        cells.nth(3).getByTestId("result-subtab").nth(0),
+      ).toHaveAttribute("aria-selected", "true");
+      await expect(
+        page.getByTestId("inspector-header-title"),
+      ).toContainText("cell 4 · Result 1");
+      await expect(page.getByTestId("profiler-row-order_id")).toBeVisible();
+      await expect(page.getByTestId("profiler-row-currency")).toHaveCount(0);
+
       // Focusing Markdown cell 1 switches cleanly to a designed empty state.
       await cells.nth(0).click();
       await expect(page.getByTestId("inspector-empty-state")).toContainText(
@@ -381,6 +402,7 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       },
       tables: {
         live_sales: "data/sales.csv",
+        let: "data/sales.csv",
       },
     });
 
@@ -503,6 +525,23 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       );
       await expect(
         tableDescribeCell.getByTestId("grid-col-header-column_name"),
+      ).toBeVisible();
+
+      // Reserved host table name (`--table let=...`) is bracket-quoted per LANGUAGE.md §1.1
+      // and executes cleanly via Describe (`from ['let'] | describe`).
+      await page.getByTestId("attached-table-let").click();
+      await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
+      await expect(page.getByTestId("schema-insert-button")).toContainText(
+        "from ['let']",
+      );
+      await page.getByTestId("schema-describe-button").click();
+      await expect(page.getByTestId("notebook-cell")).toHaveCount(5);
+      const reservedTableDescribeCell = page.getByTestId("notebook-cell").nth(4);
+      await expect(
+        reservedTableDescribeCell.locator(".cm-content"),
+      ).toContainText("from ['let'] | describe");
+      await expect(
+        reservedTableDescribeCell.getByTestId("grid-col-header-column_name"),
       ).toBeVisible();
 
       // Corrupt file shows a designed error banner in Source Schema, and Retry recovers once fixed.

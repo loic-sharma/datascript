@@ -76,6 +76,11 @@ export {
   type EChartsInstance,
 } from "./echartsSetup.ts";
 export {
+  RESERVED_IDENTIFIERS,
+  formatDataScriptIdentifier,
+  quoteDataScriptString,
+} from "./identifiers.ts";
+export {
   formatSortColumnName,
   rewriteQueryWithSort,
   type SortDirection,

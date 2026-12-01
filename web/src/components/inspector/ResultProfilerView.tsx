@@ -1,4 +1,4 @@
-import { ArrowUpDown, Columns3, Search } from "lucide-react";
+import { ArrowUpDown, Columns3, Loader2, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ArrowResultStore } from "../results/arrowFormat.ts";
 import { cn } from "../ui/cn.ts";
@@ -546,7 +546,9 @@ export function ResultProfilerView({
     const targetIdx =
       focusedColIndexProp !== undefined &&
       focusedColIndexProp >= 0 &&
-      focusedColIndexProp < store.columns.length
+      focusedColIndexProp < store.columns.length &&
+      (!focusedColName ||
+        store.columns[focusedColIndexProp]?.name === focusedColName)
         ? focusedColIndexProp
         : store.columns.findIndex((c) => c.name === focusedColName);
     if (targetIdx < 0) {
@@ -568,16 +570,24 @@ export function ResultProfilerView({
     });
   }, [focusedColName, focusedColIndexProp, focusedColNonce, store.columns]);
 
+  // Skip full-store profiling while batches are actively streaming so large queries don't
+  // recompute O(batches * rows * columns) synchronously on the main thread.
   const profile = useMemo(
-    () => profileArrowStore(store, { truncated, rowLimit }),
-    [store, truncated, rowLimit],
+    () => (streaming ? null : profileArrowStore(store, { truncated, rowLimit })),
+    [streaming, store, truncated, rowLimit],
   );
 
   const visibleColumns = useMemo(
-    () => filterAndSortColumnProfiles(profile.columns, filterQuery, sortOrder),
-    [profile.columns, filterQuery, sortOrder],
+    () =>
+      profile
+        ? filterAndSortColumnProfiles(profile.columns, filterQuery, sortOrder)
+        : [],
+    [profile, filterQuery, sortOrder],
   );
 
+  const totalRows = profile ? profile.totalRows : store.totalRows;
+  const columnCount = profile ? profile.columnCount : store.columns.length;
+  const isTruncated = profile ? profile.truncated : false;
   const trimmedFilter = filterQuery.trim();
 
   return (
@@ -591,7 +601,7 @@ export function ResultProfilerView({
           data-testid="profiler-meta"
           className="flex items-center flex-wrap gap-x-1.5 gap-y-1 font-sans text-[12px] leading-4 text-text-tertiary tabular-nums"
         >
-          {profile.truncated ? (
+          {profile && isTruncated ? (
             <span
               data-testid="profiler-row-summary"
               className="text-text-primary font-semibold text-[13px] leading-5"
@@ -601,27 +611,23 @@ export function ResultProfilerView({
           ) : (
             <span data-testid="profiler-row-summary">
               <strong className="text-text-primary font-semibold text-[13px] leading-5">
-                {profile.totalRows.toLocaleString("en-US")}
+                {totalRows.toLocaleString("en-US")}
               </strong>{" "}
-              {profile.totalRows === 1 ? "row" : "rows"}
+              {totalRows === 1 ? "row" : "rows"}
             </span>
           )}
           <span aria-hidden="true">·</span>
           <span>
             <strong className="text-text-primary font-semibold text-[13px] leading-5">
-              {profile.columnCount.toLocaleString("en-US")}
+              {columnCount.toLocaleString("en-US")}
             </strong>{" "}
-            {profile.columnCount === 1 ? "column" : "columns"}
+            {columnCount === 1 ? "column" : "columns"}
           </span>
-          {profile.truncated && (
-            <Badge variant="info" className="ml-auto">
-              truncated
-            </Badge>
-          )}
-          {streaming && (
-            <Badge variant="accent" className="ml-auto">
-              streaming
-            </Badge>
+          {(isTruncated || streaming) && (
+            <span className="ml-auto flex items-center gap-1">
+              {isTruncated && <Badge variant="info">truncated</Badge>}
+              {streaming && <Badge variant="accent">streaming</Badge>}
+            </span>
           )}
         </div>
 
@@ -630,6 +636,7 @@ export function ResultProfilerView({
             aria-label="Filter columns"
             data-testid="profiler-filter-input"
             placeholder="Filter columns"
+            disabled={streaming}
             value={filterQuery}
             onChange={(e) => setFilterQuery(e.target.value)}
             onClear={() => setFilterQuery("")}
@@ -639,6 +646,7 @@ export function ResultProfilerView({
           />
           <Select
             value={sortOrder}
+            disabled={streaming}
             onValueChange={(v) => setSortOrder(v as ProfilerSortOrder)}
           >
             <SelectTrigger
@@ -660,7 +668,7 @@ export function ResultProfilerView({
       </div>
 
       {/* Column header row */}
-      {profile.columnCount > 0 && (
+      {!streaming && columnCount > 0 && (
         <div className="grid grid-cols-[20px_minmax(0,1fr)_52px_44px_64px] gap-x-2 px-3 h-7 items-center font-sans text-[11px] font-medium leading-4 text-text-tertiary border-b border-border-subtle shrink-0 select-none">
           <span aria-hidden="true" />
           <span>Column</span>
@@ -672,7 +680,15 @@ export function ResultProfilerView({
 
       {/* Scrollable column profile list */}
       <div className="flex-1 min-h-0 overflow-y-auto">
-        {profile.columnCount === 0 ? (
+        {streaming || !profile ? (
+          <div
+            data-testid="profiler-streaming"
+            className="px-3 py-6 flex items-center justify-center gap-2 font-sans text-[12px] leading-4 text-text-tertiary"
+          >
+            <Icon icon={Loader2} size={12} className="ds-spin shrink-0" />
+            <span>Profiling when streaming completes…</span>
+          </div>
+        ) : columnCount === 0 ? (
           <EmptyState
             icon={Columns3}
             title="No columns in result"
@@ -778,7 +794,9 @@ export function ResultProfilerView({
         data-testid="profiler-footer"
         className="h-8 shrink-0 flex items-center px-3 border-t border-border-subtle font-sans text-[11px] leading-4 text-text-tertiary tabular-nums truncate"
       >
-        <span className="truncate">{profile.footerLabel}</span>
+        <span className="truncate">
+          {profile ? profile.footerLabel : "Streaming batches…"}
+        </span>
       </div>
     </div>
   );

@@ -180,7 +180,39 @@ describe("notebook-relative path calculation", () => {
 
     expect(formatDataScriptIdentifier("live_events")).toBe("live_events");
     expect(formatDataScriptIdentifier("sales-2026")).toBe("['sales-2026']");
-    expect(formatDataScriptIdentifier("null")).toBe("['null']");
+    expect(formatDataScriptIdentifier("order id")).toBe("['order id']");
+    // Exact LANGUAGE.md §1.1 case-sensitive reserved words
+    for (const kw of ["let", "true", "false", "null", "and", "or", "not"]) {
+      expect(formatDataScriptIdentifier(kw)).toBe(`['${kw}']`);
+    }
+    // Case-sensitive: uppercase variants and contextual keywords remain bare identifiers
+    expect(formatDataScriptIdentifier("NULL")).toBe("NULL");
+    expect(formatDataScriptIdentifier("True")).toBe("True");
+    expect(formatDataScriptIdentifier("LET")).toBe("LET");
+    expect(formatDataScriptIdentifier("in")).toBe("in");
+    expect(formatDataScriptIdentifier("between")).toBe("between");
+
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "let" },
+        "insert",
+      ),
+    ).toBe("from ['let']");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "let" },
+        "preview",
+      ),
+    ).toBe("from ['let'] | take 100");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "let" },
+        "describe",
+      ),
+    ).toBe("from ['let'] | describe");
   });
 
   it("appends statements to `.ds` scripts safely across semicolons and trailing line comments (M1)", () => {

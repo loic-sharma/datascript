@@ -1,4 +1,15 @@
+import {
+  formatDataScriptIdentifier,
+  quoteDataScriptString,
+  RESERVED_IDENTIFIERS,
+} from "../components/results/identifiers.ts";
 import type { Cell } from "../runtime/types.ts";
+
+export {
+  formatDataScriptIdentifier,
+  quoteDataScriptString,
+  RESERVED_IDENTIFIERS,
+};
 
 /**
  * Sentinel value used in Radix Select for the workspace root folder, because
@@ -90,20 +101,6 @@ export function relativePosixPath(fromDir: string, targetPath: string): string {
 }
 
 /**
- * Escapes and wraps a path as a single-quoted DataScript string literal (`LANGUAGE.md §1`).
- */
-export function quoteDataScriptString(value: string): string {
-  const escaped = value
-    .replace(/\\/g, "\\\\")
-    .replace(/'/g, "\\'")
-    .replace(/\n/g, "\\n")
-    .replace(/\r/g, "\\r")
-    .replace(/\t/g, "\\t")
-    .replace(/\0/g, "\\0");
-  return `'${escaped}'`;
-}
-
-/**
  * Returns true if the cursor offset inside `docText` is right after a clause keyword that accepts
  * a bare table name (`from `, `join `, `lookup `, `union `), excluding file reader calls like
  * `read_csv(` where a host table name is invalid.
@@ -142,31 +139,6 @@ export interface FormatDataFileSnippetOptions {
   describe?: boolean;
   /** When true (and not `preview`/`describe`), omits the leading `from ` because the cursor is already in a table position. */
   tablePosition?: boolean;
-}
-
-const RESERVED_IDENTIFIERS = new Set([
-  "null",
-  "true",
-  "false",
-  "and",
-  "or",
-  "not",
-  "in",
-  "between",
-]);
-
-/**
- * Formats a host table or column identifier as a bare name when valid, or quoted `['...']`
- * when it contains special characters or is a reserved word (`LANGUAGE.md §1.1`).
- */
-export function formatDataScriptIdentifier(name: string): string {
-  if (
-    /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) &&
-    !RESERVED_IDENTIFIERS.has(name.toLowerCase())
-  ) {
-    return name;
-  }
-  return `[${quoteDataScriptString(name)}]`;
 }
 
 /**

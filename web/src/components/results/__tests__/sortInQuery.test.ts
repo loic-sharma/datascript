@@ -6,8 +6,12 @@ describe("formatSortColumnName", () => {
     expect(formatSortColumnName("amount")).toBe("amount");
     expect(formatSortColumnName("customer_id")).toBe("customer_id");
     expect(formatSortColumnName("order id")).toBe("['order id']");
+    expect(formatSortColumnName("let")).toBe("['let']");
     expect(formatSortColumnName("null")).toBe("['null']");
     expect(formatSortColumnName("asc")).toBe("['asc']");
+    expect(formatSortColumnName("by")).toBe("['by']");
+    expect(formatSortColumnName("in")).toBe("in");
+    expect(formatSortColumnName("NULL")).toBe("NULL");
     expect(formatSortColumnName("a'b")).toBe("['a\\'b']");
   });
 });
