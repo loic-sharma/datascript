@@ -283,6 +283,7 @@ and after a complete expression, so `f(a⏎U | take 1` keeps the second query wh
 `(a⏎- b)` stay continuations. The missing `;` there is not reported separately. *(M1-19,
 2026-11-21.)* *(D-037 adds a second stop: the keyword `from` after a complete expression, at any
 indentation.)*
+*(Q-009 parks a proposal to allow method calls as sugar for function calls; deferred.)*
 
 ### D-034 — Lexical gaps closed by M1-20
 `5μs` with the Greek mu (U+03BC) is accepted like the micro sign (U+00B5): the two look the same,
@@ -1572,3 +1573,44 @@ close this question.
 about scalar integer overflow or division by zero (only `series_divide` documents IEEE behaviour
 for its element-wise division). The rule stays, LANGUAGE.md §4.1 keeps its "not yet verified"
 note, and the check is carried over to M6-01, whose reference docs carry the ≠ KQL marks.
+
+### Q-009 — Method-call syntax `a.f(x)`
+Proposal: allow `a.f(x)` as pure sugar for `f(a, x)`, reversing the "no methods" half of D-033.
+The main gain is left-to-right chaining (`s.trim().tolower().split(',')` instead of
+`split(tolower(trim(s)), ',')`), which suits a pipe language. A bonus is completion after `x.`
+that lists only the functions taking `x`'s type.
+
+Agreed shape, if it goes ahead:
+- **Sugar only.** The binder rewrites `a.f(x)` to `f(a, x)` and then takes the existing call path:
+  one lookup, the same overloads and type checks. No method-only functions, no overloads that
+  depend on the receiver.
+- **A curated set.** A function is a method when its first parameter is the value being
+  transformed (`tolower`, `trim`, `split`, `substring`, `round`, `abs`, `bin`, `tostring`,
+  `format_datetime`, `array_length`, …). Aggregates, `iff`, `case`, `coalesce`, `now`, `pack`
+  and other functions over several equal arguments stay top-level. A plain per-function flag in
+  the catalog marks methods, and completion, hover, docs and the binder all read it. A wrong
+  guess gets a targeted error ("`sum` is an aggregate, not a method: write `sum(x)`").
+- **One form per function.** Breaking KQL compatibility is acceptable. The other form is an error
+  with a machine-applicable fix (`tolower(s)` → `s.tolower()`), like `DS0113` today in reverse,
+  so pasted KQL or LLM output is fixed in one step.
+- **`dynamic` access.** `.name(` is always a call and `.name` is always a field, so a JSON key
+  can never shadow a function. The one footgun is a forgotten `()` on a `dynamic` receiver:
+  `d.tostring` silently reads a field. A lint warns when a field name on a `dynamic` value matches
+  a method, suggesting `d.tostring()` or `d['tostring']` for the field. On a non-`dynamic` value
+  the existing `DS2012` error should suggest the `()`.
+- **Precedence** is as in JS and Python: `-x.abs()` is `-(x.abs())`. Number literals do not get
+  in the way, since `1.` is not a real (§1), so `2.abs()` lexes as `2` `.` `abs`.
+- **User-defined functions (M2-05) are not methods** for now. A receiver syntax can come later.
+- **Signature help and hover** show the receiver apart from the arguments. A type error on the
+  receiver points at the receiver and calls it the value, not "argument 1".
+
+Cost: moderate and contained. The parser already builds a nameless `CALL_EXPR` for `a.f(x)`; the
+binder's `call` takes the receiver as argument 0; the catalog gains one flag. The IDE is the
+largest part: completion after `x.` needs the receiver's type in half-typed code. Also: update
+LANGUAGE.md §4, retire `DS0113` and take new codes from the task's block (never reuse it), and
+migrate about 240 calls in 28 test, example and doc files (mechanical with the new fix). Split it
+into three tasks: language and binder (with the migration), catalog flags, and IDE. The main
+long-term risk is the method rule picking up exceptions; keep it one stated rule and a boolean.
+
+*Deferred by the maintainer (2026-12-01):* agreed in principle, not scheduled. When it is picked
+up, record the decision as a new D-entry that supersedes the method-call part of D-033.
