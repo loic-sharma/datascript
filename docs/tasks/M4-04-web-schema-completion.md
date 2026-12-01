@@ -1,6 +1,6 @@
 # M4-04 — Web UI: Contextual Inspector — Result Profiler & Source Schema
 
-**Status:** todo
+**Status:** in-progress
 **Depends on:** M4-09
 **Crates:** `web/`
 **Diagnostic codes:** none

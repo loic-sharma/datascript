@@ -111,7 +111,9 @@ export interface CellResultsViewProps {
     statementIndex: number,
     kind: Exclude<RenderKind, "table">,
   ) => void;
-  onInspectColumn?: (columnName: string) => void;
+  onInspectColumn?: (columnName: string, statementIndex: number) => void;
+  /** Notifies parent shells when the selected multi-statement result sub-tab changes. */
+  onActiveSubTabChange?: (subTabIndex: number) => void;
   onChangeRowLimit?: (nextLimit: number) => void;
   onFullscreenChange?: (open: boolean) => void;
   className?: string;
@@ -159,6 +161,7 @@ export function CellResultsView({
   onSortInQuery,
   onVisualize,
   onInspectColumn,
+  onActiveSubTabChange,
   onChangeRowLimit,
   onFullscreenChange,
   className,
@@ -185,6 +188,8 @@ export function CellResultsView({
   const lastReportedFullscreenRef = useRef(false);
   const onFullscreenChangeRef = useRef(onFullscreenChange);
   onFullscreenChangeRef.current = onFullscreenChange;
+  const onActiveSubTabChangeRef = useRef(onActiveSubTabChange);
+  onActiveSubTabChangeRef.current = onActiveSubTabChange;
 
   const snapshotActiveChartViewState = useCallback(() => {
     const stmtIdx = activeStmtIndexRef.current;
@@ -222,6 +227,7 @@ export function CellResultsView({
   // Reset sub-tab index, view mode overrides, saved zoom/legend state, and chart fullscreen when a new run starts.
   useEffect(() => {
     setSelectedSubTab(0);
+    onActiveSubTabChangeRef.current?.(0);
     setViewModeByStmt({});
     savedChartViewStateByStmtRef.current = {};
     setChartCaps(INITIAL_CHART_CAPS);
@@ -524,6 +530,7 @@ export function CellResultsView({
                 onClick={() => {
                   snapshotActiveChartViewState();
                   setSelectedSubTab(idx);
+                  onActiveSubTabChangeRef.current?.(idx);
                 }}
                 className={cn(
                   "relative px-2 flex items-center gap-1.5 font-sans text-[12px] leading-4 whitespace-nowrap transition-colors duration-100 cursor-pointer active:bg-fill-selected",
@@ -660,7 +667,12 @@ export function CellResultsView({
                 ? (kind) => onVisualize(activeResult.statementIndex, kind)
                 : undefined
             }
-            onInspectColumn={onInspectColumn}
+            onInspectColumn={
+              onInspectColumn
+                ? (colName) =>
+                    onInspectColumn(colName, activeResult.statementIndex)
+                : undefined
+            }
             onChangeRowLimit={onChangeRowLimit}
             onFullscreenChange={onFullscreenChange}
           />
@@ -738,7 +750,12 @@ export function CellResultsView({
                       onSortInQuery(activeResult.statementIndex, colName, dir)
                   : undefined
               }
-              onInspectColumn={onInspectColumn}
+              onInspectColumn={
+              onInspectColumn
+                ? (colName) =>
+                    onInspectColumn(colName, activeResult.statementIndex)
+                : undefined
+            }
               onChangeRowLimit={onChangeRowLimit}
             />
           )}

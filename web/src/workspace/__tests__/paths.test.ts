@@ -7,6 +7,8 @@ import {
   extractRelativeSourcePaths,
   formatBytes,
   formatDataFileSnippet,
+  formatDataScriptIdentifier,
+  formatSourceSnippet,
   isHostTablePosition,
   isTablePosition,
   normalizeNewWorkspaceFilePath,
@@ -108,6 +110,76 @@ describe("notebook-relative path calculation", () => {
         tablePosition: true,
       }),
     ).toBe("'../data/orders.parquet'");
+  });
+
+  it("formats subfolder-relative Insert, Preview, and Describe snippets for files and host tables", () => {
+    expect(
+      formatDataFileSnippet("notebooks/sales.dsnb", "data/orders.csv", {
+        describe: true,
+      }),
+    ).toBe("from '../data/orders.csv' | describe");
+    expect(
+      formatDataFileSnippet(
+        "notebooks/2026/q3/sales.dsnb",
+        "data/orders.parquet",
+        { describe: true },
+      ),
+    ).toBe("from '../../../data/orders.parquet' | describe");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "file", path: "data/orders.csv" },
+        "insert",
+      ),
+    ).toBe("from '../data/orders.csv'");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "file", path: "data/orders.csv" },
+        "preview",
+      ),
+    ).toBe("from '../data/orders.csv' | take 100");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "file", path: "data/orders.csv" },
+        "describe",
+      ),
+    ).toBe("from '../data/orders.csv' | describe");
+
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "live_events" },
+        "insert",
+      ),
+    ).toBe("from live_events");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "live_events" },
+        "insert",
+        { tablePosition: true },
+      ),
+    ).toBe("live_events");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "live_events" },
+        "preview",
+      ),
+    ).toBe("from live_events | take 100");
+    expect(
+      formatSourceSnippet(
+        "notebooks/sales.dsnb",
+        { kind: "table", name: "live_events" },
+        "describe",
+      ),
+    ).toBe("from live_events | describe");
+
+    expect(formatDataScriptIdentifier("live_events")).toBe("live_events");
+    expect(formatDataScriptIdentifier("sales-2026")).toBe("['sales-2026']");
+    expect(formatDataScriptIdentifier("null")).toBe("['null']");
   });
 });
 

@@ -1,5 +1,5 @@
 import { RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   rewriteQueryWithRender,
   rewriteQueryWithSort,
@@ -33,7 +33,12 @@ import {
   SaveScratchpadDialog,
 } from "./Dialogs.tsx";
 import { FileTreePane } from "./FileTreePane.tsx";
-import { InspectorPane } from "./InspectorPane.tsx";
+import {
+  InspectorPane,
+  type ActiveProfileContext,
+  type InspectorMode,
+  type ProfileEmptyReason,
+} from "./InspectorPane.tsx";
 import { NotebookCanvas } from "./NotebookCanvas.tsx";
 import { TabBar } from "./TabBar.tsx";
 import type { SelectedSource } from "./types.ts";
@@ -102,7 +107,17 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const [selectedSource, setSelectedSource] = useState<SelectedSource | null>(
     null,
   );
-  const [inspectedColumn, setInspectedColumn] = useState<string | null>(null);
+  const [inspectorMode, setInspectorMode] = useState<InspectorMode>("profile");
+  const [focusedProfileColumn, setFocusedProfileColumn] = useState<{
+    readonly name: string;
+    readonly nonce: number;
+  } | null>(null);
+  const [activeSubTabByOutputKey, setActiveSubTabByOutputKey] = useState<
+    Record<string, number>
+  >({});
+  const [schemaRefreshNonce, setSchemaRefreshNonce] = useState(0);
+  const selectedSourceRef = useRef<SelectedSource | null>(null);
+  selectedSourceRef.current = selectedSource;
 
   // Dialogs & toast feedback
   const [newNotebookOpen, setNewNotebookOpen] = useState(false);
@@ -163,8 +178,20 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     saveQueues: tabsState.saveQueues,
     requestEditorFocus: tabsState.requestEditorFocus,
     handleCellChange: tabsState.handleCellChange,
+    handleScriptChange: tabsState.handleScriptChange,
     onRunCellAfterPreview: (tabId, cellId, cellsOverride) => {
+      setFocusedProfileColumn(null);
+      setInspectorMode("profile");
       void execution.runCell(tabId, cellId, { mode: "cell", cellsOverride });
+    },
+    onRunScriptAfterSnippet: (tabId, scriptTextOverride, mode, statementIndex) => {
+      setFocusedProfileColumn(null);
+      setInspectorMode("profile");
+      void execution.runScript(tabId, {
+        mode,
+        statementIndex,
+        scriptTextOverride,
+      });
     },
   });
 
@@ -210,6 +237,18 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     scanWorkspaceTree: tree.scanWorkspaceTree,
     refreshDirsForChanges: tree.refreshDirsForChanges,
     triggerImmediateCheck: liveCheck.triggerImmediateCheck,
+    onWorkspaceChanged: (ev) => {
+      const cur = selectedSourceRef.current;
+      if (!cur || cur.kind !== "file") {
+        return;
+      }
+      if (
+        ev.rescan ||
+        ev.changes.some((c) => c.path === cur.entry.path)
+      ) {
+        setSchemaRefreshNonce((n) => n + 1);
+      }
+    },
   });
 
   const {
@@ -593,15 +632,238 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     [runtime, showToast],
   );
 
-  const handleSelectSource = useCallback((source: SelectedSource) => {
-    setInspectedColumn(null);
-    setSelectedSource(source);
-  }, []);
+  const outputsByTabIdRef = useRef(execution.outputsByTabId);
+  outputsByTabIdRef.current = execution.outputsByTabId;
 
-  const handleInspectColumn = useCallback((columnName: string) => {
-    setInspectedColumn(columnName);
+  const handleSelectSource = useCallback((source: SelectedSource) => {
+    setFocusedProfileColumn(null);
+    setSelectedSource(source);
+    setInspectorMode("source");
     setRightOpen(true);
   }, []);
+
+  const handleInspectColumn = useCallback(
+    (target: string | "script", statementIndex: number, columnName: string) => {
+      const tabId = tabsState.activeTabIdRef.current;
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (tab && tab.kind !== "script" && target !== "script") {
+        handleFocusCell(tabId, target);
+      }
+      const targetKey = target === "script" ? SCRIPT_OUTPUT_KEY : target;
+      const output = outputsByTabIdRef.current[tabId]?.[targetKey];
+      if (output) {
+        const subTabIdx = output.results.findIndex(
+          (r) => r.statementIndex === statementIndex,
+        );
+        if (subTabIdx >= 0) {
+          setActiveSubTabByOutputKey((prev) => ({
+            ...prev,
+            [`${tabId}\0${targetKey}`]: subTabIdx,
+          }));
+        }
+      }
+      setFocusedProfileColumn((prev) => ({
+        name: columnName,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+      setInspectorMode("profile");
+      setRightOpen(true);
+    },
+    [tabsState.activeTabIdRef, tabsRef, handleFocusCell],
+  );
+
+  const handleActiveSubTabChange = useCallback(
+    (target: string | "script", subTabIndex: number) => {
+      const tabId = tabsState.activeTabIdRef.current;
+      const targetKey = target === "script" ? SCRIPT_OUTPUT_KEY : target;
+      const key = `${tabId}\0${targetKey}`;
+      setActiveSubTabByOutputKey((prev) =>
+        prev[key] === subTabIndex ? prev : { ...prev, [key]: subTabIndex },
+      );
+    },
+    [tabsState.activeTabIdRef],
+  );
+
+  // Focusing a different cell switches the Contextual Inspector to Result Profile when that cell
+  // has results (without auto-opening the right pane if collapsed; WEB_UI.md §4.3).
+  const handleFocusCellWithInspector = useCallback(
+    (tabId: string, cellId: string) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      const changed = tab?.activeCellId !== cellId;
+      handleFocusCell(tabId, cellId);
+      if (changed) {
+        setFocusedProfileColumn(null);
+        const cellOutput = outputsByTabIdRef.current[tabId]?.[cellId];
+        if (cellOutput && cellOutput.results.length > 0) {
+          setInspectorMode("profile");
+        }
+      }
+    },
+    [tabsRef, handleFocusCell],
+  );
+
+  const handleRunCellWithInspector = useCallback(
+    (tabId: string, cellId: string) => {
+      setFocusedProfileColumn(null);
+      setInspectorMode("profile");
+      void execution.runCell(tabId, cellId);
+    },
+    [execution],
+  );
+
+  const handleRunStatementAtCursorWithInspector = useCallback(
+    (tabId: string, target: string | "script") => {
+      setFocusedProfileColumn(null);
+      setInspectorMode("profile");
+      void execution.runStatementAtCursor(tabId, target);
+    },
+    [execution],
+  );
+
+  const handleRunCellAndBelowWithInspector = useCallback(
+    (tabId: string, cellId: string) => {
+      setFocusedProfileColumn(null);
+      setInspectorMode("profile");
+      void execution.runCellAndBelow(tabId, cellId);
+    },
+    [execution],
+  );
+
+  const handleRunScriptWithInspector = useCallback(
+    (tabId: string) => {
+      setFocusedProfileColumn(null);
+      setInspectorMode("profile");
+      void execution.runScript(tabId);
+    },
+    [execution],
+  );
+
+  // Compute the contextual Result Profile payload for the currently focused cell or `.ds` script.
+  const activeTabForProfile = tabsState.activeTab;
+  const activeTabOutputs = execution.outputsByTabId[activeTabForProfile.id];
+  const activeProfileContext = useMemo<ActiveProfileContext | null>(() => {
+    const tab = activeTabForProfile;
+    if (tab.kind === "script") {
+      const out = activeTabOutputs?.[SCRIPT_OUTPUT_KEY] ?? null;
+      const subTabKey = `${tab.id}\0${SCRIPT_OUTPUT_KEY}`;
+      if (!out) {
+        return {
+          label: "script",
+          resultKey: "script:none",
+          result: null,
+          rowLimit: defaultRowLimit,
+          streaming: false,
+          emptyReason: "no_results",
+        };
+      }
+      if (out.results.length > 0) {
+        const rawIdx = activeSubTabByOutputKey[subTabKey] ?? 0;
+        const idx = Math.min(rawIdx, out.results.length - 1);
+        const res = out.results[idx]!;
+        const subTitle =
+          out.results.length > 1
+            ? (res.render?.title?.trim() || `Result ${idx + 1}`)
+            : null;
+        return {
+          label: subTitle ? `script · ${subTitle}` : "script",
+          resultKey: `${out.runId}:${res.statementIndex}`,
+          result: res,
+          rowLimit: out.rowLimit,
+          streaming: !res.done && out.status === "running",
+          emptyReason: "no_results",
+        };
+      }
+      const emptyReason: ProfileEmptyReason =
+        out.status === "running"
+          ? "running"
+          : out.ok && out.bindingsCount > 0
+            ? "let_only"
+            : "no_results";
+      return {
+        label: "script",
+        resultKey: `${out.runId}:empty`,
+        result: null,
+        rowLimit: out.rowLimit,
+        streaming: out.status === "running",
+        emptyReason,
+      };
+    }
+
+    const activeCellIndex = tab.activeCellId
+      ? tab.cells.findIndex((c) => c.id === tab.activeCellId)
+      : tab.cells.length > 0
+        ? 0
+        : -1;
+    if (activeCellIndex < 0) {
+      return {
+        label: "notebook",
+        resultKey: "notebook:none",
+        result: null,
+        rowLimit: defaultRowLimit,
+        streaming: false,
+        emptyReason: "no_cell",
+      };
+    }
+
+    const cell = tab.cells[activeCellIndex]!;
+    const cellLabel = `cell ${activeCellIndex + 1}`;
+    if (cell.kind === "markdown") {
+      return {
+        label: cellLabel,
+        resultKey: `${cell.id}:markdown`,
+        result: null,
+        rowLimit: defaultRowLimit,
+        streaming: false,
+        emptyReason: "markdown",
+      };
+    }
+
+    const out = activeTabOutputs?.[cell.id] ?? null;
+    if (!out) {
+      return {
+        label: cellLabel,
+        resultKey: `${cell.id}:none`,
+        result: null,
+        rowLimit: defaultRowLimit,
+        streaming: false,
+        emptyReason: "no_results",
+      };
+    }
+
+    if (out.results.length > 0) {
+      const subTabKey = `${tab.id}\0${cell.id}`;
+      const rawIdx = activeSubTabByOutputKey[subTabKey] ?? 0;
+      const idx = Math.min(rawIdx, out.results.length - 1);
+      const res = out.results[idx]!;
+      const subTitle =
+        out.results.length > 1
+          ? (res.render?.title?.trim() || `Result ${idx + 1}`)
+          : null;
+      return {
+        label: subTitle ? `${cellLabel} · ${subTitle}` : cellLabel,
+        resultKey: `${out.runId}:${res.statementIndex}`,
+        result: res,
+        rowLimit: out.rowLimit,
+        streaming: !res.done && out.status === "running",
+        emptyReason: "no_results",
+      };
+    }
+
+    const emptyReason: ProfileEmptyReason =
+      out.status === "running"
+        ? "running"
+        : out.ok && out.bindingsCount > 0
+          ? "let_only"
+          : "no_results";
+    return {
+      label: cellLabel,
+      resultKey: `${out.runId}:empty`,
+      result: null,
+      rowLimit: out.rowLimit,
+      streaming: out.status === "running",
+      emptyReason,
+    };
+  }, [activeTabForProfile, activeTabOutputs, activeSubTabByOutputKey, defaultRowLimit]);
 
   // Initial workspace connection
   const { scanWorkspaceTree, scanFoldersForPicker, treeScanTruncated } = tree;
@@ -691,6 +953,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       });
     },
     onRunAll: () => {
+      setFocusedProfileColumn(null);
+      setInspectorMode("profile");
       void execution.runAll(tabsState.activeTabIdRef.current);
     },
     onCancelRun: () => {
@@ -799,11 +1063,18 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           rightOpen={rightOpen}
           resolvedTheme={resolvedTheme}
           isActiveTabRunning={execution.isTabRunning(activeTab.id)}
-          onSelectTab={tabsState.handleSelectTab}
+          onSelectTab={(id) => {
+            setFocusedProfileColumn(null);
+            tabsState.handleSelectTab(id);
+          }}
           onCloseTab={(id) => void tabsState.handleCloseTab(id)}
           onNewScratchpad={tabsState.handleNewScratchpad}
           onSaveScratchpad={openSaveScratchpadDialog}
-          onRunAll={() => void execution.runAll(activeTab.id)}
+          onRunAll={() => {
+            setFocusedProfileColumn(null);
+            setInspectorMode("profile");
+            void execution.runAll(activeTab.id);
+          }}
           onCancelActiveTab={() => execution.cancelTabRuns(activeTab.id)}
           onToggleLeft={() => setLeftOpen((v) => !v)}
           onToggleRight={() => setRightOpen((v) => !v)}
@@ -832,7 +1103,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onRegisterEditorHandle={tabsState.handleRegisterEditorHandle}
           onCellChange={tabsState.handleCellChange}
           onScriptChange={tabsState.handleScriptChange}
-          onFocusCell={tabsState.handleFocusCell}
+          onFocusCell={handleFocusCellWithInspector}
           onAddCell={tabsState.handleAddCell}
           onDeleteCell={tabsState.handleDeleteCell}
           onMoveCell={tabsState.handleMoveCell}
@@ -841,19 +1112,16 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onApplyFix={handleApplyFix}
           onJumpToSpan={handleJumpToSpan}
           onJumpToSpanFromRun={handleJumpToSpanFromRun}
-          onRunCell={(tabId, cellId) => void execution.runCell(tabId, cellId)}
-          onRunStatementAtCursor={(tabId, target) =>
-            void execution.runStatementAtCursor(tabId, target)
-          }
-          onRunCellAndBelow={(tabId, cellId) =>
-            void execution.runCellAndBelow(tabId, cellId)
-          }
-          onRunScript={(tabId) => void execution.runScript(tabId)}
+          onRunCell={handleRunCellWithInspector}
+          onRunStatementAtCursor={handleRunStatementAtCursorWithInspector}
+          onRunCellAndBelow={handleRunCellAndBelowWithInspector}
+          onRunScript={handleRunScriptWithInspector}
           onCancelRun={execution.cancelTarget}
           onClearCellOutput={execution.clearCellOutput}
           onSortInQuery={handleSortInQuery}
           onVisualizeQuery={handleVisualizeQuery}
           onInspectColumn={handleInspectColumn}
+          onActiveSubTabChange={handleActiveSubTabChange}
           onChangeRowLimit={handleChangeRowLimit}
           onGridFullscreenChange={setGridFullscreenOpen}
           onPreviewDataFile={snippets.handlePreviewDataFile}
@@ -879,12 +1147,19 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             onReset={() => setRightWidth(DEFAULT_RIGHT_WIDTH)}
           />
           <InspectorPane
+            runtime={runtime}
             width={rightWidth}
+            mode={inspectorMode}
+            onModeChange={setInspectorMode}
             selectedSource={selectedSource}
-            inspectedColumn={inspectedColumn}
+            schemaRefreshNonce={schemaRefreshNonce}
+            activeProfileContext={activeProfileContext}
+            focusedColumn={focusedProfileColumn}
             activeFilePath={activeTab.path}
             onClose={() => setRightOpen(false)}
             onInsertSelectedSource={snippets.handleInsertSelectedSource}
+            onPreviewSelectedSource={snippets.handlePreviewSelectedSource}
+            onDescribeSelectedSource={snippets.handleDescribeSelectedSource}
           />
         </>
       )}

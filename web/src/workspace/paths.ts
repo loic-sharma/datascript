@@ -138,8 +138,35 @@ export function isTablePosition(docText: string, cursorOffset: number): boolean 
 export interface FormatDataFileSnippetOptions {
   /** When true, generates a quick preview query (`from '<rel>' | take 100`). */
   preview?: boolean;
-  /** When true (and not `preview`), omits the leading `from ` because the cursor is already in a table position. */
+  /** When true (and not `preview`), generates a describe query (`from '<rel>' | describe`). */
+  describe?: boolean;
+  /** When true (and not `preview`/`describe`), omits the leading `from ` because the cursor is already in a table position. */
   tablePosition?: boolean;
+}
+
+const RESERVED_IDENTIFIERS = new Set([
+  "null",
+  "true",
+  "false",
+  "and",
+  "or",
+  "not",
+  "in",
+  "between",
+]);
+
+/**
+ * Formats a host table or column identifier as a bare name when valid, or quoted `['...']`
+ * when it contains special characters or is a reserved word (`LANGUAGE.md §1.1`).
+ */
+export function formatDataScriptIdentifier(name: string): string {
+  if (
+    /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) &&
+    !RESERVED_IDENTIFIERS.has(name.toLowerCase())
+  ) {
+    return name;
+  }
+  return `[${quoteDataScriptString(name)}]`;
 }
 
 /**
@@ -157,10 +184,44 @@ export function formatDataFileSnippet(
   if (options.preview) {
     return `from ${quoted} | take 100`;
   }
+  if (options.describe) {
+    return `from ${quoted} | describe`;
+  }
   if (options.tablePosition) {
     return quoted;
   }
   return `from ${quoted}`;
+}
+
+export type SourceSnippetMode = "insert" | "preview" | "describe";
+
+/**
+ * Formats a DataScript snippet (`from '<rel>'`, `from '<rel>' | take 100`, or
+ * `from '<rel>' | describe`) for either a workspace data file or an attached host table.
+ */
+export function formatSourceSnippet(
+  activeDocumentPath: string | null | undefined,
+  source:
+    | { readonly kind: "file"; readonly path: string }
+    | { readonly kind: "table"; readonly name: string },
+  mode: SourceSnippetMode = "insert",
+  options: { readonly tablePosition?: boolean } = {},
+): string {
+  if (source.kind === "file") {
+    return formatDataFileSnippet(activeDocumentPath, source.path, {
+      preview: mode === "preview",
+      describe: mode === "describe",
+      tablePosition: mode === "insert" && options.tablePosition,
+    });
+  }
+  const ident = formatDataScriptIdentifier(source.name);
+  if (mode === "preview") {
+    return `from ${ident} | take 100`;
+  }
+  if (mode === "describe") {
+    return `from ${ident} | describe`;
+  }
+  return options.tablePosition ? ident : `from ${ident}`;
 }
 
 /** Strips `//` line comments and `/* ... *\/` block comments while preserving string literals. */

@@ -303,7 +303,15 @@ export interface NotebookCanvasProps {
     runMode?: RunMode,
     runStatementIndex?: number,
   ) => void;
-  onInspectColumn?: (columnName: string) => void;
+  onInspectColumn?: (
+    target: string | "script",
+    statementIndex: number,
+    columnName: string,
+  ) => void;
+  onActiveSubTabChange?: (
+    target: string | "script",
+    subTabIndex: number,
+  ) => void;
   onChangeRowLimit?: (nextLimit: number) => void;
   onGridFullscreenChange?: (open: boolean) => void;
   onPreviewDataFile: (entry: FileEntry) => void;
@@ -472,6 +480,7 @@ export function NotebookCanvas({
   onSortInQuery,
   onVisualizeQuery,
   onInspectColumn,
+  onActiveSubTabChange,
   onChangeRowLimit,
   onGridFullscreenChange,
   onPreviewDataFile,
@@ -1143,7 +1152,18 @@ export function NotebookCanvas({
                               )
                           : undefined
                       }
-                      onInspectColumn={onInspectColumn}
+                      onInspectColumn={
+                        onInspectColumn
+                          ? (colName, stmtIdx) =>
+                              onInspectColumn("script", stmtIdx, colName)
+                          : undefined
+                      }
+                      onActiveSubTabChange={
+                        onActiveSubTabChange
+                          ? (subTabIdx) =>
+                              onActiveSubTabChange("script", subTabIdx)
+                          : undefined
+                      }
                       onChangeRowLimit={onChangeRowLimit}
                       onFullscreenChange={onGridFullscreenChange}
                     />
@@ -1855,7 +1875,25 @@ export function NotebookCanvas({
                                           )
                                       : undefined
                                   }
-                                  onInspectColumn={onInspectColumn}
+                                  onInspectColumn={
+                                    onInspectColumn
+                                      ? (colName, stmtIdx) =>
+                                          onInspectColumn(
+                                            cell.id,
+                                            stmtIdx,
+                                            colName,
+                                          )
+                                      : undefined
+                                  }
+                                  onActiveSubTabChange={
+                                    onActiveSubTabChange
+                                      ? (subTabIdx) =>
+                                          onActiveSubTabChange(
+                                            cell.id,
+                                            subTabIdx,
+                                          )
+                                      : undefined
+                                  }
                                   onChangeRowLimit={onChangeRowLimit}
                                   onFullscreenChange={onGridFullscreenChange}
                                 />

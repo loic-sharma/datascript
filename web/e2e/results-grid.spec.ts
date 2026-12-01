@@ -307,9 +307,12 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
       await expect(nullIndicator).toBeVisible();
       await nullIndicator.click();
       await expect(page.getByTestId("right-pane")).toBeVisible();
-      await expect(page.getByTestId("inspector-column-card")).toContainText(
-        "note",
+      await expect(page.getByTestId("inspector-result-profile")).toBeVisible();
+      await expect(page.getByTestId("profiler-row-note")).toHaveAttribute(
+        "data-selected",
+        "true",
       );
+      await expect(page.getByTestId("profiler-detail-note")).toBeVisible();
       await page.getByTestId("close-right-pane").click();
 
       // Click-to-copy cell & row feedback and actual clipboard content.
