@@ -31,36 +31,44 @@ All six areas are settled in
   null base/index, and accessed JSON `null` return `null`; negative array indexes count from the
   end; index must be integer (`int`/`long`) or `string` (`DS223x` otherwise; `DS2009` for `d[null]`).
 - **Comparing `dynamic` with scalars:** `==`, `!=`, `in`, and `!in` accept `dynamic` with JSON-native
-  scalars (`bool`, `int`/`long`, `real`, `string`) without cross-kind coercion; `datetime`/`timespan`,
-  ordering (`<`, `<=`, `>`, `>=`, `between`), and string operators stay `DS2003` with conversion help.
-- **Canonical equality:** decoded UTF-8 strings, unordered object keys, last-wins nested duplicate
-  keys, ordered arrays, and exact canonical decimal numeric equality (`1 == 1.0`, `100 == 1e2`,
-  `-0.0 == 0`, preserving D-061's distinct 64-bit/big integers and `1e400`).
+  scalars (`bool`, `int`/`long`, `real`, `string`) without cross-kind coercion (non-finite reals
+  never equal any JSON value); `datetime`/`timespan`, ordering (`<`, `<=`, `>`, `>=`, `between`,
+  `!between`), and string operators (≠ KQL) stay `DS2003` with conversion help.
+- **Canonical equality (≠ KQL):** decoded UTF-8 strings, unordered object keys, last-wins nested
+  duplicate keys, ordered arrays, and exact canonical decimal numeric equality (`1 == 1.0`,
+  `100 == 1e2`, `-0.0 == 0`, preserving D-061's distinct 64-bit/big integers and `1e400`).
 - **Where `dynamic` is allowed:** follows KQL by rejecting `dynamic` in `sort by`, `top`,
-  `summarize by`, `distinct` (including `distinct *`), `join on`, `min`, `max`, `dcount`, and
-  `render` chart axes/series with conversion help; `Type::common(dynamic, scalar) = None` (no
-  implicit widening in `union`, `iff`, `case`, `coalesce`); allowed in `project`, `extend`,
-  `project-away`, `project-rename`, `where`, `take`, `count`, `take_any`, `getschema` (`"dynamic"`),
-  `describe` (`count`/`null_percentage` only), `render table`, and `render card`.
+  `summarize by`, `distinct` (including `distinct *`), `join on` (all `DS223x`), `min`, `max`,
+  `dcount` (`DS2006`), and `render` chart axes/series (`DS5002`) with conversion help;
+  `Type::common(dynamic, scalar) = None` (no implicit widening in `union` `DS2003`, `iff`/`case`/
+  `coalesce` `DS2006`); allowed in `project`, `extend`, `project-away`, `project-rename`, `where`,
+  `take`, `count`, `take_any`, `getschema` (`"dynamic"`), `describe` (`count`/`null_percentage`
+  only), `render table`, and `render card`.
 - **Conversions and `isempty`:** unwrap JSON scalars and apply §7 scalar conversion rules; `tostring`
-  unquotes strings and formats arrays/objects as compact JSON (`strcat` matches); `isempty`/
+  unquotes strings and formats arrays/objects as stored compact JSON (`strcat` matches); `isempty`/
   `isnotempty` follow KQL (`true` for `null` and JSON `""`, `false` for `[]` and `{}`).
-- **Literals:** strictly literals only (unary `-` on numbers allowed), JSON-native scalars only
-  (`datetime(...)`/`timespan(...)` rejected with help, ≠ KQL), quoted object keys only, `["a"]` as
-  a 1-element array (D-028), optional trailing commas (D-059, ≠ KQL), and last-wins duplicate keys
-  with no diagnostic.
+- **Literals:** strictly literals only (unary `-` on numbers allowed, DataScript numeric bounds),
+  JSON-native scalars only (`datetime(...)`/`timespan(...)` rejected with help, ≠ KQL), quoted
+  object keys only, `["a"]` and `[""]` as 1-element arrays (D-028, D-074), optional trailing commas
+  (D-059, ≠ KQL), and last-wins duplicate keys with no diagnostic.
 
 ### 3. Implement
-- Parser: `dynamic(...)` bodies, member access, index access, `a['key']`.
-- Binder: `Type::Dynamic` in expressions, the access and comparison rules above, DS2012 rewording.
+- Lexer & parser: `dynamic(...)` bodies (with 256-level nesting limit `DS0100`), member access,
+  index access, `a['key']`, and moving `DS0007` on `['']`/`[""]` from the lexer to identifier/name
+  positions so `d[""]`, `d['']`, and `dynamic([""])` work (D-074).
+- Binder: `Type::Dynamic` in expressions, the access/comparison/operator rules above (`DS223x` for
+  bad index types and `sort`/`top`/`summarize by`/`distinct`/`join on`), `DS2012` rewording, and
+  `render` rejecting `dynamic` on categorical chart axes (`barchart`/`columnchart`/`piechart`).
 - Arrow mapping: `from_arrow_source` maps `arrow.json` and Parquet Struct/List/LargeList/Map to
-  `dynamic` (keeping nested columns containing `Binary`/unmappable Arrow types or non-primitive
-  `Map` keys as `DS2008` unsupported, per D-073 / §5.1). Parquet nested columns need a runtime
-  conversion to `arrow.json` JSON text.
-- Runtime: access, equality and conversions in `datascript-datafusion`. JSON parsing must not add
-  a filesystem or tokio dependency to `datascript-compiler` (ARCHITECTURE.md layering).
-- Output: CLI table output shows `dynamic` values as compact JSON; JSON output nests them as JSON
-  values, not as quoted strings. Result fields carry the canonical extension type (D-024).
+  `dynamic` (keeping `FixedSizeList`/`ListView`/`LargeListView` and nested columns containing
+  `Binary`/unmappable Arrow types or non-primitive `Map` keys as `DS2008` unsupported, per D-073 /
+  §5.1). Parquet nested columns need a runtime conversion to `arrow.json` JSON text.
+- Runtime: access, equality, `in`/`!in`, `isempty`/`isnotempty`, `describe` (`count`/
+  `null_percentage` only), and conversions in `datascript-datafusion`. JSON parsing must not add a
+  filesystem or tokio dependency to `datascript-compiler` (ARCHITECTURE.md layering).
+- Output: CLI table output shows `dynamic` values as stored compact JSON; JSON/NDJSON writers emit
+  raw JSON values directly (preserving exact numbers like `1e400` and key order instead of falling
+  back to quoted strings). Result fields carry the canonical extension type (D-024).
 
 ## Test data
 `tests/data/events/*.ndjson` has only a flat `props` object (`page`, `ref`), with no arrays and
@@ -93,8 +101,8 @@ second file with the same nested schema, so the glob (`Merged`) path can be test
 - [ ] (from M1-01) Inside `dynamic(...)`, read a `QUOTED_IDENT` token such as `["a"]` as a one-element array (D-028).
 - [ ] (from M1-02) `a['key']` lexes the index as a `QUOTED_IDENT`, so it does not parse as indexing yet; `dynamic([...])` bodies are not parsed. (The `mv-expand` part of this item moved to M2-36.)
 - [ ] (from M1-23) `arrow::from_arrow_source` returns `UnsupportedArrowType` (DS2008) for Struct, List, LargeList, Map and Utf8 with `arrow.json` in M1 (D-039). Map them to `dynamic` again, update LANGUAGE.md §5.1, and flip the `nested_is_unsupported_until_m2`, `json_text_is_unsupported_until_m2` and `canonical_round_trip` tests in `arrow.rs`.
-- [ ] (from M2-13) Reword `DS2012` (`needs_dynamic` in `crates/datascript-compiler/src/binder.rs`): its note says "`dynamic` values are not available yet; they are planned for M2". Once `dynamic` exists, say how to get one (`todynamic(x)`, `parse_json(x)`) instead, and update the registry line in DIAGNOSTICS.md. (Those functions land in M2-35; mention them in the help anyway, or have M2-35 add them to the help when it lands.)
+- [ ] (from M2-13) Reword `DS2012` (`needs_dynamic` in `crates/datascript-compiler/src/binder.rs`): remove its note saying "`dynamic` values are not available yet; they are planned for M2", and update the registry line in DIAGNOSTICS.md. Do not suggest `todynamic(x)` / `parse_json(x)` yet (DIAGNOSTICS.md rule 7: never suggest syntax that does not exist yet); M2-35 owns adding them to `DS2012` help when those functions land.
 - [ ] (from M2-19) Accept optional trailing commas in `dynamic([...])` arrays and `dynamic({...})` objects (including `}` as a list terminator) by parsing them with `list()` (or matching terminator logic). (The `mv-expand` part of this item moved to M2-36.)
-- [ ] (from M2-33) The JSON reader now produces `Utf8` + `arrow.json` for nested and mixed columns, never `Struct`/`List` (Parquet still produces `Struct`/`List`, so mapping those stays in scope); remove the `Type::Dynamic` guard in `crates/datascript-compiler/src/binder/sources.rs` and `ide/mod.rs` when `from_arrow_source` maps `arrow.json`; nested values are stored as written minus whitespace, so `dynamic` equality, grouping and duplicate-key handling must work on parsed values (see D-061); JSON sources skip the glob merge, but Parquet columns carrying `arrow.json` still go through `Merged`, whose `Merged::Arrow` drops field metadata so they read as `string`: make `Merged` keep `arrow.json` (`dynamic`) when `from_arrow_source` maps it.
+- [ ] (from M2-33) The JSON reader now produces `Utf8` + `arrow.json` for nested and mixed columns, never `Struct`/`List` (Parquet still produces `Struct`/`List`, so mapping those stays in scope); remove the `Type::Dynamic` guard in `crates/datascript-compiler/src/binder/sources.rs`, `crates/datascript-compiler/src/ide/mod.rs`, and `crates/datascript-datafusion/src/lower.rs` (line 303, used by `describe`) when `from_arrow_source` maps `arrow.json`; nested values are stored as written minus whitespace, so `dynamic` equality (`==`/`!=`/`in`) and duplicate-key handling must work on parsed values (see D-061, D-074); JSON sources skip the glob merge, but Parquet columns carrying `arrow.json` still go through `Merged`, whose `Merged::Arrow` drops field metadata so they read as `string`: make `Merged` keep `arrow.json` (`dynamic`) when `from_arrow_source` maps it.
 
 ## Follow-ups

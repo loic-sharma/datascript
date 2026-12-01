@@ -25,8 +25,8 @@ implementing, and record anything that differs from KQL in DECISIONS.md:
 - **Errors.** `mv-expand` on a column that is not `dynamic` (suggest `todynamic`/`parse_json`, or
   `split` for strings), an expression that is not `dynamic`, and an unknown option.
 - **Plan and lowering.** A new logical plan node (shown in `explain`) and its DataFusion lowering
-  (`unnest` may fit if M2-03 stores arrays natively; with JSON text it needs a UDTF or a parse step
-  first).
+  (D-073 stores `dynamic` as `Utf8` + `arrow.json`, so lowering expands through M2-03's internal
+  `dynamic` module via a parse/list step + `unnest` or a custom execution node/UDTF).
 
 ## Acceptance criteria
 - [ ] Syntax and every edge case above are in LANGUAGE.md.

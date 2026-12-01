@@ -294,7 +294,8 @@ name wherever it appears, and no column, table or `let` can usefully be called t
 an error (no hexadecimal literals) but now says so, with the decimal value. Combining marks after
 the first character continue a word, so a decomposed `naïve` is one DS0001 like the composed one.
 Suggestions that quote a name (backticks) escape `\` and the chosen quote, so the fix lexes back to
-the same name. *(M1-20, 2026-11-21.)*
+the same name. *(M1-20, 2026-11-21; amended by D-074: `DS0007` on `['']`/`[""]` moves from the
+lexer to identifier/name positions so `d[""]`, `d['']`, and `dynamic([""])` stay valid.)*
 
 ### D-035 — When a syntax fix is certain (M1-21)
 A fix is `MachineApplicable` only if applying it, together with every other such fix, parses and
@@ -1032,6 +1033,8 @@ with its own streaming JSON/NDJSON `FileFormat` and `FileSource` (`json.rs`):
   number spelling, key order, and nested duplicate keys are kept as written; M2-03 `dynamic`
   equality, grouping, and duplicate-key resolution must therefore operate on parsed or
   canonicalized values rather than raw text (since `"\u00e9"` and `"é"` are stored differently).
+  *(D-074 rejects `dynamic` in `summarize by`, `distinct`, `join on`, and `dcount`, so
+  canonicalization applies to `==`/`!=`/`in`, duplicate-key resolution, and M2-35's `make_set`.)*
 - **Strict type-check table, independent of projection.** The decoder never coerces silently:
   `Boolean` accepts only `true`/`false`; `Int64` only in-range integers without fraction/exponent;
   `Float64` only in-range integers and finite floats (rejecting out-of-`i64` integers and
@@ -1405,63 +1408,109 @@ carrying Arrow's canonical extension type `arrow.json` in field metadata (D-024)
   "JSON null" at the top level of a `dynamic` column (`isnull(dynamic({"a": null}).a)` is `true`).
   Nested `null` values inside arrays and objects are preserved (`{"a": null} != {}`,
   `[null] == [null]` is `true`).
+- **Stored JSON and output formatting.** `arrow.json` holds compact JSON text (whitespace stripped
+  outside strings). `dynamic({...})` literals resolve duplicate keys (last-wins) and normalize
+  DataScript-only number spellings (`1_000` → `1000`, `.5` → `0.5`) at compile time while keeping
+  written key order. JSON files keep raw compact JSON per D-061. CLI tables and `tostring` on
+  arrays/objects emit the stored compact JSON without re-sorting keys, and JSON/NDJSON writers
+  emit raw JSON values directly (preserving exact numbers such as `1e400` and key order rather than
+  quoting them as strings).
 - **Parquet nested columns (`Struct`, `List`, `LargeList`, `Map`).** Converted to `arrow.json` at
-  the scan: nested `Timestamp`/`Date`/`Duration` values format as their `tostring` strings;
-  primitive `Map` keys stringify via `tostring`; non-finite floats (`NaN`, `inf`, `-inf`) map to
-  JSON `null`; nested columns containing `Binary`/unmappable Arrow types or non-primitive `Map`
-  keys stay `DS2008` unsupported (consistent with top-level §5.1 rules).
+  the scan:
+  - Nested leaf children follow top-level §5.1 mapping: `Boolean`, integers (`UInt64` emits exact
+    JSON integer digits without `DS4003`, matching D-061), floats (non-finite `NaN`, `inf`, `-inf`
+    map to JSON `null`), `Decimal32`/`64`/`128`/`256` (widened to `real` as in M1/M2-03, non-finite
+    → JSON `null`), `Utf8`/`LargeUtf8`/`Utf8View`/`Dictionary(_, Utf8|LargeUtf8|Utf8View)`,
+    `Timestamp`/`Date`/`Duration` formatted via `tostring`, `Null` (JSON `null`), and nested
+    `arrow.json` (embedded as its JSON value).
+  - `FixedSizeList`, `ListView`, and `LargeListView` stay `DS2008` unsupported (top-level and
+    nested).
+  - `Map` keys must be primitive (§5.1 non-nested scalar types other than `Null`, including
+    `Decimal*` via `real` and non-finite floats formatted as `"NaN"`/`"inf"`/`"-inf"` via
+    `tostring`), stringified via `tostring`. Duplicate `Map` keys resolve **last wins**; null
+    `Map` keys (if a file marks the key field nullable) are skipped.
+  - Nested columns containing `Binary`/unmappable Arrow types or non-primitive `Map` keys stay
+    `DS2008` unsupported (consistent with top-level §5.1 rules).
 *(M2-03 design review, 2026-11-30.)*
 
 ### D-074 — `dynamic` semantics: access, comparisons, equality, operators, conversions and literals (M2-03)
 **Accepted.** Settles the six open `dynamic` semantics questions in
-[LANGUAGE.md §5.2](LANGUAGE.md#52-the-dynamic-type), following KQL except where noted:
+[LANGUAGE.md §5.2](LANGUAGE.md#52-the-dynamic-type), following KQL except where marked **≠ KQL**:
 
 - **Member and index access (`d.a`, `d['key']`, `d[i]`).** Always returns `dynamic`. `d.a` and
   `d[str]` look up an object key (case-sensitive); `d[int_or_long]` indexes an array with negative
-  indexes counting from the end (`-1` is the last element). Missing keys, out-of-range indexes,
-  `.a`/`[str]` on a non-object, `[i]` on a non-array, null base/index, and accessed JSON `null`s
-  all evaluate to DataScript `null` (no runtime error). Only integer (`int`/`long`) and `string`
-  index expressions are accepted; any other index type (including `real`, `bool`, `dynamic`) is a
-  compile-time error suggesting `tolong()` or `tostring()`, and an untyped `d[null]` is `DS2009`.
+  indexes counting from the end (`-1` is the last element; `i64::MIN` is out of range and returns
+  `null`, never `DS4003`). Missing keys, out-of-range indexes, `.a`/`[str]` on a non-object, `[i]`
+  on a non-array, null base/index, and accessed JSON `null`s all evaluate to DataScript `null` (no
+  runtime error). Only integer (`int`/`long`) and `string` index expressions are accepted; any
+  other index type (including `real`, `bool`, `dynamic`) is a compile-time error (`DS223x`)
+  suggesting `tolong()` or `tostring()`, and an untyped `d[null]` is `DS2009`. Amends D-034:
+  `DS0007` on `['']`/`[""]` moves from the lexer to identifier/name positions so empty-key lookup
+  (`d[""]`, `d['']`) and `dynamic([""])` remain valid.
 - **Comparing `dynamic` with scalars.** `==`, `!=`, `in`, and `!in` accept a `dynamic` operand
   alongside a JSON-native scalar (`bool`, `int`/`long`, `real`, `string`), comparing without
   cross-kind coercion by lifting the scalar to its JSON value (`dynamic("42") == 42` is `false`,
-  `dynamic(42) != "42"` is `true`, nulls obey three-valued logic). For `in`/`!in`, the RHS list
-  still widens to a single type. `datetime` and `timespan` are not JSON-native (`DS2003`
-  suggesting `todatetime`/`totimespan`). Ordering (`<`, `<=`, `>`, `>=`, `between`) and string
-  operators (`=~`, `!~`, `in~`, `!in~`, `contains`, `has`, `startswith`, `endswith`,
-  `matches regex`, `_cs`, `!`) stay `DS2003` with targeted conversion help (matching KQL).
-- **Canonical `dynamic` equality.** Operates on parsed values (as required by D-061): decoded
-  Unicode scalar values for strings (`"\u00e9" == "é"`), unordered object keys
+  `dynamic(42) != "42"` is `true`, nulls obey SQL three-valued logic). For `in`/`!in`, the RHS
+  list still widens to one type via `Type::common`, so mixed `dynamic` + scalar lists
+  (`d in (1, dynamic(2))`, `"a" in (d1, "b")`) are `DS2003`, while `scalar in (d1, d2)` works for
+  JSON-native scalars; three-valued null logic applies (`dynamic(2) in (1, null)` and
+  `dynamic(2) !in (1, null)` are `null`). `datetime` and `timespan` are not JSON-native (`DS2003`
+  suggesting `todatetime`/`totimespan`). Ordering (`<`, `<=`, `>`, `>=`, `between`, `!between`)
+  stays `DS2003` with conversion help (matching KQL). String operators (`=~`, `!~`, `in~`, `!in~`,
+  `contains`, `has`, `startswith`, `endswith`, `matches regex`, their `_cs` and negated `!` forms)
+  also reject `dynamic` with `DS2003` and `tostring(...)` help (**≠ KQL**, which supports `has`
+  on `dynamic`).
+- **Canonical `dynamic` equality (`==`, `!=` on two `dynamic` values; ≠ KQL).** KQL rejects
+  `==`/`!=` between two `dynamic` values; DataScript supports them on parsed values (as required
+  by D-061): decoded Unicode scalar values for strings (`"\u00e9" == "é"`), unordered object keys
   (`{"a":1,"b":2} == {"b":2,"a":1}`), **last wins** for nested duplicate keys
   (`{"a":1,"a":2} == {"a":2}`), ordered arrays compared recursively, and **exact canonical decimal
   equality** for numbers (`1 == 1.0 == 1e0`, `100 == 1e2`, `-0.0 == 0`) without rounding through
   `f64`, keeping D-061's 64-bit/big integers and `f64`-overflowing numbers distinct
-  (`9007199254740992 != 9007199254740993`, `1e400 != 1e401`). For `dynamic == real`, `NaN` is
-  never equal and finite reals compare via their shortest decimal form.
+  (`9007199254740992 != 9007199254740993`, `1e400 != 1e401`). For `dynamic == real` / `!=`,
+  non-finite reals (`NaN`, `inf`, `-inf`) never equal any JSON value (even `1e400`: `==` is
+  `false`, `!=` is `true`), `-0.0` equals `0`, and finite reals compare via their shortest decimal
+  form.
 - **Where `dynamic` is allowed.** Follows KQL by rejecting `dynamic` in `sort by`, `top`,
   `summarize by`, `distinct` (including `distinct *` when a `dynamic` column is present),
-  `join on`, `min`, `max`, `dcount`, and `render` chart axes/series, each with conversion help.
-  `Type::common(dynamic, scalar)` stays `None` (no implicit widening in `union`, `iff`, `case`, or
-  `coalesce`, matching KQL and §4.2). `dynamic` is allowed in `project`, `extend`, `project-away`,
-  `project-rename`, `where`, `take`/`limit`, `count`, `take_any`, `getschema` (`"dynamic"`),
-  `describe` (`count` and `null_percentage` populated; all other stats `null`), `render table`,
-  and `render card`.
+  `join on` (all `DS223x`), `min`, `max`, `dcount` (`DS2006`), and `render` chart axes/series
+  (`DS5002`), each with conversion help. `Type::common(dynamic, scalar)` stays `None`: `iff`,
+  `case`, and `coalesce` reject mixing `dynamic` with a scalar (`DS2006`, matching KQL and §4.2),
+  and `union` does too (`DS2003`, matching DataScript's `union` rule §3.2 rather than KQL's column
+  splitting). `dynamic` is allowed in `project`, `extend`, `project-away`, `project-rename`,
+  `where`, `take`/`limit`, `count`, `take_any`, `getschema` (`"dynamic"`), `describe` (`count`
+  and `null_percentage` populated; all other stats `null`), `render table`, and `render card`.
 - **Conversions and `isempty`.** Null input always returns `null`. For non-null `dynamic` values,
-  unwrap JSON scalars and apply §7's existing scalar conversion rules (matching KQL): `tostring`
-  unquotes JSON strings, formats bools/numbers per §7 (`2.0` → `"2"`), and formats arrays/objects
-  as compact JSON (`strcat` matches, skipping nulls); `tolong`/`toint`/`toreal`/`tobool`/
-  `todatetime`/`totimespan` return `null` on arrays, objects, out-of-range numbers, and
-  unconvertible kinds. `isempty`/`isnotempty` follow KQL: `true` for `null` and JSON empty string
-  `""`; `false` for `[]` and `{}`.
+  unwrap JSON scalars and apply §7's existing scalar conversion rules (matching KQL):
+  - `tostring`: unquotes JSON strings; formats JSON bools as `"true"`/`"false"`; formats JSON
+    numbers per §7 (`2.0` → `"2"`, `-0.0` → `"0"`, exact decimal digits preserved for out-of-range
+    JSON numbers like `18446744073709551615` and `1e400`); formats arrays/objects as stored compact
+    JSON (`strcat` matches, skipping nulls).
+  - `tolong` / `toint`: truncate exact JSON decimals toward zero (so `9223372036854775807.0` →
+    `9223372036854775807`, `9007199254740993.5` → `9007199254740993`), parse integer-syntax JSON
+    strings, map JSON bools to `1`/`0`, and return `null` on out-of-range numbers, arrays, and
+    objects.
+  - `toreal`: converts JSON numbers that fit in finite `f64` (rounding `u64 > i64::MAX` to finite
+    `f64`, returning `null` on `f64`-overflowing `1e400`), parses JSON strings per §7's `toreal`,
+    maps JSON bools to `1.0`/`0.0`, and returns `null` on arrays/objects.
+  - `tobool`: JSON bool as-is; JSON number by exact decimal zero vs. non-zero (`0`, `0.0`, `-0.0`
+    → `false`; any non-zero JSON number including `1e400`, `1e-400`, and `18446744073709551615` →
+    `true`); `"true"`/`"false"` JSON strings (case-insensitive); arrays/objects → `null`.
+  - `todatetime` / `totimespan`: JSON string parsed with §1 syntax; all other kinds → `null`.
+  - `isempty` / `isnotempty`: follow KQL (`true` for `null` and JSON empty string `""`; `false`
+    for `[]` and `{}`).
 - **`dynamic(...)` literals.** Strictly literals only (no columns, `let`s, calls, or binary
   expressions; unary `-` on numeric literals is allowed). Accepts JSON-native scalars only
-  (`null`, `true`, `false`, DataScript numbers and strings `"..."`/`'...'`/`@"..."`), arrays, and
-  objects with quoted string keys (`["a"]` read as a one-element array, D-028). **≠ KQL:**
-  `datetime(...)` and `timespan(...)` literals inside `dynamic(...)` are rejected (with help
-  suggesting an ISO/timespan string), and optional trailing commas are accepted in arrays and
-  objects (D-059). Duplicate keys in `dynamic({...})` are allowed with **last wins** and no
-  diagnostic, uniform with D-061 and KQL.
+  (`null`, `true`, `false`, DataScript numbers and strings `"..."`/`'...'`/`@"..."`/`@'...'`),
+  arrays, and objects with quoted string keys (`["a"]` read as a one-element array, D-028; `[""]`
+  likewise). Numeric literals inside `dynamic(...)` follow DataScript's lexer/binder range limits
+  (`DS0003` outside `i64` / finite `f64`, `-9223372036854775808` folded; out-of-range numbers such
+  as `18446744073709551615` and `1e400` enter via JSON sources per D-061), and DataScript-only
+  spellings (`1_000`, `.5`) normalize to RFC 8259 JSON (`1000`, `0.5`). The 256-level nesting limit
+  (`DS0100`, D-032) applies inside `dynamic(...)`. **≠ KQL:** `datetime(...)` and `timespan(...)`
+  literals inside `dynamic(...)` are rejected (with help suggesting an ISO/timespan string), and
+  optional trailing commas are accepted in arrays and objects (D-059). Duplicate keys in
+  `dynamic({...})` are allowed with **last wins** and no diagnostic, uniform with D-061 and KQL.
 *(M2-03 design review, 2026-11-30.)*
 
 ## Proposed (open questions)
