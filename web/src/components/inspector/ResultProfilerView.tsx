@@ -501,6 +501,10 @@ export function ResultProfilerView({
     readonly index: number;
     readonly name: string;
   } | null>(null);
+  const [pendingScroll, setPendingScroll] = useState<{
+    readonly index: number;
+    readonly nonce: number;
+  } | null>(null);
   const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const scrollFrameRef = useRef<number | null>(null);
   const prevResultKeyRef = useRef(resultKey);
@@ -522,6 +526,7 @@ export function ResultProfilerView({
     if (prevResultKeyRef.current !== resultKey) {
       prevResultKeyRef.current = resultKey;
       setFilterQuery("");
+      setPendingScroll(null);
       setSelectedCol((prev) =>
         prev !== null &&
         prev.index < store.columns.length &&
@@ -534,8 +539,8 @@ export function ResultProfilerView({
 
   // Honor external focus requests (e.g. clicking a column's `∅` or "Inspect column" in the grid)
   // and consume the request so closing/reopening the inspector never replays it.
-  // Keep the scroll rAF in a dedicated ref (cancelled only on unmount or a newer request) so
-  // consuming `focusedColumn` in the same render turn never cancels `scrollIntoView`.
+  // Queue the target index in `pendingScroll` so the scroll runs once `profile` has rendered
+  // the rows (including when inspect is clicked while batches are still streaming).
   const focusedColName = focusedColumn?.name ?? null;
   const focusedColIndexProp = focusedColumn?.colIndex;
   const focusedColNonce = focusedColumn?.nonce ?? 0;
@@ -557,7 +562,26 @@ export function ResultProfilerView({
     const targetName = store.columns[targetIdx]!.name;
     setFilterQuery("");
     setSelectedCol({ index: targetIdx, name: targetName });
+    setPendingScroll({ index: targetIdx, nonce: focusedColNonce });
     onConsumeRef.current?.();
+  }, [focusedColName, focusedColIndexProp, focusedColNonce, store.columns]);
+
+  // Skip full-store profiling while batches are actively streaming so large queries don't
+  // recompute O(batches * rows * columns) synchronously on the main thread.
+  const profile = useMemo(
+    () => (streaming ? null : profileArrowStore(store, { truncated, rowLimit })),
+    [streaming, store, truncated, rowLimit],
+  );
+
+  // Scroll the requested column row into view once the profiler rows are rendered.
+  // Keep the rAF in `scrollFrameRef` (cancelled only on unmount or a newer scroll) so clearing
+  // `pendingScroll` in the same render turn never cancels `scrollIntoView`.
+  useEffect(() => {
+    if (!profile || !pendingScroll) {
+      return;
+    }
+    const targetIdx = pendingScroll.index;
+    setPendingScroll(null);
     if (scrollFrameRef.current !== null) {
       cancelAnimationFrame(scrollFrameRef.current);
     }
@@ -568,14 +592,7 @@ export function ResultProfilerView({
         el.scrollIntoView({ block: "nearest" });
       }
     });
-  }, [focusedColName, focusedColIndexProp, focusedColNonce, store.columns]);
-
-  // Skip full-store profiling while batches are actively streaming so large queries don't
-  // recompute O(batches * rows * columns) synchronously on the main thread.
-  const profile = useMemo(
-    () => (streaming ? null : profileArrowStore(store, { truncated, rowLimit })),
-    [streaming, store, truncated, rowLimit],
-  );
+  }, [profile, pendingScroll]);
 
   const visibleColumns = useMemo(
     () =>
@@ -743,7 +760,8 @@ export function ResultProfilerView({
                   <button
                     type="button"
                     aria-expanded={isSelected}
-                    onClick={() =>
+                    onClick={() => {
+                      setPendingScroll(null);
                       setSelectedCol((prev) =>
                         prev?.index === colProfile.colIndex
                           ? null
@@ -751,8 +769,8 @@ export function ResultProfilerView({
                               index: colProfile.colIndex,
                               name: colProfile.column.name,
                             },
-                      )
-                    }
+                      );
+                    }}
                     className="w-full min-h-9 px-3 grid grid-cols-[20px_minmax(0,1fr)_52px_44px_64px] gap-x-2 items-center text-left cursor-pointer active:bg-fill-pressed focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"
                   >
                     <TypeGlyph glyph={colProfile.glyph} />
