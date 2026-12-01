@@ -24,7 +24,7 @@ depend on M4-04 or M4-09, so M4-04 and M4-33 can run in either order or in paral
     plus the whole target cell, so completion offers upstream `let`s the cell does not reference
     yet, [WEB_UI.md §3](../WEB_UI.md#upstream-let-prepending--ds1085)), listing sandboxed files for
     `Completions::files` (D-016) and passing registered `--table` host tables.
-- **Editor IDE extensions** (`web/src/runtime/`, `web/src/editor/`):
+- **Editor IDE extensions** (`web/src/runtime/`, `web/src/editor/`, `web/src/workspace/`):
   - Wire CodeMirror 6 autocomplete, hover tooltips, and signature help through `Runtime` for
     `.dsnb` notebooks, `.ds` scripts, and Scratchpads.
 

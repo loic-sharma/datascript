@@ -279,5 +279,6 @@ host-table support in `datascript_compiler::ide::complete` and the CLI REPL, `PO
 depending on M4-32, M3-02 and M2-13). M4-04 and M4-33 have no dependency on each other and can run
 in either order or in parallel: they touch mostly disjoint files (`InspectorPane.tsx` and profiler
 modules vs. `datascript-compiler`, `datascript-cli`, `datascript-server`, `web/src/runtime/` and
-`web/src/editor/`), with only minor shared wiring in `WorkspaceShell.tsx` and `Runtime` if both run
-at once. M4-17 needs only M4-04 (not M4-33); M4-05 and M5-03 depend on both M4-04 and M4-33.
+`web/src/editor/`), with only minor shared wiring in `WorkspaceShell.tsx` and `NotebookCanvas.tsx`
+if both run at once. M4-17 needs only M4-04 (not M4-33); M4-05 and M5-03 depend on both M4-04 and
+M4-33.

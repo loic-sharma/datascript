@@ -545,8 +545,7 @@ a column header's stats badge. It provides contextual views (with Outline and Sc
      - File path, format, size, and searchable column list (`name`, DataScript type, and underlying
        Arrow type when projection-only).
      - Quick actions: **Insert `from '<rel>'`** (relative to the active notebook's parent dir),
-       **New preview cell (`take 100`)**, and **Describe** (`from '<rel>' | describe`, wired once
-       M2-23 lands).
+       **New preview cell (`take 100`)**, and **Describe** (`from '<rel>' | describe`, M2-23).
 2. **Outline (Obsidian style, M4-17)**:
    - Interactive jump list of Markdown headings (`#`, `##`, `###`) and DataScript cells (showing
      defined `let` names or `render` title / first line) for fast navigation in long notebooks.
@@ -676,9 +675,10 @@ How each target plugs in:
 | **VS Code Results Panel** | Direct component import (M3-06) | Imports `web/src/components/results/` (Arrow grid from M4-09, ECharts `RenderSpec` chart from M4-03, diagnostic cards) into a dedicated Vite webview bundle |
 | **Future Desktop App** | `TauriRuntime` (later) | Tauri 2 shell wrapping `web/` + Rust `Session` directly via Tauri IPC (no Node/Electron), adding native menus, folder picker, and OS `.dsnb` double-click file association |
 
-### Server auth, CSP & API contract (`datascript-server`, M4-01, M4-10, M4-14, M4-33 & M4-16)
+### Server auth, CSP & API contract (`datascript-server`, M4-01, M4-10, M4-14, M4-04 & M4-16)
 
-*(The workspace files endpoints, `/api/files` and `/api/file`, are M4-20.)*
+*(The workspace files endpoints, `/api/files` and `/api/file`, are M4-20; the IDE endpoints,
+`/api/complete`, `/api/hover` and `/api/signature-help`, are M4-33, split out of M4-04.)*
 
 - **Cookie-based session auth**: Opening the launch URL `http://127.0.0.1:<port>/?token=<token>`
   validates the per-launch token on the server, mints a **separate random session id**, sets
