@@ -29,7 +29,7 @@ describe("datascriptLanguage (D-026 highlighting)", () => {
       "let orders = from 'data/orders.csv'",
       "| /* filter */ where amount > 100 and status != 'cancelled'",
       "| project-away temp_col",
-      "| summarize total = sum(amount) by customerId",
+      "| summarize total = sum(amount) by customer_id",
       "// trailing comment",
     ].join("\n");
 

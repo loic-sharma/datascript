@@ -289,7 +289,7 @@ The web UI renders JSON diagnostics in the editor and can show the same snippet 
     "kind": "timechart",
     "x": "month",
     "y": ["revenue"],
-    "series": ["customerId"],
+    "series": ["customer_id"],
     "title": "Revenue",
     "xtitle": "Month",
     "ytitle": "EUR",

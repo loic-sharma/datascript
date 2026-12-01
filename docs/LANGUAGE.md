@@ -109,7 +109,7 @@ A program is a sequence of **statements** separated by `;`. A trailing `;` is op
 ```ds
 let threshold = 100;                                      // scalar let
 let big = from 'orders.csv' | where amount > threshold;   // tabular let
-from big | summarize count() by customerId                // query statement (produces a result)
+from big | summarize count() by customer_id               // query statement (produces a result)
 ```
 
 - `let name = <expr>` binds a scalar or tabular expression. Lets are immutable and lexically
@@ -185,7 +185,7 @@ pipeline in parentheses and a pipeline passed as a call argument.
 
 ```ds
 let big = from 'orders.csv' | where amount > 100;
-from big | summarize count() by customerId;
+from big | summarize count() by customer_id;
 from read_csv('x.txt', delimiter = ';') | take 5;
 (from big | take 5) | union (from 'more.csv' | take 5)
 ```
@@ -306,8 +306,8 @@ Implemented operators are marked ●, planned M2 operators ○.
 | ○ `print` | `print x = 1, y = now()` | A source producing one row |
 
 A right-hand table in `join`/`union`/`lookup` is a name, a path string, or a parenthesized tabular
-expression, written without `from` (D-036): `join 'customers.csv' on customerId` works, and so
-does `join (from 'customers.csv' | where active) on customerId`.
+expression, written without `from` (D-036): `join 'customers.csv' on customer_id` works, and so
+does `join (from 'customers.csv' | where active) on customer_id`.
 
 Every comma-separated operator list (`project`, `extend`, `project-away`, `project-rename`,
 `distinct <cols>`, `sort by` / `order by`, `join ... on`, `union`, and both the aggregate list
@@ -342,8 +342,7 @@ do not accept a trailing `,`.
   `getschema`, `describe` and unnamed aggregates. The numbered names are spelled like the columns of
   a headerless CSV (§3.1); like any name already taken, those are skipped: `extend column_1 + 1`
   after a three-column headerless CSV gives `column_4`. New operators follow this convention.
-- `let` names and column names in examples, docs and suggested fixes should be snake_case too
-  (M2-39 renames the ones left). User
+- `let` names and column names in examples, docs and suggested fixes are snake_case too. User
   columns are never renamed: `by`-key names and `join` collision names keep following the user's
   names.
 
@@ -594,7 +593,7 @@ Differences from KQL's defaults:
 
 - ≠ KQL: defaults are chosen **by type**, not by position. KQL's per-chart docs say x is the first
   column (for `timechart`, "should be a datetime"); its `render` page says the first datetime
-  column. `customerId, month, revenue` draws a timechart over `month` here.
+  column. `customer_id, month, revenue` draws a timechart over `month` here.
 - ≠ KQL: `linechart` and `areachart` accept a `datetime` x; KQL's docs ask for a numeric first
   column.
 - ≠ KQL: `timechart`, `linechart` and `areachart` make series from **all** remaining `string`
@@ -602,9 +601,9 @@ Differences from KQL's defaults:
   and ignores the others, which silently drops data.
 - ≠ KQL: `timespan` columns are not plotted as numbers (frontends would need a unit).
 
-For the README example, `summarize revenue = sum(amount) by customerId, month = ...` gives
-`customerId: string, month: datetime, revenue: real`, so `render timechart` resolves to x =
-`month`, y = `[revenue]`, series = `[customerId]`.
+For the README example, `summarize revenue = sum(amount) by customer_id, month = ...` gives
+`customer_id: string, month: datetime, revenue: real`, so `render timechart` resolves to x =
+`month`, y = `[revenue]`, series = `[customer_id]`.
 
 ### 6.3 Runtimes without charts
 

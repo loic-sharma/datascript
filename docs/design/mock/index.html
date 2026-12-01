@@ -784,7 +784,7 @@ body.clean .mockbar { display: none; }
             <div class="editor">
               <div class="ln"><span class="no">1</span><span class="code"><span class="k">from</span> orders</span></div>
               <div class="ln"><span class="no">2</span><span class="code"><span class="o">|</span> <span class="k">where</span> timestamp <span class="o">&gt;=</span> since <span class="k">and</span> amount <span class="o">&gt;</span> <span class="n">100</span></span></div>
-              <div class="ln"><span class="no">3</span><span class="code"><span class="o">|</span> <span class="k">join</span> kind <span class="o">=</span> inner customers <span class="k">on</span> customerId</span></div>
+              <div class="ln"><span class="no">3</span><span class="code"><span class="o">|</span> <span class="k">join</span> kind <span class="o">=</span> inner customers <span class="k">on</span> customer_id</span></div>
               <div class="ln cur"><span class="no">4</span><span class="code"><span class="o">|</span> <span class="k">lookup</span> <span class="s">'../data/régions_ventes_2026.csv'</span> <span class="k">on</span> region</span></div>
               <div class="ln"><span class="no">5</span><span class="code"><span class="o">|</span> <span class="k">summarize</span> revenue <span class="o">=</span> <span class="f">sum</span>(amount), orders <span class="o">=</span> <span class="f">count</span>(), avg_order <span class="o">=</span> <span class="f">avg</span>(amount),</span></div>
               <div class="ln"><span class="no">6</span><span class="code">    top_product <span class="o">=</span> <span class="f">arg_max</span>(amount, product), return_rate <span class="o">=</span> <span class="f">avg</span>(returned)</span></div>
@@ -857,7 +857,7 @@ body.clean .mockbar { display: none; }
 <span class="g">  │</span>                           <span class="mark">^^^^^ no column named `amout` here</span>
 <span class="g">  │</span>
 <span class="g">  =</span> <span class="help"><b>help:</b> a column with a similar name exists: `amount`</span>
-<span class="g">  =</span> <span class="note"><b>note:</b> <span class="dim">columns available here: orderId, customerId, amount, status, timestamp, region, product</span></span></div>
+<span class="g">  =</span> <span class="note"><b>note:</b> <span class="dim">columns available here: order_id, customer_id, amount, status, timestamp, region, product</span></span></div>
               <div class="diag-actions">
                 <button class="btn btn-secondary btn-sm"><svg class="i i-12"><use href="#i-check"/></svg>Apply fix</button>
                 <span class="mono" style="font-size:12px"><span class="diff-del">amout</span> <span class="dim">→</span> <span class="diff-add">amount</span></span>

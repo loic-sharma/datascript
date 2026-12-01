@@ -92,7 +92,7 @@ Produced by `StitchedProgram::map_diagnostics_utf16` and `StitchedProgram::map_c
     }
   ],
   "notes": [
-    "columns available at this point: orderId, customerId, amount"
+    "columns available at this point: order_id, customer_id, amount"
   ]
 }
 ```
@@ -291,12 +291,12 @@ Sent once per query statement that starts executing.
   "statementIndex": 0,
   "sourceCount": 2,
   "columns": [
-    { "name": "customerId", "type": "string" },
+    { "name": "customer_id", "type": "string" },
     { "name": "revenue", "type": "real" }
   ],
   "render": {
     "kind": "barchart",
-    "x": "customerId",
+    "x": "customer_id",
     "y": ["revenue"],
     "legend": "visible",
     "stacking": "default"

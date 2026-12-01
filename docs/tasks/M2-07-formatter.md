@@ -79,7 +79,7 @@ comments verbatim.
     space before `(` in the call-like form (`not(active)`), which binds like a call (D-029).
   - No space before `,` or `;`; single space after `,` on single-line lists. On wrapped lists, a
     trailing `,` stays attached to the last item's line (with no space before `,`, and immediately
-    before any trailing `;` on an operator list, e.g. `customerId,;`).
+    before any trailing `;` on an operator list, e.g. `customer_id,;`).
   - No space inside `(...)` (except inside single-token literals like `datetime( 2024-01-31 )`,
     where verbatim token text wins), between a function name and `(`, around `.` in member access
     (`$left.a`, `record.field`), or before `[` in indexing (`items[0]`).
@@ -231,14 +231,14 @@ keeping `from <source>` on line 1:
 
 Before:
 ```ds
-from   orders | where   amount>100   and  status=='paid'|project orderId ,customerId,amount,timestamp|sort by timestamp desc|take   10
+from   orders | where   amount>100   and  status=='paid'|project order_id ,customer_id,amount,timestamp|sort by timestamp desc|take   10
 ```
 
 After:
 ```ds
 from orders
 | where amount > 100 and status == 'paid'
-| project orderId, customerId, amount, timestamp
+| project order_id, customer_id, amount, timestamp
 | sort by timestamp desc
 | take 10
 ```
@@ -251,7 +251,7 @@ statements with no blank line between them stay consecutive (no blank line added
 Before:
 ```ds
 from   'orders.csv'|where amount>0|count;
-from 'events/*.ndjson' | where level == "error" and service == "checkout" | project timestamp, message, traceId | take 20
+from 'events/*.ndjson' | where level == "error" and service == "checkout" | project timestamp, message, trace_id | take 20
 ```
 
 After:
@@ -259,7 +259,7 @@ After:
 from 'orders.csv' | where amount > 0 | count;
 from 'events/*.ndjson'
 | where level == "error" and service == "checkout"
-| project timestamp, message, traceId
+| project timestamp, message, trace_id
 | take 20
 ```
 
@@ -297,29 +297,29 @@ Short single-line tabular `let`s stay on one line; multi-line tabular `let`s put
 
 Before:
 ```ds
-let  minAmount=100;
+let  min_amount=100;
 let   cutoff = ago(30d) ;
 let recent=from 'orders.parquet'|where timestamp>=cutoff;
 
-let topCustomers=from recent|where amount>minAmount|summarize revenue=sum(amount) by customerId|top 10 by revenue desc;
+let top_customers=from recent|where amount>min_amount|summarize revenue=sum(amount) by customer_id|top 10 by revenue desc;
 
-from recent|join kind=inner topCustomers on customerId|summarize monthlyRevenue=sum(amount) by customerId, month=startofmonth(timestamp)
+from recent|join kind=inner top_customers on customer_id|summarize monthly_revenue=sum(amount) by customer_id, month=startofmonth(timestamp)
 ```
 
 After:
 ```ds
-let minAmount = 100;
+let min_amount = 100;
 let cutoff = ago(30d);
 let recent = from 'orders.parquet' | where timestamp >= cutoff;
 
-let topCustomers = from recent
-| where amount > minAmount
-| summarize revenue = sum(amount) by customerId
+let top_customers = from recent
+| where amount > min_amount
+| summarize revenue = sum(amount) by customer_id
 | top 10 by revenue desc;
 
 from recent
-| join kind = inner topCustomers on customerId
-| summarize monthlyRevenue = sum(amount) by customerId, month = startofmonth(timestamp)
+| join kind = inner top_customers on customer_id
+| summarize monthly_revenue = sum(amount) by customer_id, month = startofmonth(timestamp)
 ```
 
 ### 4. Multiple queries in a script
@@ -329,7 +329,7 @@ only edits whitespace, a trailing `;` is preserved verbatim if present (and neve
 
 Before:
 ```ds
-from 'orders.csv' | summarize total = sum(amount) by region; from 'orders.csv' | where status == "refunded" and amount > 50 | project orderId, customerId, amount | sort by amount desc;
+from 'orders.csv' | summarize total = sum(amount) by region; from 'orders.csv' | where status == "refunded" and amount > 50 | project order_id, customer_id, amount | sort by amount desc;
 ```
 
 After:
@@ -337,7 +337,7 @@ After:
 from 'orders.csv' | summarize total = sum(amount) by region;
 from 'orders.csv'
 | where status == "refunded" and amount > 50
-| project orderId, customerId, amount
+| project order_id, customer_id, amount
 | sort by amount desc;
 ```
 
@@ -346,20 +346,20 @@ written, and intentional blank lines are preserved):
 
 Before:
 ```ds
-let taxRate=0.08;
+let tax_rate=0.08;
 let recent = from 'orders.csv' | where timestamp >= ago(7d);
 
-let highValue = from recent | where amount * (1.0 + taxRate) > 500 | project orderId, customerId, amount
+let high_value = from recent | where amount * (1.0 + tax_rate) > 500 | project order_id, customer_id, amount
 ```
 
 After:
 ```ds
-let taxRate = 0.08;
+let tax_rate = 0.08;
 let recent = from 'orders.csv' | where timestamp >= ago(7d);
 
-let highValue = from recent
-| where amount * (1.0 + taxRate) > 500
-| project orderId, customerId, amount
+let high_value = from recent
+| where amount * (1.0 + tax_rate) > 500
+| project order_id, customer_id, amount
 ```
 
 ### 5. Expression spacing, tricky operators, bracket indexing & mixed `and`/`or`
@@ -405,7 +405,7 @@ when it is the **first** `or` branch, so `and` never shares a column with `or`:
 Before:
 ```ds
 from orders
-| where status == "paid" and amount >= 500 or status == "pending" and amount >= 1000 and customerTier == "enterprise" and timestamp >= ago(7d) or isPriorityAccount and region == "US"
+| where status == "paid" and amount >= 500 or status == "pending" and amount >= 1000 and customer_tier == "enterprise" and timestamp >= ago(7d) or is_priority_account and region == "US"
 ```
 
 After:
@@ -414,9 +414,9 @@ from orders
 | where status == "paid" and amount >= 500
   or status == "pending"
     and amount >= 1000
-    and customerTier == "enterprise"
+    and customer_tier == "enterprise"
     and timestamp >= ago(7d)
-  or isPriorityAccount and region == "US"
+  or is_priority_account and region == "US"
 ```
 
 When the first `or` branch wraps, its `and` continuations still sit at +4 while `or` sits at +2.
@@ -426,10 +426,10 @@ its body indented +2:
 Before:
 ```ds
 from orders
-| where status == "pending" and amount >= 1000 and customerTier == "enterprise" and timestamp >= ago(7d) or isPriorityAccount and region == "US";
+| where status == "pending" and amount >= 1000 and customer_tier == "enterprise" and timestamp >= ago(7d) or is_priority_account and region == "US";
 
 from orders
-| where not archived and (status == "paid" or status == "invoiced" or status == "settled" or customerTier == "enterprise") and region == "US"
+| where not archived and (status == "paid" or status == "invoiced" or status == "settled" or customer_tier == "enterprise") and region == "US"
 ```
 
 After:
@@ -437,9 +437,9 @@ After:
 from orders
 | where status == "pending"
     and amount >= 1000
-    and customerTier == "enterprise"
+    and customer_tier == "enterprise"
     and timestamp >= ago(7d)
-  or isPriorityAccount and region == "US";
+  or is_priority_account and region == "US";
 
 from orders
 | where not archived
@@ -447,7 +447,7 @@ from orders
     status == "paid"
     or status == "invoiced"
     or status == "settled"
-    or customerTier == "enterprise"
+    or customer_tier == "enterprise"
   )
   and region == "US"
 ```
@@ -460,30 +460,30 @@ already-split pipeline itself stays multi-line):
 
 Before:
 ```ds
-from orders | project orderId , customerId , amount | extend net=amount-discount | project-rename id=orderId | project-away tmp* , debug_flag | distinct *;
+from orders | project order_id , customer_id , amount | extend net=amount-discount | project-rename id=order_id | project-away tmp* , debug_flag | distinct *;
 
 from orders
 | where
   amount > 100
   and status == "paid"
 | project
-  orderId,
-  customerId,
+  order_id,
+  customer_id,
   amount
 ```
 
 After:
 ```ds
 from orders
-| project orderId, customerId, amount
+| project order_id, customer_id, amount
 | extend net = amount - discount
-| project-rename id = orderId
+| project-rename id = order_id
 | project-away tmp*, debug_flag
 | distinct *;
 
 from orders
 | where amount > 100 and status == "paid"
-| project orderId, customerId, amount
+| project order_id, customer_id, amount
 ```
 
 Lists exceeding 100 columns wrap with one item per line and 2-space indent (never adding a trailing
@@ -492,32 +492,32 @@ comma if the input did not have one):
 Before:
 ```ds
 from orders
-| extend grossAmount = unitPrice * qty, discountAmount = round(unitPrice * qty * discountRate, 2), netAmount = unitPrice * qty * (1.0 - discountRate)
-| project orderId, customerId, orderMonth = startofmonth(timestamp), grossAmount, discountAmount, netAmount
-| project-rename order_id = orderId, customer_id = customerId, order_month = orderMonth, net_amount = netAmount
+| extend gross_amount = unit_price * qty, discount_amount = round(unit_price * qty * discount_rate, 2), net_amount = unit_price * qty * (1.0 - discount_rate)
+| project order_id, customer_id, order_month = startofmonth(timestamp), gross_amount, discount_amount, net_amount
+| project-rename invoice_order_id = order_id, account_customer_id = customer_id, billing_month = order_month, net_total = net_amount
 | project-away internal_*, debug_*, raw_payload, temp_notes, migration_flag, audit_trace_id, legacy_code
-| distinct order_id, customer_id, order_month, net_amount, shipping_region, sales_channel, payment_method
+| distinct invoice_order_id, account_customer_id, billing_month, net_total, shipping_region, sales_channel, payment_method
 ```
 
 After:
 ```ds
 from orders
 | extend
-  grossAmount = unitPrice * qty,
-  discountAmount = round(unitPrice * qty * discountRate, 2),
-  netAmount = unitPrice * qty * (1.0 - discountRate)
+  gross_amount = unit_price * qty,
+  discount_amount = round(unit_price * qty * discount_rate, 2),
+  net_amount = unit_price * qty * (1.0 - discount_rate)
 | project
-  orderId,
-  customerId,
-  orderMonth = startofmonth(timestamp),
-  grossAmount,
-  discountAmount,
-  netAmount
+  order_id,
+  customer_id,
+  order_month = startofmonth(timestamp),
+  gross_amount,
+  discount_amount,
+  net_amount
 | project-rename
-  order_id = orderId,
-  customer_id = customerId,
-  order_month = orderMonth,
-  net_amount = netAmount
+  invoice_order_id = order_id,
+  account_customer_id = customer_id,
+  billing_month = order_month,
+  net_total = net_amount
 | project-away
   internal_*,
   debug_*,
@@ -527,10 +527,10 @@ from orders
   audit_trace_id,
   legacy_code
 | distinct
-  order_id,
-  customer_id,
-  order_month,
-  net_amount,
+  invoice_order_id,
+  account_customer_id,
+  billing_month,
+  net_total,
   shipping_region,
   sales_channel,
   payment_method
@@ -543,16 +543,16 @@ with no blank line inserted between consecutive statements:
 
 Before:
 ```ds
-from orders | summarize orders=count(),revenue=sum(amount) by customerId;
-from orders | summarize totalOrders=count(), totalRevenue=sum(amount);
-from orders | summarize   by   customerId , region
+from orders | summarize orders=count(),revenue=sum(amount) by customer_id;
+from orders | summarize total_orders=count(), total_revenue=sum(amount);
+from orders | summarize   by   customer_id , region
 ```
 
 After:
 ```ds
-from orders | summarize orders = count(), revenue = sum(amount) by customerId;
-from orders | summarize totalOrders = count(), totalRevenue = sum(amount);
-from orders | summarize by customerId, region
+from orders | summarize orders = count(), revenue = sum(amount) by customer_id;
+from orders | summarize total_orders = count(), total_revenue = sum(amount);
+from orders | summarize by customer_id, region
 ```
 
 Long `summarize` indents aggregates at **+4** (+2 under `summarize`), aligns `by` under `summarize`
@@ -562,36 +562,36 @@ columns (keeping short `by` keys on the `  by ...` line):
 Before:
 ```ds
 from orders
-| summarize orderCount = count(), paidCount = countif(status == "paid"), totalRevenue = sum(amount), avgOrder = avg(amount), p95Order = percentile(amount, 95) by region, country, customerSegment, salesChannel, paymentMethod, fulfillmentCenter, day = bin(timestamp, 1d);
+| summarize order_count = count(), paid_count = countif(status == "paid"), total_revenue = sum(amount), avg_order = avg(amount), p95_order = percentile(amount, 95) by region, country, customer_segment, sales_channel, payment_method, fulfillment_center, day = bin(timestamp, 1d);
 
 from orders
-| summarize orderCount = count(), totalRevenue = sum(amount), avgOrder = avg(amount), maxOrder = max(amount) by region, bin(timestamp, 1d)
+| summarize order_count = count(), total_revenue = sum(amount), avg_order = avg(amount), max_order = max(amount) by region, bin(timestamp, 1d)
 ```
 
 After:
 ```ds
 from orders
 | summarize
-    orderCount = count(),
-    paidCount = countif(status == "paid"),
-    totalRevenue = sum(amount),
-    avgOrder = avg(amount),
-    p95Order = percentile(amount, 95)
+    order_count = count(),
+    paid_count = countif(status == "paid"),
+    total_revenue = sum(amount),
+    avg_order = avg(amount),
+    p95_order = percentile(amount, 95)
   by
     region,
     country,
-    customerSegment,
-    salesChannel,
-    paymentMethod,
-    fulfillmentCenter,
+    customer_segment,
+    sales_channel,
+    payment_method,
+    fulfillment_center,
     day = bin(timestamp, 1d);
 
 from orders
 | summarize
-    orderCount = count(),
-    totalRevenue = sum(amount),
-    avgOrder = avg(amount),
-    maxOrder = max(amount)
+    order_count = count(),
+    total_revenue = sum(amount),
+    avg_order = avg(amount),
+    max_order = max(amount)
   by region, bin(timestamp, 1d)
 ```
 
@@ -601,29 +601,29 @@ Aggregates-only `summarize` still indents aggregates at **+4** (+2 under `summar
 Before:
 ```ds
 from orders
-| summarize orderCount = count(), paidCount = countif(status == "paid"), totalRevenue = sum(amount), avgOrder = avg(amount);
+| summarize order_count = count(), paid_count = countif(status == "paid"), total_revenue = sum(amount), avg_order = avg(amount);
 
 from orders
-| summarize by region, country, customerSegment, salesChannel, paymentMethod, fulfillmentCenter, day = bin(timestamp, 1d)
+| summarize by region, country, customer_segment, sales_channel, payment_method, fulfillment_center, day = bin(timestamp, 1d)
 ```
 
 After:
 ```ds
 from orders
 | summarize
-    orderCount = count(),
-    paidCount = countif(status == "paid"),
-    totalRevenue = sum(amount),
-    avgOrder = avg(amount);
+    order_count = count(),
+    paid_count = countif(status == "paid"),
+    total_revenue = sum(amount),
+    avg_order = avg(amount);
 
 from orders
 | summarize by
   region,
   country,
-  customerSegment,
-  salesChannel,
-  paymentMethod,
-  fulfillmentCenter,
+  customer_segment,
+  sales_channel,
+  payment_method,
+  fulfillment_center,
   day = bin(timestamp, 1d)
 ```
 
@@ -648,10 +648,10 @@ Long `sort by` lists and long `top N by` keys break after `by` at +2 indent:
 Before:
 ```ds
 from orders
-| sort by region asc nulls last, customerSegment asc, orderMonth desc, totalRevenue desc nulls last, customerId asc;
+| sort by region asc nulls last, customer_segment asc, order_month desc, total_revenue desc nulls last, customer_id asc;
 
 from orders
-| top 10 by coalesce(discountedAmount, grossAmount) + shippingCost + handlingFee - credit desc nulls last
+| top 10 by coalesce(discounted_amount, gross_amount) + shipping_cost + handling_fee - credit desc nulls last
 ```
 
 After:
@@ -659,14 +659,14 @@ After:
 from orders
 | sort by
   region asc nulls last,
-  customerSegment asc,
-  orderMonth desc,
-  totalRevenue desc nulls last,
-  customerId asc;
+  customer_segment asc,
+  order_month desc,
+  total_revenue desc nulls last,
+  customer_id asc;
 
 from orders
 | top 10 by
-  coalesce(discountedAmount, grossAmount) + shippingCost + handlingFee - credit desc nulls last
+  coalesce(discounted_amount, gross_amount) + shipping_cost + handling_fee - credit desc nulls last
 ```
 
 ### 9. `case(...)` expressions
@@ -710,14 +710,14 @@ operator wraps first (outermost first) at +2 indent and the `case` branches inde
 Before:
 ```ds
 from orders
-| extend netAmount = amount - discount, tier = case(amount >= 10000, "enterprise", amount >= 1000, "mid-market", amount >= 100, "standard", "starter")
+| extend net_amount = amount - discount, tier = case(amount >= 10000, "enterprise", amount >= 1000, "mid-market", amount >= 100, "standard", "starter")
 ```
 
 After:
 ```ds
 from orders
 | extend
-  netAmount = amount - discount,
+  net_amount = amount - discount,
   tier = case(
     amount >= 10000, "enterprise",
     amount >= 1000, "mid-market",
@@ -734,21 +734,21 @@ it fits:
 
 Before:
 ```ds
-from orders | join (from customers | where active) on customerId;
+from orders | join (from customers | where active) on customer_id;
 
-from orders | join kind=leftouter (from customers | where active | project id, name, region) on $left.customerId==$right.id, $left.region==$right.region
+from orders | join kind=leftouter (from customers | where active | project id, name, region) on $left.customer_id==$right.id, $left.region==$right.region
 ```
 
 After:
 ```ds
-from orders | join (from customers | where active) on customerId;
+from orders | join (from customers | where active) on customer_id;
 
 from orders
 | join kind = leftouter (
   from customers
   | where active
   | project id, name, region
-) on $left.customerId == $right.id, $left.region == $right.region
+) on $left.customer_id == $right.id, $left.region == $right.region
 ```
 
 When the `on` clause exceeds 100 columns, its conditions wrap at +2 indent:
@@ -756,7 +756,7 @@ When the `on` clause exceeds 100 columns, its conditions wrap at +2 indent:
 Before:
 ```ds
 from orders
-| join kind = leftouter (from customers | where active | project customerId, region, effectiveDate, tier) on $left.customerId == $right.customerId, $left.region == $right.region, $left.orderDate == $right.effectiveDate
+| join kind = leftouter (from customers | where active | project customer_id, region, effective_date, tier) on $left.customer_id == $right.customer_id, $left.region == $right.region, $left.order_date == $right.effective_date
 ```
 
 After:
@@ -765,11 +765,11 @@ from orders
 | join kind = leftouter (
   from customers
   | where active
-  | project customerId, region, effectiveDate, tier
+  | project customer_id, region, effective_date, tier
 ) on
-  $left.customerId == $right.customerId,
+  $left.customer_id == $right.customer_id,
   $left.region == $right.region,
-  $left.orderDate == $right.effectiveDate
+  $left.order_date == $right.effective_date
 ```
 
 ### 11. `union` and parenthesized head pipelines
@@ -824,7 +824,7 @@ Before:
 
 (from 'orders_2024.parquet' | where status == "paid" | top 10 by amount desc) | union (from 'orders_2025.parquet' | where status == "paid" | top 10 by amount desc);
 
-(from 'orders_2024.parquet' | where status == "paid" and amount > 100 | project orderId, customerId, amount) | union (from 'orders_2025.parquet' | where status == "paid" and amount > 100 | project orderId, customerId, amount)
+(from 'orders_2024.parquet' | where status == "paid" and amount > 100 | project order_id, customer_id, amount) | union (from 'orders_2025.parquet' | where status == "paid" and amount > 100 | project order_id, customer_id, amount)
 ```
 
 After:
@@ -837,12 +837,12 @@ After:
 (
   from 'orders_2024.parquet'
   | where status == "paid" and amount > 100
-  | project orderId, customerId, amount
+  | project order_id, customer_id, amount
 )
 | union (
   from 'orders_2025.parquet'
   | where status == "paid" and amount > 100
-  | project orderId, customerId, amount
+  | project order_id, customer_id, amount
 )
 ```
 
@@ -905,8 +905,8 @@ Before:
 /*  Quarterly report
       keeps exact
     internal indentation  */
-let winPath = @"C:\data\orders.csv";
-let rawTag = @'a\b\c';
+let win_path = @"C:\data\orders.csv";
+let raw_tag = @'a\b\c';
 
 from   'orders.csv'
 | where ['order id'] != "" and amount > 1_000_000 and rate >= .5 and eps == 1e-3
@@ -920,8 +920,8 @@ After:
 /*  Quarterly report
       keeps exact
     internal indentation  */
-let winPath = @"C:\data\orders.csv";
-let rawTag = @'a\b\c';
+let win_path = @"C:\data\orders.csv";
+let raw_tag = @'a\b\c';
 
 from 'orders.csv'
 | where ['order id'] != "" and amount > 1_000_000 and rate >= .5 and eps == 1e-3
@@ -976,7 +976,7 @@ Before:
 ```ds
 from orders
   // Exclude cancelled and test orders
-| where status != "cancelled" and not isTest
+| where status != "cancelled" and not is_test
 
 // Aggregate by month
 | summarize revenue = sum(amount) by month = startofmonth(timestamp)
@@ -988,7 +988,7 @@ After:
 ```ds
 from orders
 // Exclude cancelled and test orders
-| where status != "cancelled" and not isTest
+| where status != "cancelled" and not is_test
 
 // Aggregate by month
 | summarize revenue = sum(amount) by month = startofmonth(timestamp)
@@ -1009,7 +1009,7 @@ from 'orders.csv'|count;   // quick sanity check
 
 from 'orders.csv'   // raw export
 | where amount > 0     // drop refunds
-| summarize revenue = sum(amount) by customerId   // per customer
+| summarize revenue = sum(amount) by customer_id   // per customer
 | top 10 by revenue desc // leaderboard
 ```
 
@@ -1020,7 +1020,7 @@ from 'orders.csv' | count; // quick sanity check
 
 from 'orders.csv' // raw export
 | where amount > 0 // drop refunds
-| summarize revenue = sum(amount) by customerId // per customer
+| summarize revenue = sum(amount) by customer_id // per customer
 | top 10 by revenue desc // leaderboard
 ```
 
@@ -1036,14 +1036,14 @@ Before:
 from orders
 | where amount /* exclude zero */ > 0
 | project
-  orderId, // primary key
+  order_id, // primary key
   // Net amount after discount
   net = amount - discount
 | join kind=leftouter (
   // Only active accounts
   from customers
   | where active
-) on customerId
+) on customer_id
 | extend tier = case(
   // Enterprise threshold
   net >= 1000, "enterprise",
@@ -1061,14 +1061,14 @@ After:
 from orders
 | where amount /* exclude zero */ > 0
 | project
-  orderId, // primary key
+  order_id, // primary key
   // Net amount after discount
   net = amount - discount
 | join kind = leftouter (
   // Only active accounts
   from customers
   | where active
-) on customerId
+) on customer_id
 | extend tier = case(
   // Enterprise threshold
   net >= 1000, "enterprise",
@@ -1104,32 +1104,32 @@ removed, while intentional single blank lines between statements are preserved:
 
 Before:
 ```ds
-let minAmount = 100;
+let min_amount = 100;
 
 
-let maxAmount = 5000;
+let max_amount = 5000;
 
 
 
 from 'orders.parquet'
 
-| where amount > minAmount and amount < maxAmount
+| where amount > min_amount and amount < max_amount
 
 
-| project orderId, customerId, amount, timestamp
+| project order_id, customer_id, amount, timestamp
 
 | take 10
 ```
 
 After:
 ```ds
-let minAmount = 100;
+let min_amount = 100;
 
-let maxAmount = 5000;
+let max_amount = 5000;
 
 from 'orders.parquet'
-| where amount > minAmount and amount < maxAmount
-| project orderId, customerId, amount, timestamp
+| where amount > min_amount and amount < max_amount
+| project order_id, customer_id, amount, timestamp
 | take 10
 ```
 
@@ -1143,15 +1143,15 @@ to multi-line). Lists without a trailing `,` still reflow back to one line when 
 
 Before:
 ```ds
-from read_csv('orders.csv', delimiter = ';',) | where code in (200, 201,) | project orderId , customerId , | take 5;
+from read_csv('orders.csv', delimiter = ';',) | where code in (200, 201,) | project order_id , customer_id , | take 5;
 
 from orders
 | extend
   net = amount - discount,
   tax = amount * 0.08
 | project
-  orderId,
-  customerId,;
+  order_id,
+  customer_id,;
 ```
 
 After:
@@ -1165,15 +1165,15 @@ from read_csv(
   201,
 )
 | project
-  orderId,
-  customerId,
+  order_id,
+  customer_id,
 | take 5;
 
 from orders
 | extend net = amount - discount, tax = amount * 0.08
 | project
-  orderId,
-  customerId,;
+  order_id,
+  customer_id,;
 ```
 
 #### `summarize` with trailing commas (and a column named `by`)
@@ -1187,7 +1187,7 @@ Before:
 ```ds
 from orders | summarize revenue = sum(amount), by region;
 from orders | summarize revenue = sum(amount) by region, country,;
-from orders | summarize by customerId, region,;
+from orders | summarize by customer_id, region,;
 from orders | summarize sum(amount), by = count()
 ```
 
@@ -1205,7 +1205,7 @@ from orders
     country,;
 from orders
 | summarize by
-  customerId,
+  customer_id,
   region,;
 from orders | summarize sum(amount), by = count()
 ```
@@ -1224,7 +1224,7 @@ Before:
 from orders
 | extend size = case(amount >= 500, "large", "small",)
 | extend tier = case(amount >= 500, "large", "small",),
-| join (from customers | where active) on customerId,
+| join (from customers | where active) on customer_id,
 | render linechart with (title = "Monthly", xcolumn = month, ycolumns = revenue, margin,)
 ```
 
@@ -1241,7 +1241,7 @@ from orders
     "small",
   ),
 | join (from customers | where active) on
-  customerId,
+  customer_id,
 | render linechart with (
   title = "Monthly",
   xcolumn = month,
@@ -1259,9 +1259,9 @@ Before:
 ```ds
 from orders
 | project
-    orderId , // primary key
+    order_id , // primary key
     // amount,
-    customerId , // trailing comma after last item
+    customer_id , // trailing comma after last item
 | render barchart with (
     title="Orders",
     // xtitle = "Customer",
@@ -1272,9 +1272,9 @@ After:
 ```ds
 from orders
 | project
-  orderId, // primary key
+  order_id, // primary key
   // amount,
-  customerId, // trailing comma after last item
+  customer_id, // trailing comma after last item
 | render barchart with (
   title = "Orders",
   // xtitle = "Customer",
@@ -1293,14 +1293,14 @@ Before (and After — unchanged):
 let orders = 'orders.parquet';
 let recent = from orders | where timestamp >= ago(90d);
 
-let topCustomers = from recent
+let top_customers = from recent
 | where status == "paid"
-| summarize revenue = sum(amount) by customerId
+| summarize revenue = sum(amount) by customer_id
 | top 10 by revenue desc;
 
 from recent
-| join kind = inner topCustomers on customerId
-| summarize revenue = sum(amount) by customerId, month = startofmonth(timestamp)
+| join kind = inner top_customers on customer_id
+| summarize revenue = sum(amount) by customer_id, month = startofmonth(timestamp)
 | render timechart with (title = "Top Customers")
 ```
 

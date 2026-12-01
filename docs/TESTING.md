@@ -109,7 +109,7 @@ Harness details (M0-03):
   Columns with no DataScript type show `arrow:<Arrow type>` in the type row. `timespan` values
   print as `[-][d.]hh:mm:ss[.ffffff]`; fractions of datetimes and timespans drop trailing zeros.
   Control characters in strings are escaped (`\n`, `\t`, `\u{1b}`). Trailing spaces are trimmed.
-- A `render` adds a line `render: timechart x=month y=[revenue] series=[customerId]` after the
+- A `render` adds a line `render: timechart x=month y=[revenue] series=[customer_id]` after the
   table: the kind, then the fields that are set, in this order: `x`, `y`, `series`, `title`,
   `xtitle`, `ytitle`, `legend`, `ymin`, `ymax`, `stacking`. Lists are in brackets separated by
   `, `. Column names print as in the language (bare, or `['order id']`), strings in double quotes

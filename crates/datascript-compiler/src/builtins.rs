@@ -205,7 +205,7 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
             .examples(&["variance(amount)"]),
         aggregate("take_any", "Any one non-null value from each group.")
             .sig(sig(vec![p("x", T_ANY)], SAME_AS_FIRST))
-            .examples(&["take_any(customerName)"]),
+            .examples(&["take_any(customer_name)"]),
         // Conditional.
         scalar("iff", "`then` if `condition` is true, otherwise `else` (also when it is null).")
             .sig(sig(
@@ -231,10 +231,10 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
             .examples(&["coalesce(nickname, name, \"anonymous\")"]),
         scalar("isnull", "Whether `value` is null.")
             .sig(sig(vec![p("value", ANY)], fixed(Type::Bool)))
-            .examples(&["isnull(shippedAt)"]),
+            .examples(&["isnull(shipped_at)"]),
         scalar("isnotnull", "Whether `value` is not null.")
             .sig(sig(vec![p("value", ANY)], fixed(Type::Bool)))
-            .examples(&["isnotnull(shippedAt)"]),
+            .examples(&["isnotnull(shipped_at)"]),
         scalar("isempty", "Whether `value` is null or an empty string.")
             .sig(sig(vec![p("value", ANY)], fixed(Type::Bool)))
             .examples(&["isempty(comment)"]),
@@ -320,7 +320,7 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
         .examples(&["substring(order_id, 0, 3)", "substring(name, 2)"]),
         scalar("strcat", "Joins the string forms of its arguments.")
             .sig(sig(vec![], fixed(Type::String)).repeat(vec![p("value", ANY)], 1))
-            .examples(&["strcat(firstName, \" \", lastName)"]),
+            .examples(&["strcat(first_name, \" \", last_name)"]),
         scalar(
             "replace_string",
             "Replaces every occurrence of `lookup` in `source` with `rewrite`.",
@@ -442,7 +442,7 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
             vec![p("part", STRING), p("date1", DATETIME), p("date2", DATETIME)],
             fixed(Type::Long),
         ))
-        .examples(&["datetime_diff(\"day\", shippedAt, orderedAt)"]),
+        .examples(&["datetime_diff(\"day\", shipped_at, ordered_at)"]),
         // Math.
         scalar("abs", "The absolute value. Of an integer, a `long`.")
             .sig(sig(vec![p("x", T_NUM)], FIRST_AS_LONG))

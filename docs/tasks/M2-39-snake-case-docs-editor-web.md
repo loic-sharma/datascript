@@ -1,6 +1,6 @@
 # M2-39 — snake_case in docs, catalog examples, editor and web content
 
-**Status:** todo
+**Status:** done — Renamed remaining DataScript camelCase identifiers to snake_case across README (with regenerated CLI output), docs, design mock, todo task specs, function catalog examples, and web unit/E2E tests (plus affected Linux Playwright visual baselines).
 **Depends on:** M2-37, M2-38
 **Crates:** `datascript-compiler` (catalog examples only); docs; `editors/vscode`; `web/`
 **Diagnostic codes:** none
@@ -52,25 +52,25 @@ in the docs show the final generated names and fixture columns.
   spike's `col("customerId")` note is about camelCase on purpose), and user data.
 
 ## Acceptance criteria
-- [ ] No camelCase `let` name remains in examples or docs:
+- [x] No camelCase `let` name remains in examples or docs:
       `git grep -nE 'let [a-z]+[A-Z]' -- examples docs README.md ':!docs/DECISIONS.md' ':!docs/tasks/M2-3[789]-*' ':!docs/spikes'` finds
       only `done` task files.
-- [ ] `git grep -nwE 'orderId|customerId|signupDate|topCustomers|customerId[0-9]' -- README.md docs editors web ':!docs/DECISIONS.md' ':!docs/tasks/M2-3[789]-*' ':!docs/spikes'`
+- [x] `git grep -nwE 'orderId|customerId|signupDate|topCustomers|customerId[0-9]' -- README.md docs editors web ':!docs/DECISIONS.md' ':!docs/tasks/M2-3[789]-*' ':!docs/spikes'`
       finds only `done` task files.
-- [ ] `git grep -nwE 'Column[0-9]+|ColumnName|ColumnOrdinal|Count' -- README.md docs editors web ':!docs/DECISIONS.md' ':!docs/tasks'`
+- [x] `git grep -nwE 'Column[0-9]+|ColumnName|ColumnOrdinal|Count' -- README.md docs editors web ':!docs/DECISIONS.md' ':!docs/tasks'`
       finds no column-name uses (wire keys like `resultCount` don't match `-w`).
-- [ ] The README's `ds run -e` output matches what the command prints when this task lands.
-- [ ] Catalog examples are snake_case: `git grep -nE 'examples\(&\[[^]]*[a-z][A-Z]' -- crates/datascript-compiler/src/builtins.rs`
+- [x] The README's `ds run -e` output matches what the command prints when this task lands.
+- [x] Catalog examples are snake_case: `git grep -nE 'examples\(&\[[^]]*[a-z][A-Z]' -- crates/datascript-compiler/src/builtins.rs`
       finds nothing.
-- [ ] `cargo test --workspace`, `npm test` and the Playwright suite in `web/`, and the VS Code
+- [x] `cargo test --workspace`, `npm test` and the Playwright suite in `web/`, and the VS Code
       tests pass.
 
 ## Carried over
-- [ ] (from M2-38) Skip the docs blocks M2-38 already renamed: the DS1001 sample at the top of
+- [x] (from M2-38) Skip the docs blocks M2-38 already renamed: the DS1001 sample at the top of
       `docs/DIAGNOSTICS.md`, and the two sample cases plus the fixture list in `docs/TESTING.md`.
       Every other docs hit (TESTING.md's `render:` summary line, DIAGNOSTICS.md's
       `customerId1` example, …) is still this task's.
-- [ ] (from M2-38) `web/src/editor/__tests__/datascriptLanguage.test.ts` and
+- [x] (from M2-38) `web/src/editor/__tests__/datascriptLanguage.test.ts` and
       `web/src/workspace/__tests__/diagnosticMapping.test.ts` also use `customerId`, and so do
       `web/e2e/cell-editing.spec.ts` and `workspace.spec.ts`. They aren't named in Scope, but
       the `web` acceptance grep finds them.

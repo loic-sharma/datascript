@@ -10,7 +10,7 @@
 
 ```python
 import datascript as ds
-result = ds.run("from 'orders.parquet' | summarize revenue = sum(amount) by customerId")
+result = ds.run("from 'orders.parquet' | summarize revenue = sum(amount) by customer_id")
 result.df()      # pandas
 result.pl()      # Polars
 result.arrow()   # pyarrow.Table
