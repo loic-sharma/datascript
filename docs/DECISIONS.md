@@ -168,7 +168,7 @@ help and wording rules from DIAGNOSTICS.md, in one place for all backends. *(Des
 frontends could not tell them apart. Result fields use Arrow's canonical extension types
 (`arrow.json`, `arrow.uuid`) in field metadata. If Q-003 picks the Arrow Variant type, its
 canonical extension type replaces `arrow.json`. *(Design review 2, 2026-11-20; Q-003 closed by
-D-073, keeping `arrow.json`.)*
+D-074, keeping `arrow.json`.)*
 
 ### D-025 — JSON diagnostics count positions in UTF-16 code units
 Every consumer of the JSON form is JavaScript (CodeMirror, the WASM API, VS Code webviews), and
@@ -294,7 +294,7 @@ name wherever it appears, and no column, table or `let` can usefully be called t
 an error (no hexadecimal literals) but now says so, with the decimal value. Combining marks after
 the first character continue a word, so a decomposed `naïve` is one DS0001 like the composed one.
 Suggestions that quote a name (backticks) escape `\` and the chosen quote, so the fix lexes back to
-the same name. *(M1-20, 2026-11-21; amended by D-074: `DS0007` on `['']`/`[""]` moves from the
+the same name. *(M1-20, 2026-11-21; amended by D-075: `DS0007` on `['']`/`[""]` moves from the
 lexer to identifier/name positions so `d[""]`, `d['']`, and `dynamic([""])` stay valid.)*
 
 ### D-035 — When a syntax fix is certain (M1-21)
@@ -577,7 +577,10 @@ they are settled up front. **Resolved at compile time**: the compiler fills ever
 an explicit spec on the plan, so the CLI, web UI, VS Code and WASM never disagree on what a chart
 plots. **Roles and types** (§6.2): every kind gets defaults (the old text covered four of nine);
 defaults never reuse a column; `timespan` is not numeric for charts in M1 because frontends would
-need a unit, and can be added later without breaking specs. **KQL alignment** (checked against
+need a unit, and can be added later without breaking specs. *(Amended by D-073: `barchart`,
+`columnchart` and `piechart` fall back to any remaining typed column: first `string`, else first
+non-numeric typed column, else first numeric when another numeric column remains for y or
+`ycolumns` is explicit.)* **KQL alignment** (checked against
 Microsoft's render docs, 2026-11-21): y defaults to all numeric columns for bar, column and scatter
 charts; `card` shows the first row and takes only `title`; `kind = unstacked` is `default`;
 `piechart` takes `xtitle`, `ytitle` and `legend`. KQL kinds and properties DataScript lacks
@@ -1033,7 +1036,7 @@ with its own streaming JSON/NDJSON `FileFormat` and `FileSource` (`json.rs`):
   number spelling, key order, and nested duplicate keys are kept as written; M2-03 `dynamic`
   equality, grouping, and duplicate-key resolution must therefore operate on parsed or
   canonicalized values rather than raw text (since `"\u00e9"` and `"é"` are stored differently).
-  *(D-074 rejects `dynamic` in `summarize by`, `distinct`, `join on`, and `dcount`, so
+  *(D-075 rejects `dynamic` in `summarize by`, `distinct`, `join on`, and `dcount`, so
   canonicalization applies to `==`/`!=`/`in`, duplicate-key resolution, and M2-35's `make_set`.)*
 - **Strict type-check table, independent of projection.** The decoder never coerces silently:
   `Boolean` accepts only `true`/`false`; `Int64` only in-range integers without fraction/exponent;
@@ -1387,7 +1390,32 @@ PascalCase). This supersedes the PascalCase half of D-062 and the `Column1` nami
 - **Pasting KQL.** Queries that read `Count`, `Column1` or `ColumnName` need renaming when pasted
   from Kusto. *(M2-37, 2026-11-30.)*
 
-### D-073 — `dynamic` representation: `Utf8` + `arrow.json` behind an isolated module (M2-03)
+### D-073 — Categorical charts fall back to any typed column for the x-axis (M2-40)
+**Accepted.** For `barchart`, `columnchart` and `piechart`, the default x-axis is the first unused
+`string` column, else the first unused non-numeric typed column (`datetime`, `bool`, `timespan`,
+`guid`, `dynamic`), else the first unused numeric column (`int`, `long`, `real`, `decimal`) when
+another numeric column remains for y or `ycolumns` is explicit, with y defaulting to all remaining
+numeric columns (or the first remaining numeric column for `piechart`) (amending D-047 and
+LANGUAGE.md §6.2). *(Amended by D-075: `dynamic` is rejected for chart axes and `series`, so
+categorical x-axis fallback covers `datetime`, `bool`, `timespan` and `guid`, not `dynamic`.)*
+
+- **Why.** Grouping by non-string keys and charting bars (`summarize revenue = sum(amount) by month
+  = startofmonth(timestamp)`, `by is_vip`, `by year = datetime_part('year', timestamp)`,
+  `by bin(amount, 100)`, `by elapsed`, `by tenant_id`) is idiomatic KQL. Previously DataScript only
+  looked for a `string` column by default and rejected all of these with `DS5002`, forcing an
+  explicit `with (xcolumn = ...)`.
+- **Why type-first over positional (`≠ KQL`).** Keeps categorical charts consistent with the rest
+  of §6.2 (`timechart`, `linechart`, `areachart`), where defaults are chosen by type rather than
+  column order (D-047). A query with a numeric column before a label column (`project revenue,
+  customer_id | render columnchart` or `project revenue, is_vip | render columnchart`) still picks
+  the label column for x and leaves the numeric column for y instead of failing with `DS5002`.
+- **Single-numeric results.** When a result has only one free numeric column and no other free
+  typed column (and `ycolumns` was not set explicitly), default x leaves that numeric column for y
+  and reports `DS5002` on the missing x-axis ("the only numeric column is needed for the y-axis",
+  or "every one already fills another role" when another column fills `series`) so the error blames
+  the missing category column rather than y. *(M2-40, 2026-11-30.)*
+
+### D-074 — `dynamic` representation: `Utf8` + `arrow.json` behind an isolated module (M2-03)
 **Accepted.** Closes Q-003. `dynamic` values are stored as Arrow `Utf8` holding compact JSON text,
 carrying Arrow's canonical extension type `arrow.json` in field metadata (D-024).
 
@@ -1433,7 +1461,7 @@ carrying Arrow's canonical extension type `arrow.json` in field metadata (D-024)
     `DS2008` unsupported (consistent with top-level §5.1 rules).
 *(M2-03 design review, 2026-11-30.)*
 
-### D-074 — `dynamic` semantics: access, comparisons, equality, operators, conversions and literals (M2-03)
+### D-075 — `dynamic` semantics: access, comparisons, equality, operators, conversions and literals (M2-03)
 **Accepted.** Settles the six open `dynamic` semantics questions in
 [LANGUAGE.md §5.2](LANGUAGE.md#52-the-dynamic-type), following KQL except where marked **≠ KQL**:
 

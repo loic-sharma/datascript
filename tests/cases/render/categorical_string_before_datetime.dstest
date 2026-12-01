@@ -1,0 +1,16 @@
+# Categorical charts still prefer a `string` column over `datetime`, even when `datetime` comes first.
+mode: explain
+schema: t(month: datetime, customer_id: string, revenue: real)
+---- query
+from t | render columnchart;
+from t | render barchart;
+from t | render piechart
+---- expected
+Scan: table `t` (month: datetime, customer_id: string, revenue: real)
+render: columnchart x=customer_id y=[revenue]
+
+Scan: table `t` (month: datetime, customer_id: string, revenue: real)
+render: barchart x=customer_id y=[revenue]
+
+Scan: table `t` (month: datetime, customer_id: string, revenue: real)
+render: piechart x=customer_id y=[revenue]

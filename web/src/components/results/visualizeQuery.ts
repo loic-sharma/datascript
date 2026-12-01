@@ -18,6 +18,10 @@ export interface VisualizeRewriteResult {
 }
 
 const NUMERIC_TYPES = new Set(["int", "long", "real", "decimal"]);
+// Mirrors `is_typed` in `datascript-compiler`: `guid` (M2-10) and `dynamic` (M2-03) are
+// projection-only (`arrow_only`) in the compiler until those tasks land, while WS query results
+// (`datascript-server/src/ws.rs`) send them as `type: "dynamic"` / `"guid"` without `arrowType`.
+// Omit them here so we never suggest `DS5002`-invalid charts (e.g. `arrow.json` + 1 numeric col).
 const TYPED_COLUMN_TYPES = new Set([
   "string",
   "int",
@@ -27,16 +31,14 @@ const TYPED_COLUMN_TYPES = new Set([
   "bool",
   "datetime",
   "timespan",
-  "guid",
-  "dynamic",
 ]);
 
 function isNumericSchemaColumn(col: SchemaColumn): boolean {
-  return NUMERIC_TYPES.has(col.type);
+  return !col.arrowType && NUMERIC_TYPES.has(col.type);
 }
 
 function isTypedSchemaColumn(col: SchemaColumn): boolean {
-  return TYPED_COLUMN_TYPES.has(col.type);
+  return !col.arrowType && TYPED_COLUMN_TYPES.has(col.type);
 }
 
 /**
@@ -50,20 +52,19 @@ export function suggestRenderKinds(
 ): RenderKindSuggestion[] {
   const datetimeCols = columns.filter((c) => c.type === "datetime");
   const numericCols = columns.filter(isNumericSchemaColumn);
-  const stringCols = columns.filter((c) => c.type === "string");
   const typedCols = columns.filter(isTypedSchemaColumn);
 
   const hasDatetime = datetimeCols.length > 0;
-  const hasString = stringCols.length > 0;
   const numCount = numericCols.length;
+  const hasNonNumericTyped = typedCols.length > numCount;
 
   const canTimechart = hasDatetime && numCount >= 1;
   // linechart/areachart accept datetime x + >=1 numeric y, OR numeric x + >=1 remaining numeric y.
   const canLineOrArea = (hasDatetime && numCount >= 1) || numCount >= 2;
-  // columnchart/barchart default x to first string, y to all numeric.
-  const canBarOrColumn = hasString && numCount >= 1;
-  // piechart defaults x to first string, y to first numeric.
-  const canPie = hasString && numCount >= 1;
+  // columnchart/barchart default x to first string, else first non-numeric typed column, else first numeric; y to remaining numeric.
+  const canBarOrColumn = (hasNonNumericTyped && numCount >= 1) || numCount >= 2;
+  // piechart defaults x to first string, else first non-numeric typed column, else first numeric; y to first remaining numeric.
+  const canPie = (hasNonNumericTyped && numCount >= 1) || numCount >= 2;
   // scatterchart defaults x to first numeric (so needs >=2 numeric), or datetime x if numeric absent (only default picks numeric first).
   const canScatter = numCount >= 2;
   // card shows first row's typed columns.
@@ -75,7 +76,7 @@ export function suggestRenderKinds(
     best = "card";
   } else if (canTimechart) {
     best = "timechart";
-  } else if (canBarOrColumn) {
+  } else if (hasNonNumericTyped && numCount >= 1) {
     best = "columnchart";
   } else if (canScatter) {
     best = "scatterchart";

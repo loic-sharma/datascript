@@ -80,7 +80,7 @@ expressions (`datetime(2024-01-31)` is not a subtraction). The type names stay u
 - A quoted name `['x']` / `["x"]` is one token only when there is no trivia between the brackets
   and the string. `[ 'x' ]` and `['a', 'b']` are a bracket, strings and a bracket. An empty
   quoted name (`['']` / `[""]`) is `DS0007` in identifier/name positions (not in `d[""]` indexing
-  or `dynamic([""])` arrays, D-074).
+  or `dynamic([""])` arrays, D-075).
 
 ### 1.1 Keywords
 
@@ -475,7 +475,7 @@ zero follows IEEE 754 (`inf`, `nan`).
 | `datetime` | Timestamp(µs, UTC) | |
 | `timespan` | Duration(µs) | |
 | `guid` | FixedSizeBinary(16) with extension type `arrow.uuid` | M2 |
-| `dynamic` | Utf8 holding JSON, with extension type `arrow.json` (M2, D-073) | Semi-structured JSON value; see §5.2 |
+| `dynamic` | Utf8 holding JSON, with extension type `arrow.json` (M2, D-074) | Semi-structured JSON value; see §5.2 |
 
 Engines return results using the canonical Arrow types. Where the storage type alone does not say
 which DataScript type a column has (`dynamic` and `string` are both Utf8), the result field
@@ -501,7 +501,7 @@ Source columns are widened to a DataScript type at the scan (D-012):
 | Null (a column with no values, such as a CSV column that is empty in every row) | `string` (CSV/Parquet); none in M1, `dynamic` from M2 for JSON/NDJSON | Stored as `Utf8` + `arrow.json` for JSON/NDJSON; in a glob it takes the type the other files have (D-044, D-061) |
 | FixedSizeBinary(16) with extension type `arrow.uuid` | none in M1; `guid` from M2 (M2-10) | Without the extension type: none |
 | Utf8 with extension type `arrow.json` | none in M1; `dynamic` from M2 (M2-03) | Used by the JSON/NDJSON reader for nested objects/arrays, mixed-type columns, out-of-`i64` integers, `f64`-overflowing numbers, and all-`null` columns (D-061) |
-| Struct, List, LargeList, Map | none in M1; `dynamic` from M2 (M2-03) | Converted to `arrow.json` at the scan (D-073): nested leaves follow §5.1 (`UInt64` emits exact JSON integer digits without `DS4003`; `Decimal*` widens to `real`; `Timestamp`/`Date`/`Duration` format via `tostring`; non-finite leaf floats `NaN`/`inf`/`-inf` become JSON `null`; nested `arrow.json` embeds as JSON). Primitive `Map` keys (§5.1 non-nested scalar types other than `Null` and `arrow.json`, with non-finite float keys formatted via `tostring` as `"NaN"`/`"inf"`/`"-inf"`) stringify via `tostring`, duplicate keys resolve last-wins, and null keys are skipped. `FixedSizeList`, `ListView`, `LargeListView`, and nested columns containing `Binary`/unmappable Arrow types or non-primitive `Map` keys stay unsupported (`DS2008`) |
+| Struct, List, LargeList, Map | none in M1; `dynamic` from M2 (M2-03) | Converted to `arrow.json` at the scan (D-074): nested leaves follow §5.1 (`UInt64` emits exact JSON integer digits without `DS4003`; `Decimal*` widens to `real`; `Timestamp`/`Date`/`Duration` format via `tostring`; non-finite leaf floats `NaN`/`inf`/`-inf` become JSON `null`; nested `arrow.json` embeds as JSON). Primitive `Map` keys (§5.1 non-nested scalar types other than `Null` and `arrow.json`, with non-finite float keys formatted via `tostring` as `"NaN"`/`"inf"`/`"-inf"`) stringify via `tostring`, duplicate keys resolve last-wins, and null keys are skipped. `FixedSizeList`, `ListView`, `LargeListView`, and nested columns containing `Binary`/unmappable Arrow types or non-primitive `Map` keys stay unsupported (`DS2008`) |
 | Anything else (Binary, Time32/64, Interval, …) | none | |
 
 Columns with no DataScript type are readable but can only be projected (`project`, `project-away`,
@@ -512,7 +512,7 @@ DIAGNOSTICS.md allows it because it comes from the user's file).
 
 `dynamic` holds semi-structured JSON values (objects, arrays, strings, numbers, booleans, and
 nested nulls), stored as Arrow `Utf8` carrying compact JSON text with extension type `arrow.json`
-(D-073, D-074).
+(D-074, D-075).
 
 - **Top-level `null` normalization.** Top-level JSON `null` always normalizes to DataScript/Arrow
   `null` (matching KQL and D-061's top-level JSON decoding): there is no distinct non-null "JSON
@@ -525,7 +525,7 @@ nested nulls), stored as Arrow `Utf8` carrying compact JSON text with extension 
   `null` (producing typed `dynamic(null)`), `true`, `false`, DataScript numbers, DataScript
   strings (`"..."`, `'...'`, `@"..."`, `@'...'`), arrays `[...]`, and objects `{...}` with quoted
   string keys (`["a"]` and `[""]`, which lex as quoted identifiers, read as one-element arrays,
-  D-028, D-074).
+  D-028, D-075).
   - Numeric literals inside `dynamic(...)` follow DataScript's lexer and binder bounds (`DS0003`
     for integers outside `i64` or `f64`-overflowing reals; `-9223372036854775808` is folded;
     larger integers and `1e400` arise from JSON sources per D-061). DataScript-only numeric
@@ -539,7 +539,7 @@ nested nulls), stored as Arrow `Utf8` carrying compact JSON text with extension 
     (**≠ KQL**); use an ISO 8601 or timespan string literal instead.
 - **Member and index access (`d.a`, `d['key']`, `d[i]`).** Always produces `dynamic`.
   - `d.a` and `d[str]` look up an object key (case-sensitive, including empty key `d[""]` /
-    `d['']`, D-074); `d[int_or_long]` indexes an array element, with negative indexes counting
+    `d['']`, D-075); `d[int_or_long]` indexes an array element, with negative indexes counting
     from the end (`-1` is the last element; `-9223372036854775808` is out of range and returns
     `null`, never `DS4003`).
   - A missing key, an out-of-range index, `.a`/`[str]` on a non-object, `[i]` on a non-array, a
@@ -688,8 +688,8 @@ by `table` and `card`, and rejected for chart axes (`xcolumn`, `ycolumns`) and `
 | `table` | none | none | none |
 | `timechart` | `datetime` / first `datetime` | numeric / all numeric | all remaining `string` columns |
 | `linechart`, `areachart` | `datetime` or numeric / first `datetime`, else first numeric | numeric / all remaining numeric | all remaining `string` columns |
-| `barchart`, `columnchart` | any non-dynamic typed column / first `string` | numeric / all numeric | none |
-| `piechart` | any non-dynamic typed column / first `string` | numeric, exactly one / first numeric | (no series) |
+| `barchart`, `columnchart` | any non-dynamic typed column / first `string`, else first non-numeric non-dynamic typed column, else first numeric (only when another numeric column remains for y, or `ycolumns` is explicit) | numeric / all remaining numeric | none |
+| `piechart` | any non-dynamic typed column / first `string`, else first non-numeric non-dynamic typed column, else first numeric (only when another numeric column remains for y, or `ycolumns` is explicit) | numeric, exactly one / first remaining numeric | (no series) |
 | `scatterchart` | `datetime` or numeric / first numeric | numeric / all remaining numeric | none |
 | `card` | none | all typed columns (not settable) | (no series) |
 
