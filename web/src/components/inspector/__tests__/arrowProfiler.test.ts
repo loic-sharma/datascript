@@ -272,14 +272,40 @@ describe("arrowProfiler — numeric, temporal, categorical & edge-case columns",
     expect(price.numericStats?.mean).toBe(6.25);
   });
 
-  it("avoids Float64 overflow in histograms and even-length median (H2)", () => {
+  it("avoids Float64 overflow in histograms, mean, std, and even-length median (H2)", () => {
     const cols: SchemaColumn[] = [
       { name: "wide", type: "real" },
       { name: "huge", type: "real" },
+      { name: "large_spread", type: "real" },
+      { name: "unsafe_ints", type: "long" },
+      { name: "big_dec", type: "decimal(20, 2)" },
     ];
+    const decBuf = new Uint32Array(8);
+    const writeI128 = (slot: number, v: bigint) => {
+      let x = BigInt.asUintN(128, v);
+      for (let w = 0; w < 4; w += 1) {
+        decBuf[slot * 4 + w] = Number(x & 0xffff_ffffn);
+        x >>= 32n;
+      }
+    };
+    writeI128(0, -12345678901234567891n);
+    writeI128(1, 12345678901234567891n);
+
     const table = new Table({
       wide: vectorFromArray([-1e308, 1e308], new Float64()),
       huge: vectorFromArray([1e308, 1e308], new Float64()),
+      large_spread: vectorFromArray([1e200, 2e200], new Float64()),
+      unsafe_ints: vectorFromArray(
+        [9007199254740992n, 9007199254740994n],
+        new Int64(),
+      ),
+      big_dec: makeVector(
+        makeData({
+          type: new Decimal(2, 20, 128),
+          length: 2,
+          data: decBuf,
+        }),
+      ),
     });
     const profile = profileArrowStore(storeFromTable(cols, [table]));
 
@@ -290,15 +316,45 @@ describe("arrowProfiler — numeric, temporal, categorical & edge-case columns",
       expect(total).toBe(2);
       expect(
         wide.distribution.bins.every(
-          (b) => b.startLabel !== "NaN" && b.endLabel !== "NaN",
+          (b) =>
+            !b.startLabel.includes("NaN") &&
+            !b.endLabel.includes("NaN") &&
+            !b.startLabel.includes("Infinity") &&
+            !b.endLabel.includes("Infinity"),
         ),
       ).toBe(true);
     }
     expect(wide.numericStats?.p50).toBe(0);
+    expect(wide.numericStats?.mean).toBe(0);
+    expect(wide.numericStats?.std).toBe(1e308);
+    expect(wide.numericStats?.sum).toBe(0);
+    expect(Number.isFinite(wide.numericStats?.mean ?? Number.NaN)).toBe(true);
+    expect(Number.isFinite(wide.numericStats?.std ?? Number.NaN)).toBe(true);
 
     const huge = profile.columns[1]!;
     expect(huge.numericStats?.p50).toBe(1e308);
+    expect(huge.numericStats?.mean).toBe(1e308);
+    expect(huge.numericStats?.std).toBe(0);
     expect(Number.isFinite(huge.numericStats?.p50 ?? Number.NaN)).toBe(true);
+
+    const largeSpread = profile.columns[2]!;
+    expect(largeSpread.numericStats?.mean).toBe(1.5e200);
+    expect(largeSpread.numericStats?.std).toBe(0.5e200);
+    expect(Number.isFinite(largeSpread.numericStats?.std ?? Number.NaN)).toBe(
+      true,
+    );
+
+    // L1: BigInts beyond Number.MAX_SAFE_INTEGER must not use discrete-integer binning.
+    const unsafeInts = profile.columns[3]!;
+    expect(unsafeInts.distribution.kind).toBe("histogram");
+    if (unsafeInts.distribution.kind === "histogram") {
+      expect(unsafeInts.distribution.bins).toHaveLength(13);
+    }
+
+    // Nit: high-precision Decimal128 minFull/maxFull stay unrounded.
+    const bigDec = profile.columns[4]!;
+    expect(bigDec.numericStats?.minFull).toBe("-123456789012345678.91");
+    expect(bigDec.numericStats?.maxFull).toBe("123456789012345678.91");
   });
 
   it("keeps >80-char dynamic/arrow.json payloads distinct even when sharing a long prefix (H3)", () => {
@@ -360,7 +416,8 @@ describe("arrowProfiler — numeric, temporal, categorical & edge-case columns",
       true,
     );
 
-    // Pre-1970 timestamp, Date32, and negative timespan
+    // Pre-1970 & BCE negative-year timestamps, Date32, and negative timespan
+    const bce500 = BigInt(Date.UTC(-500, 0, 1)) * 1_000n; // -000500-01-01T00:00:00Z
     const pre1970 = -86_400_000_000n; // 1969-12-31T00:00:00Z
     const epoch = 0n; // 1970-01-01T00:00:00Z
     const temporalTable = new Table(
@@ -373,22 +430,22 @@ describe("arrowProfiler — numeric, temporal, categorical & edge-case columns",
         old_ts: makeVector(
           makeData({
             type: new TimestampMicrosecond("UTC"),
-            length: 2,
-            data: BigInt64Array.from([pre1970, epoch]),
+            length: 3,
+            data: BigInt64Array.from([bce500, pre1970, epoch]),
           }),
         ),
         day: makeVector(
           makeData({
             type: new DateDay(),
-            length: 2,
-            data: Int32Array.from([0, 1]),
+            length: 3,
+            data: Int32Array.from([0, 1, 2]),
           }),
         ),
         neg_dur: makeVector(
           makeData({
             type: new DurationMicrosecond(),
-            length: 2,
-            data: BigInt64Array.from([-2_000_000n, 4_000_000n]),
+            length: 3,
+            data: BigInt64Array.from([-2_000_000n, 1_000_000n, 4_000_000n]),
           }),
         ),
       },
@@ -403,7 +460,8 @@ describe("arrowProfiler — numeric, temporal, categorical & edge-case columns",
         [temporalTable],
       ),
     );
-    expect(tProfile.columns[0]!.temporalStats?.minDisplay).toBe("1969-12-31");
+    expect(tProfile.columns[0]!.temporalStats?.minDisplay).toBe("-0500-01-01");
+    expect(tProfile.columns[0]!.temporalStats?.p50Display).toBe("1969-12-31");
     expect(tProfile.columns[0]!.temporalStats?.maxDisplay).toBe("1970-01-01");
     expect(tProfile.columns[1]!.glyph).toBe("dt");
     expect(tProfile.columns[2]!.temporalStats?.minDisplay).toBe("-00:00:02");

@@ -163,7 +163,7 @@ export function SourceSchemaView({
 
         <div
           data-testid="schema-source-meta"
-          className="flex items-center flex-wrap gap-x-2 gap-y-0.5 font-mono text-[11px] leading-4 text-text-tertiary tabular-nums"
+          className="flex items-center flex-wrap gap-x-2 gap-y-1 font-mono text-[11px] leading-4 text-text-tertiary tabular-nums"
         >
           {formatBadge && <ExtLabel>{formatBadge}</ExtLabel>}
           {formattedSize && (
@@ -328,7 +328,7 @@ export function SourceSchemaView({
                   data-testid={`schema-col-${col.name}`}
                   data-column-index={idx}
                   onClick={() => handleCopyColumn(col, idx)}
-                  className="w-full min-h-8 px-3 py-1 grid grid-cols-[20px_minmax(0,1fr)_auto] gap-x-2 items-center text-left border-b border-border-subtle hover:bg-fill-hover active:bg-fill-selected transition-colors duration-100 cursor-pointer focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"
+                  className="w-full min-h-8 px-3 py-1 grid grid-cols-[20px_minmax(0,1fr)_auto] gap-x-2 items-center text-left border-b border-border-subtle hover:bg-fill-hover active:bg-fill-pressed transition-colors duration-100 cursor-pointer focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"
                 >
                   <TypeGlyph glyph={typeGlyphForColumn(col)} />
                   <span className="font-mono text-[12px] font-medium leading-4 text-text-primary truncate">

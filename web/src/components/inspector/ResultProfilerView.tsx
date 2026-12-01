@@ -103,13 +103,7 @@ function HistogramSparkbar({
             height={h}
             fill={selected ? "var(--accent)" : "var(--text-tertiary)"}
             fillOpacity={selected ? 1 : 0.75}
-          >
-            <title>
-              {bin.startLabel === bin.endLabel
-                ? `${bin.startLabel}: ${bin.count.toLocaleString("en-US")}`
-                : `${bin.startLabel} – ${bin.endLabel}: ${bin.count.toLocaleString("en-US")}`}
-            </title>
-          </rect>
+          />
         );
       })}
     </svg>
@@ -162,7 +156,7 @@ function StackedShareSparkbar({
       aria-hidden="true"
       className="block shrink-0"
     >
-      {rects.map(({ seg, x, width, opacity }, idx) => (
+      {rects.map(({ x, width, opacity }, idx) => (
         <rect
           key={idx}
           x={x}
@@ -172,11 +166,7 @@ function StackedShareSparkbar({
           rx={1}
           fill={selected ? "var(--accent)" : "var(--text-tertiary)"}
           fillOpacity={opacity}
-        >
-          <title>
-            {`${displayEmptyQuoted(seg.fullLabel)}: ${seg.count.toLocaleString("en-US")} (${(seg.shareOfNonNull * 100).toFixed(1)}%)`}
-          </title>
-        </rect>
+        />
       ))}
     </svg>
   );
@@ -309,7 +299,7 @@ function ProfilerRowDetail({
         data-testid={`profiler-detail-${profile.column.name}`}
         className="pl-10 pr-3 pb-3 pt-1 flex flex-col gap-1"
       >
-        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 font-mono text-[12px] leading-5 tabular-nums text-text-primary">
+        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-[12px] leading-5 tabular-nums text-text-primary">
           <span data-dim="true" className="font-sans text-text-tertiary">
             min
           </span>
@@ -367,7 +357,7 @@ function ProfilerRowDetail({
     return (
       <div
         data-testid={`profiler-detail-${profile.column.name}`}
-        className="pl-10 pr-3 pb-3 pt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 font-mono text-[12px] leading-5 tabular-nums text-text-primary"
+        className="pl-10 pr-3 pb-3 pt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-[12px] leading-5 tabular-nums text-text-primary"
       >
         <span data-dim="true" className="font-sans text-text-tertiary">
           min
@@ -507,25 +497,45 @@ export function ResultProfilerView({
 }: ResultProfilerViewProps) {
   const [filterQuery, setFilterQuery] = useState("");
   const [sortOrder, setSortOrder] = useState<ProfilerSortOrder>("default");
-  const [selectedColIndex, setSelectedColIndex] = useState<number | null>(null);
+  const [selectedCol, setSelectedCol] = useState<{
+    readonly index: number;
+    readonly name: string;
+  } | null>(null);
   const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const scrollFrameRef = useRef<number | null>(null);
   const prevResultKeyRef = useRef(resultKey);
   const onConsumeRef = useRef(onConsumeFocusedColumn);
   onConsumeRef.current = onConsumeFocusedColumn;
 
+  useEffect(() => {
+    return () => {
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current);
+        scrollFrameRef.current = null;
+      }
+    };
+  }, []);
+
   // Reset search query and stale column selection when switching to a different result.
+  // Keep selection only if the column at the same index still has the same name (e.g. re-run).
   useEffect(() => {
     if (prevResultKeyRef.current !== resultKey) {
       prevResultKeyRef.current = resultKey;
       setFilterQuery("");
-      setSelectedColIndex((prev) =>
-        prev !== null && prev < store.columns.length ? prev : null,
+      setSelectedCol((prev) =>
+        prev !== null &&
+        prev.index < store.columns.length &&
+        store.columns[prev.index]?.name === prev.name
+          ? prev
+          : null,
       );
     }
-  }, [resultKey, store.columns.length]);
+  }, [resultKey, store.columns]);
 
   // Honor external focus requests (e.g. clicking a column's `∅` or "Inspect column" in the grid)
   // and consume the request so closing/reopening the inspector never replays it.
+  // Keep the scroll rAF in a dedicated ref (cancelled only on unmount or a newer request) so
+  // consuming `focusedColumn` in the same render turn never cancels `scrollIntoView`.
   const focusedColName = focusedColumn?.name ?? null;
   const focusedColIndexProp = focusedColumn?.colIndex;
   const focusedColNonce = focusedColumn?.nonce ?? 0;
@@ -542,16 +552,20 @@ export function ResultProfilerView({
     if (targetIdx < 0) {
       return;
     }
+    const targetName = store.columns[targetIdx]!.name;
     setFilterQuery("");
-    setSelectedColIndex(targetIdx);
+    setSelectedCol({ index: targetIdx, name: targetName });
     onConsumeRef.current?.();
-    const frameId = requestAnimationFrame(() => {
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current);
+    }
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      scrollFrameRef.current = null;
       const el = rowRefs.current.get(targetIdx);
       if (el && typeof el.scrollIntoView === "function") {
         el.scrollIntoView({ block: "nearest" });
       }
     });
-    return () => cancelAnimationFrame(frameId);
   }, [focusedColName, focusedColIndexProp, focusedColNonce, store.columns]);
 
   const profile = useMemo(
@@ -681,7 +695,7 @@ export function ResultProfilerView({
           />
         ) : (
           visibleColumns.map((colProfile) => {
-            const isSelected = selectedColIndex === colProfile.colIndex;
+            const isSelected = selectedCol?.index === colProfile.colIndex;
             const hasNulls = colProfile.nullCount > 0;
             const nullText = formatNullPct(
               colProfile.nullPct,
@@ -714,10 +728,13 @@ export function ResultProfilerView({
                     type="button"
                     aria-expanded={isSelected}
                     onClick={() =>
-                      setSelectedColIndex((prev) =>
-                        prev === colProfile.colIndex
+                      setSelectedCol((prev) =>
+                        prev?.index === colProfile.colIndex
                           ? null
-                          : colProfile.colIndex,
+                          : {
+                              index: colProfile.colIndex,
+                              name: colProfile.column.name,
+                            },
                       )
                     }
                     className="w-full min-h-9 px-3 grid grid-cols-[20px_minmax(0,1fr)_52px_44px_64px] gap-x-2 items-center text-left cursor-pointer active:bg-fill-pressed focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]"

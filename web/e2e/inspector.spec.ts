@@ -259,7 +259,8 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       await expect(rightPane).toBeVisible();
       await expect(page.getByTestId("profiler-detail-region")).toBeVisible();
 
-      // Focusing cell 3 updates the Result Profile immediately to cell 3's summary columns.
+      // Focusing cell 3 updates the Result Profile immediately to cell 3's summary columns
+      // and does not spuriously expand an unrelated column at the previous `selectedCol` index.
       await cells.nth(2).locator(".cm-content").click();
       await expect(
         page.getByTestId("inspector-header-title"),
@@ -267,6 +268,9 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       await expect(page.getByTestId("profiler-row-total_amount")).toBeVisible();
       await expect(page.getByTestId("profiler-row-orders")).toBeVisible();
       await expect(page.getByTestId("profiler-row-coupon_code")).toHaveCount(0);
+      await expect(
+        page.getByTestId("profiler-detail-total_amount"),
+      ).toHaveCount(0);
 
       // Focusing cell 4 (multi-statement) and switching sub-tabs updates the Result Profile.
       await cells.nth(3).locator(".cm-content").click();
@@ -608,6 +612,11 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       await expect(
         cells.nth(1).getByTestId("arrow-results-grid"),
       ).toBeVisible();
+      await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
+
+      // L4/M6: With Markdown cell 0 still focused and DataScript cell 1 holding results,
+      // clicking Insert jumps focus to cell 1 without switching away from Source Schema.
+      await page.getByTestId("schema-insert-button").click();
       await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
 
       expect(await monitor.getViolations()).toEqual([]);

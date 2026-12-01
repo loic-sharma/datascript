@@ -682,16 +682,50 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     setRightOpen(true);
   }, []);
 
+  const runKeepingInspectorMode = useCallback((fn: () => void) => {
+    suppressInspectorFocusSwitchRef.current = true;
+    try {
+      fn();
+    } finally {
+      suppressInspectorFocusSwitchRef.current = false;
+    }
+  }, []);
+
   const handleInsertSelectedSourceKeepingMode = useCallback(
     (source: SelectedSource) => {
-      suppressInspectorFocusSwitchRef.current = true;
-      try {
-        snippets.handleInsertSelectedSource(source);
-      } finally {
-        suppressInspectorFocusSwitchRef.current = false;
-      }
+      runKeepingInspectorMode(() => snippets.handleInsertSelectedSource(source));
     },
-    [snippets],
+    [runKeepingInspectorMode, snippets],
+  );
+
+  const handleInsertDataFileKeepingMode = useCallback(
+    (entry: Parameters<typeof snippets.handleInsertDataFile>[0]) => {
+      runKeepingInspectorMode(() => snippets.handleInsertDataFile(entry));
+    },
+    [runKeepingInspectorMode, snippets],
+  );
+
+  const handleInsertHostTableKeepingMode = useCallback(
+    (tableName: string) => {
+      runKeepingInspectorMode(() => snippets.handleInsertHostTable(tableName));
+    },
+    [runKeepingInspectorMode, snippets],
+  );
+
+  const handleClearCellOutput = useCallback(
+    (tabId: string, cellId: string) => {
+      execution.clearCellOutput(tabId, cellId);
+      const key = `${tabId}\0${cellId}`;
+      setActiveSubTabByOutputKey((prev) => {
+        if (!(key in prev)) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    },
+    [execution],
   );
 
   const handleInspectColumn = useCallback(
@@ -1134,8 +1168,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
               tabsState.handleOpenFile(entry);
             }}
             onSelectSource={handleSelectSource}
-            onInsertDataFile={snippets.handleInsertDataFile}
-            onInsertHostTable={snippets.handleInsertHostTable}
+            onInsertDataFile={handleInsertDataFileKeepingMode}
+            onInsertHostTable={handleInsertHostTableKeepingMode}
           />
           <Splitter
             aria-label="Resize files sidebar"
@@ -1214,7 +1248,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onRunCellAndBelow={handleRunCellAndBelowWithInspector}
           onRunScript={handleRunScriptWithInspector}
           onCancelRun={execution.cancelTarget}
-          onClearCellOutput={execution.clearCellOutput}
+          onClearCellOutput={handleClearCellOutput}
           onSortInQuery={handleSortInQuery}
           onVisualizeQuery={handleVisualizeQuery}
           onInspectColumn={handleInspectColumn}

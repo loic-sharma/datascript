@@ -208,6 +208,18 @@ describe("notebook-relative path calculation", () => {
     expect(
       appendStatementToScript("// header comment", "from 'a.csv' | describe"),
     ).toBe("// header comment\n\nfrom 'a.csv' | describe");
+    expect(
+      appendStatementToScript(
+        "from 'a.csv' | take 5 /* block note */",
+        "from 'a.csv' | describe",
+      ),
+    ).toBe("from 'a.csv' | take 5 /* block note */\n;\n\nfrom 'a.csv' | describe");
+    expect(
+      appendStatementToScript(
+        "from 'a.csv' | take 5; /* block note */",
+        "from 'a.csv' | describe",
+      ),
+    ).toBe("from 'a.csv' | take 5; /* block note */\n\nfrom 'a.csv' | describe");
   });
 });
 

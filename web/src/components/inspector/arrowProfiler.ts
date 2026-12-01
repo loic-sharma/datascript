@@ -378,13 +378,17 @@ function buildHistogram(
     });
   }
 
-  // Divide before subtracting to avoid `max - min` overflow on extreme floats.
-  const step = max / count - min / count;
+  // Use convex interpolation `(min / count) * (count - i) + (max / count) * i` so bin
+  // boundaries stay strictly inside `[min, max]` and never overflow on extreme finite floats.
+  const minPerBin = min / count;
+  const maxPerBin = max / count;
+  const binBound = (i: number): number =>
+    i === 0 ? min : i === count ? max : minPerBin * (count - i) + maxPerBin * i;
   return counts.map((c, i) => ({
     count: c,
     heightRatio: maxCount > 0 ? c / maxCount : 0,
-    startLabel: formatBound(min + i * step),
-    endLabel: formatBound(i === count - 1 ? max : min + (i + 1) * step),
+    startLabel: formatBound(binBound(i)),
+    endLabel: formatBound(binBound(i + 1)),
   }));
 }
 
@@ -483,12 +487,11 @@ function profileNumericColumn(
   const valueCounts = new Map<string, number>();
   const finiteValues: number[] = [];
   let singleDisplay = "";
-  let sum = 0;
-  let mean = 0;
-  let m2 = 0;
-  let finiteCount = 0;
+  let rawSum = 0;
   let minBigInt: bigint | null = null;
   let maxBigInt: bigint | null = null;
+  let minDecimal: { unscaled: bigint; text: string } | null = null;
+  let maxDecimal: { unscaled: bigint; text: string } | null = null;
   let allWholeNumbers = true;
 
   for (const chunk of store.chunks) {
@@ -524,6 +527,12 @@ function profileNumericColumn(
         }
         key = formatDecimalBigInt(unscaled, decimalScale);
         num = Number(key);
+        if (minDecimal === null || unscaled < minDecimal.unscaled) {
+          minDecimal = { unscaled, text: key };
+        }
+        if (maxDecimal === null || unscaled > maxDecimal.unscaled) {
+          maxDecimal = { unscaled, text: key };
+        }
         if (decimalScale > 0 && unscaled % decimalMod !== 0n) {
           allWholeNumbers = false;
         }
@@ -557,12 +566,7 @@ function profileNumericColumn(
 
       if (Number.isFinite(num)) {
         finiteValues.push(num);
-        finiteCount += 1;
-        sum += num;
-        const delta = num - mean;
-        mean += delta / finiteCount;
-        const delta2 = num - mean;
-        m2 += delta * delta2;
+        rawSum += num;
       } else {
         nonFiniteCount += 1;
       }
@@ -593,20 +597,48 @@ function profileNumericColumn(
         finiteValues.length % 2 === 1
           ? finiteValues[mid]!
           : finiteValues[mid - 1]! / 2 + finiteValues[mid]! / 2;
-      const std = Math.sqrt(m2 / finiteValues.length);
+
+      // Scale by `maxAbs` before running Welford so `delta` and `delta * delta2` never overflow
+      // on extreme finite floats like `[-1e308, 1e308]` or `[1e200, 2e200]`.
+      const maxAbs = Math.max(Math.abs(min), Math.abs(max));
+      let mean = 0;
+      let std = 0;
+      let sum = rawSum;
+      if (maxAbs > 0) {
+        let scaledMean = 0;
+        let scaledM2 = 0;
+        let scaledSum = 0;
+        for (let i = 0; i < finiteValues.length; i += 1) {
+          const u = finiteValues[i]! / maxAbs;
+          scaledSum += u;
+          const delta = u - scaledMean;
+          scaledMean += delta / (i + 1);
+          const delta2 = u - scaledMean;
+          scaledM2 += delta * delta2;
+        }
+        mean = scaledMean * maxAbs;
+        std = Math.sqrt(Math.max(0, scaledM2 / finiteValues.length)) * maxAbs;
+        if (!Number.isFinite(rawSum)) {
+          sum = scaledSum * maxAbs;
+        }
+      }
 
       const minExact =
-        minBigInt !== null &&
-        (minBigInt > BigInt(Number.MAX_SAFE_INTEGER) ||
-          minBigInt < BigInt(Number.MIN_SAFE_INTEGER))
-          ? minBigInt.toString()
-          : formatExactNumber(min);
+        minDecimal !== null
+          ? minDecimal.text
+          : minBigInt !== null &&
+              (minBigInt > BigInt(Number.MAX_SAFE_INTEGER) ||
+                minBigInt < BigInt(Number.MIN_SAFE_INTEGER))
+            ? minBigInt.toString()
+            : formatExactNumber(min);
       const maxExact =
-        maxBigInt !== null &&
-        (maxBigInt > BigInt(Number.MAX_SAFE_INTEGER) ||
-          maxBigInt < BigInt(Number.MIN_SAFE_INTEGER))
-          ? maxBigInt.toString()
-          : formatExactNumber(max);
+        maxDecimal !== null
+          ? maxDecimal.text
+          : maxBigInt !== null &&
+              (maxBigInt > BigInt(Number.MAX_SAFE_INTEGER) ||
+                maxBigInt < BigInt(Number.MIN_SAFE_INTEGER))
+            ? maxBigInt.toString()
+            : formatExactNumber(max);
 
       numericStats = {
         min,
@@ -651,6 +683,8 @@ function profileNumericColumn(
       const span = numericStats.max - numericStats.min;
       const discreteIntegers =
         allWholeNumbers &&
+        Number.isSafeInteger(numericStats.min) &&
+        Number.isSafeInteger(numericStats.max) &&
         Number.isFinite(span) &&
         span >= 0 &&
         span + 1 <= MAX_HISTOGRAM_BINS;
@@ -740,7 +774,11 @@ function profileTemporalColumn(
           micros = raw;
         } else if (typeof raw === "number") {
           // Arrow Date32 / Date64 or millisecond timestamps returned as JS numbers.
-          micros = BigInt(Math.round(raw * 1_000));
+          if (!Number.isFinite(raw)) {
+            nullCount += 1;
+            continue;
+          }
+          micros = BigInt(Math.round(raw)) * 1_000n;
         } else if (raw instanceof Date) {
           micros = BigInt(raw.getTime()) * 1_000n;
         }
