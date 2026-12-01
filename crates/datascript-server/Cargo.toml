@@ -38,6 +38,7 @@ datascript-lsp = { path = "../datascript-lsp" }
 reqwest.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite.workspace = true
+tower-lsp-server.workspace = true
 
 [lints]
 workspace = true

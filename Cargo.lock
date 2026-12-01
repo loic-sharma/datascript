@@ -1657,6 +1657,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "tower-lsp-server",
 ]
 
 [[package]]

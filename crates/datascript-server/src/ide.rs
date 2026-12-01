@@ -521,7 +521,13 @@ fn resolve_completion_dir(root: &Path, base_dir: &Path, typed_dir: &str) -> Opti
             ".." => {
                 segments.pop()?;
             }
-            normal => segments.push(normal.to_owned()),
+            normal => {
+                #[cfg(windows)]
+                if normal.contains(':') {
+                    return None;
+                }
+                segments.push(normal.to_owned());
+            }
         }
     }
 
@@ -590,7 +596,10 @@ mod tests {
 
         assert!(resolve_completion_dir(&root, &nb_dir, "../../").is_none());
         assert!(resolve_completion_dir(&root, &root, "../").is_none());
+        assert!(resolve_completion_dir(&root, &root, r"..\").is_none());
         assert!(resolve_completion_dir(&root, &root, "/etc/").is_none());
+        assert!(resolve_completion_dir(&root, &root, r"\\server\share\").is_none());
+        assert!(resolve_completion_dir(&root, &root, "C:/Windows/").is_none());
         assert!(resolve_completion_dir(&root, &root, "nonexistent/").is_none());
     }
 }

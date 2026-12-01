@@ -335,14 +335,27 @@ async fn read_lsp_messages(
     }
 }
 
-fn uri_of(path: &Path) -> String {
-    let raw = path.to_str().unwrap().replace('\\', "/");
-    let raw = if raw.starts_with('/') {
-        raw
-    } else {
-        format!("/{raw}")
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    let Some(s) = path.to_str() else {
+        return path;
     };
-    format!("file://{raw}")
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\")
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
+}
+
+fn uri_of(path: &Path) -> String {
+    let stripped = strip_verbatim(path.to_path_buf());
+    tower_lsp_server::ls_types::Uri::from_file_path(&stripped)
+        .expect("absolute path converts to file URI")
+        .as_str()
+        .to_owned()
 }
 
 /// Splits a marked string containing `‸` into `(text, utf16_offset, lsp_line_0, lsp_char_0)`.
@@ -421,7 +434,7 @@ fn setup_ide_workspace() -> (tempfile::TempDir, PathBuf) {
 #[tokio::test]
 async fn server_ide_matches_lsp_over_shared_vectors() {
     let (_tmp, root) = setup_ide_workspace();
-    let canonical_root = std::fs::canonicalize(&root).unwrap();
+    let canonical_root = strip_verbatim(std::fs::canonicalize(&root).unwrap());
     let server = TestServer::start(
         DataFusionEngine::default(),
         ServerConfig::new(&canonical_root),
@@ -1062,4 +1075,20 @@ async fn ide_endpoints_enforce_auth_origin_and_input_validation() {
             .unwrap();
         assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{route}");
     }
+}
+
+#[test]
+fn strip_verbatim_removes_windows_extended_prefixes() {
+    assert_eq!(
+        strip_verbatim(PathBuf::from(r"\\?\C:\Users\runneradmin\workspace")),
+        PathBuf::from(r"C:\Users\runneradmin\workspace")
+    );
+    assert_eq!(
+        strip_verbatim(PathBuf::from(r"\\?\UNC\server\share\workspace")),
+        PathBuf::from(r"\\server\share\workspace")
+    );
+    assert_eq!(
+        strip_verbatim(PathBuf::from("/tmp/workspace")),
+        PathBuf::from("/tmp/workspace")
+    );
 }
