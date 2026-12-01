@@ -275,6 +275,38 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
       expect(
         host.querySelector('[data-testid="cm-signature-help"]'),
       ).toBeNull();
+
+      // Manual re-trigger (Ctrl-Shift-Space) at the same cursor position clears `dismissed` and reopens.
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: " ",
+          code: "Space",
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(provider.signatureHelp).toHaveBeenCalledTimes(3);
+      });
+      resolveInFlight!({
+        signatures: [
+          {
+            label: "round(x: real[, digits: integer]) -> real",
+            parameters: [
+              { label: "x: real", start: 6, end: 13 },
+              { label: "digits: integer", start: 16, end: 31 },
+            ],
+          },
+        ],
+        activeSignature: 0,
+        activeParameter: 1,
+      });
+      await vi.waitFor(() => {
+        expect(
+          host.querySelector('[data-testid="cm-signature-help"]'),
+        ).not.toBeNull();
+      });
     } finally {
       view.destroy();
       host.remove();

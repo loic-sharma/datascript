@@ -9,7 +9,6 @@ import {
   type CompletionResult,
 } from "@codemirror/autocomplete";
 import {
-  EditorState,
   StateEffect,
   StateField,
   type Extension,
@@ -404,7 +403,9 @@ function createDsCompletionSource(providerRef: IdeProviderRef) {
       from,
       to,
       options,
-      validFor: isQuotedPath ? /^[^/'"]*$/ : /^[A-Za-z0-9_$-]*$/,
+      validFor: isQuotedPath
+        ? /^[^/'"]*$/
+        : /^(?:\['[^'\]]*|\["[^"\]]*|[A-Za-z0-9_$-]*)$/,
     };
   };
 }
@@ -736,6 +737,8 @@ const signatureHelpField = StateField.define<SignatureHelpState>({
         };
       } else if (effect.is(dismissSignatureHelpEffect)) {
         next = { ...next, response: null, selectedSignature: null, dismissed: true };
+      } else if (effect.is(triggerSignatureHelpEffect)) {
+        next = { ...next, dismissed: false };
       } else if (effect.is(stepSignatureOverloadEffect)) {
         if (next.response && next.response.signatures.length > 1) {
           const total = next.response.signatures.length;
@@ -886,6 +889,10 @@ function createDsSignatureHelpExtension(
           );
         } catch {
           return;
+        } finally {
+          if (this.abortController === controller) {
+            this.abortController = null;
+          }
         }
 
         const currentField = this.view.state.field(signatureHelpField, false);
@@ -969,10 +976,13 @@ function createDsSignatureHelpExtension(
  * to `--text-secondary` inside selected rows (`DESIGN.md §2.3`).
  */
 export const dsIdeTheme = EditorView.theme({
-  // Active snippet tabstop highlight (overrides CodeMirror's `&light` raw hex in dark theme)
+  // Active snippet tabstop highlight & empty tabstop marker (overrides CodeMirror raw hexes)
   ".cm-snippetField": {
     backgroundColor: "var(--accent-fill)",
     borderRadius: "2px",
+  },
+  ".cm-snippetFieldPosition": {
+    borderLeftColor: "var(--accent)",
   },
   // Autocomplete list popup
   ".cm-tooltip.cm-tooltip-autocomplete": {
@@ -1290,5 +1300,3 @@ export function createDsIdeExtensions(
     dsIdeTheme,
   ];
 }
-
-export { EditorState };
