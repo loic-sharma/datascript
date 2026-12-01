@@ -159,6 +159,7 @@ pub fn compile(src: &SourceFile, file: FileId, schemas: &dyn SchemaProvider, cap
 pub fn program_of(analysis: Analysis, file: FileId) -> Result<Program, Vec<Diagnostic>>;
 // datascript_compiler::ide (D-057, D-060): `src` must be the text `analysis` checked; offsets are bytes.
 pub fn complete(src: &SourceFile, analysis: &Analysis, offset: usize) -> Completions;
+pub fn complete_with_host_tables(src: &SourceFile, analysis: &Analysis, offset: usize, host_tables: &[HostTable]) -> Completions;
 pub fn hover(src: &SourceFile, analysis: &Analysis, offset: usize) -> Option<Hover>;
 pub fn signature_help(src: &SourceFile, analysis: &Analysis, offset: usize) -> Option<SignatureHelp>;
 pub fn goto_definition(src: &SourceFile, analysis: Option<&Analysis>, offset: usize) -> Option<Range<usize>>;

@@ -20,6 +20,11 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { cn } from "../components/ui/cn.ts";
 import { toCodeMirrorDiagnostics } from "../editor/cmDiagnostics.ts";
 import {
+  clearDsIdePopups,
+  createDsIdeExtensions,
+  type EditorIdeProvider,
+} from "../editor/cmIde.ts";
+import {
   datascriptLanguage,
   dsSyntaxHighlighting,
 } from "../editor/datascriptLanguage.ts";
@@ -27,6 +32,7 @@ import type { CellDiagnostic, CellSuggestion } from "../runtime/types.ts";
 
 import { isMacPlatform } from "./platform.ts";
 
+export type { EditorIdeProvider };
 export type EditorLanguage = "datascript" | "markdown" | "plain";
 
 const EMPTY_DIAGNOSTICS: readonly CellDiagnostic[] = [];
@@ -192,6 +198,7 @@ const ariaCompartment = new Compartment();
 const languageCompartment = new Compartment();
 const keymapCompartment = new Compartment();
 const lintCompartment = new Compartment();
+const ideCompartment = new Compartment();
 
 function languageExtensionFor(language: EditorLanguage): Extension {
   switch (language) {
@@ -238,6 +245,7 @@ export function createPlainEditorState(
       ),
       keymapCompartment.of([]),
       lintCompartment.of([]),
+      ideCompartment.of([]),
       listenerCompartment.of([]),
     ],
   });
@@ -298,6 +306,8 @@ export interface CodeMirrorEditorProps {
   onApplySuggestion?: (suggestion: CellSuggestion) => void;
   /** Whether inline quick-fix suggestions are fresh for the current document revision. */
   canApplySuggestion?: boolean;
+  /** Optional IDE provider for DataScript autocomplete, hover tooltips, and signature help (M4-33). */
+  ideProvider?: EditorIdeProvider;
   /** Called whenever the document text changes due to editing. */
   onDocChange: (nextText: string, state: EditorState) => void;
   /** Called whenever focus enters the editor. */
@@ -332,6 +342,7 @@ export function CodeMirrorEditor({
   diagnostics,
   onApplySuggestion,
   canApplySuggestion = true,
+  ideProvider,
   onDocChange,
   onFocus,
   onModEnter,
@@ -353,6 +364,11 @@ export function CodeMirrorEditor({
   const onEscapeRef = useRef(onEscape);
   const onApplySuggestionRef = useRef(onApplySuggestion);
   const canApplySuggestionRef = useRef(canApplySuggestion);
+  const ideEnabled = language === "datascript" && ideProvider !== undefined;
+  const ideProviderRef = useRef<EditorIdeProvider | null>(
+    ideEnabled ? ideProvider : null,
+  );
+  const ideConfiguredRef = useRef(ideEnabled);
   onDocChangeRef.current = onDocChange;
   onFocusRef.current = onFocus;
   onModEnterRef.current = onModEnter;
@@ -361,6 +377,7 @@ export function CodeMirrorEditor({
   onEscapeRef.current = onEscape;
   onApplySuggestionRef.current = onApplySuggestion;
   canApplySuggestionRef.current = canApplySuggestion;
+  ideProviderRef.current = ideEnabled ? ideProvider : null;
 
   // Keep the shared per-editor quick-fix registry synced after commit (never mutating during render).
   useLayoutEffect(() => {
@@ -467,6 +484,9 @@ export function CodeMirrorEditor({
     });
 
     // Attach live listeners + current language/placeholder/aria/keymaps without touching undo history.
+    // Keep underlying IDE StateFields registered in inert mode when `ideEnabled` is false so
+    // DataScript ↔ Markdown cell-kind switches never remove fields out from under open popups.
+    ideConfiguredRef.current = ideEnabled;
     view.dispatch({
       effects: [
         listenerCompartment.reconfigure(updateExt),
@@ -479,8 +499,14 @@ export function CodeMirrorEditor({
         ),
         keymapCompartment.reconfigure(customKeymap),
         lintCompartment.reconfigure(lintTooltipFilter),
+        ideCompartment.reconfigure(
+          createDsIdeExtensions(ideProviderRef, ideEnabled),
+        ),
       ],
     });
+    if (cached !== undefined) {
+      clearDsIdePopups(view);
+    }
     stateCache.set(editorId, view.state);
 
     const handle: CodeMirrorHandle = {
@@ -582,6 +608,7 @@ export function CodeMirrorEditor({
 
     return () => {
       if (stateCache.has(editorId)) {
+        clearDsIdePopups(view);
         stateCache.set(editorId, view.state);
       } else {
         liveQuickFixRegistry.delete(editorId);
@@ -613,6 +640,25 @@ export function CodeMirrorEditor({
       ],
     });
   }, [language, placeholder, ariaLabel]);
+
+  // Toggle active vs inert IDE extensions when switching between DataScript and Markdown cells.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || ideConfiguredRef.current === ideEnabled) {
+      return;
+    }
+    ideConfiguredRef.current = ideEnabled;
+    if (!ideEnabled) {
+      clearDsIdePopups(view);
+    }
+    view.dispatch({
+      effects: [
+        ideCompartment.reconfigure(
+          createDsIdeExtensions(ideProviderRef, ideEnabled),
+        ),
+      ],
+    });
+  }, [ideEnabled, editorId, stateCache]);
 
   // Push live diagnostic squiggles into `@codemirror/lint` only when diagnostics or the editor
   // instance change — never on `canApplySuggestion` flips, and never on remount from `stateCache`

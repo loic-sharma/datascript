@@ -500,34 +500,163 @@ describe("ServerRuntime — HTTP and transport error mapping", () => {
   });
 });
 
+describe("ServerRuntime — IDE endpoints (POST /api/complete, /api/hover, /api/signature-help)", () => {
+  it("POSTs to /api/complete, /api/hover, and /api/signature-help and parses responses", async () => {
+    const completionResp = {
+      from: 24,
+      to: 26,
+      items: [
+        { label: "amount", kind: "column", detail: "real" },
+        {
+          label: "strlen",
+          kind: "function",
+          detail: "strlen(source: string) -> long",
+          insertText: "strlen($0)",
+          snippet: true,
+        },
+      ],
+    };
+    const hoverResp = {
+      contents: "```ds\namount: real\n```\ncolumn",
+      span: {
+        cellIndex: 0,
+        start: 24,
+        end: 30,
+        line: 1,
+        column: 25,
+        endLine: 1,
+        endColumn: 31,
+      },
+    };
+    const sigResp = {
+      signatures: [
+        {
+          label: "substring(source: string, start: integer[, length: integer]) -> string",
+          documentation: "Returns a substring.",
+          parameters: [
+            { label: "source: string", start: 10, end: 24 },
+            { label: "start: integer", start: 26, end: 40 },
+            { label: "length: integer", start: 43, end: 58 },
+          ],
+          activeParameter: 1,
+        },
+      ],
+      activeSignature: 0,
+      activeParameter: 1,
+    };
+
+    const calls: Array<{ url: string; method?: string; body?: string }> = [];
+    const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calls.push({
+        url,
+        method: init?.method,
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+      if (url.endsWith("/api/complete")) {
+        return new Response(JSON.stringify(completionResp), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/hover")) {
+        return new Response(JSON.stringify(hoverResp), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/signature-help")) {
+        return new Response(JSON.stringify(sigResp), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`unexpected URL ${url}`);
+    });
+
+    const runtime = new ServerRuntime({ fetch: mockFetch });
+    const req = {
+      path: "notebooks/sales.dsnb",
+      cells: [{ kind: "datascript" as const, text: "from 'orders.csv' | where am" }],
+      targetCellIndex: 0,
+      offset: 28,
+    };
+
+    await expect(runtime.complete(req)).resolves.toEqual(completionResp);
+    await expect(runtime.hover(req)).resolves.toEqual(hoverResp);
+    await expect(runtime.signatureHelp(req)).resolves.toEqual(sigResp);
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "POST /api/complete",
+      "POST /api/hover",
+      "POST /api/signature-help",
+    ]);
+    expect(JSON.parse(calls[0]!.body!)).toEqual(req);
+  });
+
+  it("handles null hover/signatureHelp responses and caller AbortSignal cancellation", async () => {
+    const mockFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      if (init?.signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      return new Response("null", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const runtime = new ServerRuntime({ fetch: mockFetch });
+    const req = {
+      cells: [{ kind: "datascript" as const, text: "from 'orders.csv'" }],
+      targetCellIndex: 0,
+      offset: 0,
+    };
+
+    await expect(runtime.hover(req)).resolves.toBeNull();
+    await expect(runtime.signatureHelp(req)).resolves.toBeNull();
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      runtime.complete(req, { signal: controller.signal }),
+    ).rejects.toMatchObject({ kind: "aborted" });
+
+    // Mid-flight cancellation also maps to `kind: "aborted"` (not `"timeout"`).
+    const midFlightController = new AbortController();
+    const slowFetch = vi.fn<typeof fetch>(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }),
+    );
+    const slowRuntime = new ServerRuntime({ fetch: slowFetch });
+    const pending = slowRuntime.hover(req, {
+      signal: midFlightController.signal,
+    });
+    midFlightController.abort();
+    await expect(pending).rejects.toMatchObject({ kind: "aborted" });
+  });
+});
+
 describe("ServerRuntime — unimplemented future methods", () => {
-  it("throws clear 'not implemented yet' errors for run, complete, hover, signatureHelp, and exportResult", async () => {
+  it("throws clear 'not implemented yet' errors for exportResult", async () => {
     const runtime = new ServerRuntime({
       fetch: vi.fn<typeof fetch>(),
     });
 
-    const ideReq = {
-      cells: [{ kind: "datascript" as const, text: "print 1" }],
-      targetCellIndex: 0,
-      offset: 5,
-    };
-
-    for (const pending of [
-      runtime.complete(ideReq),
-      runtime.hover(ideReq),
-      runtime.signatureHelp(ideReq),
+    await expect(
       runtime.exportResult({
-        cells: [{ kind: "datascript", text: "print 1" }],
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
         targetCellIndex: 0,
         statementIndex: 0,
         format: "csv",
       }),
-    ]) {
-      await expect(pending).rejects.toMatchObject({
-        kind: "not_implemented",
-        message: expect.stringContaining("not implemented yet"),
-      });
-    }
+    ).rejects.toMatchObject({
+      kind: "not_implemented",
+      message: expect.stringContaining("not implemented yet"),
+    });
   });
 });
 

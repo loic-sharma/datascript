@@ -71,6 +71,7 @@ import type {
 import {
   CodeMirrorEditor,
   type CodeMirrorHandle,
+  type EditorIdeProvider,
 } from "./CodeMirrorEditor.tsx";
 import { countDiagnosticsBySeverity } from "./diagnosticMapping.ts";
 import { formatBytes, formatDataFileSnippet } from "./paths.ts";
@@ -326,6 +327,11 @@ export interface NotebookCanvasProps {
   onRetrySave: (tabId: string) => void;
   onRetryLoad: (tabId: string) => void;
   onRetryCheck?: (tabId: string) => void;
+  /** Optional factory providing completion, hover, and signature help for DataScript editors (M4-33). */
+  getIdeProvider?: (
+    tabId: string,
+    target: string | "script",
+  ) => EditorIdeProvider;
 }
 
 interface ActiveDragState {
@@ -496,6 +502,7 @@ export function NotebookCanvas({
   onRetrySave,
   onRetryLoad,
   onRetryCheck,
+  getIdeProvider,
 }: NotebookCanvasProps) {
   const runCellKeys = useMemo(() => formatShortcutKeys("↵", { mod: true }), []);
   const runStmtKeys = useMemo(
@@ -1049,6 +1056,7 @@ export function NotebookCanvas({
                       onApplyFix(tab.id, suggestion, 0)
                     }
                     canApplySuggestion={canApplyFix}
+                    ideProvider={getIdeProvider?.(tab.id, "script")}
                     onDocChange={(nextText) =>
                       onScriptChange(tab.id, nextText)
                     }
@@ -1785,6 +1793,7 @@ export function NotebookCanvas({
                                   onApplyFix(tab.id, suggestion, index)
                                 }
                                 canApplySuggestion={canApplyFix}
+                                ideProvider={getIdeProvider?.(tab.id, cell.id)}
                                 onDocChange={(nextText) =>
                                   onCellChange(tab.id, cell.id, nextText)
                                 }

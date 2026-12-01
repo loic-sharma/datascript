@@ -32,7 +32,10 @@ mod semantic_tokens;
 mod signature;
 mod symbols;
 
-pub use complete::{Completion, CompletionKind, Completions, FileCompletion, complete};
+pub use complete::{
+    Completion, CompletionKind, Completions, FileCompletion, HostTable, complete,
+    complete_with_host_tables,
+};
 pub use hover::{Hover, hover};
 pub use lets::{
     RenameEdit, RenameError, RenameTarget, goto_definition, prepare_rename, references, rename,

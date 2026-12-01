@@ -17,11 +17,13 @@ import {
   isRuntimeError,
   type CellSuggestion,
   type CellUtf16Span,
+  type IdeRequest,
   type RenderKind,
   type RunMode,
   type Runtime,
   type WorkspaceInfo,
 } from "../runtime/index.ts";
+import type { EditorIdeProvider } from "./CodeMirrorEditor.tsx";
 import { useTheme } from "../theme/index.ts";
 import {
   applyTextRangeEdits,
@@ -635,6 +637,69 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     [runKeepingInspectorMode, snippets],
   );
 
+  // Per-editor IDE provider (completion, hover, signature help) backed by `Runtime` and live tab
+  // snapshots so cross-cell `let`s and edits are always reflected without remounting CodeMirror.
+  const getIdeProvider = useCallback(
+    (tabId: string, target: string | "script"): EditorIdeProvider => {
+      const buildRequest = (
+        offset: number,
+        docText: string,
+      ): IdeRequest | null => {
+        const tab = tabsRef.current.find((t) => t.id === tabId);
+        if (!tab) {
+          return null;
+        }
+        if (target === "script" || tab.kind === "script") {
+          return {
+            path: tab.path,
+            cells: [{ kind: "datascript", text: docText }],
+            targetCellIndex: 0,
+            offset,
+          };
+        }
+        const targetCellIndex = tab.cells.findIndex((c) => c.id === target);
+        if (targetCellIndex === -1) {
+          return null;
+        }
+        const cells = tab.cells.map((c, idx) => ({
+          kind: c.kind,
+          text: idx === targetCellIndex ? docText : c.text,
+        }));
+        return {
+          path: tab.path,
+          cells,
+          targetCellIndex,
+          offset,
+        };
+      };
+
+      return {
+        async complete(offset, docText, signal) {
+          const req = buildRequest(offset, docText);
+          if (!req) {
+            return { from: offset, to: offset, items: [] };
+          }
+          return runtime.complete(req, { signal });
+        },
+        async hover(offset, docText, signal) {
+          const req = buildRequest(offset, docText);
+          if (!req) {
+            return null;
+          }
+          return runtime.hover(req, { signal });
+        },
+        async signatureHelp(offset, docText, signal) {
+          const req = buildRequest(offset, docText);
+          if (!req) {
+            return null;
+          }
+          return runtime.signatureHelp(req, { signal });
+        },
+      };
+    },
+    [runtime, tabsRef],
+  );
+
   // Initial workspace connection
   const { scanWorkspaceTree, scanFoldersForPicker, treeScanTruncated } = tree;
   useEffect(() => {
@@ -906,6 +971,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onRetrySave={(id) => void conflict.handleRetrySave(id)}
           onRetryLoad={tabsState.handleRetryLoad}
           onRetryCheck={liveCheck.triggerImmediateCheck}
+          getIdeProvider={getIdeProvider}
         />
       </main>
 

@@ -1683,3 +1683,115 @@ fn describe_completion_hover_and_semantic_tokens() {
             && t.modifiers == SemanticTokenModifiers::DEFAULT_LIBRARY
     }));
 }
+
+#[test]
+fn host_tables_in_table_positions_shadowing_and_hover() {
+    struct HostSchema;
+    impl SchemaProvider for HostSchema {
+        fn schema_of(&self, source: &SourceRef) -> SchemaLookup {
+            if matches!(source, SourceRef::Table(name) if name == "live_orders") {
+                SchemaLookup::Ready(Arc::new(Schema::new(vec![
+                    Field::new("order_id", DataType::Utf8, true),
+                    Field::new("amount", DataType::Float64, true),
+                ])))
+            } else {
+                Orders.schema_of(source)
+            }
+        }
+    }
+
+    let tables = vec![
+        HostTable::new("live_orders"),
+        HostTable::with_detail("my events", "host table (events.csv)"),
+    ];
+    let complete_hosts = |marked: &str| {
+        let (src, offset) = split(marked);
+        let analysis = analyze(&src, &HostSchema);
+        complete_with_host_tables(&src, &analysis, offset, &tables)
+    };
+
+    // Offered in table-source positions next to tabular lets, with quoting for special names.
+    let prelude = "let big = from 'orders.csv';\nlet p = 'orders.csv';\n";
+    for tail in [
+        "from ‸",
+        "from (from ‸",
+        "from 'orders.csv' | join ‸",
+        "from 'orders.csv' | join kind = inner ‸",
+        "from 'orders.csv' | union ‸",
+        "from 'orders.csv' | union big, ‸",
+    ] {
+        let c = complete_hosts(&format!("{prelude}{tail}"));
+        assert_eq!(
+            labels_of(&c, CompletionKind::Table),
+            ["['my events']", "big", "live_orders"],
+            "{tail}"
+        );
+        let live = c.items.iter().find(|i| i.label == "live_orders").unwrap();
+        assert_eq!(live.detail.as_deref(), Some("host table"));
+        let my_events = c.items.iter().find(|i| i.label == "['my events']").unwrap();
+        assert_eq!(my_events.detail.as_deref(), Some("host table (events.csv)"));
+    }
+
+    // Not offered in scalar expressions, reader calls, or inside string literals.
+    for marked in [
+        "from live_orders | where ‸",
+        "from read_csv(‸",
+        "from '‸",
+        "let x = ‸",
+    ] {
+        let c = complete_hosts(marked);
+        assert!(
+            labels_of(&c, CompletionKind::Table).is_empty(),
+            "unexpected host tables in {marked}: {:?}",
+            labels_of(&c, CompletionKind::Table)
+        );
+    }
+
+    // Shadowed by any `let` of the same name (tabular, string scalar, or non-string scalar).
+    let c = complete_hosts("let live_orders = from 'orders.csv';\nfrom ‸");
+    let matching: Vec<_> = c
+        .items
+        .iter()
+        .filter(|i| i.label == "live_orders")
+        .collect();
+    assert_eq!(matching.len(), 1);
+    assert_eq!(matching[0].detail.as_deref(), Some("table (4 columns)"));
+
+    let c = complete_hosts("let live_orders = 42;\nfrom ‸");
+    assert!(
+        !c.items.iter().any(|i| i.label == "live_orders"),
+        "scalar let must shadow host table"
+    );
+
+    let c = complete_hosts("let live_orders = 'orders.csv';\nfrom ‸");
+    let matching: Vec<_> = c
+        .items
+        .iter()
+        .filter(|i| i.label == "live_orders")
+        .collect();
+    assert_eq!(matching.len(), 1);
+    assert_eq!(matching[0].kind, CompletionKind::Variable);
+
+    // Duplicate host tables resolve last-wins.
+    let dupes = vec![
+        HostTable::with_detail("t", "host table (first.csv)"),
+        HostTable::with_detail("t", "host table (second.csv)"),
+    ];
+    let (src, offset) = split("from ‸");
+    let analysis = analyze(&src, &HostSchema);
+    let c = complete_with_host_tables(&src, &analysis, offset, &dupes);
+    let t_items: Vec<_> = c.items.iter().filter(|i| i.label == "t").collect();
+    assert_eq!(t_items.len(), 1);
+    assert_eq!(
+        t_items[0].detail.as_deref(),
+        Some("host table (second.csv)")
+    );
+
+    // Hover on a host table name shows its columns.
+    let (src, offset) = split("from live_or‸ders | take 1");
+    let analysis = analyze(&src, &HostSchema);
+    let h = hover(&src, &analysis, offset).expect("host table hover");
+    assert!(h.markdown.contains("live_orders: table"), "{}", h.markdown);
+    assert!(h.markdown.contains("`order_id`: string"), "{}", h.markdown);
+    assert!(h.markdown.contains("`amount`: real"), "{}", h.markdown);
+}

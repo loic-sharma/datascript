@@ -14,6 +14,7 @@ export type RuntimeErrorKind =
   | "server_error"
   | "network"
   | "timeout"
+  | "aborted"
   | "disposed"
   | "not_implemented";
 

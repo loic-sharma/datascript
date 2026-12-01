@@ -1641,6 +1641,7 @@ dependencies = [
  "datascript-datafusion",
  "datascript-diagnostics",
  "datascript-engine",
+ "datascript-lsp",
  "datascript-syntax",
  "dirs",
  "futures",
