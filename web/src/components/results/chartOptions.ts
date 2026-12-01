@@ -280,14 +280,6 @@ function shortenDatetimeCategoryLabels(
 
   const allZeroSec = nonNull.every((p) => p.ss === "00" && !p.frac);
   const first = nonNull[0]!;
-  const sameDay =
-    nonNull.length > 1 &&
-    nonNull.every(
-      (p) =>
-        p.year === first.year &&
-        p.month === first.month &&
-        p.day === first.day,
-    );
   const sameYear =
     nonNull.length > 1 && nonNull.every((p) => p.year === first.year);
 
@@ -301,9 +293,6 @@ function shortenDatetimeCategoryLabels(
       : p.frac
         ? `${p.hh}:${p.mm}:${p.ss}.${p.frac}`
         : `${p.hh}:${p.mm}:${p.ss}`;
-    if (sameDay) {
-      return time;
-    }
     if (sameYear) {
       return `${p.month}-${p.day} ${time}`;
     }
@@ -1638,14 +1627,6 @@ function buildPieChart(
       )
     : slices.map((s) => s.name);
   const uniqueSliceNames = disambiguateDisplayNames(rawDisplayNames);
-  const tooltipNameBySliceName = sliceTooltipNames
-    ? new Map(
-        uniqueSliceNames.map((displayName, idx) => [
-          displayName,
-          sliceTooltipNames[idx]!,
-        ]),
-      )
-    : null;
   const namedSlices = slices.map((slice, idx) => ({
     name: uniqueSliceNames[idx]!,
     value: slice.value,
@@ -1712,9 +1693,6 @@ function buildPieChart(
           entry.dataIndex >= 0 &&
           entry.dataIndex < sliceTooltipNames.length
             ? sliceTooltipNames[entry.dataIndex]
-            : undefined) ??
-          (tooltipNameBySliceName && entry.name !== undefined
-            ? tooltipNameBySliceName.get(entry.name)
             : undefined) ??
           entry.name ??
           "";

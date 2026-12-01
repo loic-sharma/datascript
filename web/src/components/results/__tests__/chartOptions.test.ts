@@ -1440,17 +1440,10 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
       marker: "",
     });
     expect(pieTipByIdx).toContain("Month: 2024-03-01T00:00:00Z");
-    const pieTipByName = pieFmt({
-      name: "2024-01-01",
-      value: 100,
-      percent: 16.7,
-      marker: "",
-    });
-    expect(pieTipByName).toContain("Month: 2024-01-01T00:00:00Z");
   });
 
   it("shortens non-midnight and nullable datetime category labels without collisions and keeps full tooltips", () => {
-    // Same-day hourly timestamps
+    // Same-day hourly timestamps keep MM-DD so the date stays visible on the axis
     const h08 = 1_704_096_000_000_000n; // 2024-01-01T08:00:00Z
     const h14 = 1_704_119_400_000_000n; // 2024-01-01T14:30:00Z
     const sameDayStore = buildStoreFromVectors(
@@ -1476,13 +1469,18 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
     expect(sameDayCol.kind).toBe("echarts");
     if (sameDayCol.kind !== "echarts") return;
     expect((sameDayCol.option.xAxis as { data: string[] }).data).toEqual([
-      "08:00",
-      "14:30",
+      "01-01 08:00",
+      "01-01 14:30",
     ]);
     const sameDayTip = (
       sameDayCol.option.tooltip as { formatter: (p: unknown) => string }
     ).formatter([
-      { axisValueLabel: "14:30", dataIndex: 1, seriesName: "v", value: 20 },
+      {
+        axisValueLabel: "01-01 14:30",
+        dataIndex: 1,
+        seriesName: "v",
+        value: 20,
+      },
     ]);
     expect(sameDayTip).toContain("2024-01-01T14:30:00Z");
 
@@ -1625,14 +1623,14 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
     expect(fracCol.kind).toBe("echarts");
     if (fracCol.kind !== "echarts") return;
     expect((fracCol.option.xAxis as { data: string[] }).data).toEqual([
-      "00:00:00",
-      "00:00:00.25",
+      "01-01 00:00:00",
+      "01-01 00:00:00.25",
     ]);
     const fracTip = (
       fracCol.option.tooltip as { formatter: (p: unknown) => string }
     ).formatter([
       {
-        axisValueLabel: "00:00:00.25",
+        axisValueLabel: "01-01 00:00:00.25",
         dataIndex: 1,
         seriesName: "v",
         value: 7,

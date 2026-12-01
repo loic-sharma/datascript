@@ -927,6 +927,7 @@ impl Binder<'_> {
         let free = |used: &[String], c: &&Column| !used.contains(&c.name);
 
         // x
+        let mut x_reserved_for_y = false;
         let x = match &xs {
             Some(list) => list.first().map(|(n, _)| n.clone()),
             None => {
@@ -945,7 +946,20 @@ impl Binder<'_> {
                     ChartKind::Scatterchart => pick(&y_accepts),
                     _ => pick(&|c| is_typed(c) && c.ty == Type::String)
                         .or_else(|| pick(&|c| is_typed(c) && !is_numeric(c.ty)))
-                        .or_else(|| pick(&y_accepts)),
+                        .or_else(|| {
+                            // Keep a lone free numeric column for y when y is not explicit, so
+                            // single-numeric results blame the missing x-axis rather than y.
+                            let free_numeric = cols
+                                .iter()
+                                .filter(|c| free(&used, c) && y_accepts(c))
+                                .count();
+                            if ys.is_some() || free_numeric >= 2 {
+                                pick(&y_accepts)
+                            } else {
+                                x_reserved_for_y = free_numeric == 1;
+                                None
+                            }
+                        }),
                 }
             }
         };
@@ -964,7 +978,16 @@ impl Binder<'_> {
                     }
                     _ => "convert a column with `extend` before `render`",
                 };
-                self.missing_role(kind, kind_span, needs, Role::X, cols, &used, help);
+                self.missing_role(
+                    kind,
+                    kind_span,
+                    needs,
+                    Role::X,
+                    cols,
+                    &used,
+                    x_reserved_for_y,
+                    help,
+                );
                 missing = true;
             }
         }
@@ -993,6 +1016,7 @@ impl Binder<'_> {
                 Role::Y,
                 cols,
                 &used,
+                false,
                 "compute one with `extend` or `summarize` before `render`",
             );
             missing = true;
@@ -1037,6 +1061,7 @@ impl Binder<'_> {
         role: Role,
         cols: &[Column],
         used: &[String],
+        reserved_for_y: bool,
         help: &str,
     ) {
         let fits = |c: &Column| match role {
@@ -1046,6 +1071,8 @@ impl Binder<'_> {
         let has_some = cols.iter().any(|c| fits(c) && used.contains(&c.name));
         let tail = if has_some {
             "every one already fills another role"
+        } else if reserved_for_y {
+            "the only numeric column is needed for the y-axis"
         } else {
             "the result has none"
         };

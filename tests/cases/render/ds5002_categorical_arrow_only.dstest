@@ -10,13 +10,13 @@ from '../../data/events/2024-01.ndjson'
 | project props
 | render columnchart
 ---- expected
-error[DS5002]: `columnchart` needs a numeric column for the y-axis, but every one already fills another role
+error[DS5002]: `columnchart` needs a column with a type for the x-axis, but the only numeric column is needed for the y-axis
   --> query:3:10
   |
 3 | | render columnchart;
-  |          ^^^^^^^^^^^ no column for the y-axis
+  |          ^^^^^^^^^^^ no column for the x-axis
   |
-  = help: compute one with `extend` or `summarize` before `render`
+  = help: add a column with `extend` or `summarize` before `render`
   = note: the result's columns: props: arrow:Utf8 (extension type `arrow.json`), duration_ms: long
 
 error[DS5002]: `columnchart` needs a column with a type for the x-axis, but the result has none

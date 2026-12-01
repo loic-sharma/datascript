@@ -1402,10 +1402,11 @@ defaulting to all remaining numeric columns (or the first remaining numeric colu
   column order (D-047). A query with a numeric column before a label column (`project revenue,
   customer_id | render columnchart` or `project revenue, is_vip | render columnchart`) still picks
   the label column for x and leaves the numeric column for y instead of failing with `DS5002`.
-- **Single-numeric results.** When a result has only one numeric column and no other typed column,
-  default x takes that numeric column and y reports `DS5002` ("every one already fills another
-  role"), matching `linechart`, `areachart` and `scatterchart`.
-*(M2-40, 2026-11-30.)*
+- **Single-numeric results.** When a result has only one free numeric column and no other free
+  typed column (and `ycolumns` was not set explicitly), default x leaves that numeric column for y
+  and reports `DS5002` on the missing x-axis ("the only numeric column is needed for the y-axis",
+  or "every one already fills another role" when another column fills `series`) so the error blames
+  the missing category column rather than y. *(M2-40, 2026-11-30.)*
 
 ## Proposed (open questions)
 

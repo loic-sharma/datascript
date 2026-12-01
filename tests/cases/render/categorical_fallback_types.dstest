@@ -11,6 +11,7 @@ from r | render columnchart;
 from dec | render barchart;
 from nums | render columnchart;
 from nums | render piechart;
+from nums | project year, revenue | render barchart with (ycolumns = revenue);
 from rev_bool | render columnchart;
 from bool_str | render columnchart
 ---- expected
@@ -34,6 +35,10 @@ render: columnchart x=year y=[revenue, orders]
 
 Scan: table `nums` (year: long, revenue: real, orders: long)
 render: piechart x=year y=[revenue]
+
+Project: year, revenue
+  Scan: table `nums` (year: long, revenue: real, orders: long)
+render: barchart x=year y=[revenue]
 
 Scan: table `rev_bool` (revenue: real, is_vip: bool)
 render: columnchart x=is_vip y=[revenue]
