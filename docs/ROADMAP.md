@@ -52,7 +52,7 @@ inline diagnostics, completion, virtualized Arrow grids, ECharts visualizations 
 kind, and an on-demand right-hand Result Profiler & Source Schema inspector. Power-user workspace
 polish (`M4-05`, `M4-16`, `M4-17`), CLI/LSP `.dsnb` support (`M4-06`), optional local output
 caching (`M4-07`), and precise upstream blocking (`M4-11`) build on the v1 core (`M4-08`, `M4-13`,
-`M4-12`, `M4-01`, `M4-20`, `M4-10`, `M4-21`, `M4-22`, `M4-02`, `M4-15`, `M4-32`, `M4-09`, `M4-03`, `M4-04`, `M4-14`).
+`M4-12`, `M4-01`, `M4-20`, `M4-10`, `M4-21`, `M4-22`, `M4-02`, `M4-15`, `M4-32`, `M4-09`, `M4-03`, `M4-04`, `M4-33`, `M4-14`).
 
 **Done when (M4 v1):** a new user can `ds ui` in a folder of CSVs/Parquet files, preview a file in
 one click from the Scratchpad, inspect schemas from the file tree, author and reorder a multi-cell

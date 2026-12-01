@@ -379,11 +379,11 @@ laptop screens; users open it on demand via `Cmd/Ctrl+Shift+B`, the top-bar insp
 clicking a column header's stats trigger.
 
 > **Staged delivery:** M4 v1 is `M4-08` ∥ `M4-13` ∥ `M4-12` → `M4-01` → `M4-20` → (`M4-10` ∥
-> `M4-21` → `M4-22` → `M4-02` → `M4-15` → `M4-32`) → `M4-09` → `M4-03` ∥ `M4-04` ∥ `M4-14`, where ∥ means the
-> tasks can run in parallel.
+> `M4-21` → `M4-22` → `M4-02` → `M4-15` → `M4-32`) → (`M4-33` ∥ (`M4-09` → `M4-03` ∥ `M4-04` ∥
+> `M4-14`)), where ∥ means the tasks can run in parallel.
 > It ships a multi-file tab view (D-069) with a read-only file tree + `.dsnb` creation,
 > DataScript & Markdown cells, virtualized grid, ECharts, full-result export, auto-save/conflict
-> handling, and the collapsible Result Profiler + Source Schema inspector. After v1: Cell Command
+> handling, IDE completion/hover/signature help, and the collapsible Result Profiler + Source Schema inspector. After v1: Cell Command
 > Mode, Command Palette and Quick Open (`M4-05`), file rename/delete and folders (`M4-16`),
 > tab pinning and Outline/Scope tabs (`M4-17`), CLI/LSP `.dsnb` support (`M4-06`), optional
 > local output caching (`M4-07`), and precise upstream blocking (`M4-11`).
@@ -550,8 +550,7 @@ a column header's stats badge. It provides contextual views (with Outline and Sc
      - File path, format, size, and searchable column list (`name`, DataScript type, and underlying
        Arrow type when projection-only).
      - Quick actions: **Insert `from '<rel>'`** (relative to the active notebook's parent dir),
-       **New preview cell (`take 100`)**, and **Describe** (`from '<rel>' | describe`, wired once
-       M2-23 lands).
+       **New preview cell (`take 100`)**, and **Describe** (`from '<rel>' | describe`, M2-23).
 2. **Outline (Obsidian style, M4-17)**:
    - Interactive jump list of Markdown headings (`#`, `##`, `###`) and DataScript cells (showing
      defined `let` names or `render` title / first line) for fast navigation in long notebooks.
@@ -683,7 +682,8 @@ How each target plugs in:
 
 ### Server auth, CSP & API contract (`datascript-server`, M4-01, M4-10, M4-14, M4-04 & M4-16)
 
-*(The workspace files endpoints, `/api/files` and `/api/file`, are M4-20.)*
+*(The workspace files endpoints, `/api/files` and `/api/file`, are M4-20; the IDE endpoints,
+`/api/complete`, `/api/hover` and `/api/signature-help`, are M4-33, split out of M4-04.)*
 
 - **Cookie-based session auth**: Opening the launch URL `http://127.0.0.1:<port>/?token=<token>`
   validates the per-launch token on the server, mints a **separate random session id**, sets
@@ -743,14 +743,14 @@ How each target plugs in:
 | `WS /api/ws` | M4-10 | Multiplexed stream for: (1) query execution (`run` with `mode` = `cell` / `statement` (+ `statementIndex`) / `bindings` and optional shared `nowMicros` for Run all / `cancel` → `started` with `nowMicros` and `rowLimit`, then per result its `statementIndex` and `sourceCount`, streaming capped Arrow IPC batches + `RenderSpec` + diagnostics incl. `DS4060`/`DS1085` + timing, suppressing `DS0004` for `bindings` runs and `let`-only cells), and (2) workspace file-change notifications |
 | `POST /api/export` | M4-14 | Accepts the run-time cell snapshot `{ path, cells, targetCellIndex, statementIndex, nowMicros, format }` (`statementIndex` is 0-based among the target cell's own query statements), checks, plans and starts the query (returning diagnostics instead of a ticket on failure), and returns a short-lived single-use download URL `/api/export/<ticket>` |
 | `GET /api/export/<ticket>` | M4-14 | Requires the session cookie + one-shot ticket (checks `Sec-Fetch-Site` when present) and streams the full uncapped result as `Content-Disposition: attachment`, aborting the connection on a mid-stream error (plus a WS `exportFailed` event) via `datascript_engine::writers` (v1: `csv`, `ndjson`; `json` once M2-26 lands, `parquet` once M2-27 lands, `xlsx` once M2-28 lands) |
-| `POST /api/complete`, `/api/hover`, `/api/signature-help` | M4-04 | IDE helpers (`{ path, cells, targetCellIndex, offset }`) backed by `datascript_compiler::ide` over the same `StitchedProgram` as runs (every upstream `let` in scope, §3) |
+| `POST /api/complete`, `/api/hover`, `/api/signature-help` | M4-33 | IDE helpers (`{ path, cells, targetCellIndex, offset }`) backed by `datascript_compiler::ide` over the same `StitchedProgram` as runs (every upstream `let` in scope, §3) |
 
 ### Cross-cell combined program & `.dsnb` parser (`datascript-compiler`, M4-08 & M4-13)
 
 Both the dependency-free, line-based `.dsnb` Markdown fence scanner/serializer and the
 segment-stitching / span-mapping primitive (`StitchedProgram`, extracted from `ReplProgram` in
 `datascript-cli`, which delegates to it) live in **`datascript-compiler`** (pure, no I/O,
-`wasm32`-compatible). `datascript-server` (M4-01, M4-20, M4-10, M4-14, M4-04), `datascript-cli` (`ds run`/
+`wasm32`-compatible). `datascript-server` (M4-01, M4-20, M4-10, M4-14, M4-33), `datascript-cli` (`ds run`/
 `ds check`/`ds explain` on `.dsnb`, M4-06), `datascript-lsp` (M4-06), and `datascript-wasm` (M5)
 all reuse them:
 - Whole-notebook check stitches every DataScript cell's statements in document order (mapping every

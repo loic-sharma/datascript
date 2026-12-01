@@ -52,7 +52,7 @@ assign them before M4-21 is done; steps 3–4 need M4-21's scaffold.
    production build) shows every component in every state, in both themes.
 
 ## Design checklist
-M4-02 and every later UI task (M4-15, M4-32, M4-09, M4-03, M4-04, M4-14, M4-05, M4-16, M4-17) must also
+M4-02 and every later UI task (M4-15, M4-32, M4-09, M4-03, M4-04, M4-33, M4-14, M4-05, M4-16, M4-17) must also
 meet this checklist; their task files point here.
 - Only token colors: no default Tailwind palette (`blue-500`, `gray-*`) in components.
 - Text and icons meet WCAG AA contrast in both themes.
