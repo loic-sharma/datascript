@@ -1,6 +1,6 @@
 # M2-40 — Categorical charts fall back to a `datetime` x-axis
 
-**Status:** todo
+**Status:** done — Categorical charts (`barchart`, `columnchart`, `piechart`) fall back to any unused typed column for x (`string` → other non-numeric typed column → numeric, broadened from `datetime`-only during review to match KQL's support for `bool`, `int`/`long`, `decimal`, `guid`, `timespan`, etc.), with updated `DS5002` checks, web Visualize menu support, shortened datetime category labels with full UTC tooltips, golden/unit tests, and spec/decision updates (D-073).
 **Depends on:** M1-10, M4-03
 **Crates:** `datascript-compiler`, `datascript-tests`; `web/`
 **Diagnostic codes:** none new; reuses `DS5002`. If a new code ever turns out to be needed, reserve
@@ -64,7 +64,7 @@ decision.
   reuse `web/src/components/results/`, so it needs no separate change.
 
 ## Acceptance criteria
-- [ ] Golden cases under `tests/cases/render/` (`mode: explain` or `mode: run` for resolved
+- [x] Golden cases under `tests/cases/render/` (`mode: explain` or `mode: run` for resolved
       specs, which print `render: ...` lines; `mode: check` for `DS5002`):
       - `columnchart`, `barchart` and `piechart` over `datetime, real` resolve x to the
         datetime column;
@@ -77,17 +77,26 @@ decision.
       - a result with only numeric columns still gives `DS5002` with the new wording. Update
         `ds5002_barchart_without_string.dstest`, which today uses
         `month: datetime, revenue: real` and will now succeed: move it to a numeric-only result
-        and cover the datetime one as a success case.
-- [ ] A `mode: run` case charts the orders query above without `xcolumn` (golden cases under
+        and cover the datetime one as a success case. *(Broadened during review to allow numeric
+        fallback when ≥2 numeric columns exist; replaced by `ds5002_barchart_single_numeric.dstest`,
+        see D-073 / Follow-ups.)*
+- [x] A `mode: run` case charts the orders query above without `xcolumn` (golden cases under
       `tests/cases/render/` reach the fixture as `'../../data/orders.parquet'`).
-- [ ] `visualizeQuery.test.ts` covers a `datetime, real` result offering `columnchart`,
-      `barchart` and `piechart`, and a numeric-only result still not offering them.
-- [ ] `chartOptions.test.ts` covers datetime category labels for `columnchart`, `barchart` and
+- [x] `visualizeQuery.test.ts` covers a `datetime, real` result offering `columnchart`,
+      `barchart` and `piechart`, and a numeric-only result still not offering them. *(Broadened
+      during review: 2+ numeric columns offer categorical charts; single-numeric and arrow-only
+      schemas still do not, see D-073 / Follow-ups.)*
+- [x] `chartOptions.test.ts` covers datetime category labels for `columnchart`, `barchart` and
       `piechart` (short label on the axis, full value in the tooltip).
-- [ ] LANGUAGE.md §6.2 matches the new defaults, and DECISIONS.md records the change.
-- [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
+- [x] LANGUAGE.md §6.2 matches the new defaults, and DECISIONS.md records the change.
+- [x] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
       `cargo test --workspace`, and
       `cargo check -p datascript-syntax -p datascript-compiler --target wasm32-unknown-unknown`
       pass, and `npm run test:unit` in `web/` passes.
 
 ## Follow-ups
+- Broadened from `datetime`-only to full type-first fallback (`string` → other non-numeric typed
+  column → numeric) during PR #71 review (recorded in D-073); `ds5002_barchart_without_string.dstest`
+  was replaced by `ds5002_barchart_single_numeric.dstest`, and `categorical_fallback_types.dstest`
+  covers `bool`, `timespan`, `int`, `long`, `real`, and `decimal` (`guid` and `dynamic` are
+  arrow-only until M2-10 / M2-03 and will automatically be picked up by the same rule).

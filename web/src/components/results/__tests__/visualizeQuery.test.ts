@@ -36,7 +36,56 @@ describe("suggestRenderKinds", () => {
     expect(suggestions.map((s) => s.kind)).not.toContain("scatterchart");
   });
 
-  it("recommends scatterchart first for two numeric columns without string/datetime", () => {
+  it("offers columnchart, barchart, and piechart for non-string typed x columns (datetime, bool, timespan)", () => {
+    const dtSuggestions = suggestRenderKinds(
+      [
+        { name: "month", type: "datetime" },
+        { name: "revenue", type: "real" },
+      ],
+      6,
+    );
+    expect(dtSuggestions[0]?.kind).toBe("timechart");
+    expect(dtSuggestions[0]?.recommended).toBe(true);
+    const dtKinds = dtSuggestions.map((s) => s.kind);
+    expect(dtKinds).toContain("columnchart");
+    expect(dtKinds).toContain("barchart");
+    expect(dtKinds).toContain("piechart");
+
+    for (const colType of ["bool", "timespan"]) {
+      const suggestions = suggestRenderKinds(
+        [
+          { name: "bucket", type: colType },
+          { name: "orders", type: "long" },
+        ],
+        4,
+      );
+      expect(suggestions[0]?.kind).toBe("columnchart");
+      expect(suggestions[0]?.recommended).toBe(true);
+      const kinds = suggestions.map((s) => s.kind);
+      expect(kinds).toContain("barchart");
+      expect(kinds).toContain("piechart");
+    }
+  });
+
+  it("does not treat M1 arrow-only columns (`dynamic`, `guid`, or `arrowType`) as typed x/card columns", () => {
+    for (const col of [
+      { name: "props", type: "dynamic" },
+      { name: "tenant_id", type: "guid" },
+      { name: "raw", type: "string", arrowType: "Binary" },
+    ]) {
+      // Alone: cannot even draw a KPI card (`DS5002`).
+      expect(suggestRenderKinds([col], 5)).toEqual([]);
+
+      // Paired with 1 numeric column: only `card` is valid (no categorical charts -> no `DS5002`).
+      const withOneNumeric = suggestRenderKinds(
+        [col, { name: "duration_ms", type: "long" }],
+        5,
+      ).map((s) => s.kind);
+      expect(withOneNumeric).toEqual(["card"]);
+    }
+  });
+
+  it("recommends scatterchart first for two numeric columns while also offering categorical charts, and omits them for a single numeric column", () => {
     const suggestions = suggestRenderKinds(
       [
         { name: "qty", type: "long" },
@@ -46,8 +95,18 @@ describe("suggestRenderKinds", () => {
     );
     expect(suggestions[0]?.kind).toBe("scatterchart");
     expect(suggestions[0]?.recommended).toBe(true);
-    expect(suggestions.map((s) => s.kind)).toContain("linechart");
-    expect(suggestions.map((s) => s.kind)).toContain("areachart");
+    const kinds = suggestions.map((s) => s.kind);
+    expect(kinds).toContain("linechart");
+    expect(kinds).toContain("areachart");
+    expect(kinds).toContain("columnchart");
+    expect(kinds).toContain("barchart");
+    expect(kinds).toContain("piechart");
+
+    const singleNumericKinds = suggestRenderKinds(
+      [{ name: "revenue", type: "real" }],
+      10,
+    ).map((s) => s.kind);
+    expect(singleNumericKinds).toEqual(["card"]);
   });
 
   it("recommends card for single-row KPI outputs", () => {

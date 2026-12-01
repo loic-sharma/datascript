@@ -1,0 +1,47 @@
+# Categorical charts fall back to any free typed column: first string, else first non-numeric,
+# else first numeric (LANGUAGE.md §6.2, D-073). (`guid` and `dynamic` are arrow-only until
+# M2-10 / M2-03, after which the same `!is_numeric` rule picks them up automatically.)
+mode: explain
+schema: b(is_vip: bool, revenue: real); ts(elapsed: timespan, revenue: real); i(code: int, revenue: real); r(bucket: real, revenue: real); dec(price: decimal, revenue: real); nums(year: long, revenue: real, orders: long); rev_bool(revenue: real, is_vip: bool); bool_str(is_vip: bool, customer_id: string, revenue: real)
+---- query
+from b | render columnchart;
+from ts | render barchart;
+from i | render columnchart;
+from r | render columnchart;
+from dec | render barchart;
+from nums | render columnchart;
+from nums | render piechart;
+from nums | project year, revenue | render barchart with (ycolumns = revenue);
+from rev_bool | render columnchart;
+from bool_str | render columnchart
+---- expected
+Scan: table `b` (is_vip: bool, revenue: real)
+render: columnchart x=is_vip y=[revenue]
+
+Scan: table `ts` (elapsed: timespan, revenue: real)
+render: barchart x=elapsed y=[revenue]
+
+Scan: table `i` (code: int, revenue: real)
+render: columnchart x=code y=[revenue]
+
+Scan: table `r` (bucket: real, revenue: real)
+render: columnchart x=bucket y=[revenue]
+
+Scan: table `dec` (price: decimal, revenue: real)
+render: barchart x=price y=[revenue]
+
+Scan: table `nums` (year: long, revenue: real, orders: long)
+render: columnchart x=year y=[revenue, orders]
+
+Scan: table `nums` (year: long, revenue: real, orders: long)
+render: piechart x=year y=[revenue]
+
+Project: year, revenue
+  Scan: table `nums` (year: long, revenue: real, orders: long)
+render: barchart x=year y=[revenue]
+
+Scan: table `rev_bool` (revenue: real, is_vip: bool)
+render: columnchart x=is_vip y=[revenue]
+
+Scan: table `bool_str` (is_vip: bool, customer_id: string, revenue: real)
+render: columnchart x=customer_id y=[revenue]

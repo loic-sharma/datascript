@@ -1,0 +1,17 @@
+# Motivating M2-40 query: monthly revenue columnchart without explicit `xcolumn`.
+mode: run
+---- query
+from '../../data/orders.parquet'
+| summarize revenue = sum(amount) by month = startofmonth(timestamp)
+| render columnchart
+---- expected
+month                | revenue
+datetime             | real
+---------------------+--------
+2023-12-01T00:00:00Z |  979.0
+2024-01-01T00:00:00Z |  851.75
+2024-02-01T00:00:00Z |  851.75
+2024-03-01T00:00:00Z |  518.0
+2024-04-01T00:00:00Z |  516.25
+2024-05-01T00:00:00Z |  504.75
+render: columnchart x=month y=[revenue]
