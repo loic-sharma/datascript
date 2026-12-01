@@ -1,9 +1,10 @@
 # M4-30 — Web UI: `renderHook` unit tests for workspace hooks
 
-**Status:** todo
+**Status:** done
 **Depends on:** M4-24
 **Crates:** `web/`
 **Diagnostic codes:** none
+**Summary:** Added `@testing-library/react` and 18 per-file `jsdom` `renderHook` tests running under React `<StrictMode>` (`reactStrictMode: true`) covering React ref synchronization, effect registration/cleanup, and cross-hook interactions across `useOpenTabs`, `useSaveQueues`, `useSnippetInsertion`, `useConflictResolution`, `useGlobalShortcuts`, and `useWorkspaceTree`.
 
 ## Goal
 M4-24 extracted workspace shell state into focused hooks (`useWorkspaceTree`, `useSaveQueues`,
@@ -29,8 +30,8 @@ wiring are caught in milliseconds without spinning up a browser.
     when `isReady` / `isModalOpen` flip.
 
 ## Acceptance criteria
-- [ ] `cd web && npm run typecheck && npm run test:unit` runs both existing Node unit tests and the
+- [x] `cd web && npm run typecheck && npm run test:unit` runs both existing Node unit tests and the
       new `renderHook` tests cleanly (including under React `<StrictMode>`).
-- [ ] `cd web && npm test` passes with no regressions.
+- [x] `cd web && npm test` passes with no regressions.
 
 ## Follow-ups
