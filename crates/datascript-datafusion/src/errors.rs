@@ -102,10 +102,10 @@ impl RuntimeError {
                 }
             }
             Fail::DivisionByZero => {
-                let op = if self.what.contains('%') {
-                    "modulo"
+                let (op, sym) = if self.what.contains('%') {
+                    ("modulo", "%")
                 } else {
-                    "division"
+                    ("division", "/")
                 };
                 let subject = if self.ty == "timespan" {
                     "timespan"
@@ -114,7 +114,7 @@ impl RuntimeError {
                 };
                 let d = Diagnostic::error(DS4003, format!("{subject} {op} by zero"))
                     .primary(self.span, "the divisor is zero for at least one row");
-                if self.ty == "timespan" {
+                let d = if self.ty == "timespan" {
                     // A timespan has no `inf`, so converting is no way out.
                     d.help("filter out the zero divisors with `where`")
                 } else {
@@ -122,7 +122,10 @@ impl RuntimeError {
                         "convert to `real` to get `inf` or `NaN` instead, or filter out the zero \
                          divisors with `where`",
                     )
-                }
+                };
+                d.help(format!(
+                    "to keep all rows, guard the divisor with `iff(b == 0, null, a {sym} b)`"
+                ))
             }
             Fail::Invalid { message, note } => {
                 let d = Diagnostic::error(DS4004, message.clone())

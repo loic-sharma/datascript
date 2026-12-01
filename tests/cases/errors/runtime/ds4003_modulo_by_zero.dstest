@@ -11,3 +11,4 @@ error[DS4003]: integer modulo by zero
   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the divisor is zero for at least one row
   |
   = help: convert to `real` to get `inf` or `NaN` instead, or filter out the zero divisors with `where`
+  = help: to keep all rows, guard the divisor with `iff(b == 0, null, a % b)`

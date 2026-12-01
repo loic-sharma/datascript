@@ -1,0 +1,46 @@
+# Guarding a zero divisor with `iff(b == 0, null, ...)` avoids DS4003 per row for integer `/`,
+# integer `%`, and `timespan` `/` (both `long` and `real` divisors), including when every row is
+# zero, when a row is null, and inside `where`.
+mode: run
+---- query
+from '../../data/all_types.parquet'
+| project whole,
+    div = iff(whole == 0, null, 35 / whole),
+    div_ne = iff(whole != 0, 35 / whole, null),
+    rem = iff(whole == 0, null, 35 % whole),
+    ts_long = iff(whole == 0, null, 1m / whole),
+    ts_real = iff(toreal(whole) == 0, null, 1m / toreal(whole))
+| sort by whole asc nulls last;
+
+from '../../data/all_types.parquet'
+| where whole == 0
+| project whole,
+    div = iff(whole == 0, null, 35 / whole),
+    rem = iff(whole == 0, null, 35 % whole),
+    ts_long = iff(whole == 0, null, 1m / whole),
+    ts_real = iff(toreal(whole) == 0, null, 1m / toreal(whole))
+| sort by whole asc;
+
+from '../../data/all_types.parquet'
+| where iff(whole == 0, null, 35 / whole) > 1
+| project whole
+| sort by whole asc
+---- expected
+whole | div  | div_ne | rem  | ts_long   | ts_real
+long  | long | long   | long | timespan  | timespan
+------+------+--------+------+-----------+----------
+  -10 |   -3 |     -3 |    5 | -00:00:06 | -00:00:06
+    0 | null |   null | null | null      | null
+   10 |    3 |      3 |    5 | 00:00:06  | 00:00:06
+   20 |    1 |      1 |   15 | 00:00:03  | 00:00:03
+ null | null |   null | null | null      | null
+
+whole | div  | rem  | ts_long  | ts_real
+long  | long | long | timespan | timespan
+------+------+------+----------+---------
+    0 | null | null | null     | null
+
+whole
+long
+-----
+   10
