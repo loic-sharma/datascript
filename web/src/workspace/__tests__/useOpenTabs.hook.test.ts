@@ -59,6 +59,7 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("synchronously updates activeTabIdRef so handleOpenFile followed immediately by handleInsertDataFile targets the newly activated tab", async () => {
@@ -526,9 +527,6 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     const afterUnmountEvent = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(afterUnmountEvent);
     expect(afterUnmountEvent.defaultPrevented).toBe(false);
-
-    addSpy.mockRestore();
-    removeSpy.mockRestore();
   });
 
   it("focuses newly added cells once their editor handle registers and clears caches on cell deletion", () => {
