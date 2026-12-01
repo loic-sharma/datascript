@@ -36,7 +36,7 @@ describe("suggestRenderKinds", () => {
     expect(suggestions.map((s) => s.kind)).not.toContain("scatterchart");
   });
 
-  it("offers columnchart, barchart, and piechart for non-string typed x columns (datetime, bool, timespan, guid)", () => {
+  it("offers columnchart, barchart, and piechart for non-string typed x columns (datetime, bool, timespan)", () => {
     const dtSuggestions = suggestRenderKinds(
       [
         { name: "month", type: "datetime" },
@@ -51,7 +51,7 @@ describe("suggestRenderKinds", () => {
     expect(dtKinds).toContain("barchart");
     expect(dtKinds).toContain("piechart");
 
-    for (const colType of ["bool", "timespan", "guid", "dynamic"]) {
+    for (const colType of ["bool", "timespan"]) {
       const suggestions = suggestRenderKinds(
         [
           { name: "bucket", type: colType },
@@ -64,6 +64,24 @@ describe("suggestRenderKinds", () => {
       const kinds = suggestions.map((s) => s.kind);
       expect(kinds).toContain("barchart");
       expect(kinds).toContain("piechart");
+    }
+  });
+
+  it("does not treat M1 arrow-only columns (`dynamic`, `guid`, or `arrowType`) as typed x/card columns", () => {
+    for (const col of [
+      { name: "props", type: "dynamic" },
+      { name: "tenant_id", type: "guid" },
+      { name: "raw", type: "string", arrowType: "Binary" },
+    ]) {
+      // Alone: cannot even draw a KPI card (`DS5002`).
+      expect(suggestRenderKinds([col], 5)).toEqual([]);
+
+      // Paired with 1 numeric column: only `card` is valid (no categorical charts -> no `DS5002`).
+      const withOneNumeric = suggestRenderKinds(
+        [col, { name: "duration_ms", type: "long" }],
+        5,
+      ).map((s) => s.kind);
+      expect(withOneNumeric).toEqual(["card"]);
     }
   });
 

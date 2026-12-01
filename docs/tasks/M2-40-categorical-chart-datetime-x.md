@@ -77,11 +77,15 @@ decision.
       - a result with only numeric columns still gives `DS5002` with the new wording. Update
         `ds5002_barchart_without_string.dstest`, which today uses
         `month: datetime, revenue: real` and will now succeed: move it to a numeric-only result
-        and cover the datetime one as a success case.
+        and cover the datetime one as a success case. *(Broadened during review to allow numeric
+        fallback when ≥2 numeric columns exist; replaced by `ds5002_barchart_single_numeric.dstest`,
+        see D-073 / Follow-ups.)*
 - [x] A `mode: run` case charts the orders query above without `xcolumn` (golden cases under
       `tests/cases/render/` reach the fixture as `'../../data/orders.parquet'`).
 - [x] `visualizeQuery.test.ts` covers a `datetime, real` result offering `columnchart`,
-      `barchart` and `piechart`, and a numeric-only result still not offering them.
+      `barchart` and `piechart`, and a numeric-only result still not offering them. *(Broadened
+      during review: 2+ numeric columns offer categorical charts; single-numeric and arrow-only
+      schemas still do not, see D-073 / Follow-ups.)*
 - [x] `chartOptions.test.ts` covers datetime category labels for `columnchart`, `barchart` and
       `piechart` (short label on the axis, full value in the tooltip).
 - [x] LANGUAGE.md §6.2 matches the new defaults, and DECISIONS.md records the change.

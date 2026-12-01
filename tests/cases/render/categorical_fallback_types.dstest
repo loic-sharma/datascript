@@ -2,11 +2,12 @@
 # else first numeric (LANGUAGE.md §6.2, D-073). (`guid` and `dynamic` are arrow-only until
 # M2-10 / M2-03, after which the same `!is_numeric` rule picks them up automatically.)
 mode: explain
-schema: b(is_vip: bool, revenue: real); ts(elapsed: timespan, revenue: real); i(code: int, revenue: real); dec(price: decimal, revenue: real); nums(year: long, revenue: real, orders: long); rev_bool(revenue: real, is_vip: bool); bool_str(is_vip: bool, customer_id: string, revenue: real)
+schema: b(is_vip: bool, revenue: real); ts(elapsed: timespan, revenue: real); i(code: int, revenue: real); r(bucket: real, revenue: real); dec(price: decimal, revenue: real); nums(year: long, revenue: real, orders: long); rev_bool(revenue: real, is_vip: bool); bool_str(is_vip: bool, customer_id: string, revenue: real)
 ---- query
 from b | render columnchart;
 from ts | render barchart;
 from i | render columnchart;
+from r | render columnchart;
 from dec | render barchart;
 from nums | render columnchart;
 from nums | render piechart;
@@ -21,6 +22,9 @@ render: barchart x=elapsed y=[revenue]
 
 Scan: table `i` (code: int, revenue: real)
 render: columnchart x=code y=[revenue]
+
+Scan: table `r` (bucket: real, revenue: real)
+render: columnchart x=bucket y=[revenue]
 
 Scan: table `dec` (price: decimal, revenue: real)
 render: barchart x=price y=[revenue]

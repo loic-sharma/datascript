@@ -31,5 +31,7 @@ Make `decimal` and `guid` real types. In M1 they exist only as typed nulls (`dec
 - [ ] (from M2-33) Remove the `Type::Guid` guard in `crates/datascript-compiler/src/binder/sources.rs`
       and `crates/datascript-compiler/src/ide/mod.rs` when `arrow::from_arrow_source` maps
       `arrow.uuid` to `guid`.
+- [ ] (from M2-40) Add `"guid"` back to `TYPED_COLUMN_TYPES` in `web/src/components/results/visualizeQuery.ts`
+      (and update `visualizeQuery.test.ts`) once `arrow.uuid` columns are typed in the compiler.
 
 ## Follow-ups

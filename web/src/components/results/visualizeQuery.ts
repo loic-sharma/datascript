@@ -18,6 +18,9 @@ export interface VisualizeRewriteResult {
 }
 
 const NUMERIC_TYPES = new Set(["int", "long", "real", "decimal"]);
+// Mirrors `is_typed` in `datascript-compiler`: `guid` (M2-10) and `dynamic` (M2-03) are
+// projection-only (`arrow_only`) in the compiler until those tasks land, so omit them here
+// to avoid suggesting `DS5002`-invalid charts (e.g. `arrow.json` + 1 numeric column).
 const TYPED_COLUMN_TYPES = new Set([
   "string",
   "int",
@@ -27,16 +30,14 @@ const TYPED_COLUMN_TYPES = new Set([
   "bool",
   "datetime",
   "timespan",
-  "guid",
-  "dynamic",
 ]);
 
 function isNumericSchemaColumn(col: SchemaColumn): boolean {
-  return NUMERIC_TYPES.has(col.type);
+  return !col.arrowType && NUMERIC_TYPES.has(col.type);
 }
 
 function isTypedSchemaColumn(col: SchemaColumn): boolean {
-  return TYPED_COLUMN_TYPES.has(col.type);
+  return !col.arrowType && TYPED_COLUMN_TYPES.has(col.type);
 }
 
 /**
