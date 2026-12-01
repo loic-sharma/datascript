@@ -571,8 +571,8 @@ charts in M1. Columns with no DataScript type (§5.1) fill no role.
 | `table` | none | none | none |
 | `timechart` | `datetime` / first `datetime` | numeric / all numeric | all remaining `string` columns |
 | `linechart`, `areachart` | `datetime` or numeric / first `datetime`, else first numeric | numeric / all remaining numeric | all remaining `string` columns |
-| `barchart`, `columnchart` | any typed column / first `string`, else first non-numeric typed column, else first numeric | numeric / all remaining numeric | none |
-| `piechart` | any typed column / first `string`, else first non-numeric typed column, else first numeric | numeric, exactly one / first remaining numeric | (no series) |
+| `barchart`, `columnchart` | any typed column / first `string`, else first non-numeric typed column, else first numeric (only when another numeric column remains for y, or `ycolumns` is explicit) | numeric / all remaining numeric | none |
+| `piechart` | any typed column / first `string`, else first non-numeric typed column, else first numeric (only when another numeric column remains for y, or `ycolumns` is explicit) | numeric, exactly one / first remaining numeric | (no series) |
 | `scatterchart` | `datetime` or numeric / first numeric | numeric / all remaining numeric | none |
 | `card` | none | all typed columns (not settable) | (no series) |
 

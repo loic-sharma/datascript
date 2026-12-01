@@ -577,7 +577,8 @@ plots. **Roles and types** (§6.2): every kind gets defaults (the old text cover
 defaults never reuse a column; `timespan` is not numeric for charts in M1 because frontends would
 need a unit, and can be added later without breaking specs. *(Amended by D-073: `barchart`,
 `columnchart` and `piechart` fall back to any remaining typed column: first `string`, else first
-non-numeric typed column, else first numeric.)* **KQL alignment** (checked against
+non-numeric typed column, else first numeric when another numeric column remains for y or
+`ycolumns` is explicit.)* **KQL alignment** (checked against
 Microsoft's render docs, 2026-11-21): y defaults to all numeric columns for bar, column and scatter
 charts; `card` shows the first row and takes only `title`; `kind = unstacked` is `default`;
 `piechart` takes `xtitle`, `ytitle` and `legend`. KQL kinds and properties DataScript lacks
@@ -1388,9 +1389,10 @@ PascalCase). This supersedes the PascalCase half of D-062 and the `Column1` nami
 ### D-073 — Categorical charts fall back to any typed column for the x-axis (M2-40)
 **Accepted.** For `barchart`, `columnchart` and `piechart`, the default x-axis is the first unused
 `string` column, else the first unused non-numeric typed column (`datetime`, `bool`, `timespan`,
-`guid`, `dynamic`), else the first unused numeric column (`int`, `long`, `real`, `decimal`), with y
-defaulting to all remaining numeric columns (or the first remaining numeric column for `piechart`)
-(amending D-047 and LANGUAGE.md §6.2).
+`guid`, `dynamic`), else the first unused numeric column (`int`, `long`, `real`, `decimal`) when
+another numeric column remains for y or `ycolumns` is explicit, with y defaulting to all remaining
+numeric columns (or the first remaining numeric column for `piechart`) (amending D-047 and
+LANGUAGE.md §6.2).
 
 - **Why.** Grouping by non-string keys and charting bars (`summarize revenue = sum(amount) by month
   = startofmonth(timestamp)`, `by is_vip`, `by year = datetime_part('year', timestamp)`,

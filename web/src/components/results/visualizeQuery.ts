@@ -19,8 +19,9 @@ export interface VisualizeRewriteResult {
 
 const NUMERIC_TYPES = new Set(["int", "long", "real", "decimal"]);
 // Mirrors `is_typed` in `datascript-compiler`: `guid` (M2-10) and `dynamic` (M2-03) are
-// projection-only (`arrow_only`) in the compiler until those tasks land, so omit them here
-// to avoid suggesting `DS5002`-invalid charts (e.g. `arrow.json` + 1 numeric column).
+// projection-only (`arrow_only`) in the compiler until those tasks land, while WS query results
+// (`datascript-server/src/ws.rs`) send them as `type: "dynamic"` / `"guid"` without `arrowType`.
+// Omit them here so we never suggest `DS5002`-invalid charts (e.g. `arrow.json` + 1 numeric col).
 const TYPED_COLUMN_TYPES = new Set([
   "string",
   "int",
