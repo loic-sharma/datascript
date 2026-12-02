@@ -66,7 +66,7 @@ pub enum CompletionKind {
     Property,
     /// A value from a fixed list: chart kinds, join kinds, render and reader option words.
     Value,
-    /// A tabular `let`.
+    /// A tabular `let` or registered host table.
     Table,
     /// A scalar `let`.
     Variable,
@@ -103,12 +103,53 @@ impl Completion {
     }
 }
 
+/// A host-registered table (`--table`) offered in table-source positions (`from`, `join`, `union`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostTable {
+    /// Unquoted table name (quoted with `['...']` automatically when needed).
+    pub name: String,
+    /// Optional detail shown next to the completion item (defaults to `"host table"`).
+    pub detail: Option<String>,
+}
+
+impl HostTable {
+    /// Creates a host table entry with the default `"host table"` detail.
+    pub fn new(name: impl Into<String>) -> Self {
+        HostTable {
+            name: name.into(),
+            detail: None,
+        }
+    }
+
+    /// Creates a host table entry with a custom detail string (e.g. `"host table (orders.csv)"`).
+    pub fn with_detail(name: impl Into<String>, detail: impl Into<String>) -> Self {
+        HostTable {
+            name: name.into(),
+            detail: Some(detail.into()),
+        }
+    }
+}
+
 /// What can be written at byte `offset` of `src`, whose analysis is `analysis`.
 ///
 /// `analysis` must be the [`check`](crate::check) of exactly this text: its stage schemas give
 /// the columns and its HIR the `let` types. Items are not filtered by the word being typed;
 /// editors filter and rank them as the user types.
 pub fn complete(src: &SourceFile, analysis: &Analysis, offset: usize) -> Completions {
+    complete_with_host_tables(src, analysis, offset, &[])
+}
+
+/// Like [`complete`], also offering `host_tables` in table-source positions (`from`, `join`,
+/// `union`) next to tabular `let`s.
+///
+/// Any host table whose name is shadowed by a `let` in scope before `offset` is omitted. Duplicate
+/// entries in `host_tables` resolve last-wins, matching `DataFusionEngine::with_table`.
+pub fn complete_with_host_tables(
+    src: &SourceFile,
+    analysis: &Analysis,
+    offset: usize,
+    host_tables: &[HostTable],
+) -> Completions {
     let text = src.text();
     let offset = floor_char_boundary(text, offset);
     let doc = Doc::new(text, analysis);
@@ -134,7 +175,7 @@ pub fn complete(src: &SourceFile, analysis: &Analysis, offset: usize) -> Complet
     }
     let lets = doc.lets_before(offset);
     let context = classify(&doc, &cursor);
-    fill(&mut out, &lets, context);
+    fill(&mut out, &lets, host_tables, context);
     // Columns keep their table order; everything else is alphabetical within its kind.
     out.items.sort_by(|a, b| {
         a.kind.cmp(&b.kind).then_with(|| {
@@ -752,13 +793,13 @@ fn in_reader_call(prev: &SyntaxToken) -> Option<Context> {
     })
 }
 
-fn fill(out: &mut Completions, lets: &[LetInfo], context: Context) {
+fn fill(out: &mut Completions, lets: &[LetInfo], host_tables: &[HostTable], context: Context) {
     let items = &mut out.items;
     match context {
         Context::Nothing => {}
         Context::Both(contexts) => {
             for context in contexts {
-                fill(out, lets, context);
+                fill(out, lets, host_tables, context);
             }
         }
         Context::StatementStart => statement_start(out),
@@ -776,7 +817,7 @@ fn fill(out: &mut Completions, lets: &[LetInfo], context: Context) {
             }
         }
         Context::Source { with_from } => {
-            source_items(items, lets, with_from);
+            source_items(items, lets, host_tables, with_from);
             out.files = Some(FileCompletion {
                 dir: String::new(),
                 quote: None,
@@ -786,7 +827,7 @@ fn fill(out: &mut Completions, lets: &[LetInfo], context: Context) {
             items.push(
                 Completion::plain("kind =", CompletionKind::Keyword).snippet("kind = ${1:inner} "),
             );
-            source_items(items, lets, false);
+            source_items(items, lets, host_tables, false);
             out.files = Some(FileCompletion {
                 dir: String::new(),
                 quote: None,
@@ -974,9 +1015,14 @@ fn string_let_items(items: &mut Vec<Completion>, lets: &[LetInfo]) {
     }
 }
 
-/// Tables: tabular `let`s, scalar `let`s bound to strings (paths), and reader functions after
-/// `from`. Files are listed by the frontend.
-fn source_items(items: &mut Vec<Completion>, lets: &[LetInfo], with_from: bool) {
+/// Tables: tabular `let`s, host tables (not shadowed by a `let`), scalar `let`s bound to strings
+/// (paths), and reader functions after `from`. Files are listed by the frontend.
+fn source_items(
+    items: &mut Vec<Completion>,
+    lets: &[LetInfo],
+    host_tables: &[HostTable],
+    with_from: bool,
+) {
     for l in lets {
         if let LetKind::Table(columns) = &l.kind {
             let detail = match columns {
@@ -988,6 +1034,22 @@ fn source_items(items: &mut Vec<Completion>, lets: &[LetInfo], with_from: bool) 
             );
         }
     }
+    // Deduplicate host tables last-wins, skipping any name shadowed by a `let` in scope.
+    let mut host_items: Vec<Completion> = Vec::new();
+    for t in host_tables {
+        if lets.iter().any(|l| l.name == t.name) {
+            continue;
+        }
+        let label = display_name(&t.name);
+        let detail = t.detail.clone().unwrap_or_else(|| "host table".to_owned());
+        let item = Completion::plain(label, CompletionKind::Table).detail(detail);
+        if let Some(existing) = host_items.iter_mut().find(|c| c.label == item.label) {
+            *existing = item;
+        } else {
+            host_items.push(item);
+        }
+    }
+    items.extend(host_items);
     string_let_items(items, lets);
     if with_from {
         let catalog = FunctionCatalog::builtin();

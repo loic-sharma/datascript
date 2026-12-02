@@ -10,6 +10,7 @@ import type {
   FileListResponse,
   HoverResponse,
   IdeRequest,
+  IdeRequestOptions,
   ListFilesOptions,
   RunEvent,
   RunHandle,
@@ -383,30 +384,39 @@ export class ServerRuntime implements Runtime {
     this.closeSocketCleanly();
   }
 
-  complete(_req: IdeRequest): Promise<CompletionResponse> {
-    return Promise.reject(
-      new RuntimeError(
-        "not_implemented",
-        "ServerRuntime.complete is not implemented yet (lands in M4-04)",
-      ),
-    );
+  async complete(
+    req: IdeRequest,
+    options?: IdeRequestOptions,
+  ): Promise<CompletionResponse> {
+    return this.requestJson<CompletionResponse>("/api/complete", {
+      method: "POST",
+      body: req,
+      signal: options?.signal,
+    });
   }
 
-  hover(_req: IdeRequest): Promise<HoverResponse | null> {
-    return Promise.reject(
-      new RuntimeError(
-        "not_implemented",
-        "ServerRuntime.hover is not implemented yet (lands in M4-04)",
-      ),
-    );
+  async hover(
+    req: IdeRequest,
+    options?: IdeRequestOptions,
+  ): Promise<HoverResponse | null> {
+    return this.requestJson<HoverResponse | null>("/api/hover", {
+      method: "POST",
+      body: req,
+      signal: options?.signal,
+    });
   }
 
-  signatureHelp(_req: IdeRequest): Promise<SignatureHelpResponse | null> {
-    return Promise.reject(
-      new RuntimeError(
-        "not_implemented",
-        "ServerRuntime.signatureHelp is not implemented yet (lands in M4-04)",
-      ),
+  async signatureHelp(
+    req: IdeRequest,
+    options?: IdeRequestOptions,
+  ): Promise<SignatureHelpResponse | null> {
+    return this.requestJson<SignatureHelpResponse | null>(
+      "/api/signature-help",
+      {
+        method: "POST",
+        body: req,
+        signal: options?.signal,
+      },
     );
   }
 
@@ -730,8 +740,17 @@ export class ServerRuntime implements Runtime {
 
   private async requestJson<T>(
     path: string,
-    options: { method: string; body?: unknown; keepalive?: boolean },
+    options: {
+      method: string;
+      body?: unknown;
+      keepalive?: boolean;
+      signal?: AbortSignal;
+    },
   ): Promise<T> {
+    if (options.signal?.aborted) {
+      throw new RuntimeError("aborted", `Request to ${path} was aborted`);
+    }
+
     const url = `${this.baseUrl}${path}`;
     const headers: Record<string, string> = {
       Accept: "application/json",
@@ -766,14 +785,26 @@ export class ServerRuntime implements Runtime {
     let controller: AbortController | undefined;
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
+    let callerAborted = false;
+    let onCallerAbort: (() => void) | undefined;
 
-    if (this.timeoutMs > 0 && Number.isFinite(this.timeoutMs)) {
+    const hasTimeout = this.timeoutMs > 0 && Number.isFinite(this.timeoutMs);
+    if (hasTimeout || options.signal) {
       controller = new AbortController();
       init.signal = controller.signal;
-      timeoutHandle = setTimeout(() => {
-        timedOut = true;
-        controller?.abort();
-      }, this.timeoutMs);
+      if (hasTimeout) {
+        timeoutHandle = setTimeout(() => {
+          timedOut = true;
+          controller?.abort();
+        }, this.timeoutMs);
+      }
+      if (options.signal) {
+        onCallerAbort = () => {
+          callerAborted = true;
+          controller?.abort();
+        };
+        options.signal.addEventListener("abort", onCallerAbort, { once: true });
+      }
     }
 
     try {
@@ -781,11 +812,21 @@ export class ServerRuntime implements Runtime {
       try {
         response = await this.fetchImpl(url, init);
       } catch (cause) {
+        if (callerAborted) {
+          throw new RuntimeError("aborted", `Request to ${path} was aborted`, {
+            cause,
+          });
+        }
         throw this.classifyTransportError(path, timedOut, cause);
       }
 
       if (!response.ok) {
         const err = await responseToRuntimeError(response);
+        if (callerAborted) {
+          throw new RuntimeError("aborted", `Request to ${path} was aborted`, {
+            cause: err,
+          });
+        }
         if (timedOut) {
           throw new RuntimeError(
             "timeout",
@@ -799,6 +840,11 @@ export class ServerRuntime implements Runtime {
       try {
         return (await response.json()) as T;
       } catch (cause) {
+        if (callerAborted) {
+          throw new RuntimeError("aborted", `Request to ${path} was aborted`, {
+            cause,
+          });
+        }
         if (timedOut || isTimeoutError(cause)) {
           throw this.classifyTransportError(path, timedOut, cause);
         }
@@ -820,6 +866,9 @@ export class ServerRuntime implements Runtime {
       }
       if (timeoutHandle !== undefined) {
         clearTimeout(timeoutHandle);
+      }
+      if (options.signal && onCallerAbort) {
+        options.signal.removeEventListener("abort", onCallerAbort);
       }
     }
   }

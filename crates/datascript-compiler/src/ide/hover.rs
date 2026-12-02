@@ -76,14 +76,23 @@ pub fn hover(src: &SourceFile, analysis: &Analysis, offset: usize) -> Option<Hov
                 let f = FunctionCatalog::builtin().lookup(&name).ok()?;
                 return Some(at(function_markdown(f)));
             }
-            // A pipeline's source: a tabular `let`, or a scalar `let` naming a file.
+            // A pipeline's source: a tabular `let`, a scalar `let` naming a file, or a host table.
             if grand.as_ref().is_some_and(|g| {
                 matches!(
                     g.kind(),
                     SyntaxKind::PIPELINE | SyntaxKind::JOIN_OP | SyntaxKind::UNION_OP
                 )
             }) {
-                return let_hover(&doc, &name, Some(&parent)).map(at);
+                return let_hover(&doc, &name, Some(&parent))
+                    .or_else(|| {
+                        let cols = doc.output_of(&parent)?;
+                        Some(format!(
+                            "```ds\n{}: table\n```\n\n{}",
+                            display_name(&name),
+                            columns_list(&cols)
+                        ))
+                    })
+                    .map(at);
             }
             // `$left.col` or `$right.col` in `join ... on`: resolve against that side only.
             if let Some(op) = operator_of(&token)

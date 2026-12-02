@@ -2,15 +2,14 @@
 //! lexer, Tab completion and persistent history.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use datascript_compiler::ide::{Completion, CompletionKind, FileCompletion};
+use datascript_compiler::ide::{CompletionKind, FileCompletion};
 use datascript_compiler::source::format_of_path;
 use datascript_diagnostics::FileId;
-use datascript_syntax::{OPERATOR_NAMES, SyntaxKind, display_name, lex};
+use datascript_syntax::{OPERATOR_NAMES, SyntaxKind, lex};
 use nu_ansi_term::{Color, Style};
 use reedline::{
     ColumnarMenu, Completer, Emacs, FileBackedHistory, Highlighter, InputMode, KeyCode,
@@ -21,7 +20,7 @@ use reedline::{
 
 use super::session::{COMMANDS, CompletionContext, MetaAction};
 use super::{Printer, ReplSession, Step, input};
-use crate::args::{ColorChoice, TableArg};
+use crate::args::ColorChoice;
 
 /// History entries kept.
 const HISTORY_SIZE: usize = 1000;
@@ -288,9 +287,10 @@ fn style_of(kind: SyntaxKind, text: &str) -> Style {
 /// The most file names one completion lists (same cap as the language server).
 const MAX_FILES: usize = 500;
 
-/// Completes columns, operators, functions, saved lets, keywords, files, host tables and meta
-/// commands. Language items come from `datascript_compiler::ide::complete` over the saved lets
-/// and the current input (M3-07); meta commands and host tables are added by the REPL.
+/// Completes columns, operators, functions, saved lets, host tables, keywords, files and meta
+/// commands. Language items and host tables come from
+/// `datascript_compiler::ide::complete_with_host_tables` over the saved lets and the current
+/// input (M3-07, M4-33); meta commands and file listings are added by the REPL.
 struct DsCompleter {
     context: Arc<Mutex<CompletionContext>>,
     runtime: tokio::runtime::Handle,
@@ -379,14 +379,8 @@ fn complete_query(
     let typed = &line[start..pos];
     let space_follows = line[end..].starts_with(char::is_whitespace);
 
-    let mut items = completions.items;
-    if is_table_position(line, start, completions.files.as_ref()) {
-        let shadowed = context.let_names_before(line, pos);
-        add_host_tables(&mut items, context.tables(), &shadowed);
-    }
-
     let mut out = Vec::new();
-    for item in items {
+    for item in completions.items {
         // Reedline cannot expand LSP snippets (`$0`, `${1:name}`), so insert the plain label.
         let value = if item.snippet {
             item.label
@@ -418,54 +412,6 @@ fn complete_query(
     }
 
     out
-}
-
-/// Whether the cursor is in a table-source position (`from`, `join`, `union`) where a host table
-/// name fits, rather than inside quotes or a reader call (`read_csv(`).
-fn is_table_position(text: &str, start: usize, files: Option<&FileCompletion>) -> bool {
-    if !files.is_some_and(|f| f.quote.is_none()) {
-        return false;
-    }
-    let prev = lex(&text[..start], FileId(0))
-        .tokens
-        .into_iter()
-        .rev()
-        .find(|t| !t.kind.is_trivia());
-    !matches!(prev.map(|t| t.kind), Some(SyntaxKind::L_PAREN))
-}
-
-/// Adds host tables (`--table name=path`) alongside tabular lets, skipping any name already
-/// shadowed by a `let` in scope. Duplicate table names resolve last-wins.
-fn add_host_tables(items: &mut Vec<Completion>, tables: &[TableArg], shadowed: &HashSet<String>) {
-    let mut extra: Vec<Completion> = Vec::new();
-    for t in tables {
-        if shadowed.contains(&t.name) {
-            continue;
-        }
-        let label = display_name(&t.name);
-        if items.iter().any(|i| i.label == label) {
-            continue;
-        }
-        let completion = Completion {
-            insert: label.clone(),
-            label,
-            kind: CompletionKind::Table,
-            detail: Some(format!("host table ({})", t.path)),
-            documentation: None,
-            snippet: false,
-        };
-        if let Some(existing) = extra.iter_mut().find(|c| c.label == completion.label) {
-            *existing = completion;
-        } else {
-            extra.push(completion);
-        }
-    }
-    extra.sort_by(|a, b| a.label.cmp(&b.label));
-    let insert_at = items
-        .iter()
-        .position(|i| i.kind > CompletionKind::Table)
-        .unwrap_or(items.len());
-    items.splice(insert_at..insert_at, extra);
 }
 
 /// Lists data files and directories in `dir` matching `typed`, matching the language server's
@@ -546,6 +492,7 @@ mod tests {
     use datascript_engine::{FixedClock, Session};
 
     use super::*;
+    use crate::args::TableArg;
 
     fn workspace_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -826,26 +773,6 @@ mod tests {
             Some("host table (tests/data/customers.csv)")
         );
         assert_eq!(values(&repl, &rt, "from orders | where na"), ["name"]);
-
-        // `add_host_tables` itself also deduplicates last-wins within `extra`.
-        let mut completions = Vec::new();
-        let dupes = [
-            TableArg {
-                name: "t".into(),
-                path: "first.csv".into(),
-            },
-            TableArg {
-                name: "t".into(),
-                path: "second.csv".into(),
-            },
-        ];
-        add_host_tables(&mut completions, &dupes, &HashSet::new());
-        assert_eq!(completions.len(), 1);
-        assert_eq!(completions[0].label, "t");
-        assert_eq!(
-            completions[0].detail.as_deref(),
-            Some("host table (second.csv)")
-        );
     }
 
     #[test]

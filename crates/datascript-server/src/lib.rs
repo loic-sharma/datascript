@@ -11,6 +11,7 @@ mod api;
 mod assets;
 mod auth;
 mod files;
+mod ide;
 mod path_guard;
 mod prefs;
 mod watcher;
@@ -39,6 +40,10 @@ pub use assets::CONTENT_SECURITY_POLICY;
 pub use files::{
     CreateFileRequest, FileDocument, FileEntry, FileListResponse, MAX_EDITABLE_FILE_BYTES,
     WriteFileRequest, WriteResult, compute_file_version,
+};
+pub use ide::{
+    CompletionItem, CompletionItemKind, CompletionResponse, HoverResponse, IdeRequest,
+    SignatureHelpResponse, SignatureInfo, SignatureParameter,
 };
 pub use path_guard::{FileEntryKind, WorkspaceFileKind};
 pub use prefs::{DEFAULT_ROW_LIMIT, PrefsPatch, Theme, WorkspacePrefs};
@@ -217,6 +222,19 @@ impl BoundServer {
             .route(
                 "/check",
                 post(api::post_check).layer(DefaultBodyLimit::max(MAX_DOCUMENT_JSON_BODY_BYTES)),
+            )
+            .route(
+                "/complete",
+                post(ide::post_complete).layer(DefaultBodyLimit::max(MAX_DOCUMENT_JSON_BODY_BYTES)),
+            )
+            .route(
+                "/hover",
+                post(ide::post_hover).layer(DefaultBodyLimit::max(MAX_DOCUMENT_JSON_BODY_BYTES)),
+            )
+            .route(
+                "/signature-help",
+                post(ide::post_signature_help)
+                    .layer(DefaultBodyLimit::max(MAX_DOCUMENT_JSON_BODY_BYTES)),
             )
             .route("/schema", get(api::get_schema))
             .route("/files", get(files::get_files))

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use datascript_compiler::hir::Column;
-use datascript_compiler::ide::{self, Completions};
+use datascript_compiler::ide::{self, Completions, HostTable};
 use datascript_compiler::ir::RenderSpec;
 use datascript_compiler::{Analysis, StitchedProgram};
 use datascript_diagnostics::{Diagnostic, FileId, SourceFile, Span, did_you_mean};
@@ -752,49 +752,9 @@ pub struct CompletionContext {
 }
 
 impl CompletionContext {
-    /// The host tables registered with `--table`.
-    pub fn tables(&self) -> &[TableArg] {
-        &self.tables
-    }
-
     /// The directory relative file paths resolve against.
     pub fn base_dir(&self) -> &Path {
         &self.base_dir
-    }
-
-    /// Names of `let` bindings in scope at byte offset `pos` of `line`: kept saved lets plus any
-    /// `let` statement in `line` that ends at or before `pos`. Used to skip host tables shadowed
-    /// by a non-table `let` until `ide::complete` accepts host tables (M4-04).
-    pub fn let_names_before(&self, line: &str, pos: usize) -> HashSet<String> {
-        let pos = line.floor_char_boundary(pos.min(line.len()));
-        let parsed = parse(line, FileId(0));
-        let mut defined = HashSet::new();
-        let mut in_line = Vec::new();
-        for stmt in parsed.program().statements() {
-            if let Stmt::Let(let_stmt) = stmt
-                && let Some(name) = let_stmt.name().and_then(|n| n.text())
-            {
-                let end = usize::from(let_stmt.syntax().text_range().end());
-                if end <= pos {
-                    in_line.push(name.clone());
-                }
-                defined.insert(name);
-            }
-        }
-        let defined_refs: HashSet<&str> = defined.iter().map(String::as_str).collect();
-        let removed = removed_lets(
-            self.saved
-                .iter()
-                .map(|l| (l.name.as_str(), l.names.as_slice())),
-            &defined_refs,
-        );
-        self.saved
-            .iter()
-            .zip(removed)
-            .filter(|(_, r)| !*r)
-            .map(|(l, _)| l.name.clone())
-            .chain(in_line)
-            .collect()
     }
 
     /// Computes compiler completions for `line` at byte offset `pos`.
@@ -837,8 +797,13 @@ impl CompletionContext {
         let offset = program
             .stitched_offset(input_file, len32(&line[..pos]))
             .expect("input buffer is pushed to the stitched program") as usize;
+        let host_tables: Vec<HostTable> = self
+            .tables
+            .iter()
+            .map(|t| HostTable::with_detail(&t.name, format!("host table ({})", t.path)))
+            .collect();
         match catch_panic(Some(PROGRAM_FILE), "completing", || {
-            ide::complete(&src, &analysis, offset)
+            ide::complete_with_host_tables(&src, &analysis, offset, &host_tables)
         }) {
             Ok(mut completions) => {
                 completions.start = completions.start.saturating_sub(prefix_len).min(pos);

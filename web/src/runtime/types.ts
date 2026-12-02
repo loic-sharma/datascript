@@ -397,17 +397,42 @@ export interface IdeRequest {
   offset: number;
 }
 
+export interface IdeRequestOptions {
+  /** Optional abort signal to cancel stale IDE requests when typing or moving the cursor. */
+  readonly signal?: AbortSignal;
+}
+
+export type CompletionItemKind =
+  | "column"
+  | "property"
+  | "value"
+  | "table"
+  | "variable"
+  | "function"
+  | "operator"
+  | "keyword"
+  | "file"
+  | "folder";
+
 export interface CompletionItem {
   label: string;
-  kind: string;
+  kind: CompletionItemKind;
   detail?: string;
   documentation?: string;
+  /** Replacement text (or LSP-style snippet when `snippet` is `true`). Defaults to `label`. */
   insertText?: string;
+  /** Whether `insertText` contains snippet placeholders (`$0`, `${1:name}`). */
+  snippet?: boolean;
+  /** Whether accepting this item should immediately re-trigger completion (e.g. folder paths). */
+  retrigger?: boolean;
 }
 
 export interface CompletionResponse {
+  /** Start offset (UTF-16 code units in the target cell) of the range to replace. */
+  from: number;
+  /** End offset (UTF-16 code units in the target cell) of the range to replace. */
+  to: number;
   items: CompletionItem[];
-  isIncomplete?: boolean;
 }
 
 export interface HoverResponse {
@@ -417,18 +442,22 @@ export interface HoverResponse {
 
 export interface SignatureParameter {
   label: string;
-  documentation?: string;
+  /** Start offset in UTF-16 code units within `SignatureInfo.label`. */
+  start: number;
+  /** End offset (exclusive) in UTF-16 code units within `SignatureInfo.label`. */
+  end: number;
 }
 
 export interface SignatureInfo {
   label: string;
   documentation?: string;
   parameters: SignatureParameter[];
+  activeParameter?: number;
 }
 
 export interface SignatureHelpResponse {
   signatures: SignatureInfo[];
-  activeSignature?: number;
+  activeSignature: number;
   activeParameter?: number;
 }
 
@@ -474,9 +503,18 @@ export interface Runtime {
   // Language & execution
   check(req: CheckRequest): Promise<CheckResponse>;
   run(req: RunRequest, onEvent: (ev: RunEvent) => void): RunHandle;
-  complete(req: IdeRequest): Promise<CompletionResponse>;
-  hover(req: IdeRequest): Promise<HoverResponse | null>;
-  signatureHelp(req: IdeRequest): Promise<SignatureHelpResponse | null>;
+  complete(
+    req: IdeRequest,
+    options?: IdeRequestOptions,
+  ): Promise<CompletionResponse>;
+  hover(
+    req: IdeRequest,
+    options?: IdeRequestOptions,
+  ): Promise<HoverResponse | null>;
+  signatureHelp(
+    req: IdeRequest,
+    options?: IdeRequestOptions,
+  ): Promise<SignatureHelpResponse | null>;
   schemaOf(source: string): Promise<SchemaResponse>;
   exportResult(req: ExportRequest): Promise<void>;
 
