@@ -1,0 +1,24 @@
+# Unsupported nested Parquet columns (`FixedSizeList`, `Struct` containing `Binary`) remain
+# projection-only (`DS2008`) per D-074 / LANGUAGE.md §5.1.
+mode: check
+---- query
+from '../../data/parquet_nested_unsupported.parquet' | project id, fixed, with_bin;
+from '../../data/parquet_nested_unsupported.parquet' | project fixed[0], with_bin.raw
+---- expected
+error[DS2008]: column `fixed` has a type DataScript cannot use yet
+  --> query:2:64
+  |
+2 | from '../../data/parquet_nested_unsupported.parquet' | project fixed[0], with_bin.raw
+  |                                                                ^^^^^ this column is `FixedSizeList(2 x Int64)` in Arrow
+  |
+  = help: it can only be projected as it is: `project fixed`, `project-away fixed`
+  = note: column `fixed` was read from ../../data/parquet_nested_unsupported.parquet
+
+error[DS2008]: column `with_bin` has a type DataScript cannot use yet
+  --> query:2:74
+  |
+2 | from '../../data/parquet_nested_unsupported.parquet' | project fixed[0], with_bin.raw
+  |                                                                          ^^^^^^^^ this column is `Struct("raw": Binary)` in Arrow
+  |
+  = help: it can only be projected as it is: `project with_bin`, `project-away with_bin`
+  = note: column `with_bin` was read from ../../data/parquet_nested_unsupported.parquet

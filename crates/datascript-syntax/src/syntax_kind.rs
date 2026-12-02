@@ -238,6 +238,14 @@ syntax_kinds! {
     IN_EXPR,
     /// `x between (lo .. hi)` or `x !between (lo .. hi)`
     BETWEEN_EXPR,
+    /// `dynamic(...)`: a JSON-like dynamic literal.
+    DYNAMIC_LITERAL,
+    /// `[v1, v2]` (or `['a']` as a single-element array) inside `dynamic(...)`.
+    DYNAMIC_ARRAY,
+    /// `{"k": v, ...}` inside `dynamic(...)`.
+    DYNAMIC_OBJECT,
+    /// `"k": v` inside a `DYNAMIC_OBJECT`.
+    DYNAMIC_ENTRY,
 }
 
 impl SyntaxKind {

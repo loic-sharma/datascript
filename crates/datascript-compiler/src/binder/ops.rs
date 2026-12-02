@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use datascript_diagnostics::codes::{DS1001, DS1005, DS1032, DS2003, DS2030};
+use datascript_diagnostics::codes::{DS1001, DS1005, DS1032, DS2003, DS2030, DS2231};
 use datascript_diagnostics::{Diagnostic, Span, Suggestion, did_you_mean};
 use datascript_syntax::ast::{self, AstNode, SortDirection};
 use datascript_syntax::display_name;
@@ -358,7 +358,12 @@ impl Binder<'_> {
                 continue;
             };
             let bound = self.expr(&expr, &row);
-            let bound = self.value_sink(bound);
+            let mut bound = self.value_sink(bound);
+            if bound.ty == Type::Dynamic {
+                let text = self.text[bound.span.range()].to_string();
+                self.reject_dynamic_key(bound.span, "`summarize ... by`", &text);
+                bound = Expr::error(bound.span);
+            }
             let naming = match naming {
                 Naming::Generated => match columns_read(&bound).into_iter().collect::<Vec<_>>()[..]
                 {
@@ -480,7 +485,12 @@ impl Binder<'_> {
             agg: Agg::Row(place),
         };
         let bound = self.expr(&expr, &cx);
-        let bound = self.value_sink(bound);
+        let mut bound = self.value_sink(bound);
+        if bound.ty == Type::Dynamic {
+            let text = self.text[bound.span.range()].to_string();
+            self.reject_dynamic_key(bound.span, place, &text);
+            bound = Expr::error(bound.span);
+        }
         let direction = key.direction();
         let descending = match direction {
             Some(SortDirection::Desc) => true,
@@ -507,7 +517,31 @@ impl Binder<'_> {
         op: &ast::DistinctOp,
         columns: &Option<Vec<Column>>,
     ) -> (Op, Option<Vec<Column>>) {
-        if op.star_token().is_some() {
+        if let Some(star) = op.star_token() {
+            if let Some(cols) = columns {
+                let dyn_cols: Vec<String> = cols
+                    .iter()
+                    .filter(|c| c.ty == Type::Dynamic)
+                    .map(|c| format!("`{}`", display_name(&c.name)))
+                    .collect();
+                if !dyn_cols.is_empty() {
+                    let range = star.text_range();
+                    let star_span = Span::new(self.file, range.start().into(), range.end().into());
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            DS2231,
+                            "cannot use `distinct *` when the table has `dynamic` columns",
+                        )
+                        .primary(star_span, "includes `dynamic` columns")
+                        .note(format!("`dynamic` columns: {}", dyn_cols.join(", ")))
+                        .help(
+                            "remove the `dynamic` columns with `project-away`, or list the scalar \
+                             columns after `distinct`",
+                        ),
+                    );
+                    return (Op::Error, None);
+                }
+            }
             let names = columns.iter().flatten().map(|c| c.name.clone()).collect();
             return (Op::Distinct(names), columns.clone());
         }
@@ -543,6 +577,12 @@ impl Binder<'_> {
                 }
                 continue;
             };
+            if bound.ty == Type::Dynamic {
+                known = false;
+                let text = self.text[span.range()].to_string();
+                self.reject_dynamic_key(span, "`distinct`", &text);
+                continue;
+            }
             if let Some(first_span) = first.get(name) {
                 self.duplicate_name(name, span, *first_span, true);
                 continue;
@@ -620,6 +660,13 @@ impl Binder<'_> {
             d = d.help(format!(
                 "convert it to one type before the `union`: `union {inner}`"
             ));
+        } else if was == Type::Dynamic {
+            let from_dyn = format!("to{is}");
+            if self.catalog.lookup(&from_dyn).is_ok() {
+                d = d.help(format!(
+                    "convert `{name}` to `{is}` before the `union`: `| extend {name} = {from_dyn}({name})`"
+                ));
+            }
         }
         d
     }

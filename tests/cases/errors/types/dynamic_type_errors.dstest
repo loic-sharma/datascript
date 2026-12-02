@@ -1,0 +1,305 @@
+# Type errors on `dynamic` across operators, functions, union, render, and unsupported nested Parquet.
+mode: check
+schema: 'events.ndjson'(id: long, when: datetime, dur: timespan, props: dynamic, other: dynamic); 'strings.csv'(id: long, props: string)
+---- query
+from 'events.ndjson' | where props < 1;
+from 'events.ndjson' | where props < other;
+from 'events.ndjson' | project props + 1;
+from 'events.ndjson' | project props % 2.5;
+from 'events.ndjson' | project -props;
+from 'events.ndjson' | where props and true;
+from 'events.ndjson' | where not props;
+from 'events.ndjson' | where props;
+from 'events.ndjson' | where props has "a";
+from 'events.ndjson' | where props =~ "a";
+from 'events.ndjson' | where props =~ other;
+from 'events.ndjson' | where props in~ ("a");
+from 'events.ndjson' | where props == when;
+from 'events.ndjson' | where props == dur;
+from 'events.ndjson' | where props in (1, dynamic(2));
+from 'events.ndjson' | where props in (1, "a");
+from 'events.ndjson' | where "a" in (props, "b");
+from 'events.ndjson' | project null.a, null[0];
+from 'events.ndjson' | project dynamic(9223372036854775808), dynamic(1e400);
+from 'events.ndjson' | summarize min(props), max(props), dcount(props);
+from 'events.ndjson' | project strlen(props);
+from 'events.ndjson' | project iff(true, props, "a");
+from 'events.ndjson' | union 'strings.csv';
+from 'events.ndjson' | project id, props | render barchart with (xcolumn = props, ycolumns = id);
+from 'events.ndjson' | project id, props | render columnchart with (xcolumn = id, ycolumns = props);
+from 'events.ndjson' | project when, id, props | render columnchart with (xcolumn = when, ycolumns = id, series = props)
+---- expected
+error[DS2003]: cannot compare `dynamic` with `long`
+  --> query:1:30
+  |
+1 | from 'events.ndjson' | where props < 1;
+  |                              ^^^^^   - this is `long`
+  |                              |
+  |                              this is `dynamic` (column `props` was read from events.ndjson)
+  |
+  = help: convert the `dynamic` value first: `tolong(props) < 1`
+
+error[DS2003]: values of type `dynamic` cannot be ordered with `<`
+  --> query:2:30
+  |
+2 | from 'events.ndjson' | where props < other;
+  |                              ^^^^^   ----- this is `dynamic` (column `other` was read from events.ndjson)
+  |                              |
+  |                              this is `dynamic` (column `props` was read from events.ndjson)
+  |
+  = help: `dynamic` values have no order; convert both sides first, e.g. `tolong(...)`, `toreal(...)` or `tostring(...)`
+
+error[DS2003]: cannot add `dynamic` and `long`
+  --> query:3:32
+  |
+3 | from 'events.ndjson' | project props + 1;
+  |                                ^^^^^   - this is `long`
+  |                                |
+  |                                this is `dynamic` (column `props` was read from events.ndjson)
+  |
+  = help: convert the `dynamic` value first: `tolong(props) + 1`
+
+error[DS2003]: cannot compute the remainder of `dynamic` divided by `real`
+  --> query:4:32
+  |
+4 | from 'events.ndjson' | project props % 2.5;
+  |                                ^^^^^   --- this is `real`
+  |                                |
+  |                                this is `dynamic` (column `props` was read from events.ndjson)
+
+error[DS2003]: cannot negate `dynamic`
+  --> query:5:33
+  |
+5 | from 'events.ndjson' | project -props;
+  |                                 ^^^^^ this is `dynamic` (column `props` was read from events.ndjson)
+  |
+  = help: convert the `dynamic` value first, e.g. `-tolong(props)` or `-toreal(props)`
+
+error[DS2003]: `and` needs two `bool` values, found `dynamic` and `bool`
+  --> query:6:30
+  |
+6 | from 'events.ndjson' | where props and true;
+  |                              ^^^^^     ---- this is `bool`
+  |                              |
+  |                              this is `dynamic` (column `props` was read from events.ndjson)
+  |
+  = help: convert the `dynamic` value to `bool` first: `tobool(props)`
+
+error[DS2003]: `not` needs a `bool`, found `dynamic`
+  --> query:7:34
+  |
+7 | from 'events.ndjson' | where not props;
+  |                                  ^^^^^ this is `dynamic` (column `props` was read from events.ndjson)
+  |
+  = help: convert the `dynamic` value first: `not tobool(props)`
+
+error[DS2001]: `where` needs a `bool` condition, found `dynamic`
+  --> query:8:30
+  |
+8 | from 'events.ndjson' | where props;
+  |                              ^^^^^ this is `dynamic` (column `props` was read from events.ndjson)
+  |
+  = help: convert it to `bool` with `tobool(props)`, or compare it, e.g. `props == true`
+
+error[DS2003]: `has` needs two strings, found `dynamic` and `string`
+  --> query:9:30
+  |
+9 | from 'events.ndjson' | where props has "a";
+  |                              ^^^^^     --- this is `string`
+  |                              |
+  |                              this is `dynamic` (column `props` was read from events.ndjson)
+  |
+  = help: convert it to a string first: `tostring(props)`
+
+error[DS2003]: `=~` needs two strings, found `dynamic` and `string`
+   --> query:10:30
+   |
+10 | from 'events.ndjson' | where props =~ "a";
+   |                              ^^^^^    --- this is `string`
+   |                              |
+   |                              this is `dynamic` (column `props` was read from events.ndjson)
+   |
+   = help: convert it to a string first: `tostring(props)`
+
+error[DS2003]: `=~` needs two strings, found `dynamic` and `dynamic`
+   --> query:11:30
+   |
+11 | from 'events.ndjson' | where props =~ other;
+   |                              ^^^^^    ----- this is `dynamic` (column `other` was read from events.ndjson)
+   |                              |
+   |                              this is `dynamic` (column `props` was read from events.ndjson)
+   |
+   = help: convert both sides to strings first: `tostring(props)` and `tostring(other)`
+
+error[DS2003]: `=~` needs two strings, found `dynamic` and `string`
+   --> query:12:30
+   |
+12 | from 'events.ndjson' | where props in~ ("a");
+   |                              ^^^^^      --- this is `string`
+   |                              |
+   |                              this is `dynamic` (column `props` was read from events.ndjson)
+   |
+   = help: convert it to a string first: `tostring(props)`
+
+error[DS2003]: cannot compare `dynamic` with `datetime`
+   --> query:13:30
+   |
+13 | from 'events.ndjson' | where props == when;
+   |                              ^^^^^    ---- this is `datetime` (column `when` was read from events.ndjson)
+   |                              |
+   |                              this is `dynamic` (column `props` was read from events.ndjson)
+   |
+   = help: convert the `dynamic` value first: `todatetime(props) == when`
+
+error[DS2003]: cannot compare `dynamic` with `timespan`
+   --> query:14:30
+   |
+14 | from 'events.ndjson' | where props == dur;
+   |                              ^^^^^    --- this is `timespan` (column `dur` was read from events.ndjson)
+   |                              |
+   |                              this is `dynamic` (column `props` was read from events.ndjson)
+   |
+   = help: convert the `dynamic` value first: `totimespan(props) == dur`
+
+error[DS2003]: cannot mix `long` and `dynamic` in an `in` list
+   --> query:15:43
+   |
+15 | from 'events.ndjson' | where props in (1, dynamic(2));
+   |                                        -  ^^^^^^^^^^ this is `dynamic`
+   |                                        |
+   |                                        earlier item is `long`
+   |
+   = help: keep all items in the `in` list as `dynamic`, or convert every `dynamic` item to a scalar first
+
+error[DS2003]: cannot mix `long` and `string` in an `in` list
+   --> query:16:43
+   |
+16 | from 'events.ndjson' | where props in (1, "a");
+   |                                        -  ^^^ this is `string`
+   |                                        |
+   |                                        earlier item is `long`
+   |
+   = help: compare each value separately: `props == 1 or props == "a"`
+
+error[DS2003]: cannot mix `dynamic` and `string` in an `in` list
+   --> query:17:45
+   |
+17 | from 'events.ndjson' | where "a" in (props, "b");
+   |                                      -----  ^^^ this is `string`
+   |                                      |
+   |                                      earlier item is `dynamic`
+   |
+   = help: keep all items in the `in` list as `dynamic`, or convert every `dynamic` item to a scalar first
+
+error[DS2009]: cannot tell what type this `null` has
+   --> query:18:32
+   |
+18 | from 'events.ndjson' | project null.a, null[0];
+   |                                ^^^^ nothing here gives this `null` a type
+   |
+   = help: write a typed null instead, such as `long(null)`, `string(null)` or `datetime(null)`
+
+error[DS2009]: cannot tell what type this `null` has
+   --> query:18:40
+   |
+18 | from 'events.ndjson' | project null.a, null[0];
+   |                                        ^^^^ nothing here gives this `null` a type
+   |
+   = help: write a typed null instead, such as `long(null)`, `string(null)` or `datetime(null)`
+
+error[DS0003]: number is too large for a `long`
+   --> query:19:40
+   |
+19 | from 'events.ndjson' | project dynamic(9223372036854775808), dynamic(1e400);
+   |                                        ^^^^^^^^^^^^^^^^^^^ the largest `long` is 9223372036854775807
+   |
+   = help: for numbers this large, use a `real` by adding a fraction: `9223372036854775808.0`
+
+error[DS0003]: number is too large for a `real`
+   --> query:19:70
+   |
+19 | from 'events.ndjson' | project dynamic(9223372036854775808), dynamic(1e400);
+   |                                                                      ^^^^^ the largest `real` is about 1.8e308
+
+error[DS2006]: argument `x` of `min` must be a number, `string`, `datetime`, `timespan` or `bool`, found `dynamic`
+   --> query:20:38
+   |
+20 | from 'events.ndjson' | summarize min(props), max(props), dcount(props);
+   |                                      ^^^^^ this is `dynamic` (column `props` was read from events.ndjson)
+   |
+   = help: convert the `dynamic` value to a scalar first, e.g. `tostring(props)`, `tolong(props)` or `toreal(props)`
+   = note: signature: `min(x: T) -> T`, where T is a number, `string`, `datetime`, `timespan` or `bool`
+
+error[DS2006]: argument `x` of `max` must be a number, `string`, `datetime`, `timespan` or `bool`, found `dynamic`
+   --> query:20:50
+   |
+20 | from 'events.ndjson' | summarize min(props), max(props), dcount(props);
+   |                                                  ^^^^^ this is `dynamic` (column `props` was read from events.ndjson)
+   |
+   = help: convert the `dynamic` value to a scalar first, e.g. `tostring(props)`, `tolong(props)` or `toreal(props)`
+   = note: signature: `max(x: T) -> T`, where T is a number, `string`, `datetime`, `timespan` or `bool`
+
+error[DS2006]: argument `x` of `dcount` must be a non-`dynamic` scalar value, found `dynamic`
+   --> query:20:65
+   |
+20 | from 'events.ndjson' | summarize min(props), max(props), dcount(props);
+   |                                                                 ^^^^^ this is `dynamic` (column `props` was read from events.ndjson)
+   |
+   = help: convert the `dynamic` value to a scalar first, e.g. `tostring(props)`, `tolong(props)` or `toreal(props)`
+   = note: signature: `dcount(x: scalar) -> long`
+
+error[DS2006]: argument `source` of `strlen` must be `string`, found `dynamic`
+   --> query:21:39
+   |
+21 | from 'events.ndjson' | project strlen(props);
+   |                                       ^^^^^ this is `dynamic` (column `props` was read from events.ndjson)
+   |
+   = help: convert it first if that is what you meant: `tostring(props)`
+   = note: signature: `strlen(source: string) -> long`
+
+error[DS2006]: argument `else` of `iff` must have the same type as argument `then` (`dynamic`), found `string`
+   --> query:22:49
+   |
+22 | from 'events.ndjson' | project iff(true, props, "a");
+   |                                          -----  ^^^ this is `string`
+   |                                          |
+   |                                          this is `dynamic` (column `props` was read from events.ndjson)
+   |
+   = help: convert the `dynamic` argument first if that is what you meant: `tostring(props)`
+   = note: signature: `iff(condition: bool, then: T, else: T) -> T`
+
+error[DS2003]: `union` cannot combine column `props` of types `dynamic` and `string`
+   --> query:23:30
+   |
+23 | from 'events.ndjson' | union 'strings.csv';
+   |                              ^^^^^^^^^^^^^ here `props` is `string`
+   |
+   = help: convert `props` to `string` before the `union`: `| extend props = tostring(props)`
+   = note: before this table, `props` is `dynamic` (read from events.ndjson)
+
+error[DS5002]: `barchart` needs a non-`dynamic` column for the x-axis, but `props` is a `dynamic`
+   --> query:24:76
+   |
+24 | from 'events.ndjson' | project id, props | render barchart with (xcolumn = props, ycolumns = id);
+   |                                                                            ^^^^^ this column is a `dynamic`
+   |
+   = help: convert `props` to a scalar with `extend` before `render`, e.g. `tostring(props)`
+   = note: the result's columns: id: long, props: dynamic
+
+error[DS5002]: `columnchart` needs a numeric column for the y-axis, but `props` is a `dynamic`
+   --> query:25:94
+   |
+25 | from 'events.ndjson' | project id, props | render columnchart with (xcolumn = id, ycolumns = props);
+   |                                                                                              ^^^^^ this column is a `dynamic`
+   |
+   = help: convert `props` to a number with `extend` before `render`, e.g. `tolong(props)` or `toreal(props)`
+   = note: the result's columns: id: long, props: dynamic
+
+error[DS5002]: `columnchart` needs `string`, `bool`, `int` or `long` columns for `series`, but `props` is a `dynamic`
+   --> query:26:115
+   |
+26 | from 'events.ndjson' | project when, id, props | render columnchart with (xcolumn = when, ycolumns = id, series = props)
+   |                                                                                                                   ^^^^^ this column is a `dynamic`
+   |
+   = help: convert `props` to a scalar with `extend` before `render`, e.g. `tostring(props)`
+   = note: the result's columns: when: datetime, id: long, props: dynamic

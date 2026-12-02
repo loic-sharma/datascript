@@ -121,6 +121,12 @@ pub const DS0151: Code = Code::new(151);
 pub const DS0152: Code = Code::new(152);
 /// SQL clause order: a SQL keyword after the table without `|` (`from t select a`), or `FROM` after the column list (`| project a from t`)
 pub const DS0153: Code = Code::new(153);
+/// invalid or non-literal value inside `dynamic(...)`
+pub const DS0230: Code = Code::new(230);
+/// expected a string key in a `dynamic({...})` object literal
+pub const DS0231: Code = Code::new(231);
+/// missing `:` or value in a `dynamic({...})` object literal
+pub const DS0232: Code = Code::new(232);
 /// `describe` takes no arguments
 pub const DS0290: Code = Code::new(290);
 /// unknown column
@@ -165,7 +171,7 @@ pub const DS2009: Code = Code::new(2009);
 pub const DS2010: Code = Code::new(2010);
 /// named argument in a call to a function that takes none
 pub const DS2011: Code = Code::new(2011);
-/// field access or indexing on a value that is not `dynamic` (`dynamic` is M2)
+/// field access or indexing on a value that is not `dynamic`
 pub const DS2012: Code = Code::new(2012);
 /// `summarize` with no aggregate and no `by` key
 pub const DS2030: Code = Code::new(2030);
@@ -183,6 +189,10 @@ pub const DS2050: Code = Code::new(2050);
 pub const DS2102: Code = Code::new(2102);
 /// `sort` key without `asc`/`desc` (default is asc, ≠ KQL); machine-applicable fix inserts `asc` (D-005)
 pub const DS2103: Code = Code::new(2103);
+/// `dynamic` index is not an integer or `string`
+pub const DS2230: Code = Code::new(2230);
+/// `dynamic` value used in `sort by`, `top`, `summarize by`, `distinct`, or `join on`
+pub const DS2231: Code = Code::new(2231);
 /// file not found (with did-you-mean over nearby files)
 pub const DS3001: Code = Code::new(3001);
 /// unknown file format
@@ -455,6 +465,24 @@ pub const REGISTRY: &[CodeInfo] = &[
         status: CodeStatus::Active,
     },
     CodeInfo {
+        code: DS0230,
+        severity: Some(Severity::Error),
+        summary: "invalid or non-literal value inside `dynamic(...)`",
+        status: CodeStatus::Active,
+    },
+    CodeInfo {
+        code: DS0231,
+        severity: Some(Severity::Error),
+        summary: "expected a string key in a `dynamic({...})` object literal",
+        status: CodeStatus::Active,
+    },
+    CodeInfo {
+        code: DS0232,
+        severity: Some(Severity::Error),
+        summary: "missing `:` or value in a `dynamic({...})` object literal",
+        status: CodeStatus::Active,
+    },
+    CodeInfo {
         code: DS0290,
         severity: Some(Severity::Error),
         summary: "`describe` takes no arguments",
@@ -595,7 +623,7 @@ pub const REGISTRY: &[CodeInfo] = &[
     CodeInfo {
         code: DS2012,
         severity: Some(Severity::Error),
-        summary: "field access or indexing on a value that is not `dynamic` (`dynamic` is M2)",
+        summary: "field access or indexing on a value that is not `dynamic`",
         status: CodeStatus::Active,
     },
     CodeInfo {
@@ -650,6 +678,18 @@ pub const REGISTRY: &[CodeInfo] = &[
         code: DS2103,
         severity: Some(Severity::Warning),
         summary: "`sort` key without `asc`/`desc` (default is asc, ≠ KQL); machine-applicable fix inserts `asc` (D-005)",
+        status: CodeStatus::Active,
+    },
+    CodeInfo {
+        code: DS2230,
+        severity: Some(Severity::Error),
+        summary: "`dynamic` index is not an integer or `string`",
+        status: CodeStatus::Active,
+    },
+    CodeInfo {
+        code: DS2231,
+        severity: Some(Severity::Error),
+        summary: "`dynamic` value used in `sort by`, `top`, `summarize by`, `distinct`, or `join on`",
         status: CodeStatus::Active,
     },
     CodeInfo {

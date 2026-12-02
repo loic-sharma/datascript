@@ -24,7 +24,7 @@ use std::sync::Arc;
 use arrow_schema::{Schema, SchemaRef};
 use datascript_diagnostics::codes::{
     DS0003, DS1001, DS1002, DS1003, DS1004, DS1006, DS1031, DS2001, DS2004, DS2005, DS2008, DS2010,
-    DS2011, DS2012, DS2050, DS4001, DS4004,
+    DS2011, DS2012, DS2050, DS2230, DS2231, DS4001, DS4004,
 };
 use datascript_diagnostics::{
     Applicability, Diagnostic, FileId, Span, Suggestion, TextEdit, did_you_mean,
@@ -623,6 +623,10 @@ impl<'a> Binder<'a> {
                     d = d.help(format!(
                         "to keep the rows where it is not empty, use `isnotempty({text})`"
                     ));
+                } else if ty == Type::Dynamic {
+                    d = d.help(format!(
+                        "convert it to `bool` with `tobool({text})`, or compare it, e.g. `{text} == true`"
+                    ));
                 }
                 self.annotate(&mut d, &expr, cx);
                 self.diagnostics.push(d);
@@ -670,22 +674,14 @@ impl<'a> Binder<'a> {
                     None => Expr::error(span),
                 }
             }
+            ast::Expr::Dynamic(dyn_lit) => self.dynamic_literal(dyn_lit, span),
             ast::Expr::Prefix(prefix) => self.prefix(prefix, span, cx),
             ast::Expr::Bin(bin) => self.binary(bin, span, cx),
             ast::Expr::Call(call) => self.call(call, span, cx),
             ast::Expr::In(in_expr) => self.in_list(in_expr, span, cx),
             ast::Expr::Between(between) => self.between(between, span, cx),
-            ast::Expr::Field(field) => {
-                let base = field.base().map(|b| self.expr(&b, cx));
-                self.needs_dynamic(base, span, "field access")
-            }
-            ast::Expr::Index(index) => {
-                let base = index.base().map(|b| self.expr(&b, cx));
-                if let Some(i) = index.index() {
-                    self.expr(&i, cx);
-                }
-                self.needs_dynamic(base, span, "indexing")
-            }
+            ast::Expr::Field(field) => self.field_access(field, span, cx),
+            ast::Expr::Index(index) => self.index_access(index, span, cx),
         }
     }
 
@@ -741,9 +737,10 @@ impl<'a> Binder<'a> {
                 if let Some(source) = &column.read_from {
                     d = d.note(format!("column `{name}` was read from {source}"));
                 }
-                self.diagnostics.push(d.note(
-                    "nested, JSON and GUID columns become `dynamic` and `guid` values in M2",
-                ));
+                if arrow.extension.as_deref() == Some("arrow.uuid") {
+                    d = d.note("GUID columns become `guid` values in M2");
+                }
+                self.diagnostics.push(d);
                 return Expr::error(span);
             }
             if column.ty.is_error() {
@@ -826,19 +823,282 @@ impl<'a> Binder<'a> {
         Expr::error(span)
     }
 
-    /// `DS2012`: field access or indexing, which needs `dynamic` (M2).
-    fn needs_dynamic(&mut self, base: Option<Expr>, span: Span, what: &str) -> Expr {
-        let Some(base) = base else {
-            return Expr::error(span);
-        };
-        if !base.ty.is_error() {
+    /// `DS2012`: field access or indexing on a non-`dynamic` value.
+    fn needs_dynamic(&mut self, base: &Expr, span: Span, what: &str) -> Expr {
+        if base.ty == Type::Null {
+            self.diagnostics.push(operators::untyped_null(base.span));
+        } else if !base.ty.is_error() {
             self.diagnostics.push(
                 Diagnostic::error(DS2012, format!("{what} needs a `dynamic` value"))
-                    .primary(base.span, format!("this is `{}`", base.ty))
-                    .note("`dynamic` values are not available yet; they are planned for M2"),
+                    .primary(base.span, format!("this is `{}`", base.ty)),
             );
         }
         Expr::error(span)
+    }
+
+    /// `DS2231`: `dynamic` value used in `sort by`, `top`, `summarize by`, `distinct`, or `join on`.
+    pub(super) fn reject_dynamic_key(&mut self, span: Span, place: &str, text: &str) {
+        self.diagnostics.push(
+            Diagnostic::error(DS2231, format!("cannot use a `dynamic` value in {place}"))
+                .primary(span, "this is `dynamic`")
+                .help(format!(
+                    "convert it to a scalar first, e.g. `tostring({text})`, `tolong({text})` or \
+                     `toreal({text})`"
+                )),
+        );
+    }
+
+    fn field_access(&mut self, field: &ast::FieldExpr, span: Span, cx: &Cx<'_>) -> Expr {
+        let Some(base_ast) = field.base() else {
+            return Expr::error(span);
+        };
+        let base = self.expr(&base_ast, cx);
+        if base.ty != Type::Dynamic {
+            return self.needs_dynamic(&base, span, "field access");
+        }
+        let Some(name) = field.field().and_then(|f| f.text()) else {
+            return Expr::error(span);
+        };
+        Expr {
+            kind: ExprKind::DynamicField {
+                base: Box::new(base),
+                field: name,
+            },
+            ty: Type::Dynamic,
+            span,
+        }
+    }
+
+    fn index_access(&mut self, index: &ast::IndexExpr, span: Span, cx: &Cx<'_>) -> Expr {
+        let Some(base_ast) = index.base() else {
+            return Expr::error(span);
+        };
+        let base = self.expr(&base_ast, cx);
+        let key = match index.key() {
+            Some(ast::IndexKey::Quoted(tok)) => {
+                let range = tok.text_range();
+                let tok_span = Span::new(self.file, range.start().into(), range.end().into());
+                match literal::quoted_ident_string(tok.text(), tok_span) {
+                    Ok(s) => Expr {
+                        kind: ExprKind::Literal(Value::String(s)),
+                        ty: Type::String,
+                        span: tok_span,
+                    },
+                    Err(_) => Expr::error(tok_span),
+                }
+            }
+            Some(ast::IndexKey::Expr(e)) => self.expr(&e, cx),
+            None => Expr::error(span),
+        };
+        if base.ty != Type::Dynamic {
+            return self.needs_dynamic(&base, span, "indexing");
+        }
+        if key.ty.is_error() {
+            return Expr::error(span);
+        }
+        if key.ty == Type::Null {
+            self.diagnostics.push(operators::untyped_null(key.span));
+            return Expr::error(span);
+        }
+        if !matches!(key.ty, Type::Int | Type::Long | Type::String) {
+            let key_text = &self.text[key.span.range()];
+            let mut d = Diagnostic::error(
+                DS2230,
+                format!("cannot index a `dynamic` value with `{}`", key.ty),
+            )
+            .primary(key.span, format!("this is `{}`", key.ty))
+            .note(
+                "index a `dynamic` array with an integer (`int` or `long`), or an object with a \
+                 `string`",
+            );
+            d = if matches!(key.ty, Type::Real | Type::Decimal | Type::Dynamic) {
+                d.help(format!(
+                    "convert the index first: `tolong({key_text})` for an array, or \
+                     `tostring({key_text})` for an object"
+                ))
+            } else {
+                d.help(format!(
+                    "convert the index to a string for an object key: `tostring({key_text})`"
+                ))
+            };
+            self.diagnostics.push(d);
+            return Expr::error(span);
+        }
+        let key = if key.ty == Type::Int {
+            convert(key, Type::Long)
+        } else {
+            key
+        };
+        Expr {
+            kind: ExprKind::DynamicIndex {
+                base: Box::new(base),
+                index: Box::new(key),
+            },
+            ty: Type::Dynamic,
+            span,
+        }
+    }
+
+    fn dynamic_literal(&mut self, dyn_lit: &ast::DynamicLiteral, span: Span) -> Expr {
+        let Some(val) = dyn_lit.value() else {
+            return Expr::error(span);
+        };
+        match self.bind_dynamic_value(&val) {
+            Some(DynamicLitValue::Null) => Expr {
+                kind: ExprKind::Literal(Value::Null),
+                ty: Type::Dynamic,
+                span,
+            },
+            Some(DynamicLitValue::Json(json)) => Expr {
+                kind: ExprKind::Literal(Value::Dynamic(json)),
+                ty: Type::Dynamic,
+                span,
+            },
+            None => Expr::error(span),
+        }
+    }
+
+    fn bind_dynamic_value(&mut self, val: &ast::DynamicValue) -> Option<DynamicLitValue> {
+        if self.broken.contains(val.syntax()) {
+            return None;
+        }
+        match val {
+            ast::DynamicValue::Literal(lit) => {
+                let (kind, token) = (lit.kind()?, lit.token()?);
+                let text = token.text();
+                let lit_span = self.span(lit);
+                match kind {
+                    LiteralKind::Null => Some(DynamicLitValue::Null),
+                    LiteralKind::Bool => Some(DynamicLitValue::Json(
+                        if token.kind() == SyntaxKind::TRUE_KW {
+                            "true"
+                        } else {
+                            "false"
+                        }
+                        .to_string(),
+                    )),
+                    LiteralKind::String => {
+                        let s = literal::string(text, lit_span).ok()?;
+                        let mut out = String::new();
+                        write_json_string(&mut out, &s);
+                        Some(DynamicLitValue::Json(out))
+                    }
+                    LiteralKind::Long => {
+                        let n = literal::long(text, lit_span).ok()?;
+                        match i64::try_from(n) {
+                            Ok(n) => Some(DynamicLitValue::Json(n.to_string())),
+                            Err(_) => {
+                                self.long_too_large(lit_span, text);
+                                None
+                            }
+                        }
+                    }
+                    LiteralKind::Real => {
+                        let _ = literal::real(text, lit_span).ok()?;
+                        Some(DynamicLitValue::Json(normalize_json_real(text)))
+                    }
+                    LiteralKind::Timespan | LiteralKind::Datetime => None,
+                }
+            }
+            ast::DynamicValue::Neg(prefix) => {
+                let operand = prefix.operand()?;
+                let ast::Expr::Literal(lit) = operand else {
+                    return None;
+                };
+                if self.broken.contains(lit.syntax()) {
+                    return None;
+                }
+                let (kind, token) = (lit.kind()?, lit.token()?);
+                let text = token.text();
+                let prefix_span = self.span(prefix);
+                match kind {
+                    LiteralKind::Long => {
+                        let n = literal::long(text, prefix_span).ok()?;
+                        let v = 0i64.wrapping_sub_unsigned(n);
+                        Some(DynamicLitValue::Json(v.to_string()))
+                    }
+                    LiteralKind::Real => {
+                        let _ = literal::real(text, self.span(&lit)).ok()?;
+                        Some(DynamicLitValue::Json(format!(
+                            "-{}",
+                            normalize_json_real(text)
+                        )))
+                    }
+                    _ => None,
+                }
+            }
+            ast::DynamicValue::Array(arr) => {
+                if let Some(tok) = arr.quoted_element_token() {
+                    let range = tok.text_range();
+                    let tok_span = Span::new(self.file, range.start().into(), range.end().into());
+                    let s = literal::quoted_ident_string(tok.text(), tok_span).ok()?;
+                    let mut out = String::from("[");
+                    write_json_string(&mut out, &s);
+                    out.push(']');
+                    return Some(DynamicLitValue::Json(out));
+                }
+                let mut out = String::from("[");
+                let mut ok = true;
+                for (i, elem) in arr.elements().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    match self.bind_dynamic_value(&elem) {
+                        Some(v) => out.push_str(v.as_json()),
+                        None => ok = false,
+                    }
+                }
+                out.push(']');
+                ok.then_some(DynamicLitValue::Json(out))
+            }
+            ast::DynamicValue::Object(obj) => {
+                // Duplicate keys: last-wins with no diagnostic, keeping written key order (D-075).
+                let mut entries: Vec<(String, String)> = Vec::new();
+                let mut index_by_key: HashMap<String, usize> = HashMap::new();
+                let mut ok = true;
+                for entry in obj.entries() {
+                    if self.broken.contains(entry.syntax()) {
+                        ok = false;
+                        continue;
+                    }
+                    let (Some(key_tok), Some(val_ast)) = (entry.key_token(), entry.value()) else {
+                        ok = false;
+                        continue;
+                    };
+                    let range = key_tok.text_range();
+                    let key_span = Span::new(self.file, range.start().into(), range.end().into());
+                    let Ok(key) = literal::string(key_tok.text(), key_span) else {
+                        ok = false;
+                        continue;
+                    };
+                    let Some(val) = self.bind_dynamic_value(&val_ast) else {
+                        ok = false;
+                        continue;
+                    };
+                    let json_val = val.as_json().to_string();
+                    if let Some(&slot) = index_by_key.get(&key) {
+                        entries[slot].1 = json_val;
+                    } else {
+                        index_by_key.insert(key.clone(), entries.len());
+                        entries.push((key, json_val));
+                    }
+                }
+                if !ok {
+                    return None;
+                }
+                let mut out = String::from("{");
+                for (i, (k, v)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_json_string(&mut out, k);
+                    out.push(':');
+                    out.push_str(v);
+                }
+                out.push('}');
+                Some(DynamicLitValue::Json(out))
+            }
+        }
     }
 
     fn literal(&mut self, lit: &ast::Literal, span: Span) -> Expr {
@@ -1184,8 +1444,91 @@ impl<'a> Binder<'a> {
                 },
             }
         }
-        // Every item is compared with the left side: check each pair, then convert all of them
-        // to one type.
+        // Every item is compared with the left side. When either side is `dynamic` (and not
+        // case-insensitive), list items widen together to one type without mixing `dynamic` and
+        // scalars, then `expr == list_ty` is checked (D-075).
+        let has_dynamic = expr.ty == Type::Dynamic || items.iter().any(|i| i.ty == Type::Dynamic);
+        if !case_insensitive && has_dynamic {
+            let mut list_ty = Type::Null;
+            let mut first_typed: Option<&Expr> = None;
+            for item in &items {
+                if item.ty.is_error() {
+                    list_ty = Type::Error;
+                    continue;
+                }
+                match list_ty.common(item.ty) {
+                    Some(common) => {
+                        if first_typed.is_none() && !item.ty.is_null() {
+                            first_typed = Some(item);
+                        }
+                        list_ty = common;
+                    }
+                    None => {
+                        let prev = first_typed.unwrap_or(item);
+                        let mut d = Diagnostic::error(
+                            datascript_diagnostics::codes::DS2003,
+                            format!("cannot mix `{list_ty}` and `{}` in an `in` list", item.ty),
+                        )
+                        .primary(item.span, format!("this is `{}`", item.ty))
+                        .secondary(prev.span, format!("earlier item is `{list_ty}`"));
+                        if list_ty == Type::Dynamic || item.ty == Type::Dynamic {
+                            d = d.help(
+                                "keep all items in the `in` list as `dynamic`, or convert every \
+                                 `dynamic` item to a scalar first",
+                            );
+                        } else if expr.ty == Type::Dynamic {
+                            let lhs = &self.text[expr.span.range()];
+                            let a = &self.text[prev.span.range()];
+                            let b = &self.text[item.span.range()];
+                            let suggestion = if negated {
+                                format!("{lhs} != {a} and {lhs} != {b}")
+                            } else {
+                                format!("{lhs} == {a} or {lhs} == {b}")
+                            };
+                            d = d.help(format!("compare each value separately: `{suggestion}`"));
+                        }
+                        self.annotate(&mut d, prev, cx);
+                        self.annotate(&mut d, item, cx);
+                        self.diagnostics.push(d);
+                        return Expr::error(span);
+                    }
+                }
+            }
+            if expr.ty.is_error() || list_ty.is_error() {
+                return Expr {
+                    kind: ExprKind::Error,
+                    ty: Type::Bool,
+                    span,
+                };
+            }
+            match operators::binary(BinaryOp::Eq, expr.ty, list_ty) {
+                Ok(typing) => {
+                    return Expr {
+                        kind: ExprKind::In {
+                            expr: Box::new(convert(expr, typing.left)),
+                            list: items
+                                .into_iter()
+                                .map(|i| convert(i, typing.right))
+                                .collect(),
+                            negated,
+                            case_insensitive: false,
+                        },
+                        ty: Type::Bool,
+                        span,
+                    };
+                }
+                Err(error) => {
+                    let bad_item = first_typed.or_else(|| items.first()).unwrap_or(&expr);
+                    let mut d =
+                        error.diagnostic(self.operand(expr.span), self.operand(bad_item.span));
+                    self.annotate(&mut d, &expr, cx);
+                    self.annotate(&mut d, bad_item, cx);
+                    self.diagnostics.push(d);
+                    return Expr::error(span);
+                }
+            }
+        }
+
         let op = if case_insensitive {
             BinaryOp::EqCi
         } else {
@@ -1561,4 +1904,72 @@ fn schema_of(columns: &[Column]) -> SchemaRef {
             })
             .collect::<Vec<_>>(),
     ))
+}
+
+enum DynamicLitValue {
+    Null,
+    Json(String),
+}
+
+impl DynamicLitValue {
+    fn as_json(&self) -> &str {
+        match self {
+            DynamicLitValue::Null => "null",
+            DynamicLitValue::Json(s) => s.as_str(),
+        }
+    }
+}
+
+/// Appends `s` as an RFC 8259 JSON string literal to `out`.
+fn write_json_string(out: &mut String, s: &str) {
+    use std::fmt::Write as _;
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Normalizes a validated DataScript `REAL` token (which may have `_` separators, leading `.`,
+/// or trailing `.`) into a valid RFC 8259 JSON number spelling.
+fn normalize_json_real(raw: &str) -> String {
+    let clean: String = raw.chars().filter(|&c| c != '_').collect();
+    let (mantissa, exp) = match clean.find(['e', 'E']) {
+        Some(idx) => (&clean[..idx], &clean[idx..]),
+        None => (clean.as_str(), ""),
+    };
+    let (int_raw, frac_raw) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (mantissa, None),
+    };
+    let int_trimmed = int_raw.trim_start_matches('0');
+    let int_part = if int_trimmed.is_empty() {
+        "0"
+    } else {
+        int_trimmed
+    };
+    let mut out = String::with_capacity(clean.len() + 2);
+    out.push_str(int_part);
+    if let Some(frac) = frac_raw {
+        out.push('.');
+        if frac.is_empty() {
+            out.push('0');
+        } else {
+            out.push_str(frac);
+        }
+    }
+    out.push_str(exp);
+    out
 }

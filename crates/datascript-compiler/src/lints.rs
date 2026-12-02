@@ -228,6 +228,7 @@ fn same_type(value: &Value, ty: Type) -> bool {
             | (Value::String(_), Type::String)
             | (Value::DateTime(_), Type::DateTime)
             | (Value::TimeSpan(_), Type::TimeSpan)
+            | (Value::Dynamic(_), Type::Dynamic)
     )
 }
 

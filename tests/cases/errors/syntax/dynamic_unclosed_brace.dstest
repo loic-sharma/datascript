@@ -1,0 +1,93 @@
+# DS0112: unclosed `{` inside `dynamic(...)`, stray `}`, and single `DS0231` on empty object entry.
+mode: syntax
+---- query
+let a = dynamic({"k": 1);
+from t | take 1 };
+let c = dynamic({,});
+---- expected
+PROGRAM@0..67
+  LET_STMT@0..24
+    LET_KW@0..3 "let"
+    WHITESPACE@3..4 " "
+    NAME@4..5
+      IDENT@4..5 "a"
+    WHITESPACE@5..6 " "
+    EQ@6..7 "="
+    WHITESPACE@7..8 " "
+    DYNAMIC_LITERAL@8..24
+      IDENT@8..15 "dynamic"
+      L_PAREN@15..16 "("
+      DYNAMIC_OBJECT@16..23
+        L_BRACE@16..17 "{"
+        DYNAMIC_ENTRY@17..23
+          STRING@17..20 "\"k\""
+          COLON@20..21 ":"
+          WHITESPACE@21..22 " "
+          LITERAL@22..23
+            LONG@22..23 "1"
+      R_PAREN@23..24 ")"
+  SEMICOLON@24..25 ";"
+  WHITESPACE@25..26 "\n"
+  PIPELINE@26..43
+    IDENT@26..30 "from"
+    WHITESPACE@30..31 " "
+    NAME_REF@31..32
+      IDENT@31..32 "t"
+    WHITESPACE@32..33 " "
+    PIPE@33..34 "|"
+    WHITESPACE@34..35 " "
+    TAKE_OP@35..41
+      IDENT@35..39 "take"
+      WHITESPACE@39..40 " "
+      LITERAL@40..41
+        LONG@40..41 "1"
+    WHITESPACE@41..42 " "
+    ERROR@42..43
+      R_BRACE@42..43 "}"
+  SEMICOLON@43..44 ";"
+  WHITESPACE@44..45 "\n"
+  LET_STMT@45..65
+    LET_KW@45..48 "let"
+    WHITESPACE@48..49 " "
+    NAME@49..50
+      IDENT@49..50 "c"
+    WHITESPACE@50..51 " "
+    EQ@51..52 "="
+    WHITESPACE@52..53 " "
+    DYNAMIC_LITERAL@53..65
+      IDENT@53..60 "dynamic"
+      L_PAREN@60..61 "("
+      DYNAMIC_OBJECT@61..64
+        L_BRACE@61..62 "{"
+        DYNAMIC_ENTRY@62..62
+        COMMA@62..63 ","
+        R_BRACE@63..64 "}"
+      R_PAREN@64..65 ")"
+  SEMICOLON@65..66 ";"
+  WHITESPACE@66..67 "\n"
+
+error[DS0112]: unclosed `{`
+  --> query:1:17
+  |
+1 | let a = dynamic({"k": 1);
+  |                 ^      - expected `}` before this
+  |                 |
+  |                 this `{` is never closed
+  |
+  = help: add `}` where the bracketed part ends
+
+error[DS0112]: unmatched `}`
+  --> query:2:17
+  |
+2 | from t | take 1 };
+  |                 ^ there is no `{` for this to close
+  |
+  = help: remove it, or add the missing `{`
+
+error[DS0231]: object keys in `dynamic(...)` must be quoted strings
+  --> query:3:18
+  |
+3 | let c = dynamic({,});
+  |                  ^ expected a string key, found `,`
+  |
+  = help: write object keys as strings, such as `"key": value`

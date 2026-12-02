@@ -16,6 +16,7 @@ const DATETIME: ParamType = ParamType::Class(TypeClass::Exact(Type::DateTime));
 const TIMESPAN: ParamType = ParamType::Class(TypeClass::Exact(Type::TimeSpan));
 const INTEGER: ParamType = ParamType::Class(TypeClass::Integer);
 const NUMBER: ParamType = ParamType::Class(TypeClass::Numeric);
+const SCALAR: ParamType = ParamType::Class(TypeClass::Scalar);
 const ANY: ParamType = ParamType::Class(TypeClass::Any);
 /// `T`, any type.
 const T_ANY: ParamType = ParamType::Var(TypeClass::Any);
@@ -177,7 +178,7 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
             "dcount",
             "The number of distinct non-null values in each group. Exact (≠ KQL, which estimates).",
         )
-        .sig(sig(vec![p("x", ANY)], fixed(Type::Long)))
+        .sig(sig(vec![p("x", SCALAR)], fixed(Type::Long)))
         .examples(&["dcount(customer_id)"]),
         aggregate(
             "percentile",

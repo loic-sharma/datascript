@@ -184,6 +184,7 @@ fn is_typed(c: &Column) -> bool {
 /// Whether the x role of `kind` accepts `c`, and how to say what it needs.
 fn x_accepts(kind: ChartKind, c: &Column) -> bool {
     is_typed(c)
+        && c.ty != Type::Dynamic
         && match kind {
             ChartKind::Timechart => c.ty == Type::DateTime,
             ChartKind::Linechart | ChartKind::Areachart | ChartKind::Scatterchart => {
@@ -867,7 +868,19 @@ impl Binder<'_> {
         for (role, name, span) in &roles {
             let Some(c) = column(name) else { continue };
             let (fits, needs) = match role {
-                Role::X => (x_accepts(kind, c), x_needs(kind)),
+                Role::X => (
+                    x_accepts(kind, c),
+                    if c.ty == Type::Dynamic
+                        && matches!(
+                            kind,
+                            ChartKind::Barchart | ChartKind::Columnchart | ChartKind::Piechart
+                        )
+                    {
+                        "a non-`dynamic` column"
+                    } else {
+                        x_needs(kind)
+                    },
+                ),
                 Role::Y => (y_accepts(c), "a numeric column"),
                 Role::Series => (
                     series_accepts(c),
@@ -875,19 +888,31 @@ impl Binder<'_> {
                 ),
             };
             if !fits {
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        DS5002,
-                        format!(
-                            "`{kind}` needs {needs} for {}, but `{}` {}",
-                            role.text(),
-                            display_name(name),
-                            type_text(c)
+                let mut d = Diagnostic::error(
+                    DS5002,
+                    format!(
+                        "`{kind}` needs {needs} for {}, but `{}` {}",
+                        role.text(),
+                        display_name(name),
+                        type_text(c)
+                    ),
+                )
+                .primary(*span, format!("this column {}", type_text(c)));
+                if c.ty == Type::Dynamic {
+                    let col = display_name(name);
+                    let help = match role {
+                        Role::Y => format!(
+                            "convert `{col}` to a number with `extend` before `render`, e.g. \
+                             `tolong({col})` or `toreal({col})`"
                         ),
-                    )
-                    .primary(*span, format!("this column {}", type_text(c)))
-                    .note(columns_note(cols)),
-                );
+                        Role::X | Role::Series => format!(
+                            "convert `{col}` to a scalar with `extend` before `render`, e.g. \
+                             `tostring({col})`"
+                        ),
+                    };
+                    d = d.help(help);
+                }
+                self.diagnostics.push(d.note(columns_note(cols)));
                 ok = false;
             }
         }
@@ -945,7 +970,9 @@ impl Binder<'_> {
                     }
                     ChartKind::Scatterchart => pick(&y_accepts),
                     _ => pick(&|c| is_typed(c) && c.ty == Type::String)
-                        .or_else(|| pick(&|c| is_typed(c) && !is_numeric(c.ty)))
+                        .or_else(|| {
+                            pick(&|c| is_typed(c) && c.ty != Type::Dynamic && !is_numeric(c.ty))
+                        })
                         .or_else(|| {
                             // Keep a lone free numeric column for y when y is not explicit, so
                             // single-numeric results blame the missing x-axis rather than y.
@@ -971,12 +998,22 @@ impl Binder<'_> {
                 }
             }
             None => {
-                let needs = x_needs(kind);
-                let help = match kind {
-                    ChartKind::Barchart | ChartKind::Columnchart | ChartKind::Piechart => {
-                        "add a column with `extend` or `summarize` before `render`"
-                    }
-                    _ => "convert a column with `extend` before `render`",
+                let has_dynamic = cols.iter().any(|c| is_typed(c) && c.ty == Type::Dynamic);
+                let categorical = matches!(
+                    kind,
+                    ChartKind::Barchart | ChartKind::Columnchart | ChartKind::Piechart
+                );
+                let needs = if categorical && has_dynamic {
+                    "a non-`dynamic` column"
+                } else {
+                    x_needs(kind)
+                };
+                let help = if categorical && has_dynamic {
+                    "convert a `dynamic` column with `extend` (e.g. `tostring(...)`), or add a column before `render`"
+                } else if categorical {
+                    "add a column with `extend` or `summarize` before `render`"
+                } else {
+                    "convert a column with `extend` before `render`"
                 };
                 self.missing_role(
                     kind,

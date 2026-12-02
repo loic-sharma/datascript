@@ -1433,7 +1433,9 @@ carrying Arrow's canonical extension type `arrow.json` in field metadata (D-024)
   (parsing, path access, canonicalization and comparison, conversions to/from Arrow and scalars,
   compact JSON formatting) live behind one internal module. Functions, operators (M2-35, M2-36),
   and source conversions go through that module and never inspect the underlying representation
-  directly, so a future move to Arrow Variant changes only that module and the readers.
+  directly, so a future move to Arrow Variant changes only that module, the readers, and result
+  consumers that read the canonical Arrow wire format (`datascript-engine` table/JSON/NDJSON
+  writers and `web/` `arrowFormat.ts`).
 - **Top-level `null` normalization.** Top-level JSON `null` always normalizes to Arrow/DataScript
   `null` (matching KQL and D-061's top-level JSON decoding), so there is no distinct non-null
   "JSON null" at the top level of a `dynamic` column (`isnull(dynamic({"a": null}).a)` is `true`).

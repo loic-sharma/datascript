@@ -4,7 +4,7 @@
 //! identifier's text where the grammar expects a keyword, and the keyword stays an `IDENT` token
 //! in the tree. Operator names are recognized only right after `|`.
 
-use datascript_diagnostics::{Diagnostic, codes};
+use datascript_diagnostics::{Diagnostic, Suggestion, codes};
 
 use super::targeted::{JOIN_KINDS, PREDICATE_FUNCTIONS, is_close_bracket};
 use super::{CompletedMarker, Parser, TokenSet};
@@ -542,8 +542,8 @@ fn sql_select_at(p: &Parser<'_>) -> Option<(usize, usize)> {
     let mut i = p.pos + 1;
     while let Some(t) = p.tokens.get(i) {
         match t.kind {
-            L_PAREN | L_BRACK => depth += 1,
-            R_PAREN | R_BRACK => depth = depth.saturating_sub(1),
+            L_PAREN | L_BRACK | L_BRACE => depth += 1,
+            R_PAREN | R_BRACK | R_BRACE => depth = depth.saturating_sub(1),
             SEMICOLON | LET_KW if depth == 0 => break,
             IDENT
                 if depth == 0 && from.is_none() && t.text(p.text).eq_ignore_ascii_case("from") =>
@@ -1053,7 +1053,7 @@ pub(super) fn certain_operator(
 /// Whether the token right after the current `,` ends the list rather than starting another item.
 fn at_list_end_after_comma(p: &Parser<'_>) -> bool {
     match p.nth(1) {
-        PIPE | SEMICOLON | EOF | R_PAREN | R_BRACK => true,
+        PIPE | SEMICOLON | EOF | R_PAREN | R_BRACK | R_BRACE => true,
         // `from t | project a,\nlet x = 1` ends the list (DS0106); `project a, let = 1` and
         // `project-away a, let | take 5` do not (DS0126).
         LET_KW => NAME_START.contains(p.nth(2)) || (p.nth(2).is_reserved_word() && p.nth(3) == EQ),
@@ -1135,8 +1135,10 @@ fn column_pattern(p: &mut Parser<'_>) {
         }
     }
     let m = p.start();
+    check_non_empty_quoted_name(p);
     p.bump();
     while p.at_set(PARTS) && p.nth_joined(0) {
+        check_non_empty_quoted_name(p);
         p.bump();
     }
     m.complete(p, COLUMN_PATTERN);
@@ -1322,14 +1324,31 @@ fn render_prop(p: &mut Parser<'_>) {
 
 // --- Expressions ---
 
+/// Reports `DS0007` when a `QUOTED_IDENT` in a name position is empty (`['']` / `[""]`).
+///
+/// Empty quoted tokens lex cleanly so `d['']`, `d[""]` and `dynamic([""])` work (D-075).
+fn check_non_empty_quoted_name(p: &mut Parser<'_>) {
+    if p.at(QUOTED_IDENT)
+        && let Ok(s) = crate::literal::quoted_ident_string(p.nth_text(0), p.current_span())
+        && s.is_empty()
+    {
+        let d = Diagnostic::error(codes::DS0007, "a name cannot be empty")
+            .primary(p.current_span(), "empty quoted name")
+            .help("write the name between the quotes: `['order id']`");
+        p.report(d);
+    }
+}
+
 fn name(p: &mut Parser<'_>) {
     let m = p.start();
+    check_non_empty_quoted_name(p);
     p.bump();
     m.complete(p, NAME);
 }
 
 fn name_ref(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
+    check_non_empty_quoted_name(p);
     p.bump();
     m.complete(p, NAME_REF)
 }
@@ -1746,6 +1765,7 @@ fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             p.depth -= 1;
             Some(m.complete(p, TYPED_NULL))
         }
+        IDENT if p.at_kw("dynamic") && p.nth(1) == L_PAREN => Some(dynamic_literal(p)),
         IDENT
             if p.nth(1) == L_PAREN
                 && p.nth(2) == STAR
@@ -1796,13 +1816,364 @@ fn at_typed_null(p: &Parser<'_>) -> bool {
         && (p.nth(3) == R_PAREN || (p.nth(3) == COMMA && matches!(p.nth(4), R_PAREN | COMMA)))
 }
 
-/// Member access `a.b` and indexing `a[0]`. `start` is the byte offset where `lhs` starts.
+/// `dynamic(value)`: a JSON-like `dynamic` literal (LANGUAGE.md §5.2).
+fn dynamic_literal(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    p.bump(); // `dynamic`
+    let open = p.pos;
+    p.bump(); // `(`
+    p.depth += 1;
+    if p.at(R_PAREN) {
+        let span = p.span(p.tokens[open].start, p.current_span().end);
+        let d = Diagnostic::error(codes::DS0230, "`dynamic(...)` needs a literal value")
+            .primary(span, "missing value inside `dynamic(...)`")
+            .help("write a JSON literal inside, such as `dynamic(null)`, `dynamic([])`, or `dynamic({})`");
+        p.report(d);
+    } else {
+        dynamic_val(p);
+        if p.at(COMMA) {
+            let d = Diagnostic::error(codes::DS0230, "`dynamic(...)` takes a single literal value")
+                .primary(p.current_span(), "unexpected `,` inside `dynamic(...)`")
+                .help("wrap multiple values in an array: `dynamic([1, 2])`");
+            p.report(d);
+            p.recover(|p| p.at(R_PAREN) || p.at(SEMICOLON) || p.at(LET_KW));
+        } else if !p.at(R_PAREN)
+            && !p.at(EOF)
+            && !p.at(SEMICOLON)
+            && !p.at(LET_KW)
+            && closing_ahead(p, R_PAREN)
+        {
+            let d = Diagnostic::error(
+                codes::DS0230,
+                "`dynamic(...)` only accepts literal values, not expressions",
+            )
+            .primary(p.current_span(), "expected `)` after literal value")
+            .help("write a JSON literal inside `dynamic(...)`, such as `dynamic({\"a\": 1})` or `dynamic([1, 2])`");
+            p.report(d);
+            p.recover(|p| p.at(R_PAREN) || p.at(SEMICOLON) || p.at(LET_KW));
+        }
+    }
+    expect_closing(p, open);
+    p.depth -= 1;
+    m.complete(p, DYNAMIC_LITERAL)
+}
+
+/// Tokens that can continue an expression after a scalar literal, rejected inside `dynamic(...)`.
+const DYNAMIC_EXPR_CONT: TokenSet = TokenSet::new(&[
+    PLUS, MINUS, STAR, SLASH, PERCENT, EQ2, NEQ, LT, LTEQ, GT, GTEQ, EQ_TILDE, BANG_TILDE, AND_KW,
+    OR_KW, DOT, L_BRACK, L_PAREN,
+]);
+
+/// `null | bool | [-]number | string | [...] | {...}` inside `dynamic(...)`.
+fn dynamic_val(p: &mut Parser<'_>) {
+    match p.current() {
+        NULL_KW | TRUE_KW | FALSE_KW | STRING | LONG | REAL => {
+            let m = p.start();
+            let first = p.pos;
+            let kind = p.current();
+            p.bump();
+            match kind {
+                LONG | REAL if p.at(REAL) && p.nth_joined(0) && p.nth_text(0).starts_with('.') => {
+                    while p.at(REAL) && p.nth_joined(0) && p.nth_text(0).starts_with('.') {
+                        p.bump();
+                    }
+                    p.dotted_number(first);
+                }
+                STRING if p.at(STRING) && p.nth_joined(0) => {
+                    while p.at(STRING) && p.nth_joined(0) {
+                        p.bump();
+                    }
+                    p.doubled_quotes(first);
+                }
+                _ => {}
+            }
+            m.complete(p, LITERAL);
+            if p.at_set(DYNAMIC_EXPR_CONT) {
+                let d = Diagnostic::error(
+                    codes::DS0230,
+                    "`dynamic(...)` only accepts literal values, not expressions",
+                )
+                .primary(p.current_span(), "expressions are not allowed inside `dynamic(...)`")
+                .help("write a JSON literal inside `dynamic(...)`, such as `dynamic({\"a\": 1})` or `dynamic([1, 2])`");
+                p.report(d);
+                p.recover(dynamic_val_stop);
+            }
+        }
+        MINUS if matches!(p.nth(1), LONG | REAL) => {
+            let m = p.start();
+            p.bump(); // `-`
+            let lit = p.start();
+            let first = p.pos;
+            p.bump(); // LONG | REAL
+            if p.at(REAL) && p.nth_joined(0) && p.nth_text(0).starts_with('.') {
+                while p.at(REAL) && p.nth_joined(0) && p.nth_text(0).starts_with('.') {
+                    p.bump();
+                }
+                p.dotted_number(first);
+            }
+            lit.complete(p, LITERAL);
+            m.complete(p, PREFIX_EXPR);
+            if p.at_set(DYNAMIC_EXPR_CONT) {
+                let d = Diagnostic::error(
+                    codes::DS0230,
+                    "`dynamic(...)` only accepts literal values, not expressions",
+                )
+                .primary(p.current_span(), "expressions are not allowed inside `dynamic(...)`")
+                .help("write a JSON literal inside `dynamic(...)`, such as `dynamic({\"a\": 1})` or `dynamic([1, 2])`");
+                p.report(d);
+                p.recover(dynamic_val_stop);
+            }
+        }
+        // `["a"]`, `['a']`, `[""]` lex as a single `QUOTED_IDENT` token; inside `dynamic(...)`
+        // it is a one-element array of strings (D-028, D-075).
+        QUOTED_IDENT => {
+            let m = p.start();
+            p.bump();
+            m.complete(p, DYNAMIC_ARRAY);
+        }
+        L_BRACK => dynamic_array(p),
+        L_BRACE => dynamic_object(p),
+        DATETIME => {
+            let d = Diagnostic::error(
+                codes::DS0230,
+                "`datetime` literals are not allowed inside `dynamic(...)`",
+            )
+            .primary(p.current_span(), "not a JSON literal")
+            .help("write it as an ISO 8601 string instead, e.g. `\"2024-01-05T10:00:00Z\"`");
+            p.report(d);
+            let m = p.start();
+            p.bump();
+            m.complete(p, ERROR);
+        }
+        TIMESPAN => {
+            let d = Diagnostic::error(
+                codes::DS0230,
+                "`timespan` literals are not allowed inside `dynamic(...)`",
+            )
+            .primary(p.current_span(), "not a JSON literal")
+            .help("write it as a string instead, e.g. `\"1h\"`");
+            p.report(d);
+            let m = p.start();
+            p.bump();
+            m.complete(p, ERROR);
+        }
+        _ => {
+            let d = Diagnostic::error(
+                codes::DS0230,
+                "`dynamic(...)` only accepts literal values, not expressions",
+            )
+            .primary(p.current_span(), format!("expected a JSON literal, found {}", p.found()))
+            .help("write a JSON literal inside `dynamic(...)`, such as `dynamic({\"a\": 1})` or `dynamic([1, 2])`");
+            p.report(d);
+            if !dynamic_val_stop(p) {
+                p.recover(dynamic_val_stop);
+            }
+        }
+    }
+}
+
+fn dynamic_val_stop(p: &Parser<'_>) -> bool {
+    matches!(
+        p.current(),
+        COMMA | R_BRACK | R_BRACE | R_PAREN | SEMICOLON | LET_KW | EOF
+    )
+}
+
+fn dynamic_array(p: &mut Parser<'_>) {
+    if p.nesting >= MAX_NESTING {
+        too_deep(p, false);
+        return;
+    }
+    p.nesting += 1;
+    let m = p.start();
+    let open = p.pos;
+    p.bump(); // `[`
+    p.depth += 1;
+    if !p.at(R_BRACK) {
+        dynamic_list(p, R_BRACK, dynamic_val);
+    }
+    expect_closing(p, open);
+    p.depth -= 1;
+    p.nesting -= 1;
+    m.complete(p, DYNAMIC_ARRAY);
+}
+
+fn dynamic_object(p: &mut Parser<'_>) {
+    if p.nesting >= MAX_NESTING {
+        too_deep(p, false);
+        return;
+    }
+    p.nesting += 1;
+    let m = p.start();
+    let open = p.pos;
+    p.bump(); // `{`
+    p.depth += 1;
+    if !p.at(R_BRACE) {
+        dynamic_list(p, R_BRACE, dynamic_entry);
+    }
+    expect_closing(p, open);
+    p.depth -= 1;
+    p.nesting -= 1;
+    m.complete(p, DYNAMIC_OBJECT);
+}
+
+fn dynamic_entry(p: &mut Parser<'_>) {
+    let m = p.start();
+    if p.at(STRING) {
+        let first = p.pos;
+        p.bump();
+        if p.at(STRING) && p.nth_joined(0) {
+            while p.at(STRING) && p.nth_joined(0) {
+                p.bump();
+            }
+            p.doubled_quotes(first);
+        }
+    } else {
+        let span = p.current_span();
+        let text = p.nth_text(0);
+        let d = Diagnostic::error(
+            codes::DS0231,
+            "object keys in `dynamic(...)` must be quoted strings",
+        )
+        .primary(span, format!("expected a string key, found {}", p.found()));
+        let d = if p.at(IDENT) || p.current().is_reserved_word() {
+            d.help_with(
+                format!("quote the key: `\"{text}\"`"),
+                Suggestion::replace(span, format!("\"{text}\"")),
+            )
+        } else {
+            d.help("write object keys as strings, such as `\"key\": value`")
+        };
+        p.report(d);
+        if dynamic_val_stop(p) {
+            m.complete(p, DYNAMIC_ENTRY);
+            return;
+        }
+        if !p.at(COLON) {
+            let err = p.start();
+            p.bump();
+            err.complete(p, ERROR);
+        }
+    }
+    if p.eat(COLON) {
+        if dynamic_val_stop(p) {
+            let d = Diagnostic::error(
+                codes::DS0232,
+                "missing value after `:` in `dynamic(...)` object",
+            )
+            .primary(p.current_span(), "expected a JSON value here")
+            .help("write object entries as `\"key\": value`");
+            p.report(d);
+        } else {
+            dynamic_val(p);
+        }
+    } else if p.at(EQ) {
+        let span = p.current_span();
+        let d = Diagnostic::error(
+            codes::DS0232,
+            "expected `:` after object key in `dynamic(...)`",
+        )
+        .primary(span, "found `=` instead of `:`")
+        .help_with(
+            "use `:` between key and value",
+            Suggestion::replace(span, ":"),
+        );
+        p.report(d);
+        let err = p.start();
+        p.bump(); // `=`
+        err.complete(p, ERROR);
+        if !dynamic_val_stop(p) {
+            dynamic_val(p);
+        }
+    } else {
+        let d = Diagnostic::error(
+            codes::DS0232,
+            "expected `:` after object key in `dynamic(...)`",
+        )
+        .primary(
+            p.current_span(),
+            format!("expected `:`, found {}", p.found()),
+        )
+        .help("write object entries as `\"key\": value`");
+        p.report(d);
+        if matches!(
+            p.current(),
+            NULL_KW
+                | TRUE_KW
+                | FALSE_KW
+                | STRING
+                | LONG
+                | REAL
+                | MINUS
+                | L_BRACK
+                | L_BRACE
+                | QUOTED_IDENT
+        ) {
+            dynamic_val(p);
+        }
+    }
+    m.complete_if_nonempty(p, DYNAMIC_ENTRY);
+}
+
+fn dynamic_list(p: &mut Parser<'_>, close: crate::SyntaxKind, item: impl Fn(&mut Parser<'_>)) {
+    loop {
+        if p.too_deep {
+            return;
+        }
+        let before = p.pos;
+        item(p);
+        if p.too_deep {
+            return;
+        }
+        if p.eat(COMMA) {
+            if p.at(close)
+                || p.at(EOF)
+                || p.at(SEMICOLON)
+                || p.at(LET_KW)
+                || (close != R_PAREN && p.at(R_PAREN))
+            {
+                break;
+            }
+            continue;
+        }
+        if p.at(close)
+            || p.at(EOF)
+            || p.at(SEMICOLON)
+            || p.at(LET_KW)
+            || (close != R_PAREN && p.at(R_PAREN))
+        {
+            break;
+        }
+        if p.pos == before {
+            p.recover(|p| {
+                p.at(COMMA) || p.at(close) || p.at(R_PAREN) || p.at(SEMICOLON) || p.at(LET_KW)
+            });
+            if !p.eat(COMMA) || p.at(close) {
+                break;
+            }
+        } else {
+            // Missing `,` before the next element/entry; let `expect_closing` or a clear `,`
+            // error report it without looping.
+            let close_text = if close == R_BRACK { "]" } else { "}" };
+            p.error_expected(&format!("`,` or `{close_text}`"));
+            p.recover(|p| {
+                p.at(COMMA) || p.at(close) || p.at(R_PAREN) || p.at(SEMICOLON) || p.at(LET_KW)
+            });
+            if !p.eat(COMMA) || p.at(close) {
+                break;
+            }
+        }
+    }
+}
+
+/// Member access `a.b` and indexing `a[0]` / `a['key']`. `start` is the byte offset where `lhs` starts.
 fn postfix(p: &mut Parser<'_>, mut lhs: CompletedMarker, start: u32) -> CompletedMarker {
     // The `.` and the name of the last step, if it was a member access: `a.b(` is a method call.
     let mut field: Option<(usize, usize)> = None;
     loop {
         let method_call = p.at(L_PAREN) && field.is_some();
-        if (method_call || matches!(p.current(), DOT | L_BRACK)) && !fold_level(p) {
+        let quoted_index = p.at(QUOTED_IDENT) && !p.at_line_start();
+        if (method_call || quoted_index || matches!(p.current(), DOT | L_BRACK)) && !fold_level(p) {
             return lhs;
         }
         let step = p.current();
@@ -1836,6 +2207,11 @@ fn postfix(p: &mut Parser<'_>, mut lhs: CompletedMarker, start: u32) -> Complete
                 expr(p);
                 expect_closing(p, open);
                 p.depth -= 1;
+                lhs = m.complete(p, INDEX_EXPR);
+            }
+            QUOTED_IDENT if quoted_index => {
+                let m = lhs.precede(p);
+                p.bump();
                 lhs = m.complete(p, INDEX_EXPR);
             }
             _ => return lhs,
@@ -1925,30 +2301,34 @@ fn between_bounds(p: &mut Parser<'_>) {
 /// reports it, skips to the closing bracket if there is one, and consumes it.
 fn expect_closing(p: &mut Parser<'_>, open: usize) {
     let open_token = p.tokens[open];
-    let close = match open_token.kind {
-        L_BRACK => R_BRACK,
-        _ => R_PAREN,
+    let (close, open_text, close_text) = match open_token.kind {
+        L_BRACK => (R_BRACK, "[", "]"),
+        L_BRACE => (R_BRACE, "{", "}"),
+        _ => (R_PAREN, "(", ")"),
     };
     if p.eat(close) {
         return;
     }
     if !closing_ahead(p, close) {
         p.unclosed_bracket(open);
-        if p.at(EOF) || p.at(SEMICOLON) || p.at(LET_KW) {
+        if p.at(EOF) || p.at(SEMICOLON) || p.at(LET_KW) || (close != R_PAREN && p.at(R_PAREN)) {
             return;
         }
         // Skip the rest of the statement quietly: the one error above explains it. Stop where
         // the next statement clearly starts, so it is not lost.
         if !p.at_statement_after_unclosed() {
             p.last_error_at = Some(p.pos);
-            p.recover(|p| p.at(SEMICOLON) || p.at(LET_KW) || p.at_statement_after_unclosed());
+            p.recover(|p| {
+                p.at(SEMICOLON)
+                    || p.at(LET_KW)
+                    || (close != R_PAREN && p.at(R_PAREN))
+                    || p.at_statement_after_unclosed()
+            });
         }
         // No DS0106 for the missing `;` there: the unclosed bracket is the root cause.
         p.last_error_at = Some(p.pos);
         return;
     }
-    let close_text = if close == R_BRACK { "]" } else { ")" };
-    let open_text = if close == R_BRACK { "[" } else { "(" };
     let d = p.expected(&format!("`{close_text}`")).secondary(
         p.span(open_token.start, open_token.end()),
         format!("to close this `{open_text}`"),
@@ -1970,6 +2350,7 @@ fn closing_ahead(p: &Parser<'_>, close: crate::SyntaxKind) -> bool {
             SEMICOLON | LET_KW => return false,
             L_PAREN => stack.push(R_PAREN),
             L_BRACK => stack.push(R_BRACK),
+            L_BRACE => stack.push(R_BRACE),
             kind if stack.is_empty() && kind == close => return true,
             kind if stack.last() == Some(&kind) => {
                 stack.pop();

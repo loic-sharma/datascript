@@ -223,6 +223,22 @@ impl Binder<'_> {
         let l_col = left.iter().find(|c| c.name == l_name);
         let r_col = right.iter().find(|c| c.name == r_name);
         let ty = match (l_col, r_col) {
+            (Some(l), Some(r)) if l.ty == Type::Dynamic || r.ty == Type::Dynamic => {
+                if merged {
+                    let name = display_name(&l_name);
+                    self.reject_dynamic_key(span, "`join ... on`", &name);
+                } else {
+                    if l.ty == Type::Dynamic {
+                        let name = display_name(&l_name);
+                        self.reject_dynamic_key(l_span, "`join ... on`", &name);
+                    }
+                    if r.ty == Type::Dynamic {
+                        let name = display_name(&r_name);
+                        self.reject_dynamic_key(r_span, "`join ... on`", &name);
+                    }
+                }
+                Type::Error
+            }
             (Some(l), Some(r)) => match l.ty.common(r.ty) {
                 Some(ty) => ty,
                 None => {

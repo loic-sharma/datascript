@@ -1,0 +1,77 @@
+# DS2231: `dynamic` values are rejected in `sort by`, `top`, `summarize by`, `distinct`,
+# `distinct *`, and `join on`.
+mode: check
+schema: 'events.ndjson'(id: long, props: dynamic); 'other.ndjson'(id: long, props: dynamic)
+---- query
+from 'events.ndjson' | sort by props asc;
+from 'events.ndjson' | top 5 by props desc;
+from 'events.ndjson' | summarize count() by props;
+from 'events.ndjson' | distinct props;
+from 'events.ndjson' | distinct *;
+from 'events.ndjson' | join 'other.ndjson' on props;
+from 'events.ndjson' | join 'other.ndjson' on $left.props == $right.props
+---- expected
+error[DS2231]: cannot use a `dynamic` value in `sort`
+  --> query:1:32
+  |
+1 | from 'events.ndjson' | sort by props asc;
+  |                                ^^^^^ this is `dynamic`
+  |
+  = help: convert it to a scalar first, e.g. `tostring(props)`, `tolong(props)` or `toreal(props)`
+
+error[DS2231]: cannot use a `dynamic` value in `top`
+  --> query:2:33
+  |
+2 | from 'events.ndjson' | top 5 by props desc;
+  |                                 ^^^^^ this is `dynamic`
+  |
+  = help: convert it to a scalar first, e.g. `tostring(props)`, `tolong(props)` or `toreal(props)`
+
+error[DS2231]: cannot use a `dynamic` value in `summarize ... by`
+  --> query:3:45
+  |
+3 | from 'events.ndjson' | summarize count() by props;
+  |                                             ^^^^^ this is `dynamic`
+  |
+  = help: convert it to a scalar first, e.g. `tostring(props)`, `tolong(props)` or `toreal(props)`
+
+error[DS2231]: cannot use a `dynamic` value in `distinct`
+  --> query:4:33
+  |
+4 | from 'events.ndjson' | distinct props;
+  |                                 ^^^^^ this is `dynamic`
+  |
+  = help: convert it to a scalar first, e.g. `tostring(props)`, `tolong(props)` or `toreal(props)`
+
+error[DS2231]: cannot use `distinct *` when the table has `dynamic` columns
+  --> query:5:33
+  |
+5 | from 'events.ndjson' | distinct *;
+  |                                 ^ includes `dynamic` columns
+  |
+  = help: remove the `dynamic` columns with `project-away`, or list the scalar columns after `distinct`
+  = note: `dynamic` columns: `props`
+
+error[DS2231]: cannot use a `dynamic` value in `join ... on`
+  --> query:6:47
+  |
+6 | from 'events.ndjson' | join 'other.ndjson' on props;
+  |                                               ^^^^^ this is `dynamic`
+  |
+  = help: convert it to a scalar first, e.g. `tostring(props)`, `tolong(props)` or `toreal(props)`
+
+error[DS2231]: cannot use a `dynamic` value in `join ... on`
+  --> query:7:53
+  |
+7 | from 'events.ndjson' | join 'other.ndjson' on $left.props == $right.props
+  |                                                     ^^^^^ this is `dynamic`
+  |
+  = help: convert it to a scalar first, e.g. `tostring(props)`, `tolong(props)` or `toreal(props)`
+
+error[DS2231]: cannot use a `dynamic` value in `join ... on`
+  --> query:7:69
+  |
+7 | from 'events.ndjson' | join 'other.ndjson' on $left.props == $right.props
+  |                                                                     ^^^^^ this is `dynamic`
+  |
+  = help: convert it to a scalar first, e.g. `tostring(props)`, `tolong(props)` or `toreal(props)`

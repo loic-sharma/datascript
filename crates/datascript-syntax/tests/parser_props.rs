@@ -126,6 +126,13 @@ fn walk_expr(expr: &Expr) {
             let _ = t.type_token();
             Vec::new()
         }
+        Expr::Dynamic(d) => {
+            let _ = d.keyword_token();
+            if let Some(v) = d.value() {
+                walk_dynamic_value(&v);
+            }
+            Vec::new()
+        }
         Expr::NameRef(n) => {
             let _ = n.text();
             Vec::new()
@@ -144,7 +151,10 @@ fn walk_expr(expr: &Expr) {
             let _ = f.field();
             f.base().into_iter().collect()
         }
-        Expr::Index(i) => i.base().into_iter().chain(i.index()).collect(),
+        Expr::Index(i) => {
+            let _ = i.key();
+            i.base().into_iter().chain(i.index()).collect()
+        }
         Expr::Prefix(p) => {
             let _ = p.op();
             p.operand().into_iter().collect()
@@ -176,6 +186,34 @@ fn walk_expr(expr: &Expr) {
     };
     for child in children {
         walk_expr(&child);
+    }
+}
+
+fn walk_dynamic_value(v: &datascript_syntax::ast::DynamicValue) {
+    use datascript_syntax::ast::DynamicValue;
+    let _ = v.syntax().text_range();
+    match v {
+        DynamicValue::Literal(l) => {
+            let _ = l.kind();
+        }
+        DynamicValue::Neg(p) => {
+            let _ = p.op();
+            let _ = p.operand();
+        }
+        DynamicValue::Array(a) => {
+            let _ = a.quoted_element_token();
+            for elem in a.elements() {
+                walk_dynamic_value(&elem);
+            }
+        }
+        DynamicValue::Object(o) => {
+            for entry in o.entries() {
+                let _ = entry.key_token();
+                if let Some(val) = entry.value() {
+                    walk_dynamic_value(&val);
+                }
+            }
+        }
     }
 }
 
@@ -235,6 +273,11 @@ fn fragment() -> impl Strategy<Value = String> {
         Just("matches".to_string()),
         Just("regex".to_string()),
         Just("long(null)".to_string()),
+        Just("dynamic(".to_string()),
+        Just("{".to_string()),
+        Just("}".to_string()),
+        Just(":".to_string()),
+        Just("['']".to_string()),
         Just("datetime(2024-01-01)".to_string()),
         Just("'a.csv'".to_string()),
         Just("['x y']".to_string()),
@@ -407,6 +450,31 @@ fn many_foreign_operator_lines_parse() {
     let parse = parse(&text, FileId(0));
     assert_eq!(parse.errors.len(), 8_000);
     assert!(parse.errors.iter().all(|d| d.code.to_string() == "DS0111"));
+}
+
+#[test]
+fn dynamic_nesting_limit_gives_ds0100() {
+    let deep_arr = format!("let a = dynamic({}1{});", "[".repeat(260), "]".repeat(260));
+    check(&deep_arr).unwrap();
+    let p = parse(&deep_arr, FileId(0));
+    assert!(
+        p.errors.iter().any(|d| d.code.to_string() == "DS0100"),
+        "{:?}",
+        p.errors
+    );
+
+    let deep_obj = format!(
+        "let a = dynamic({}1{});",
+        r#"{"a":"#.repeat(260),
+        "}".repeat(260)
+    );
+    check(&deep_obj).unwrap();
+    let p = parse(&deep_obj, FileId(0));
+    assert!(
+        p.errors.iter().any(|d| d.code.to_string() == "DS0100"),
+        "{:?}",
+        p.errors
+    );
 }
 
 /// Parsing time grows linearly with the input. Timing is noisy in debug builds and under load,

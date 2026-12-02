@@ -214,6 +214,9 @@ design decision and implemented by the task named in the allocation table.
 | DS0151 | error | `from` with no table after it |
 | DS0152 | error | `from` where it is not written: after `|`, or on the right of `join` or `union` (fix removes it, or turns the `|` into `;` when a new query follows, D-037) |
 | DS0153 | error | SQL clause order: a SQL keyword after the table without `|` (`from t select a`), or `FROM` after the column list (`| project a from t`) |
+| DS0230 | error | invalid or non-literal value inside `dynamic(...)` |
+| DS0231 | error | expected a string key in a `dynamic({...})` object literal |
+| DS0232 | error | missing `:` or value in a `dynamic({...})` object literal |
 | DS0290 | error | `describe` takes no arguments |
 | DS1001 | error | unknown column |
 | DS1002 | error | unknown name (let/table) |
@@ -237,7 +240,7 @@ design decision and implemented by the task named in the allocation table.
 | DS2009 | error | untyped `null` with no context (suggest `long(null)`, …) |
 | DS2010 | error | a pipeline (a table) used where a value is expected |
 | DS2011 | error | named argument in a call to a function that takes none |
-| DS2012 | error | field access or indexing on a value that is not `dynamic` (`dynamic` is M2) |
+| DS2012 | error | field access or indexing on a value that is not `dynamic` |
 | DS2030 | error | `summarize` with no aggregate and no `by` key |
 | DS2040 | error | a value that is not a table or a path used as a source (`from 5`, a `let` bound to a number) |
 | DS2041 | error | reader option value has the wrong type or is not allowed |
@@ -247,6 +250,8 @@ design decision and implemented by the task named in the allocation table.
 | DS2101 | — | *retired, never implemented* (was: `take`/`limit` before `sort`, D-050) |
 | DS2102 | warning | `where` condition that is always true or always false after folding literals (D-051) |
 | DS2103 | warning | `sort` key without `asc`/`desc` (default is asc, ≠ KQL); machine-applicable fix inserts `asc` (D-005) |
+| DS2230 | error | `dynamic` index is not an integer or `string` |
+| DS2231 | error | `dynamic` value used in `sort by`, `top`, `summarize by`, `distinct`, or `join on` |
 | DS3001 | error | file not found (with did-you-mean over nearby files) |
 | DS3002 | error | unknown file format |
 | DS3003 | error | unknown reader option |

@@ -1,0 +1,4 @@
+{"id":1,"doc":{"user":{"name":"Ana","roles":["admin","ops"]},"order id":101,"":"empty-key","café":"c1","dup":1,"dup":2,"nil":null},"val":1,"big":9007199254740992,"ts":"2024-01-05T10:00:00Z","dur":"1.02:03:04","empty":""}
+{"id":2,"doc":{"user":{"name":"Ben","roles":["viewer"]},"order id":202,"caf\u00e9":"c2","list":[null,10,20]},"val":1.0,"big":9007199254740993,"ts":"not-a-date","dur":"90m","empty":[]}
+{"id":3,"doc":[10,20,30],"val":"1","big":18446744073709551615,"ts":null,"dur":null,"empty":{}}
+{"id":4,"doc":null,"val":-0.0,"big":1e400,"ts":true,"dur":0,"empty":null}

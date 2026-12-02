@@ -998,7 +998,7 @@ pub(crate) fn k_totimespan(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayR
 }
 
 /// The value of `kind(text)` as a literal, or `None`.
-fn parse_literal(text: &str, kind: &str) -> Option<i64> {
+pub(crate) fn parse_literal(text: &str, kind: &str) -> Option<i64> {
     let text = text.trim();
     if text.is_empty() || text.contains([')', '\n', '\r']) || text == "null" {
         return None;

@@ -1,0 +1,55 @@
+# Canonical `dynamic` equality (`==`, `!=`) and membership (`in`, `!in`):
+# - key order independence, Unicode escape decoding, nested duplicate keys, exact decimal equality
+# - big int & exponent distinctness, no cross-kind coercion, array order sensitivity
+# - JSON-native scalar comparisons (either side) and non-finite `real` (`NaN`, `inf`, `-inf`)
+# - `in` / `!in` with SQL 3VL (`null`) semantics.
+mode: run
+---- query
+from '../../data/json/dynamic_cases.ndjson'
+| project
+    id,
+    val_eq_1 = val == 1,
+    one_eq_val = 1 == val,
+    val_eq_1r = val == 1.0,
+    val_eq_str1 = val == "1",
+    val_eq_0 = val == 0,
+    val_eq_nan = val == (0.0 / 0.0),
+    val_neq_nan = val != (0.0 / 0.0),
+    val_eq_inf = val == (1.0 / 0.0),
+    big_eq_inf = big == (1.0 / 0.0),
+    big_neq_inf = big != (1.0 / 0.0),
+    val_in_num = val in (1, 2.5),
+    val_in_hit_null = val in (1, null),
+    val_nin_hit_null = val !in (1, null),
+    val_in_null = val in (99, null),
+    val_nin_null = val !in (99, null),
+    big_eq_low = big == 9007199254740992,
+    big_eq_hi = big == 9007199254740993;
+
+from '../../data/json/lines.json'
+| take 1
+| project
+    obj_order = dynamic({"a": 1, "b": 2}) == dynamic({"b": 2, "a": 1}),
+    obj_dup = dynamic({"a": 1, "a": 2}) == dynamic({"a": 2}),
+    unicode_eq = dynamic("\u{00e9}") == dynamic("é"),
+    num_norm = dynamic(100) == dynamic(1e2) and dynamic(1) == dynamic(1.0) and dynamic(-0.0) == dynamic(0),
+    arr_order = dynamic([1, 2]) == dynamic([2, 1]),
+    no_coerce = dynamic("1") == 1 or dynamic(true) == 1,
+    scalar_in_dyn = 1 in (dynamic(1.0), dynamic(2)),
+    int_in_dyn = toint(1) in (dynamic(1), dynamic(2)),
+    dyn_in_dyn = dynamic({"b": 2, "a": 1}) in (dynamic({"a": 1, "b": 2}), dynamic(3)),
+    dyn_null_eq = dynamic(null) == 1,
+    dyn_null_in = dynamic(null) in (1, 2)
+---- expected
+id   | val_eq_1 | one_eq_val | val_eq_1r | val_eq_str1 | val_eq_0 | val_eq_nan | val_neq_nan | val_eq_inf | big_eq_inf | big_neq_inf | val_in_num | val_in_hit_null | val_nin_hit_null | val_in_null | val_nin_null | big_eq_low | big_eq_hi
+long | bool     | bool       | bool      | bool        | bool     | bool       | bool        | bool       | bool       | bool        | bool       | bool            | bool             | bool        | bool         | bool       | bool
+-----+----------+------------+-----------+-------------+----------+------------+-------------+------------+------------+-------------+------------+-----------------+------------------+-------------+--------------+------------+----------
+   1 | true     | true       | true      | false       | false    | false      | true        | false      | false      | true        | true       | true            | false            | null        | null         | true       | false
+   2 | true     | true       | true      | false       | false    | false      | true        | false      | false      | true        | true       | true            | false            | null        | null         | false      | true
+   3 | false    | false      | false     | true        | false    | false      | true        | false      | false      | true        | false      | null            | null             | null        | null         | false      | false
+   4 | false    | false      | false     | false       | true     | false      | true        | false      | false      | true        | false      | null            | null             | null        | null         | false      | false
+
+obj_order | obj_dup | unicode_eq | num_norm | arr_order | no_coerce | scalar_in_dyn | int_in_dyn | dyn_in_dyn | dyn_null_eq | dyn_null_in
+bool      | bool    | bool       | bool     | bool      | bool      | bool          | bool       | bool       | bool        | bool
+----------+---------+------------+----------+-----------+-----------+---------------+------------+------------+-------------+------------
+true      | true    | true       | true     | false     | false     | true          | true       | true       | null        | null

@@ -1,0 +1,122 @@
+# DS0232: missing `:` or value in `dynamic({...})` object entries.
+mode: syntax
+---- query
+let a = dynamic({"k" = 1});
+let b = dynamic({"k": });
+let c = dynamic({"k" 1});
+---- expected
+PROGRAM@0..80
+  LET_STMT@0..26
+    LET_KW@0..3 "let"
+    WHITESPACE@3..4 " "
+    NAME@4..5
+      IDENT@4..5 "a"
+    WHITESPACE@5..6 " "
+    EQ@6..7 "="
+    WHITESPACE@7..8 " "
+    DYNAMIC_LITERAL@8..26
+      IDENT@8..15 "dynamic"
+      L_PAREN@15..16 "("
+      DYNAMIC_OBJECT@16..25
+        L_BRACE@16..17 "{"
+        DYNAMIC_ENTRY@17..24
+          STRING@17..20 "\"k\""
+          WHITESPACE@20..21 " "
+          ERROR@21..22
+            EQ@21..22 "="
+          WHITESPACE@22..23 " "
+          LITERAL@23..24
+            LONG@23..24 "1"
+        R_BRACE@24..25 "}"
+      R_PAREN@25..26 ")"
+  SEMICOLON@26..27 ";"
+  WHITESPACE@27..28 "\n"
+  LET_STMT@28..52
+    LET_KW@28..31 "let"
+    WHITESPACE@31..32 " "
+    NAME@32..33
+      IDENT@32..33 "b"
+    WHITESPACE@33..34 " "
+    EQ@34..35 "="
+    WHITESPACE@35..36 " "
+    DYNAMIC_LITERAL@36..52
+      IDENT@36..43 "dynamic"
+      L_PAREN@43..44 "("
+      DYNAMIC_OBJECT@44..51
+        L_BRACE@44..45 "{"
+        DYNAMIC_ENTRY@45..49
+          STRING@45..48 "\"k\""
+          COLON@48..49 ":"
+        WHITESPACE@49..50 " "
+        R_BRACE@50..51 "}"
+      R_PAREN@51..52 ")"
+  SEMICOLON@52..53 ";"
+  WHITESPACE@53..54 "\n"
+  LET_STMT@54..78
+    LET_KW@54..57 "let"
+    WHITESPACE@57..58 " "
+    NAME@58..59
+      IDENT@58..59 "c"
+    WHITESPACE@59..60 " "
+    EQ@60..61 "="
+    WHITESPACE@61..62 " "
+    DYNAMIC_LITERAL@62..78
+      IDENT@62..69 "dynamic"
+      L_PAREN@69..70 "("
+      DYNAMIC_OBJECT@70..77
+        L_BRACE@70..71 "{"
+        DYNAMIC_ENTRY@71..76
+          STRING@71..74 "\"k\""
+          WHITESPACE@74..75 " "
+          LITERAL@75..76
+            LONG@75..76 "1"
+        R_BRACE@76..77 "}"
+      R_PAREN@77..78 ")"
+  SEMICOLON@78..79 ";"
+  WHITESPACE@79..80 "\n"
+
+error[DS0232]: expected `:` after object key in `dynamic(...)`
+  --> query:1:22
+  |
+1 | let a = dynamic({"k" = 1});
+  |                      ^ found `=` instead of `:`
+  |
+  = help: use `:` between key and value
+
+error[DS0232]: missing value after `:` in `dynamic(...)` object
+  --> query:2:23
+  |
+2 | let b = dynamic({"k": });
+  |                       ^ expected a JSON value here
+  |
+  = help: write object entries as `"key": value`
+
+error[DS0232]: expected `:` after object key in `dynamic(...)`
+  --> query:3:22
+  |
+3 | let c = dynamic({"k" 1});
+  |                      ^ expected `:`, found `1`
+  |
+  = help: write object entries as `"key": value`
+
+with the machine-applicable fixes applied:
+    let a = dynamic({"k" : 1});
+    let b = dynamic({"k": });
+    let c = dynamic({"k" 1});
+which still has errors:
+
+error[DS0232]: missing value after `:` in `dynamic(...)` object
+  --> fixed:2:23
+  |
+2 | let b = dynamic({"k": });
+  |                       ^ expected a JSON value here
+  |
+  = help: write object entries as `"key": value`
+
+error[DS0232]: expected `:` after object key in `dynamic(...)`
+  --> fixed:3:22
+  |
+3 | let c = dynamic({"k" 1});
+  |                      ^ expected `:`, found `1`
+  |
+  = help: write object entries as `"key": value`

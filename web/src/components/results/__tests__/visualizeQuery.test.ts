@@ -67,9 +67,18 @@ describe("suggestRenderKinds", () => {
     }
   });
 
-  it("does not treat M1 arrow-only columns (`dynamic`, `guid`, or `arrowType`) as typed x/card columns", () => {
+  it("rejects `dynamic` on chart axes while allowing `card` (D-075), and skips projection-only `guid`/`arrowType` columns", () => {
+    const dynCol = { name: "props", type: "dynamic" };
+    // `dynamic` alone: `card` is valid, axis charts are not.
+    expect(suggestRenderKinds([dynCol], 5).map((s) => s.kind)).toEqual(["card"]);
+    // `dynamic` + 1 numeric: still only `card` (no categorical charts -> no `DS5002`).
+    expect(
+      suggestRenderKinds([dynCol, { name: "duration_ms", type: "long" }], 5).map(
+        (s) => s.kind,
+      ),
+    ).toEqual(["card"]);
+
     for (const col of [
-      { name: "props", type: "dynamic" },
       { name: "tenant_id", type: "guid" },
       { name: "raw", type: "string", arrowType: "Binary" },
     ]) {

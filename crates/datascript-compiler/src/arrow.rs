@@ -121,9 +121,11 @@ pub fn from_arrow(field: &Field) -> Result<Type, UnsupportedArrowType> {
 /// The DataScript type of a column read from a file (LANGUAGE.md §5.1). Engines cast the column
 /// to the canonical type of the result at the scan.
 ///
-/// Columns that would be `dynamic` or `guid` (JSON text with `arrow.json`, nested types,
-/// `arrow.uuid`) are unsupported until those types land in M2 (D-039), so they can be projected
-/// but not used in expressions.
+/// JSON text (`arrow.json`) and Parquet/Arrow nested columns (`Struct`, `List`, `LargeList`,
+/// `Map`) whose leaves and `Map` keys are convertible map to [`Type::Dynamic`] (D-074). Columns
+/// with unsupported types (e.g. `Binary`, `FixedSizeList`, `arrow.uuid` until M2-10, or nested
+/// columns containing them) return `Err`, so they can be projected but not used in expressions
+/// (`DS2008`).
 pub fn from_arrow_source(field: &Field) -> Result<Type, UnsupportedArrowType> {
     let ext = field.extension_type_name();
     let ty = match field.data_type() {
@@ -142,11 +144,10 @@ pub fn from_arrow_source(field: &Field) -> Result<Type, UnsupportedArrowType> {
         | DataType::Decimal64(..)
         | DataType::Decimal128(..)
         | DataType::Decimal256(..) => Type::Real,
-        // `dynamic` from M2 (M2-03).
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
             if ext == Some(JSON_EXTENSION) =>
         {
-            return Err(unsupported(field));
+            Type::Dynamic
         }
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => Type::String,
         DataType::Dictionary(_, value)
@@ -162,11 +163,99 @@ pub fn from_arrow_source(field: &Field) -> Result<Type, UnsupportedArrowType> {
         // A column with no values, such as a CSV column empty in every row. Engines merging a
         // glob let it take the other files' type first (D-044).
         DataType::Null => Type::String,
-        // `guid` (M2-10) and `dynamic` (M2-03) are not in M1; nested columns and
-        // `FixedSizeBinary(16)` with `arrow.uuid` fall through to unsupported.
+        DataType::Struct(_) | DataType::List(_) | DataType::LargeList(_) | DataType::Map(_, _)
+            if is_dynamic_convertible_field(field) =>
+        {
+            Type::Dynamic
+        }
+        // `guid` (M2-10) and unsupported Arrow/nested types fall through to DS2008.
         _ => return Err(unsupported(field)),
     };
     Ok(ty)
+}
+
+/// Whether `field` can be serialized into a `dynamic` (`arrow.json`) value (D-074, LANGUAGE.md
+/// §5.1).
+///
+/// Convertible leaf types are all scalar §5.1 types (`Boolean`, `Int8..64`, `UInt8..64`,
+/// `Float16/32/64`, `Decimal32/64/128/256`, `Utf8`/`LargeUtf8`/`Utf8View` with or without
+/// `arrow.json`, string dictionaries, `Timestamp`, `Date32`/`Date64`, `Duration`, `Null`).
+/// Convertible nested containers are `Struct`, `List`, `LargeList`, and `Map` (whose keys must be
+/// primitive non-`Null`, non-`arrow.json` §5.1 scalars).
+pub fn is_dynamic_convertible_field(field: &Field) -> bool {
+    match field.data_type() {
+        DataType::Boolean
+        | DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::UInt64
+        | DataType::Float16
+        | DataType::Float32
+        | DataType::Float64
+        | DataType::Decimal32(..)
+        | DataType::Decimal64(..)
+        | DataType::Decimal128(..)
+        | DataType::Decimal256(..)
+        | DataType::Utf8
+        | DataType::LargeUtf8
+        | DataType::Utf8View
+        | DataType::Timestamp(_, _)
+        | DataType::Date32
+        | DataType::Date64
+        | DataType::Duration(_)
+        | DataType::Null => true,
+        DataType::Dictionary(_, value) => matches!(
+            value.as_ref(),
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+        ),
+        DataType::Struct(fields) => fields.iter().all(|f| is_dynamic_convertible_field(f)),
+        DataType::List(item) | DataType::LargeList(item) => is_dynamic_convertible_field(item),
+        DataType::Map(entries, _) => match entries.data_type() {
+            DataType::Struct(fields) if fields.len() == 2 => {
+                is_primitive_map_key(&fields[0]) && is_dynamic_convertible_field(&fields[1])
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether `field` is a primitive §5.1 scalar allowed as an Arrow `Map` key (not `Null`, not
+/// `arrow.json`, not nested; D-074).
+fn is_primitive_map_key(field: &Field) -> bool {
+    let ext = field.extension_type_name();
+    match field.data_type() {
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => ext != Some(JSON_EXTENSION),
+        DataType::Boolean
+        | DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::UInt64
+        | DataType::Float16
+        | DataType::Float32
+        | DataType::Float64
+        | DataType::Decimal32(..)
+        | DataType::Decimal64(..)
+        | DataType::Decimal128(..)
+        | DataType::Decimal256(..)
+        | DataType::Timestamp(_, _)
+        | DataType::Date32
+        | DataType::Date64
+        | DataType::Duration(_) => true,
+        DataType::Dictionary(_, value) => matches!(
+            value.as_ref(),
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+        ),
+        _ => false,
+    }
 }
 
 fn unsupported(field: &Field) -> UnsupportedArrowType {
@@ -236,12 +325,12 @@ mod tests {
         for ty in Type::NAMED {
             let field = to_arrow("c", ty);
             assert_eq!(from_arrow(&field), Ok(ty), "{ty}");
-            // D-021: `int` reads as `long`; decimals read as `real` in M1; `guid` and
-            // `dynamic` are unsupported until M2 (D-039).
+            // D-021: `int` reads as `long`; decimals read as `real` in M1; `guid` is unsupported
+            // until M2-10 (D-039); `dynamic` (`arrow.json`) reads as `dynamic` (M2-03).
             let expected = match ty {
                 Type::Int => Ok(Type::Long),
                 Type::Decimal => Ok(Type::Real),
-                Type::Guid | Type::Dynamic => Err(unsupported(&field)),
+                Type::Guid => Err(unsupported(&field)),
                 other => Ok(other),
             };
             assert_eq!(from_arrow_source(&field), expected, "{ty}");
@@ -374,17 +463,15 @@ mod tests {
     }
 
     #[test]
-    fn json_text_is_unsupported_until_m2() {
+    fn read_json_text_as_dynamic() {
         for dt in [DataType::Utf8, DataType::LargeUtf8, DataType::Utf8View] {
-            let field = with_ext(Field::new("c", dt.clone(), true), JSON_EXTENSION);
-            let err = from_arrow_source(&field).unwrap_err();
-            assert_eq!(err.data_type, dt);
-            assert_eq!(err.extension.as_deref(), Some(JSON_EXTENSION));
+            let field = with_ext(Field::new("c", dt, true), JSON_EXTENSION);
+            assert_eq!(from_arrow_source(&field), Ok(Type::Dynamic));
         }
     }
 
     #[test]
-    fn nested_is_unsupported_until_m2() {
+    fn read_nested_as_dynamic() {
         let item = Arc::new(Field::new("item", DataType::Int64, true));
         let entries = Arc::new(Field::new(
             "entries",
@@ -394,13 +481,72 @@ mod tests {
             ])),
             false,
         ));
+        let int_key_entries = Arc::new(Field::new(
+            "entries",
+            DataType::Struct(Fields::from(vec![
+                Field::new("key", DataType::Int64, false),
+                Field::new("value", DataType::List(item.clone()), true),
+            ])),
+            false,
+        ));
         for dt in [
-            DataType::Struct(Fields::from(vec![Field::new("a", DataType::Int64, true)])),
+            DataType::Struct(Fields::from(vec![
+                Field::new("a", DataType::Int64, true),
+                Field::new("u", DataType::UInt64, true),
+                with_ext(Field::new("raw", DataType::Utf8, true), JSON_EXTENSION),
+            ])),
             DataType::List(item.clone()),
             DataType::LargeList(item),
             DataType::Map(entries, false),
+            DataType::Map(int_key_entries, false),
         ] {
-            assert_eq!(source(dt.clone()).unwrap_err().data_type, dt);
+            assert_eq!(source(dt.clone()), Ok(Type::Dynamic), "{dt}");
+        }
+    }
+
+    #[test]
+    fn unsupported_nested_stays_ds2008() {
+        let bin_field = Field::new("b", DataType::Binary, true);
+        let item_int = Arc::new(Field::new("item", DataType::Int64, true));
+        let bad_map_struct_key = Arc::new(Field::new(
+            "entries",
+            DataType::Struct(Fields::from(vec![
+                Field::new(
+                    "key",
+                    DataType::Struct(Fields::from(vec![Field::new("x", DataType::Int64, true)])),
+                    false,
+                ),
+                Field::new("value", DataType::Int64, true),
+            ])),
+            false,
+        ));
+        let bad_map_json_key = Arc::new(Field::new(
+            "entries",
+            DataType::Struct(Fields::from(vec![
+                with_ext(Field::new("key", DataType::Utf8, false), JSON_EXTENSION),
+                Field::new("value", DataType::Int64, true),
+            ])),
+            false,
+        ));
+        let bad_map_null_key = Arc::new(Field::new(
+            "entries",
+            DataType::Struct(Fields::from(vec![
+                Field::new("key", DataType::Null, true),
+                Field::new("value", DataType::Int64, true),
+            ])),
+            false,
+        ));
+        for dt in [
+            DataType::FixedSizeList(item_int.clone(), 2),
+            DataType::ListView(item_int.clone()),
+            DataType::LargeListView(item_int),
+            DataType::Struct(Fields::from(vec![bin_field.clone()])),
+            DataType::List(Arc::new(bin_field)),
+            DataType::Map(bad_map_struct_key, false),
+            DataType::Map(bad_map_json_key, false),
+            DataType::Map(bad_map_null_key, false),
+        ] {
+            assert!(source(dt.clone()).is_err(), "{dt} should be unsupported");
         }
     }
 

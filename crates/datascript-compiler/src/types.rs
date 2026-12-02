@@ -90,6 +90,16 @@ impl Type {
         matches!(self, Type::Int | Type::Long)
     }
 
+    /// `bool`, `int`, `long`, `real`, or `string`: the scalar types that correspond directly to
+    /// JSON primitives and may be compared directly against `dynamic` with `==`, `!=`, `in`, `!in`
+    /// (D-075).
+    pub fn is_json_native(self) -> bool {
+        matches!(
+            self,
+            Type::Bool | Type::Int | Type::Long | Type::Real | Type::String
+        )
+    }
+
     /// Whether this is [`Type::Error`].
     pub fn is_error(self) -> bool {
         self == Type::Error
@@ -146,6 +156,10 @@ pub enum TypeClass {
     /// Types with an order: numbers, `string`, `datetime`, `timespan`, `bool`
     /// (LANGUAGE.md §4.1, `<`).
     Comparable,
+    /// JSON-native scalar types: `bool`, `int`, `long`, `real`, `string` (D-075).
+    JsonNative,
+    /// Any scalar type other than `dynamic` (for `dcount`, D-075).
+    Scalar,
     /// Any type a user can name.
     Any,
 }
@@ -166,6 +180,8 @@ impl TypeClass {
                         Type::String | Type::DateTime | Type::TimeSpan | Type::Bool
                     )
             }
+            (TypeClass::JsonNative, ty) => ty.is_json_native(),
+            (TypeClass::Scalar, ty) => ty != Type::Dynamic,
             (TypeClass::Any, _) => true,
         }
     }
@@ -177,6 +193,8 @@ impl TypeClass {
             TypeClass::Integer => "integer",
             TypeClass::Numeric => "number",
             TypeClass::Comparable => "comparable",
+            TypeClass::JsonNative => "bool, number or string",
+            TypeClass::Scalar => "scalar",
             TypeClass::Any => "any",
         }
     }
@@ -190,6 +208,8 @@ impl TypeClass {
             TypeClass::Comparable => {
                 "a number, `string`, `datetime`, `timespan` or `bool`".to_string()
             }
+            TypeClass::JsonNative => "`bool`, a number or `string`".to_string(),
+            TypeClass::Scalar => "a non-`dynamic` scalar value".to_string(),
             TypeClass::Any => "any value".to_string(),
         }
     }
