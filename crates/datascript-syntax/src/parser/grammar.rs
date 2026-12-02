@@ -383,6 +383,8 @@ pub(super) fn program(p: &mut Parser<'_>) {
             continue;
         }
         p.last_op = None;
+        p.too_deep = false;
+        p.last_unclosed = None;
         if !statement(p) {
             if is_close_bracket(p.current()) {
                 p.stray_close_bracket();

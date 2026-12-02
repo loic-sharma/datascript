@@ -71,6 +71,22 @@ pub struct StageSchema {
     pub schema: SchemaRef,
 }
 
+/// One resolved reference to a `let` binding recorded by the binder (M4-11).
+///
+/// Recorded only where the binder actually resolved an identifier to a `let`, honoring
+/// position-specific lookup rules: columns win over scalar `let`s under known columns, while
+/// `let`s win under unknown columns, in table positions, and in constant positions (`take n`,
+/// `top n`, and scalar `render` properties).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LetRef {
+    /// Span of the reference identifier.
+    pub span: Span,
+    /// Unquoted name of the `let` binding it resolved to.
+    pub name: String,
+    /// Name span of the `let` declaration it resolved to.
+    pub def_span: Span,
+}
+
 /// The columns an expression can see.
 #[derive(Debug, Clone, Copy)]
 enum Cols<'c> {
@@ -135,6 +151,7 @@ pub(crate) struct Binder<'a> {
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) pending: BTreeSet<SourceRef>,
     pub(crate) stage_schemas: Vec<StageSchema>,
+    pub(crate) let_refs: Vec<LetRef>,
     /// The pipeline of the query statement being bound: the only place `render` may be
     /// (DS5008).
     query_pipeline: Option<SyntaxNode>,
@@ -162,6 +179,7 @@ impl<'a> Binder<'a> {
             diagnostics: Vec::new(),
             pending: BTreeSet::new(),
             stage_schemas: Vec::new(),
+            let_refs: Vec::new(),
             query_pipeline: None,
         }
     }
@@ -357,8 +375,10 @@ impl<'a> Binder<'a> {
                     // semantic errors onto a syntactically broken `join`.
                     if let Some(right) = join.right() {
                         let saved = self.diagnostics.len();
+                        let saved_refs = self.let_refs.len();
                         self.bind_source(&right);
                         self.diagnostics.truncate(saved);
+                        self.let_refs.truncate(saved_refs);
                     }
                     None
                 }
@@ -367,8 +387,10 @@ impl<'a> Binder<'a> {
                     // hover in a later item see columns made by earlier items (D-040), without
                     // cascading errors or leaking an `Op::Extend` into the HIR that lints see.
                     let saved = self.diagnostics.len();
+                    let saved_refs = self.let_refs.len();
                     self.bind_extend(extend, columns);
                     self.diagnostics.truncate(saved);
+                    self.let_refs.truncate(saved_refs);
                     None
                 }
                 _ => None,
@@ -768,13 +790,18 @@ impl<'a> Binder<'a> {
                 span,
             };
         }
-        match self.lets.get(&name) {
-            Some((_, LetEntry::Scalar(value))) => {
+        match self.lets.get(&name).cloned() {
+            Some((def_span, LetEntry::Scalar(value))) => {
+                self.let_refs.push(LetRef {
+                    span,
+                    name: name.clone(),
+                    def_span,
+                });
                 return Expr {
                     ty: value.ty,
                     kind: ExprKind::Let {
                         name,
-                        value: Box::new(value.clone()),
+                        value: Box::new(value),
                     },
                     span,
                 };
@@ -787,7 +814,14 @@ impl<'a> Binder<'a> {
                 );
                 return Expr::error(span);
             }
-            Some((_, LetEntry::Error)) => return Expr::error(span),
+            Some((def_span, LetEntry::Error)) => {
+                self.let_refs.push(LetRef {
+                    span,
+                    name,
+                    def_span,
+                });
+                return Expr::error(span);
+            }
             None => {}
         }
         match cx.cols {

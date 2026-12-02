@@ -1,0 +1,34 @@
+{
+  "mode": {
+    "kind": "cell",
+    "targetCellIndex": 4
+  },
+  "schemas": {
+    "orders.csv": [
+      { "name": "order_id", "type": "string" },
+      { "name": "amount", "type": "real" }
+    ]
+  },
+  "cells": [
+    {
+      "kind": "markdown",
+      "text": "# Indirect Upstream Chain"
+    },
+    {
+      "kind": "datascript",
+      "text": "let threshold = 1 + \"bad\";"
+    },
+    {
+      "kind": "datascript",
+      "text": "let adjusted = threshold + 10;"
+    },
+    {
+      "kind": "datascript",
+      "text": "let big = from 'orders.csv'\n| where amount > adjusted;"
+    },
+    {
+      "kind": "datascript",
+      "text": "from big\n| take 5"
+    }
+  ]
+}

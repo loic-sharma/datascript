@@ -573,18 +573,23 @@ async fn execute_run(
         return;
     }
 
-    // 2. Branch on `CellRunPlan` (D-067, M4-08): never call `Session::start` on `CheckOnly`.
+    // 2. Branch on `CellRunPlan` (D-067, M4-08, M4-11): never execute `CheckOnly`.
     match stitched.into_run_plan() {
         CellRunPlan::CheckOnly(stitched) => {
             let src = stitched.source(display_name);
-            let mut analysis = state
+            let analysis = state
                 .session
                 .check(&src, StitchedProgram::FILE_ID, &ctx)
                 .await;
+            let mut diags = stitched.map_cell_diagnostics(&analysis);
             if suppress_ds0004 {
-                analysis.diagnostics.retain(|d| d.code != DS0004);
+                diags.retain(|d| d.code != DS0004);
             }
-            let diagnostics = stitched.map_cell_diagnostics_utf16(analysis.diagnostics, &req.cells);
+            let sources = StitchedProgram::cell_source_map(&req.cells);
+            let diagnostics = diags
+                .iter()
+                .map(|d| CellDiagnostic::from_diagnostic(d, &sources))
+                .collect();
             send_terminal(
                 &out_tx,
                 &terminal_sent,
@@ -601,17 +606,20 @@ async fn execute_run(
             .await;
         }
         CellRunPlan::Execute(stitched) => {
-            let src = stitched.source(display_name);
             let mut run_stream = state
                 .session
-                .start(&src, StitchedProgram::FILE_ID, &ctx)
+                .start_cell(&stitched, display_name, &ctx)
                 .await;
             let had_check_errors = run_stream.has_errors();
             let mut check_diags = std::mem::take(&mut run_stream.diagnostics);
             if suppress_ds0004 {
                 check_diags.retain(|d| d.code != DS0004);
             }
-            let mut done_diags = stitched.map_cell_diagnostics_utf16(check_diags, &req.cells);
+            let sources = StitchedProgram::cell_source_map(&req.cells);
+            let mut done_diags: Vec<CellDiagnostic> = check_diags
+                .iter()
+                .map(|d| CellDiagnostic::from_diagnostic(d, &sources))
+                .collect();
             if had_check_errors || done_diags.iter().any(|d| d.severity == Severity::Error) {
                 send_terminal(
                     &out_tx,

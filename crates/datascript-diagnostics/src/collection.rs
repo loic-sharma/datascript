@@ -55,17 +55,12 @@ impl Diagnostics {
         self.items.iter()
     }
 
-    /// Sorts, de-duplicates and caps the diagnostics.
+    /// Sorts and de-duplicates the diagnostics without applying [`MAX_ERRORS_PER_FILE`].
     ///
-    /// - **Order**: by file, then primary span start and end, then severity (errors first), code
-    ///   and message. Diagnostics without a primary span come after those with one, in emission
-    ///   order among themselves.
-    /// - **De-duplication**: diagnostics with the same severity, code, message and primary label
-    ///   are reported once (the first one emitted is kept).
-    /// - **Cap**: after [`MAX_ERRORS_PER_FILE`] errors in one file, later errors are dropped and
-    ///   the last error kept gets a note saying how many were omitted. Warnings and infos are
-    ///   never dropped.
-    pub fn finish(self) -> Vec<Diagnostic> {
+    /// Callers that filter diagnostics before reporting (such as notebook cell stitching, which
+    /// drops upstream errors before reporting target-cell errors) can inspect the uncapped set and
+    /// then apply [`Diagnostics::cap_errors`] to the remaining diagnostics.
+    pub fn finish_uncapped(self) -> Vec<Diagnostic> {
         let mut items = self.items;
         items.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
         let mut seen = HashSet::new();
@@ -78,7 +73,13 @@ impl Diagnostics {
                 d.file_id(),
             ))
         });
+        items
+    }
 
+    /// Caps error-severity diagnostics at [`MAX_ERRORS_PER_FILE`] per file while preserving input
+    /// order, appending an omission note to the last kept error of each capped file. Warnings and
+    /// infos are never dropped.
+    pub fn cap_errors(items: Vec<Diagnostic>) -> Vec<Diagnostic> {
         let mut kept = Vec::with_capacity(items.len());
         let mut errors: BTreeMap<Option<FileId>, (usize, usize)> = BTreeMap::new();
         for diagnostic in items {
@@ -107,6 +108,20 @@ impl Diagnostics {
             }
         }
         kept
+    }
+
+    /// Sorts, de-duplicates and caps the diagnostics.
+    ///
+    /// - **Order**: by file, then primary span start and end, then severity (errors first), code
+    ///   and message. Diagnostics without a primary span come after those with one, in emission
+    ///   order among themselves.
+    /// - **De-duplication**: diagnostics with the same severity, code, message and primary label
+    ///   are reported once (the first one emitted is kept).
+    /// - **Cap**: after [`MAX_ERRORS_PER_FILE`] errors in one file, later errors are dropped and
+    ///   the last error kept gets a note saying how many were omitted. Warnings and infos are
+    ///   never dropped.
+    pub fn finish(self) -> Vec<Diagnostic> {
+        Self::cap_errors(self.finish_uncapped())
     }
 }
 

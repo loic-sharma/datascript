@@ -24,7 +24,7 @@ use datascript_diagnostics::{Applicability, Diagnostic, Span, Suggestion, TextEd
 use datascript_syntax::ast::{self, AstNode};
 use datascript_syntax::display_name;
 
-use super::{Agg, Binder, Cols, Cx, LetEntry, StageSchema, schema_of};
+use super::{Agg, Binder, Cols, Cx, LetEntry, LetRef, StageSchema, schema_of};
 use crate::Type;
 use crate::arrow::{UnsupportedArrowType, from_arrow};
 use crate::capabilities::SourceFormat;
@@ -57,8 +57,10 @@ impl Binder<'_> {
                 && let Some(ast::Expr::Pipeline(inner)) = paren.inner()
             {
                 let saved = self.diagnostics.len();
+                let saved_refs = self.let_refs.len();
                 self.bind_pipeline(&inner);
                 self.diagnostics.truncate(saved);
+                self.let_refs.truncate(saved_refs);
             }
             return error;
         }
@@ -76,9 +78,14 @@ impl Binder<'_> {
                 let Some(name) = name_ref.text() else {
                     return error;
                 };
-                let entry = self.lets.get(&name).map(|(_, entry)| entry.clone());
+                let entry = self.lets.get(&name).cloned();
                 match entry {
-                    Some(LetEntry::Table(pipeline)) => {
+                    Some((def_span, LetEntry::Table(pipeline))) => {
+                        self.let_refs.push(LetRef {
+                            span,
+                            name: name.clone(),
+                            def_span,
+                        });
                         let columns = pipeline.columns.clone();
                         if let Some(columns) = &columns {
                             self.stage_schemas.push(StageSchema {
@@ -95,8 +102,20 @@ impl Binder<'_> {
                             columns,
                         )
                     }
-                    Some(LetEntry::Error) => error,
-                    Some(LetEntry::Scalar(value)) => {
+                    Some((def_span, LetEntry::Error)) => {
+                        self.let_refs.push(LetRef {
+                            span,
+                            name,
+                            def_span,
+                        });
+                        error
+                    }
+                    Some((def_span, LetEntry::Scalar(value))) => {
+                        self.let_refs.push(LetRef {
+                            span,
+                            name: name.clone(),
+                            def_span,
+                        });
                         let expr = Expr {
                             ty: value.ty,
                             kind: ExprKind::Let {

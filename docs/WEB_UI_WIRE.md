@@ -400,11 +400,14 @@ Sent once at the end of every non-cancelled run.
 - `diagnostics`: check-phase `CellDiagnostic`s mapped through `StitchedProgram::map_cell_diagnostics_utf16`
   (plus any query-start runtime error before `resultStarted`). Mid-stream runtime errors and
   per-result `DS4060` diagnostics appear only in `resultDone.diagnostics` (never duplicated here).
-  - **Upstream error blocking (`DS1085`, D-064, D-067):** if any upstream `let` has an error, or an
-    upstream cell cannot be split into statements (`CellRunPlan::CheckOnly`, where `Session::check`
-    runs instead of `Session::start`), `done` emits one `DS1085` error naming the earliest broken
-    upstream statement, `ok` is `false`, `resultCount` is `0`, and no query executes. Upstream
-    warnings and upstream query errors never block and are never included.
+  - **Upstream error blocking (`DS1085`, D-064, D-067, D-076):** if an upstream `let` that the
+    target cell actually uses (directly or through a chain of upstream `let`s, including boundary
+    `DS0106`/`DS0153` and duplicate `DS1003`) has an error, or an upstream cell cannot be split
+    into statements (`CellRunPlan::CheckOnly`, where `Session::check` runs instead of
+    `Session::start_cell`), `done` emits one `DS1085` error naming the earliest blocking upstream
+    cause (and the intermediate chain when indirect), `ok` is `false`, `resultCount` is `0`, and no
+    query executes. Unused broken upstream `let`s (including those shadowed by a column of the same
+    name), upstream warnings, and upstream query errors never block and are never included.
   - **`DS0004` suppression (D-065):** `DS0004` ("program has no query to run") is suppressed for
     `mode: "bindings"` and for `mode: "cell"` when the target cell defines at least one `let` and
     no query statements.

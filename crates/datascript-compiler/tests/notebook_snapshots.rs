@@ -136,7 +136,7 @@ fn render_fixture(path: &Path) -> String {
                 &schemas,
                 &Capabilities::full(),
             );
-            stitched.map_cell_diagnostics(analysis.diagnostics)
+            stitched.map_cell_diagnostics(&analysis)
         }
     };
 
