@@ -715,13 +715,47 @@ impl ArgTypeError {
                     Applicability::MaybeIncorrect,
                 ),
             );
-        } else if let Some(help) = arg.and_then(|arg| self.help(arg)) {
+        } else if let Some(help) = arg.and_then(|arg| self.help(arg, call)) {
             diagnostic = diagnostic.help(help);
         }
         diagnostic.note(function.signatures_note())
     }
 
-    fn help(&self, arg: Operand<'_>) -> Option<String> {
+    fn help(&self, arg: Operand<'_>, call: CallSite<'_>) -> Option<String> {
+        if self.found == Type::Dynamic
+            && let Expected::OneOf(classes) = &self.expected
+            && classes
+                .iter()
+                .all(|c| matches!(c, TypeClass::Comparable | TypeClass::Scalar))
+        {
+            let text = arg.text;
+            return Some(format!(
+                "convert the `dynamic` value to a scalar first, e.g. `tostring({text})`, \
+                 `tolong({text})` or `toreal({text})`"
+            ));
+        }
+        if let Expected::SameAs {
+            index,
+            ty: Type::Dynamic,
+        } = &self.expected
+            && let Some(dyn_arg) = call.args.get(*index)
+        {
+            let conv = match self.found {
+                Type::String => Some("tostring"),
+                Type::Bool => Some("tobool"),
+                Type::Int | Type::Long => Some("tolong"),
+                Type::Real => Some("toreal"),
+                Type::DateTime => Some("todatetime"),
+                Type::TimeSpan => Some("totimespan"),
+                _ => None,
+            };
+            if let Some(conv) = conv {
+                return Some(format!(
+                    "convert the `dynamic` argument first if that is what you meant: `{conv}({})`",
+                    dyn_arg.text
+                ));
+            }
+        }
         let targets: Vec<Type> = match &self.expected {
             Expected::OneOf(classes) => classes
                 .iter()
@@ -740,7 +774,8 @@ impl ArgTypeError {
         let found = self.found;
         let text = arg.text;
         // Only suggest a conversion that gives a value: a `datetime` or `timespan` converted to
-        // a number is null, and only strings convert to a `datetime` or `timespan` (§7).
+        // a number is null, and only strings and `dynamic` convert to a `datetime` or `timespan`
+        // (§7).
         let conversion = match (target, found) {
             (Type::String, _) => "tostring",
             (Type::Bool, ty) if ty.is_numeric() => {
@@ -748,11 +783,11 @@ impl ArgTypeError {
                     "to test whether it is not zero, compare it: `{text} != 0`"
                 ));
             }
-            (Type::Bool, Type::String) => "tobool",
+            (Type::Bool, Type::String | Type::Dynamic) => "tobool",
             (Type::Int | Type::Long, ty) if converts_to_number(ty) => "tolong",
             (Type::Real, ty) if converts_to_number(ty) => "toreal",
-            (Type::DateTime, Type::String) => "todatetime",
-            (Type::TimeSpan, Type::String) => "totimespan",
+            (Type::DateTime, Type::String | Type::Dynamic) => "todatetime",
+            (Type::TimeSpan, Type::String | Type::Dynamic) => "totimespan",
             (Type::TimeSpan, ty) if ty.is_numeric() => {
                 return Some(
                     "write a timespan with its unit, such as `1d`, `2h`, `30m` or `10s`"
@@ -769,7 +804,11 @@ impl ArgTypeError {
 
 /// Whether `tolong`/`toreal` of a value of this type can give a number.
 fn converts_to_number(ty: Type) -> bool {
-    ty.is_numeric() || matches!(ty, Type::String | Type::Decimal | Type::Bool)
+    ty.is_numeric()
+        || matches!(
+            ty,
+            Type::String | Type::Decimal | Type::Bool | Type::Dynamic
+        )
 }
 
 /// A name that is not in the catalog.

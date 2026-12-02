@@ -260,6 +260,10 @@ pub enum ExprKind {
         high: Box<Expr>,
         negated: bool,
     },
+    /// `base.field` on a `dynamic` value.
+    DynamicField { base: Box<Expr>, field: String },
+    /// `base[index]` on a `dynamic` value (`index` is `int`, `long`, or `string`).
+    DynamicIndex { base: Box<Expr>, index: Box<Expr> },
     /// Converts the operand to [`Expr::ty`].
     Cast(Box<Expr>),
     /// The expression has an error.
@@ -281,8 +285,14 @@ impl Expr {
         match &self.kind {
             ExprKind::Column(_) | ExprKind::Literal(_) | ExprKind::Error => Vec::new(),
             ExprKind::Let { value, .. } => vec![value],
-            ExprKind::Unary { operand, .. } | ExprKind::Cast(operand) => vec![operand],
-            ExprKind::Binary { left, right, .. } => vec![left, right],
+            ExprKind::Unary { operand, .. }
+            | ExprKind::Cast(operand)
+            | ExprKind::DynamicField { base: operand, .. } => vec![operand],
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::DynamicIndex {
+                base: left,
+                index: right,
+            } => vec![left, right],
             ExprKind::Call { args, .. } => args.iter().collect(),
             ExprKind::In { expr, list, .. } => std::iter::once(&**expr).chain(list).collect(),
             ExprKind::Between {

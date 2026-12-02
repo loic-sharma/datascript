@@ -444,7 +444,7 @@ impl Binder<'_> {
                     .fields()
                     .iter()
                     .map(|f| match from_arrow(f) {
-                        Ok(ty) if !matches!(ty, Type::Dynamic | Type::Guid) => Column {
+                        Ok(ty) if ty != Type::Guid => Column {
                             name: f.name().clone(),
                             ty,
                             read_from: Some(read_from.clone()),

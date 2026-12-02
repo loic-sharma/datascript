@@ -41,5 +41,8 @@ Not this task's: `split`, `make_list` and `make_set` belong to M2-35 (they need 
       them). `has_any`/`has_all` take a `(...)` list like `in` (respecting M2-19 trailing commas).
       Update the lexer (`NEGATABLE`), `editors/vscode/syntaxes/datascript.tmLanguage.json` (checked
       against the lexer per D-053), and `INFIX` in `crates/datascript-compiler/src/ide/complete.rs`.
+- [ ] (from Q-010) If Q-010 (method calls and snake_case names, DECISIONS.md) has become a D-entry
+      by the time you start, name new functions by its rules, set the method flag, and add the KQL
+      name to the old-name table when it differs. If it is still an open question, nothing to do.
 
 ## Follow-ups

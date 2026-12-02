@@ -1916,3 +1916,60 @@ fn non_utf8_script_file_gives_ds3008_with_exit_2() {
         .stdout("")
         .stderr(contains("error[DS3008]").and(contains("not UTF-8 text")));
 }
+
+#[test]
+fn dynamic_columns_print_in_table_json_ndjson_and_csv() {
+    let query = "from 'json/dynamic_cases.ndjson' | project id, val, big, doc";
+
+    // Table format shows `dynamic` in the type row and compact JSON cells.
+    ds().args(["run", "-e", query, "--format", "table"])
+        .assert()
+        .success()
+        .stdout(
+            contains("id   | val     | big                  | doc")
+                .and(contains("long | dynamic | dynamic              | dynamic"))
+                .and(contains("1e400"))
+                .and(contains("18446744073709551615")),
+        );
+
+    // NDJSON emits `dynamic` values as raw JSON (preserving `1e400` and big integers unquoted).
+    let ndjson_out = ds()
+        .args(["run", "-e", query, "--format", "ndjson"])
+        .output()
+        .unwrap();
+    assert!(ndjson_out.status.success());
+    let ndjson = String::from_utf8(ndjson_out.stdout).unwrap();
+    assert!(ndjson.contains(r#""big":18446744073709551615"#), "{ndjson}");
+    assert!(ndjson.contains(r#""big":1e400"#), "{ndjson}");
+    assert!(ndjson.contains(r#""doc":null"#), "{ndjson}");
+    assert!(ndjson.contains(r#""doc":[10,20,30]"#), "{ndjson}");
+
+    // JSON format wraps the same raw JSON rows.
+    let json_out = ds()
+        .args(["run", "-e", query, "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(json_out.status.success());
+    let json_text = String::from_utf8(json_out.stdout).unwrap();
+    assert!(
+        json_text.contains(r#"{"name":"big","type":"dynamic"}"#),
+        "{json_text}"
+    );
+    assert!(json_text.contains(r#""big":1e400"#), "{json_text}");
+    assert!(
+        json_text.contains(r#""big":18446744073709551615"#),
+        "{json_text}"
+    );
+
+    // CSV prints `dynamic` as compact JSON text (RFC 4180 quoted when needed).
+    ds().args(["run", "-e", query, "--format", "csv"])
+        .assert()
+        .success()
+        .stdout(
+            contains("id,val,big,doc\n")
+                .and(contains("4,-0.0,1e400,\n"))
+                .and(contains(
+                    "3,\"\"\"1\"\"\",18446744073709551615,\"[10,20,30]\"\n",
+                )),
+        );
+}

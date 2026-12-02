@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use arrow_array::types::Int32Type;
 use arrow_array::{
-    ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, DictionaryArray,
+    Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, DictionaryArray,
     DurationMicrosecondArray, Float32Array, Float64Array, Int16Array, Int64Array, RecordBatch,
     StringArray, TimestampMicrosecondArray, TimestampNanosecondArray, UInt32Array, UInt64Array,
 };
@@ -60,6 +60,7 @@ pub fn generate() -> Vec<Fixture> {
     files.push(fixture("types.parquet", types_parquet()));
     files.push(fixture("all_types.parquet", all_types_parquet()));
     files.extend(source_files(&orders_csv(&orders)));
+    files.extend(dynamic_files());
     files
 }
 
@@ -685,11 +686,294 @@ fn all_types_parquet() -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// dynamic type fixtures (M2-03)
+// ---------------------------------------------------------------------------------------------
+
+fn dynamic_files() -> Vec<Fixture> {
+    vec![
+        fixture("json/dynamic_cases.ndjson", dynamic_cases_ndjson()),
+        fixture("parquet_nested/part1.parquet", parquet_nested_part1()),
+        fixture("parquet_nested/part2.parquet", parquet_nested_part2()),
+        fixture(
+            "parquet_nested_unsupported.parquet",
+            parquet_nested_unsupported(),
+        ),
+    ]
+}
+
+fn dynamic_cases_ndjson() -> &'static str {
+    concat!(
+        r#"{"id":1,"doc":{"user":{"name":"Ana","roles":["admin","ops"]},"order id":101,"":"empty-key","café":"c1","dup":1,"dup":2,"nil":null},"val":1,"big":9007199254740992,"ts":"2024-01-05T10:00:00Z","dur":"1.02:03:04","empty":""}"#,
+        "\n",
+        r#"{"id":2,"doc":{"user":{"name":"Ben","roles":["viewer"]},"order id":202,"caf\u00e9":"c2","list":[null,10,20]},"val":1.0,"big":9007199254740993,"ts":"not-a-date","dur":"90m","empty":[]}"#,
+        "\n",
+        r#"{"id":3,"doc":[10,20,30],"val":"1","big":18446744073709551615,"ts":null,"dur":null,"empty":{}}"#,
+        "\n",
+        r#"{"id":4,"doc":null,"val":-0.0,"big":1e400,"ts":true,"dur":0,"empty":null}"#,
+        "\n",
+    )
+}
+
+fn parquet_nested_part1() -> Vec<u8> {
+    use arrow_array::StructArray;
+    use arrow_array::builder::{
+        Int64Builder, LargeListBuilder, ListBuilder, MapBuilder, StringBuilder,
+    };
+    use arrow_schema::extension::EXTENSION_TYPE_NAME_KEY;
+    use arrow_schema::{DataType, Field, Fields, Schema};
+    use std::collections::HashMap;
+
+    let s = unix_seconds;
+    let sec = 1_000_000i64;
+
+    // `info`: Struct { name, count: UInt64 (including u64::MAX), score: Float64 (NaN/inf),
+    //                  when: Timestamp(us, UTC), span: Duration(us), dec: Decimal128(10, 2) }
+    let info_fields = Fields::from(vec![
+        Field::new("name", DataType::Utf8, true),
+        Field::new("count", DataType::UInt64, true),
+        Field::new("score", DataType::Float64, true),
+        Field::new(
+            "when",
+            DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, Some("UTC".into())),
+            true,
+        ),
+        Field::new(
+            "span",
+            DataType::Duration(arrow_schema::TimeUnit::Microsecond),
+            true,
+        ),
+        Field::new("dec", DataType::Decimal128(10, 2), true),
+    ]);
+    let mut info_nulls = arrow_array::builder::NullBufferBuilder::new(3);
+    info_nulls.append_non_null();
+    info_nulls.append_non_null();
+    info_nulls.append_null();
+    let info_arr = StructArray::new(
+        info_fields.clone(),
+        vec![
+            Arc::new(StringArray::from(vec![Some("alpha"), Some("beta"), None])),
+            Arc::new(UInt64Array::from(vec![Some(42), Some(u64::MAX), None])),
+            Arc::new(Float64Array::from(vec![
+                Some(1.5),
+                Some(f64::NAN),
+                Some(f64::INFINITY),
+            ])),
+            Arc::new(
+                TimestampMicrosecondArray::from(vec![
+                    Some(s(2024, 1, 5, 10, 0, 0) * sec),
+                    None,
+                    None,
+                ])
+                .with_timezone("UTC"),
+            ),
+            Arc::new(DurationMicrosecondArray::from(vec![
+                Some(90 * 60 * sec),
+                None,
+                None,
+            ])),
+            Arc::new(
+                Decimal128Array::from(vec![Some(12345), Some(-50), None])
+                    .with_precision_and_scale(10, 2)
+                    .expect("valid decimal"),
+            ),
+        ],
+        info_nulls.finish(),
+    );
+
+    // `tags`: List<Utf8> (values, empty list, null list)
+    let mut tags_builder = ListBuilder::new(StringBuilder::new());
+    tags_builder.values().append_value("a");
+    tags_builder.values().append_null();
+    tags_builder.values().append_value("b");
+    tags_builder.append(true);
+    tags_builder.append(true); // empty list []
+    tags_builder.append(false); // null list
+    let tags_arr = tags_builder.finish();
+
+    // `nums`: LargeList<Int64>
+    let mut nums_builder = LargeListBuilder::new(Int64Builder::new());
+    nums_builder.values().append_value(10);
+    nums_builder.values().append_value(20);
+    nums_builder.append(true);
+    nums_builder.values().append_value(-5);
+    nums_builder.append(true);
+    nums_builder.append(false);
+    let nums_arr = nums_builder.finish();
+
+    // `labels`: Map<Utf8, Int64> (with duplicate key last-wins, null value, empty map, null map)
+    let mut labels_builder = MapBuilder::new(None, StringBuilder::new(), Int64Builder::new());
+    labels_builder.keys().append_value("k");
+    labels_builder.values().append_value(1);
+    labels_builder.keys().append_value("k");
+    labels_builder.values().append_value(2);
+    labels_builder.keys().append_value("m");
+    labels_builder.values().append_null();
+    labels_builder.append(true).expect("map row 0");
+    labels_builder.append(true).expect("empty map row 1");
+    labels_builder.append(false).expect("null map row 2");
+    let labels_arr = labels_builder.finish();
+
+    // `int_map`: Map<Int64, Utf8> (non-string primitive keys stringified via tostring)
+    let mut int_map_builder = MapBuilder::new(None, Int64Builder::new(), StringBuilder::new());
+    int_map_builder.keys().append_value(7);
+    int_map_builder.values().append_value("seven");
+    int_map_builder.append(true).expect("int_map row 0");
+    int_map_builder.append(true).expect("int_map row 1");
+    int_map_builder.append(false).expect("int_map row 2");
+    let int_map_arr = int_map_builder.finish();
+
+    // `raw_json`: Utf8 with `arrow.json` extension (compact, pretty, top-level "null")
+    let raw_json_arr =
+        StringArray::from(vec![Some(r#"{"x": 1, "y": [2, 3]}"#), Some("null"), None]);
+
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("info", DataType::Struct(info_fields), true),
+        Field::new("tags", tags_arr.data_type().clone(), true),
+        Field::new("nums", nums_arr.data_type().clone(), true),
+        Field::new("labels", labels_arr.data_type().clone(), true),
+        Field::new("int_map", int_map_arr.data_type().clone(), true),
+        Field::new("raw_json", DataType::Utf8, true).with_metadata(HashMap::from([(
+            EXTENSION_TYPE_NAME_KEY.to_string(),
+            "arrow.json".to_string(),
+        )])),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Int64Array::from(vec![1, 2, 3])),
+            Arc::new(info_arr),
+            Arc::new(tags_arr),
+            Arc::new(nums_arr),
+            Arc::new(labels_arr),
+            Arc::new(int_map_arr),
+            Arc::new(raw_json_arr),
+        ],
+    )
+    .expect("valid parquet_nested_part1 batch");
+    parquet_batch_bytes(&batch)
+}
+
+fn parquet_nested_part2() -> Vec<u8> {
+    use arrow_array::StructArray;
+    use arrow_array::builder::{
+        Int64Builder, LargeListBuilder, ListBuilder, MapBuilder, StringBuilder,
+    };
+    use arrow_schema::extension::EXTENSION_TYPE_NAME_KEY;
+    use arrow_schema::{DataType, Field, Fields, Schema};
+    use std::collections::HashMap;
+
+    // A second Parquet file with a smaller Struct schema & `arrow.json` to test Parquet glob
+    // merging (`parquet_nested/*.parquet`) preserving `dynamic` (`arrow.json`) metadata.
+    let info_fields = Fields::from(vec![
+        Field::new("name", DataType::Utf8, true),
+        Field::new("extra", DataType::Boolean, true),
+    ]);
+    let info_arr = StructArray::new(
+        info_fields.clone(),
+        vec![
+            Arc::new(StringArray::from(vec![Some("gamma")])),
+            Arc::new(BooleanArray::from(vec![Some(true)])),
+        ],
+        None,
+    );
+    let mut tags_builder = ListBuilder::new(StringBuilder::new());
+    tags_builder.values().append_value("c");
+    tags_builder.append(true);
+    let tags_arr = tags_builder.finish();
+
+    let mut nums_builder = LargeListBuilder::new(Int64Builder::new());
+    nums_builder.values().append_value(99);
+    nums_builder.append(true);
+    let nums_arr = nums_builder.finish();
+
+    let mut labels_builder = MapBuilder::new(None, StringBuilder::new(), Int64Builder::new());
+    labels_builder.keys().append_value("z");
+    labels_builder.values().append_value(42);
+    labels_builder.append(true).expect("map row 0");
+    let labels_arr = labels_builder.finish();
+
+    let mut int_map_builder = MapBuilder::new(None, Int64Builder::new(), StringBuilder::new());
+    int_map_builder.keys().append_value(8);
+    int_map_builder.values().append_value("eight");
+    int_map_builder.append(true).expect("int_map row 0");
+    let int_map_arr = int_map_builder.finish();
+
+    let raw_json_arr = StringArray::from(vec![Some(r#"{"from":"part2"}"#)]);
+
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("info", DataType::Struct(info_fields), true),
+        Field::new("tags", tags_arr.data_type().clone(), true),
+        Field::new("nums", nums_arr.data_type().clone(), true),
+        Field::new("labels", labels_arr.data_type().clone(), true),
+        Field::new("int_map", int_map_arr.data_type().clone(), true),
+        Field::new("raw_json", DataType::Utf8, true).with_metadata(HashMap::from([(
+            EXTENSION_TYPE_NAME_KEY.to_string(),
+            "arrow.json".to_string(),
+        )])),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Int64Array::from(vec![4])),
+            Arc::new(info_arr),
+            Arc::new(tags_arr),
+            Arc::new(nums_arr),
+            Arc::new(labels_arr),
+            Arc::new(int_map_arr),
+            Arc::new(raw_json_arr),
+        ],
+    )
+    .expect("valid parquet_nested_part2 batch");
+    parquet_batch_bytes(&batch)
+}
+
+fn parquet_nested_unsupported() -> Vec<u8> {
+    use arrow_array::StructArray;
+    use arrow_array::builder::{FixedSizeListBuilder, Int64Builder};
+    use arrow_schema::{DataType, Field, Fields, Schema};
+
+    let mut fixed = FixedSizeListBuilder::new(Int64Builder::new(), 2);
+    fixed.values().append_value(1);
+    fixed.values().append_value(2);
+    fixed.append(true);
+    let fixed_arr = fixed.finish();
+
+    let bin_fields = Fields::from(vec![Field::new("raw", DataType::Binary, true)]);
+    let with_bin = StructArray::new(
+        bin_fields.clone(),
+        vec![Arc::new(BinaryArray::from(vec![Some(&b"\x01\x02"[..])]))],
+        None,
+    );
+
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("fixed", fixed_arr.data_type().clone(), true),
+        Field::new("with_bin", DataType::Struct(bin_fields), true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Int64Array::from(vec![1])),
+            Arc::new(fixed_arr),
+            Arc::new(with_bin),
+        ],
+    )
+    .expect("valid parquet_nested_unsupported batch");
+    parquet_batch_bytes(&batch)
+}
+
+// ---------------------------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------------------------
 
 fn parquet_bytes(columns: Vec<(&str, ArrayRef)>) -> Vec<u8> {
     let batch = RecordBatch::try_from_iter(columns).expect("columns have equal lengths");
+    parquet_batch_bytes(&batch)
+}
+
+fn parquet_batch_bytes(batch: &RecordBatch) -> Vec<u8> {
     // A fixed `created_by`, so upgrading the parquet crate does not change the bytes.
     let props = WriterProperties::builder()
         .set_created_by("datascript-fixtures".to_string())
@@ -697,7 +981,7 @@ fn parquet_bytes(columns: Vec<(&str, ArrayRef)>) -> Vec<u8> {
     let mut buf = Vec::new();
     let mut writer =
         ArrowWriter::try_new(&mut buf, batch.schema(), Some(props)).expect("valid schema");
-    writer.write(&batch).expect("write to memory");
+    writer.write(batch).expect("write to memory");
     writer.close().expect("finish parquet file");
     buf
 }

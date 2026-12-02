@@ -22,7 +22,7 @@ use datafusion::logical_expr::{
 };
 use datafusion::prelude::{Expr as DfExpr, lit};
 use datascript_compiler::Type;
-use datascript_compiler::arrow::to_arrow_type;
+use datascript_compiler::arrow::{JSON_EXTENSION, to_arrow_type};
 use datascript_compiler::ir::{
     BinaryOp, Expr, ExprKind, JoinKind, Plan, PlanNode, PrefixOp, SortKey, Value,
 };
@@ -32,6 +32,7 @@ use datascript_diagnostics::{Diagnostic, Span};
 use datascript_syntax::ast::StringOp;
 
 use crate::checked;
+use crate::dynamic;
 use crate::errors::ErrorContext;
 use crate::sources::{Resolved, SourceFile};
 use crate::udaf;
@@ -300,7 +301,7 @@ impl Lowering {
             .iter()
             .map(|f| {
                 let ty = match datascript_compiler::arrow::from_arrow(f) {
-                    Ok(t) if !matches!(t, Type::Dynamic | Type::Guid) => Some(t),
+                    Ok(t) if t != Type::Guid => Some(t),
                     _ => None,
                 };
                 let type_name = match ty {
@@ -754,7 +755,7 @@ impl Lowering {
                 .schema
                 .fields()
                 .iter()
-                .map(|field| scan_column(&read_as, field.name(), field.data_type(), null_value))
+                .map(|field| scan_column(&read_as, field, null_value))
                 .collect::<Vec<_>>();
             let builder = builder.project(columns).map_err(fail)?;
             combined = Some(match combined {
@@ -796,28 +797,43 @@ fn pick_by_idx(idx: &DfExpr, mut values: Vec<DfExpr>) -> Result<DfExpr, DataFusi
     builder.otherwise(last)
 }
 
-/// Column `name` of a file with schema `raw`, as type `target`: cast if needed, null if the
-/// file does not have it, null where it holds `null_value`. `UInt64` is converted with a check,
-/// since values above `i64::MAX` must be an error naming the column (LANGUAGE.md §5.1).
+/// Column `target.name()` of a file with schema `raw`, as `target`: cast or serialize nested
+/// Arrow columns to `arrow.json` if needed, null if the file does not have it, null where it
+/// holds `null_value`. `UInt64` is converted with a check, since values above `i64::MAX` must be
+/// an error naming the column (LANGUAGE.md §5.1).
 fn scan_column(
     raw: &arrow_schema::Schema,
-    name: &str,
-    target: &DataType,
+    target: &arrow_schema::Field,
     null_value: Option<&str>,
 ) -> DfExpr {
+    let name = target.name();
+    let target_dt = target.data_type();
     let Ok(field) = raw.field_with_name(name) else {
-        return cast(lit(ScalarValue::Null), target.clone()).alias(name);
+        return cast(lit(ScalarValue::Null), target_dt.clone()).alias(name);
     };
     let mut column = DfExpr::Column(Column::new_unqualified(name));
     if let Some(text) = null_value {
         column = nullif(column, lit(text));
     }
-    if field.data_type() == target {
+    if target.extension_type_name() == Some(JSON_EXTENSION) {
+        if matches!(
+            field.data_type(),
+            DataType::Struct(_) | DataType::List(_) | DataType::LargeList(_) | DataType::Map(_, _)
+        ) {
+            return dynamic::arrow_to_dynamic_udf(Arc::new(field.clone()))
+                .call(vec![column])
+                .alias(name);
+        }
+        if field.extension_type_name() == Some(JSON_EXTENSION) {
+            return dynamic::normalize_json_udf().call(vec![column]).alias(name);
+        }
+    }
+    if field.data_type() == target_dt {
         column.alias(name)
-    } else if field.data_type() == &DataType::UInt64 && target == &DataType::Int64 {
+    } else if field.data_type() == &DataType::UInt64 && target_dt == &DataType::Int64 {
         checked::uint64_to_long(name).call(vec![column]).alias(name)
     } else {
-        cast(column, target.clone()).alias(name)
+        cast(column, target_dt.clone()).alias(name)
     }
 }
 
@@ -837,7 +853,7 @@ fn scalar(value: &Value, ty: &DataType) -> Result<ScalarValue, DataFusionError> 
         Value::Bool(b) => ScalarValue::Boolean(Some(*b)),
         Value::Long(n) => ScalarValue::Int64(Some(*n)),
         Value::Real(x) => ScalarValue::Float64(Some(*x)),
-        Value::String(s) => ScalarValue::Utf8(Some(s.clone())),
+        Value::String(s) | Value::Dynamic(s) => ScalarValue::Utf8(Some(s.clone())),
         Value::DateTime(us) => ScalarValue::TimestampMicrosecond(Some(*us), Some("UTC".into())),
         Value::TimeSpan(us) => ScalarValue::DurationMicrosecond(Some(*us)),
         Value::Null => ScalarValue::try_from(ty)?,
@@ -922,16 +938,37 @@ impl Exprs {
                 negated,
                 case_insensitive,
             } => {
-                let mut lhs = self.expr(lhs)?;
-                let mut list = list
-                    .iter()
-                    .map(|i| self.expr(i))
-                    .collect::<Result<Vec<_>, _>>()?;
-                if *case_insensitive {
-                    lhs = self.lower_text(e, lhs);
-                    list = list.into_iter().map(|i| self.lower_text(e, i)).collect();
+                let has_dynamic =
+                    lhs.ty == Type::Dynamic || list.iter().any(|i| i.ty == Type::Dynamic);
+                if !case_insensitive && has_dynamic {
+                    let l_df = self.expr(lhs)?;
+                    let mut combined: Option<DfExpr> = None;
+                    for item in list {
+                        let r_df = self.expr(item)?;
+                        let cmp = self.dyn_eq_expr(e, lhs.ty, l_df.clone(), item.ty, r_df, false);
+                        combined = Some(match combined {
+                            None => cmp,
+                            Some(acc) => binary_expr(acc, Operator::Or, cmp),
+                        });
+                    }
+                    let res = combined.unwrap_or_else(|| lit(false));
+                    if *negated {
+                        DfExpr::Not(Box::new(res))
+                    } else {
+                        res
+                    }
+                } else {
+                    let mut lhs = self.expr(lhs)?;
+                    let mut list = list
+                        .iter()
+                        .map(|i| self.expr(i))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if *case_insensitive {
+                        lhs = self.lower_text(e, lhs);
+                        list = list.into_iter().map(|i| self.lower_text(e, i)).collect();
+                    }
+                    lhs.in_list(list, *negated)
                 }
-                lhs.in_list(list, *negated)
             }
             ExprKind::Between {
                 expr: lhs,
@@ -946,9 +983,63 @@ impl Exprs {
                     lhs.between(low, high)
                 }
             }
+            ExprKind::DynamicField { base, field } => {
+                dynamic::field_udf(field.clone()).call(vec![self.expr(base)?])
+            }
+            ExprKind::DynamicIndex { base, index } => {
+                let base_df = self.expr(base)?;
+                let idx_df = self.expr(index)?;
+                self.kernel("ds_dyn_index", dynamic::k_index, e, vec![base_df, idx_df])
+            }
             ExprKind::Cast(inner) => cast(self.expr(inner)?, to_arrow_type(e.ty)),
             ExprKind::Call { function, args } => self.call(e, function, args)?,
         })
+    }
+
+    fn dyn_eq_expr(
+        &self,
+        e: &Expr,
+        left_ty: Type,
+        left: DfExpr,
+        right_ty: Type,
+        right: DfExpr,
+        negate: bool,
+    ) -> DfExpr {
+        match (left_ty, right_ty) {
+            (Type::Dynamic, Type::Dynamic) => {
+                let (name, kernel): (&'static str, Kernel) = if negate {
+                    ("ds_dyn_neq", dynamic::k_neq)
+                } else {
+                    ("ds_dyn_eq", dynamic::k_eq)
+                };
+                self.kernel(name, kernel, e, vec![left, right])
+            }
+            (Type::Dynamic, _) => {
+                let (name, kernel): (&'static str, Kernel) = if negate {
+                    ("ds_dyn_neq_scalar", dynamic::k_neq_scalar)
+                } else {
+                    ("ds_dyn_eq_scalar", dynamic::k_eq_scalar)
+                };
+                self.kernel(name, kernel, e, vec![left, right])
+            }
+            (_, Type::Dynamic) => {
+                let (name, kernel): (&'static str, Kernel) = if negate {
+                    ("ds_dyn_neq_scalar", dynamic::k_neq_scalar)
+                } else {
+                    ("ds_dyn_eq_scalar", dynamic::k_eq_scalar)
+                };
+                self.kernel(name, kernel, e, vec![right, left])
+            }
+            _ => binary_expr(
+                left,
+                if negate {
+                    Operator::NotEq
+                } else {
+                    Operator::Eq
+                },
+                right,
+            ),
+        }
     }
 
     fn binary(
@@ -961,7 +1052,12 @@ impl Exprs {
         let (l, r) = (self.expr(left)?, self.expr(right)?);
         let df = |op: Operator| Ok(binary_expr(l.clone(), op, r.clone()));
         let reals = left.ty == Type::Real && right.ty == Type::Real;
+        let has_dynamic = left.ty == Type::Dynamic || right.ty == Type::Dynamic;
         match op {
+            BinaryOp::Eq if has_dynamic => Ok(self.dyn_eq_expr(e, left.ty, l, right.ty, r, false)),
+            BinaryOp::NotEq if has_dynamic => {
+                Ok(self.dyn_eq_expr(e, left.ty, l, right.ty, r, true))
+            }
             BinaryOp::Eq => df(Operator::Eq),
             BinaryOp::NotEq => df(Operator::NotEq),
             BinaryOp::Lt => df(Operator::Lt),
@@ -1054,24 +1150,68 @@ impl Exprs {
             "isnull" => arg(0).is_null(),
             "isnotnull" => arg(0).is_not_null(),
             "isempty" if args[0].ty == Type::String => arg(0).is_null().or(arg(0).eq(lit(""))),
+            "isempty" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_isempty", dynamic::k_isempty, lowered)
+            }
             "isempty" => arg(0).is_null(),
             "isnotempty" if args[0].ty == Type::String => {
                 arg(0).is_not_null().and(arg(0).not_eq(lit("")))
             }
+            "isnotempty" if args[0].ty == Type::Dynamic => {
+                DfExpr::Not(Box::new(k("ds_dyn_isempty", dynamic::k_isempty, lowered)))
+            }
             "isnotempty" => arg(0).is_not_null(),
+            "tostring" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_tostring", dynamic::k_tostring, lowered)
+            }
             "tostring" => k("tostring", udf::k_tostring, lowered),
+            "toint" if args[0].ty == Type::Dynamic => k("ds_dyn_toint", dynamic::k_toint, lowered),
             "toint" => k("toint", udf::k_toint, lowered),
+            "tolong" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_tolong", dynamic::k_tolong, lowered)
+            }
             "tolong" => k("tolong", udf::k_tolong, lowered),
+            "toreal" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_toreal", dynamic::k_toreal, lowered)
+            }
             "toreal" => k("toreal", udf::k_toreal, lowered),
+            "tobool" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_tobool", dynamic::k_tobool, lowered)
+            }
             "tobool" => k("tobool", udf::k_tobool, lowered),
+            "todatetime" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_todatetime", dynamic::k_todatetime, lowered)
+            }
             "todatetime" => k("todatetime", udf::k_todatetime, lowered),
+            "totimespan" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_totimespan", dynamic::k_totimespan, lowered)
+            }
             "totimespan" => k("totimespan", udf::k_totimespan, lowered),
             "strlen" => k("strlen", udf::k_strlen, lowered),
             "tolower" => k("tolower", udf::k_lower, lowered),
             "toupper" => k("toupper", udf::k_upper, lowered),
             "trim" => k("trim", udf::k_trim, lowered),
             "substring" => k("substring", udf::k_substring, lowered),
-            "strcat" => k("strcat", udf::k_strcat, lowered),
+            "strcat" => {
+                let converted: Vec<DfExpr> = args
+                    .iter()
+                    .zip(lowered)
+                    .map(|(a, df)| {
+                        if a.ty == Type::Dynamic {
+                            self.helper(
+                                "ds_dyn_tostring",
+                                dynamic::k_tostring,
+                                Type::String,
+                                e,
+                                vec![df],
+                            )
+                        } else {
+                            df
+                        }
+                    })
+                    .collect();
+                k("strcat", udf::k_strcat, converted)
+            }
             "replace_string" => k("replace_string", udf::k_replace_string, lowered),
             "indexof" => k("indexof", udf::k_indexof, lowered),
             "extract" => k("extract", udf::k_extract, lowered),
@@ -1207,7 +1347,7 @@ mod tests {
         match class {
             TypeClass::Exact(t) => t,
             TypeClass::Integer | TypeClass::Numeric | TypeClass::Comparable => Type::Long,
-            TypeClass::Any => Type::String,
+            TypeClass::JsonNative | TypeClass::Scalar | TypeClass::Any => Type::String,
         }
     }
 

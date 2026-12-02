@@ -12,49 +12,39 @@ from '../../data/json/glob_layout/*.json' | take 1;
 from '../../data/json/bom_ndjson.json' | take 1;
 from '../../data/json/bom_array.json' | take 1
 ---- expected
-error[DS2008]: column `scripts` has a type DataScript cannot use yet
-  --> query:2:44
-  |
-2 | from '../../data/json/poly.ndjson' | where scripts == 'x';
-  |                                            ^^^^^^^ this column is `Utf8` (extension type `arrow.json`) in Arrow
-  |
-  = help: it can only be projected as it is: `project scripts`, `project-away scripts`
-  = note: column `scripts` was read from ../../data/json/poly.ndjson
-  = note: nested, JSON and GUID columns become `dynamic` and `guid` values in M2
-
 query 1 columns:
   id: long
-  pkg: (error)
-  scripts: (error)
-  tags: (error)
+  pkg: dynamic
+  scripts: dynamic
+  tags: dynamic
   score: real
-  code: (error)
-  big_id: (error)
+  code: dynamic
+  big_id: dynamic
 
 query 2 columns:
   id: long
-  pkg: (error)
-  scripts: (error)
-  tags: (error)
+  pkg: dynamic
+  scripts: dynamic
+  tags: dynamic
   score: real
-  code: (error)
-  big_id: (error)
+  code: dynamic
+  big_id: dynamic
 
 query 3 columns:
   id: long
-  meta: (error)
+  meta: dynamic
 
 query 4 columns:
   id: long
-  meta: (error)
+  meta: dynamic
 
 query 5 columns:
   id: long
-  null_then_obj: (error)
-  str_or_obj: (error)
-  num_or_str: (error)
+  null_then_obj: dynamic
+  str_or_obj: dynamic
+  num_or_str: dynamic
   widen: real
-  always_null: (error)
+  always_null: dynamic
 
 query 6 columns:
   id: long

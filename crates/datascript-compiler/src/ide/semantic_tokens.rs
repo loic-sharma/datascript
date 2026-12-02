@@ -261,8 +261,11 @@ fn classify_word(
             SemanticTokenKind::Operator,
             SemanticTokenModifiers::NONE,
         )),
-        SyntaxKind::TYPED_NULL => {
+        SyntaxKind::TYPED_NULL | SyntaxKind::DYNAMIC_LITERAL => {
             Some((end, SemanticTokenKind::Type, SemanticTokenModifiers::NONE))
+        }
+        SyntaxKind::INDEX_EXPR | SyntaxKind::DYNAMIC_ARRAY => {
+            Some((end, SemanticTokenKind::String, SemanticTokenModifiers::NONE))
         }
         SyntaxKind::COLUMN_PATTERN => Some((
             end,

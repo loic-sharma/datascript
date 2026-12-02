@@ -27,7 +27,7 @@ query 2 columns:
   user: string
   event: string
   duration_ms: long
-  props: (error)
+  props: dynamic
   country: string
 
 query 3 columns: unknown

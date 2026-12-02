@@ -1,0 +1,40 @@
+# `dynamic` member access (`d.a`) and indexing (`d[0]`, `d[-1]`, `d['key']`, `d["key"]`, `d[""]`,
+# `d['']`): nested paths, special/unicode keys, duplicate keys last-wins, missing keys, out-of-range
+# indexes, `i64::MIN`, wrong container kind, JSON `null` -> DataScript `null`, and null propagation.
+mode: run
+---- query
+from '../../data/json/dynamic_cases.ndjson'
+| extend key_col = 'order id'
+| project
+    id,
+    uname = doc.user.name,
+    first_role = doc.user.roles[0],
+    int_role = doc.user.roles[toint(0)],
+    last_role = doc.user.roles[-1],
+    oob_pos = doc.user.roles[5],
+    oob_neg = doc.user.roles[-5],
+    min_idx = doc[-9223372036854775808],
+    order_id = doc['order id'],
+    order_id_dq = doc["order id"],
+    order_id_expr = doc[key_col],
+    null_idx = doc[long(null)],
+    null_key = doc[string(null)],
+    dyn_null_field = dynamic(null).a,
+    dyn_null_idx = dynamic(null)[0],
+    empty_key = doc[""],
+    empty_key_sq = doc[''],
+    cafe = doc['café'],
+    dup = doc.dup,
+    nil = doc.nil,
+    list_nil = doc.list[0],
+    arr_elem = doc[1],
+    arr_last = doc[-1],
+    missing = doc.no_such_key.deeper
+---- expected
+id   | uname   | first_role | int_role | last_role | oob_pos | oob_neg | min_idx | order_id | order_id_dq | order_id_expr | null_idx | null_key | dyn_null_field | dyn_null_idx | empty_key   | empty_key_sq | cafe    | dup     | nil     | list_nil | arr_elem | arr_last | missing
+long | dynamic | dynamic    | dynamic  | dynamic   | dynamic | dynamic | dynamic | dynamic  | dynamic     | dynamic       | dynamic  | dynamic  | dynamic        | dynamic      | dynamic     | dynamic      | dynamic | dynamic | dynamic | dynamic  | dynamic  | dynamic  | dynamic
+-----+---------+------------+----------+-----------+---------+---------+---------+----------+-------------+---------------+----------+----------+----------------+--------------+-------------+--------------+---------+---------+---------+----------+----------+----------+--------
+   1 | "Ana"   | "admin"    | "admin"  | "ops"     | null    | null    | null    | 101      | 101         | 101           | null     | null     | null           | null         | "empty-key" | "empty-key"  | "c1"    | 2       | null    | null     | null     | null     | null
+   2 | "Ben"   | "viewer"   | "viewer" | "viewer"  | null    | null    | null    | 202      | 202         | 202           | null     | null     | null           | null         | null        | null         | "c2"    | null    | null    | null     | null     | null     | null
+   3 | null    | null       | null     | null      | null    | null    | null    | null     | null        | null          | null     | null     | null           | null         | null        | null         | null    | null    | null    | null     | 20       | 30       | null
+   4 | null    | null       | null     | null      | null    | null    | null    | null     | null        | null          | null     | null     | null           | null         | null        | null         | null    | null    | null    | null     | null     | null     | null

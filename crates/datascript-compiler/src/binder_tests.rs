@@ -656,10 +656,60 @@ fn arrow_json_column_is_ds2008_and_preserves_extension_metadata() {
         Some(JSON_EXTENSION)
     );
 
-    let bad = check(
-        &SourceFile::new("q", "from 'x.ndjson' | where props == 'x'"),
+    let ok = check(
+        &SourceFile::new(
+            "q",
+            "from 'x.ndjson' | where props == 'x' | extend a = props.a",
+        ),
         FileId(0),
         &WithJson,
+        &Capabilities::full(),
+    );
+    assert!(ok.diagnostics.is_empty(), "{:?}", ok.diagnostics);
+    let program = crate::program_of(ok, FileId(0)).unwrap();
+    assert_eq!(
+        program.queries[0]
+            .output_schema
+            .field_with_name("a")
+            .unwrap()
+            .extension_type_name(),
+        Some(JSON_EXTENSION)
+    );
+}
+
+#[test]
+fn arrow_uuid_column_is_ds2008_and_preserves_extension_metadata() {
+    use crate::arrow::{UUID_EXTENSION, to_arrow};
+    struct WithUuid;
+    impl SchemaProvider for WithUuid {
+        fn schema_of(&self, _source: &SourceRef) -> SchemaLookup {
+            SchemaLookup::Ready(Arc::new(Schema::new(vec![
+                to_arrow("id", Type::Long),
+                to_arrow("uid", Type::Guid),
+            ])))
+        }
+    }
+    let proj = check(
+        &SourceFile::new("q", "from 'x.parquet' | project id, uid"),
+        FileId(0),
+        &WithUuid,
+        &Capabilities::full(),
+    );
+    assert!(proj.diagnostics.is_empty(), "{:?}", proj.diagnostics);
+    let program = crate::program_of(proj, FileId(0)).unwrap();
+    assert_eq!(
+        program.queries[0]
+            .output_schema
+            .field_with_name("uid")
+            .unwrap()
+            .extension_type_name(),
+        Some(UUID_EXTENSION)
+    );
+
+    let bad = check(
+        &SourceFile::new("q", "from 'x.parquet' | where uid == 'x'"),
+        FileId(0),
+        &WithUuid,
         &Capabilities::full(),
     );
     assert_eq!(bad.diagnostics.len(), 1);
@@ -670,7 +720,7 @@ fn arrow_json_column_is_ds2008_and_preserves_extension_metadata() {
             .as_ref()
             .unwrap()
             .message
-            .contains("`Utf8` (extension type `arrow.json`)"),
+            .contains("`FixedSizeBinary(16)` (extension type `arrow.uuid`)"),
         "{:?}",
         bad.diagnostics[0]
     );

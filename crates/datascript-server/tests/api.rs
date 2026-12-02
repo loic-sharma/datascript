@@ -779,7 +779,7 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
 #[tokio::test]
 async fn edge_cases_assets_fallbacks_duplicate_origin_glob_and_prefs_clamping() {
     let (tmp, root) = setup_workspace();
-    // Write an NDJSON file with a nested object column (M1 projection-only `arrow.json`).
+    // Write an NDJSON file with a nested object column (`dynamic` via `arrow.json`).
     std::fs::write(
         root.join("data/nested.ndjson"),
         "{\"id\":1,\"meta\":{\"k\":\"v\"}}\n",
@@ -956,10 +956,8 @@ async fn edge_cases_assets_fallbacks_duplicate_origin_glob_and_prefs_clamping() 
         .iter()
         .find(|c| c.name == "meta")
         .expect("meta column");
-    assert!(
-        meta_col.arrow_type.is_some(),
-        "expected projection-only arrowType for nested JSON column: {meta_col:?}"
-    );
+    assert_eq!(meta_col.ty, "dynamic", "{meta_col:?}");
+    assert_eq!(meta_col.arrow_type, None, "{meta_col:?}");
 
     server.stop().await;
 }

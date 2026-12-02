@@ -15,7 +15,6 @@ error[DS2008]: column `bin` has a type DataScript cannot use yet
   |
   = help: it can only be projected as it is: `project bin`, `project-away bin`
   = note: column `bin` was read from ../../data/types.parquet
-  = note: nested, JSON and GUID columns become `dynamic` and `guid` values in M2
 
 query 1 columns:
   id: long

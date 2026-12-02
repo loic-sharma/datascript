@@ -105,6 +105,15 @@ pub fn hover(src: &SourceFile, analysis: &Analysis, offset: usize) -> Option<Hov
                     col.ty
                 )));
             }
+            // Member access (`d.field`): never resolve `.field` as an unrelated column or `let`.
+            if let Some(field) = grand.as_ref().and_then(|g| ast::FieldExpr::cast(g.clone()))
+                && field.field().is_some_and(|f| f.syntax() == &parent)
+            {
+                return Some(at(format!(
+                    "```ds\n.{}: dynamic\n```\n`dynamic` field access",
+                    display_name(&name)
+                )));
+            }
             // A column, or else a scalar `let`.
             if let Some(op) = operator_of(&token)
                 && let Some(col) = doc

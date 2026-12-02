@@ -1795,3 +1795,62 @@ fn host_tables_in_table_positions_shadowing_and_hover() {
     assert!(h.markdown.contains("`order_id`: string"), "{}", h.markdown);
     assert!(h.markdown.contains("`amount`: real"), "{}", h.markdown);
 }
+
+#[test]
+fn dynamic_hover_and_semantic_tokens() {
+    use crate::Type;
+    use crate::arrow::to_arrow;
+    struct WithDynamic;
+    impl SchemaProvider for WithDynamic {
+        fn schema_of(&self, _: &SourceRef) -> SchemaLookup {
+            SchemaLookup::Ready(Arc::new(Schema::new(vec![
+                to_arrow("id", Type::Long),
+                to_arrow("amount", Type::Real),
+                to_arrow("props", Type::Dynamic),
+            ])))
+        }
+    }
+
+    // Hover on a `dynamic` column shows `dynamic`.
+    let (src, offset) = split("from 'events.ndjson' | project pr‸ops.amount");
+    let analysis = analyze(&src, &WithDynamic);
+    assert_eq!(
+        hover(&src, &analysis, offset)
+            .map(|h| h.markdown)
+            .as_deref(),
+        Some("```ds\nprops: dynamic\n```\ncolumn")
+    );
+
+    // Hover on `.amount` after `props.` shows dynamic field access, NOT the `amount: real` column.
+    let (src, offset) = split("from 'events.ndjson' | project props.am‸ount");
+    let analysis = analyze(&src, &WithDynamic);
+    assert_eq!(
+        hover(&src, &analysis, offset)
+            .map(|h| h.markdown)
+            .as_deref(),
+        Some("```ds\n.amount: dynamic\n```\n`dynamic` field access")
+    );
+
+    // Hover on a `dynamic` scalar `let` shows `dynamic`.
+    let (src, offset) =
+        split("let cfg = dynamic({\"k\": 1});\nfrom 'events.ndjson' | project c‸fg.k");
+    let analysis = analyze(&src, &WithDynamic);
+    let md = hover(&src, &analysis, offset).unwrap().markdown;
+    assert!(md.contains("let cfg: dynamic"), "{md}");
+
+    // Semantic tokens mark `dynamic` as Type and `['k']` index as String.
+    let src = SourceFile::new(
+        "d.ds",
+        "let d = dynamic([\"a\"]);\nfrom 'events.ndjson' | project props['k']",
+    );
+    let tokens = semantic_tokens(&src, None);
+    assert!(tokens.iter().any(|t| {
+        &src.text()[t.start..t.end] == "dynamic" && t.kind == SemanticTokenKind::Type
+    }));
+    assert!(tokens.iter().any(|t| {
+        &src.text()[t.start..t.end] == "[\"a\"]" && t.kind == SemanticTokenKind::String
+    }));
+    assert!(tokens.iter().any(|t| {
+        &src.text()[t.start..t.end] == "['k']" && t.kind == SemanticTokenKind::String
+    }));
+}

@@ -1,0 +1,24 @@
+# `dynamic(...)` literals: scalars, numbers with underscores/leading dot/i64::MIN, arrays
+# (including `["a"]` and `[""]`, trailing commas), objects (including duplicate keys last-wins
+# keeping written order), `dynamic(null)`, and scalar `let` bindings.
+mode: run
+---- query
+let cfg = dynamic({"b": 1, "a": 2, "b": 3, "nested": [1_000, .5, -.5, -9223372036854775808, true, false, null,],});
+from '../../data/json/lines.json'
+| take 1
+| project
+    obj = cfg,
+    one_str = dynamic(["hello"]),
+    empty_str_arr = dynamic([""]),
+    empty_arr = dynamic([]),
+    empty_obj = dynamic({}),
+    num_u = dynamic(1_000),
+    num_dot = dynamic(.5),
+    dyn_null = dynamic(null),
+    dyn_bool = dynamic(true),
+    dyn_str = dynamic("hi")
+---- expected
+obj                                                                         | one_str   | empty_str_arr | empty_arr | empty_obj | num_u   | num_dot | dyn_null | dyn_bool | dyn_str
+dynamic                                                                     | dynamic   | dynamic       | dynamic   | dynamic   | dynamic | dynamic | dynamic  | dynamic  | dynamic
+----------------------------------------------------------------------------+-----------+---------------+-----------+-----------+---------+---------+----------+----------+--------
+{"b":3,"a":2,"nested":[1000,0.5,-0.5,-9223372036854775808,true,false,null]} | ["hello"] | [""]          | []        | {}        | 1000    | 0.5     | null     | true     | "hi"

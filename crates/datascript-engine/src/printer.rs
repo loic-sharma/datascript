@@ -19,7 +19,7 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 
 use crate::table::{datascript_type, format_table};
-use crate::writers::{json_rows, write_csv_header, write_csv_rows, write_ndjson};
+use crate::writers::{write_csv_header, write_csv_rows, write_json_row, write_ndjson};
 use crate::{BatchStream, QueryStream, RunStream};
 
 /// After a table's last shown row, how many more rows are read just to count them. Past this the
@@ -380,14 +380,20 @@ async fn write_json(
     let head = serde_json::to_string(&head).map_err(io::Error::from)?;
     out.write_all(&head.as_bytes()[..head.len() - 1])?;
     out.write_all(b",\"rows\":[")?;
+    let types: Vec<Option<datascript_compiler::Type>> = query
+        .schema
+        .fields()
+        .iter()
+        .map(|f| datascript_type(f))
+        .collect();
     let mut first_row = true;
     while let Some(batch) = &next {
-        for row in json_rows(&query.schema, std::slice::from_ref(batch)) {
+        for row in 0..batch.num_rows() {
             if !first_row {
                 out.write_all(b",")?;
             }
             first_row = false;
-            serde_json::to_writer(&mut *out, &row).map_err(io::Error::from)?;
+            write_json_row(&mut *out, &query.schema, &types, batch, row)?;
         }
         out.flush()?;
         next = match query.batches.next().await.transpose() {
