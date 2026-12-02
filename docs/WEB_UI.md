@@ -119,9 +119,9 @@ A `.dsnb` file is a sequence of cells parsed from and serialized to UTF-8 Markdo
        any cell follows it, so it cannot swallow the cells after it;
      - a **multi-line HTML block left open at the end of a Markdown cell** (CommonMark §4.6 types
        1–5, which a blank line does not close: `<pre>`/`<script>`/`<style>`/`<textarea>`, `<!--`,
-       `<?`, `<!A`, and `<![CDATA[`) gets its matching closing line appended (e.g. `-->`, `</pre>`)
-       when any cell follows it, so it cannot swallow the cells after it (types 6–7 are already
-       closed by the separator's blank line);
+       `<?`, `<!` + ASCII letter such as `<!DOCTYPE`, and `<![CDATA[`) gets its matching closing
+       line appended (e.g. `-->`, `</pre>`) when any cell follows it, so it cannot swallow the
+       cells after it (types 6–7 are already closed by the separator's blank line);
      - when the file has **no frontmatter** and the first cell is Markdown starting with a `---`
        line, the serializer writes one blank separator line first, so the cell is not read back as
        frontmatter.

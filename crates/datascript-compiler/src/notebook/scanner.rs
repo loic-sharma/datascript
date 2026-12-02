@@ -284,7 +284,7 @@ pub(crate) enum HtmlBlockKind {
     Type2Comment,
     /// Type 3: `<?` (ends on `?>`).
     Type3Processing,
-    /// Type 4: `<!A` (ends on `>`).
+    /// Type 4: `<!` followed by an ASCII letter (ends on `>`).
     Type4Declaration,
     /// Type 5: `<![CDATA[` (ends on `]]>`).
     Type5Cdata,
@@ -473,13 +473,13 @@ impl MarkdownScanner {
         }
     }
 
-    fn enter_blockquote(&mut self, after_gt: &str, list_indent: Option<usize>) {
+    fn enter_blockquote(&mut self, after_gt: &str, phys_col: usize, list_indent: Option<usize>) {
         self.in_paragraph = false;
         if self.bq_depth >= MAX_BLOCKQUOTE_DEPTH {
             return;
         }
         let mut inner = MarkdownScanner::with_bq_depth(self.bq_depth + 1);
-        inner.step(after_gt, true);
+        inner.step_at_col(after_gt, phys_col, true);
         self.open_blockquote = Some(OpenBlockquote {
             list_indent,
             inner: Box::new(inner),
@@ -494,13 +494,22 @@ impl MarkdownScanner {
     /// cell), a `TopLevelDsFence` WILL be written as `:literal`, so the scanner enters an open
     /// top-level fence to match what the parser will see on reload.
     pub(crate) fn step(&mut self, line: &str, enter_top_level_ds_fence: bool) -> LineAction {
+        self.step_at_col(line, 0, enter_top_level_ds_fence)
+    }
+
+    fn step_at_col(
+        &mut self,
+        line: &str,
+        phys_col: usize,
+        enter_top_level_ds_fence: bool,
+    ) -> LineAction {
         // 1. Inside an open code fence.
         if let Some(fence) = self.open_fence {
             if is_blank_line(line) {
                 return LineAction::Markdown;
             }
             if let Some(list_w) = fence.list_indent {
-                let (indent_cols, rest) = strip_columns(line, list_w);
+                let (indent_cols, rest) = strip_columns(line, list_w, phys_col);
                 if indent_cols < list_w {
                     // Non-blank line with indent less than the list item terminates both the list
                     // item and its fence; fall through to re-process this line at the outer level.
@@ -531,7 +540,7 @@ impl MarkdownScanner {
                 return LineAction::Markdown;
             }
             if let Some(list_w) = html.list_indent {
-                let (indent_cols, rest) = strip_columns(line, list_w);
+                let (indent_cols, rest) = strip_columns(line, list_w, phys_col);
                 if indent_cols < list_w {
                     // Non-blank line with indent less than the list item terminates both the list
                     // item and its HTML block; fall through to re-process this line at the outer
@@ -560,16 +569,19 @@ impl MarkdownScanner {
                 return LineAction::Markdown;
             }
             if let Some(list_w) = bq.list_indent {
-                let line_cols = leading_indent_cols(line);
+                let line_cols = leading_indent_cols_at(line, phys_col);
                 if line_cols >= list_w {
-                    let (_, rest) = strip_columns(line, list_w);
-                    if let Some(after_gt) = strip_blockquote_marker(&rest, list_w) {
-                        bq.inner.step(&after_gt, true);
+                    let (_, rest) = strip_columns(line, list_w, phys_col);
+                    let rest_phys_col = phys_col + list_w;
+                    if let Some((after_gt, next_phys_col)) =
+                        strip_blockquote_marker(&rest, rest_phys_col)
+                    {
+                        bq.inner.step_at_col(&after_gt, next_phys_col, true);
                         self.open_blockquote = Some(bq);
                         return LineAction::Markdown;
                     }
                     if bq.inner.ends_in_paragraph()
-                        && !can_interrupt_paragraph(&rest, list_w, false, None)
+                        && !can_interrupt_paragraph(&rest, list_w, rest_phys_col, false, None)
                     {
                         // Lazy continuation of the blockquote's paragraph inside the list item.
                         self.open_blockquote = Some(bq);
@@ -584,17 +596,18 @@ impl MarkdownScanner {
                         .take_while(|f| line_cols >= f.content_indent)
                         .count();
                     if bq.inner.ends_in_paragraph() {
-                        let (base_col, rest) = if matched_depth == 0 {
-                            (0, Cow::Borrowed(line))
+                        let (base_col, rest_phys_col, rest) = if matched_depth == 0 {
+                            (0, phys_col, Cow::Borrowed(line))
                         } else {
                             let outer_w = self.list_stack[matched_depth - 1].content_indent;
-                            let (_, r) = strip_columns(line, outer_w);
-                            (outer_w, r)
+                            let (_, r) = strip_columns(line, outer_w, phys_col);
+                            (outer_w, phys_col + outer_w, r)
                         };
                         let popped_marker = self.list_stack[matched_depth].marker_kind;
                         if !can_interrupt_paragraph(
                             &rest,
                             base_col,
+                            rest_phys_col,
                             matched_depth == 0,
                             Some(popped_marker),
                         ) {
@@ -607,11 +620,13 @@ impl MarkdownScanner {
                     self.list_stack.truncate(matched_depth);
                     self.in_paragraph = false;
                 }
-            } else if let Some(after_gt) = strip_blockquote_marker(line, 0) {
-                bq.inner.step(&after_gt, true);
+            } else if let Some((after_gt, next_phys_col)) = strip_blockquote_marker(line, phys_col)
+            {
+                bq.inner.step_at_col(&after_gt, next_phys_col, true);
                 self.open_blockquote = Some(bq);
                 return LineAction::Markdown;
-            } else if bq.inner.ends_in_paragraph() && !can_interrupt_paragraph(line, 0, true, None)
+            } else if bq.inner.ends_in_paragraph()
+                && !can_interrupt_paragraph(line, 0, phys_col, true, None)
             {
                 // Lazy continuation of the top-level blockquote's paragraph.
                 self.open_blockquote = Some(bq);
@@ -630,7 +645,7 @@ impl MarkdownScanner {
         }
 
         // 3. Non-blank line: match active list items, honoring CommonMark §5.2 lazy continuation.
-        let line_cols = leading_indent_cols(line);
+        let line_cols = leading_indent_cols_at(line, phys_col);
         let matched_depth = self
             .list_stack
             .iter()
@@ -640,16 +655,17 @@ impl MarkdownScanner {
         if matched_depth < self.list_stack.len() {
             if self.in_paragraph {
                 let popped_marker = self.list_stack[matched_depth].marker_kind;
-                let (base_col, rest) = if matched_depth == 0 {
-                    (0, Cow::Borrowed(line))
+                let (base_col, rest_phys_col, rest) = if matched_depth == 0 {
+                    (0, phys_col, Cow::Borrowed(line))
                 } else {
                     let outer_w = self.list_stack[matched_depth - 1].content_indent;
-                    let (_, r) = strip_columns(line, outer_w);
-                    (outer_w, r)
+                    let (_, r) = strip_columns(line, outer_w, phys_col);
+                    (outer_w, phys_col + outer_w, r)
                 };
                 if !can_interrupt_paragraph(
                     &rest,
                     base_col,
+                    rest_phys_col,
                     matched_depth == 0,
                     Some(popped_marker),
                 ) {
@@ -666,8 +682,8 @@ impl MarkdownScanner {
         if let Some(top) = self.list_stack.last_mut() {
             top.has_content = true;
             let list_w = top.content_indent;
-            let (_, rest) = strip_columns(line, list_w);
-            self.step_inside_list(&rest, list_w);
+            let (_, rest) = strip_columns(line, list_w, phys_col);
+            self.step_inside_list(&rest, list_w, phys_col + list_w);
             return LineAction::Markdown;
         }
 
@@ -739,12 +755,12 @@ impl MarkdownScanner {
             self.in_paragraph = false;
             return LineAction::Markdown;
         }
-        if let Some(after_gt) = strip_blockquote_marker(line, 0) {
-            self.enter_blockquote(&after_gt, None);
+        if let Some((after_gt, next_phys_col)) = strip_blockquote_marker(line, phys_col) {
+            self.enter_blockquote(&after_gt, next_phys_col, None);
             return LineAction::Markdown;
         }
 
-        if let Some(item) = parse_list_marker(line, 0, self.in_paragraph, None) {
+        if let Some(item) = parse_list_marker(line, 0, phys_col, self.in_paragraph, None) {
             self.push_list_item(item);
             return LineAction::Markdown;
         }
@@ -774,8 +790,8 @@ impl MarkdownScanner {
         }
     }
 
-    fn step_inside_list(&mut self, rest: &str, list_w: usize) {
-        if !self.in_paragraph && leading_indent_cols(rest) >= 4 {
+    fn step_inside_list(&mut self, rest: &str, list_w: usize, rest_phys_col: usize) {
+        if !self.in_paragraph && leading_indent_cols_at(rest, rest_phys_col) >= 4 {
             return;
         }
         if let Some(open) = parse_fence_open(rest) {
@@ -805,74 +821,91 @@ impl MarkdownScanner {
             self.in_paragraph = false;
             return;
         }
-        if let Some(after_gt) = strip_blockquote_marker(rest, list_w) {
-            self.enter_blockquote(&after_gt, Some(list_w));
+        if let Some((after_gt, next_phys_col)) = strip_blockquote_marker(rest, rest_phys_col) {
+            self.enter_blockquote(&after_gt, next_phys_col, Some(list_w));
             return;
         }
-        if let Some(item) = parse_list_marker(rest, list_w, self.in_paragraph, None) {
+        if let Some(item) = parse_list_marker(rest, list_w, rest_phys_col, self.in_paragraph, None)
+        {
             self.push_list_item(item);
             return;
         }
         self.in_paragraph = true;
     }
 
-    fn push_list_item(&mut self, item: ParsedListMarker<'_>) {
-        self.list_stack.push(ListFrame {
-            content_indent: item.content_indent,
-            marker_kind: item.marker_kind,
-            blank_start: item.rest.is_empty(),
-            has_content: !item.rest.is_empty(),
-        });
-        // Check if the remainder on the marker line itself starts a nested list, fence,
-        // blockquote, or HTML block (e.g., `- ```ds`, `- <!--`, `- > quote`, or `- - item`).
-        if item.rest.is_empty() {
-            self.in_paragraph = false;
-            return;
-        }
-        self.in_paragraph = false;
-        if leading_indent_cols(item.rest) >= 4 {
-            return;
-        }
-        if let Some(open) = parse_fence_open(item.rest) {
-            self.open_fence = Some(OpenFence {
-                fence_char: open.fence_char,
-                fence_len: open.fence_len,
-                list_indent: Some(item.content_indent),
+    fn push_list_item(&mut self, mut item: ParsedListMarker<'_>) {
+        loop {
+            self.list_stack.push(ListFrame {
+                content_indent: item.content_indent,
+                marker_kind: item.marker_kind,
+                blank_start: item.rest.is_empty(),
+                has_content: !item.rest.is_empty(),
             });
-            return;
-        }
-        if let Some(html_kind) = parse_html_block_start(item.rest, false) {
-            if !html_kind.is_end_line(item.rest) {
-                self.open_html = Some(OpenHtmlBlock {
-                    kind: html_kind,
+            // Check if the remainder on the marker line itself starts a nested list, fence,
+            // blockquote, or HTML block (e.g., `- ```ds`, `- <!--`, `- > quote`, or `- - item`).
+            if item.rest.is_empty() {
+                self.in_paragraph = false;
+                return;
+            }
+            self.in_paragraph = false;
+            if leading_indent_cols_at(&item.rest, item.rest_phys_col) >= 4 {
+                return;
+            }
+            if let Some(open) = parse_fence_open(&item.rest) {
+                self.open_fence = Some(OpenFence {
+                    fence_char: open.fence_char,
+                    fence_len: open.fence_len,
                     list_indent: Some(item.content_indent),
                 });
+                return;
             }
+            if let Some(html_kind) = parse_html_block_start(&item.rest, false) {
+                if !html_kind.is_end_line(&item.rest) {
+                    self.open_html = Some(OpenHtmlBlock {
+                        kind: html_kind,
+                        list_indent: Some(item.content_indent),
+                    });
+                }
+                return;
+            }
+            if is_thematic_break(&item.rest) || is_atx_heading(&item.rest) {
+                return;
+            }
+            if let Some((after_gt, next_phys_col)) =
+                strip_blockquote_marker(&item.rest, item.rest_phys_col)
+            {
+                self.enter_blockquote(&after_gt, next_phys_col, Some(item.content_indent));
+                return;
+            }
+            let nested = match &item.rest {
+                Cow::Borrowed(s) => {
+                    parse_list_marker(s, item.content_indent, item.rest_phys_col, false, None)
+                }
+                Cow::Owned(s) => {
+                    parse_list_marker(s, item.content_indent, item.rest_phys_col, false, None)
+                        .map(ParsedListMarker::into_owned)
+                }
+            };
+            if let Some(next_item) = nested {
+                item = next_item;
+                continue;
+            }
+            self.in_paragraph = true;
             return;
         }
-        if is_thematic_break(item.rest) || is_atx_heading(item.rest) {
-            return;
-        }
-        if let Some(after_gt) = strip_blockquote_marker(item.rest, item.content_indent) {
-            self.enter_blockquote(&after_gt, Some(item.content_indent));
-            return;
-        }
-        if let Some(nested) = parse_list_marker(item.rest, item.content_indent, false, None) {
-            self.push_list_item(nested);
-            return;
-        }
-        self.in_paragraph = true;
     }
 }
 
-/// Whether `rest` (at `base_col`) starts a CommonMark block construct that can interrupt an open
-/// paragraph (preventing it from acting as a lazy list continuation line per CommonMark §5.2).
+/// Whether `rest` (at `base_col` / physical column `phys_col`) starts a CommonMark block construct
+/// that can interrupt an open paragraph (preventing it from acting as a lazy list or blockquote
+/// continuation line per CommonMark §5.1–5.2).
 ///
 /// Note: indented code blocks, Setext heading underlines (§4.3), and HTML type 7 blocks (§4.6)
 /// cannot interrupt a paragraph or act as lazy continuation blockers.
 fn can_interrupt_paragraph(
     rest: &str,
     base_col: usize,
+    phys_col: usize,
     at_top_level: bool,
     sibling_marker: Option<ListMarkerKind>,
 ) -> bool {
@@ -882,27 +915,62 @@ fn can_interrupt_paragraph(
         || is_thematic_break(rest)
         || is_atx_heading(rest)
         || is_blockquote(rest)
-        || parse_list_marker(rest, base_col, true, sibling_marker).is_some()
+        || parse_list_marker(rest, base_col, phys_col, true, sibling_marker).is_some()
 }
 
-/// Leading indentation width in columns (ASCII space = 1, tab advances to next multiple of 4).
-fn leading_indent_cols(line: &str) -> usize {
-    let mut cols = 0usize;
+/// Leading indentation width in columns starting from physical column `phys_col` (ASCII space = 1,
+/// tab advances to next multiple of 4 per CommonMark §2.2).
+fn leading_indent_cols_at(line: &str, phys_col: usize) -> usize {
+    let mut col = phys_col;
     for b in line.bytes() {
         match b {
-            b' ' => cols += 1,
-            b'\t' => cols += 4 - (cols % 4),
+            b' ' => col += 1,
+            b'\t' => col += 4 - (col % 4),
             _ => break,
         }
     }
-    cols
+    col - phys_col
 }
 
-/// Consumes up to `target_cols` of leading spaces/tabs, returning `(consumed_cols, remainder)`.
+/// Expands leading spaces/tabs in `s` relative to physical column `start_col` into ASCII spaces,
+/// returning `Cow::Borrowed(s)` without allocating when no leading `\t` is present.
+fn expand_leading_tabs(s: &str, start_col: usize) -> Cow<'_, str> {
+    let mut col = start_col;
+    let mut end_ws = 0usize;
+    let mut has_tab = false;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b' ' => {
+                col += 1;
+                end_ws = i + 1;
+            }
+            b'\t' => {
+                has_tab = true;
+                col += 4 - (col % 4);
+                end_ws = i + 1;
+            }
+            _ => break,
+        }
+    }
+    if !has_tab {
+        return Cow::Borrowed(s);
+    }
+    let spaces = col - start_col;
+    let tail = &s[end_ws..];
+    let mut out = String::with_capacity(spaces + tail.len());
+    for _ in 0..spaces {
+        out.push(' ');
+    }
+    out.push_str(tail);
+    Cow::Owned(out)
+}
+
+/// Consumes up to `target_cols` of leading spaces/tabs starting at physical column `phys_col`,
+/// returning `(consumed_cols, remainder)`.
 ///
-/// Per CommonMark §2.2, when a tab straddles `target_cols` it is partially consumed and the
-/// remaining `1..=3` virtual spaces are materialized at the start of the returned slice.
-fn strip_columns(line: &str, target_cols: usize) -> (usize, Cow<'_, str>) {
+/// Per CommonMark §2.2, any straddling or remaining leading tabs in `remainder` are expanded to
+/// ASCII spaces aligned to 4-column tab stops of the original line.
+fn strip_columns(line: &str, target_cols: usize, phys_col: usize) -> (usize, Cow<'_, str>) {
     let mut cols = 0usize;
     let mut byte_idx = 0usize;
     for (i, b) in line.bytes().enumerate() {
@@ -915,25 +983,32 @@ fn strip_columns(line: &str, target_cols: usize) -> (usize, Cow<'_, str>) {
                 byte_idx = i + 1;
             }
             b'\t' => {
-                let next_cols = cols + (4 - (cols % 4));
+                let abs_col = phys_col + cols;
+                let tab_w = 4 - (abs_col % 4);
+                let next_cols = cols + tab_w;
                 if next_cols <= target_cols {
                     cols = next_cols;
                     byte_idx = i + 1;
                 } else {
                     let extra_spaces = next_cols - target_cols;
-                    let tail = &line[i + 1..];
+                    let tail = expand_leading_tabs(&line[i + 1..], phys_col + next_cols);
                     let mut expanded = String::with_capacity(extra_spaces + tail.len());
                     for _ in 0..extra_spaces {
                         expanded.push(' ');
                     }
-                    expanded.push_str(tail);
+                    expanded.push_str(&tail);
                     return (target_cols, Cow::Owned(expanded));
                 }
             }
             _ => break,
         }
     }
-    (cols, Cow::Borrowed(&line[byte_idx..]))
+    let rest = if cols >= target_cols {
+        expand_leading_tabs(&line[byte_idx..], phys_col + cols)
+    } else {
+        Cow::Borrowed(&line[byte_idx..])
+    };
+    (cols, rest)
 }
 
 /// CommonMark §4.1 thematic break: 0–3 spaces followed by 3+ matching `-`, `_`, or `*` with only
@@ -1000,42 +1075,62 @@ fn is_blockquote(line: &str) -> bool {
 }
 
 /// Strips a CommonMark §5.1 blockquote marker (`0..=3` spaces, `>`, optional single space or
-/// 1 column of a following tab) at `base_col`.
-fn strip_blockquote_marker(line: &str, base_col: usize) -> Option<Cow<'_, str>> {
+/// 1 column of a following tab) starting at physical column `phys_col`.
+///
+/// Returns `(remainder, next_phys_col)` with leading tabs in `remainder` expanded relative to
+/// `next_phys_col` per CommonMark §2.2.
+fn strip_blockquote_marker(line: &str, phys_col: usize) -> Option<(Cow<'_, str>, usize)> {
     let indent = count_leading_spaces(line);
     if indent > 3 || line.as_bytes().get(indent) != Some(&b'>') {
         return None;
     }
     let after_gt = indent + 1;
+    let col_after_gt = phys_col + after_gt;
     match line.as_bytes().get(after_gt) {
-        Some(b' ') => Some(Cow::Borrowed(&line[after_gt + 1..])),
+        Some(b' ') => {
+            let next_phys = col_after_gt + 1;
+            let rest = expand_leading_tabs(&line[after_gt + 1..], next_phys);
+            Some((rest, next_phys))
+        }
         Some(b'\t') => {
-            let col = base_col + after_gt;
-            let tab_cols = 4 - (col % 4);
+            let tab_cols = 4 - (col_after_gt % 4);
             let remaining = tab_cols - 1;
-            let tail = &line[after_gt + 1..];
+            let next_phys = col_after_gt + 1;
+            let tail = expand_leading_tabs(&line[after_gt + 1..], col_after_gt + tab_cols);
             if remaining == 0 {
-                Some(Cow::Borrowed(tail))
+                Some((tail, next_phys))
             } else {
                 let mut expanded = String::with_capacity(remaining + tail.len());
                 for _ in 0..remaining {
                     expanded.push(' ');
                 }
-                expanded.push_str(tail);
-                Some(Cow::Owned(expanded))
+                expanded.push_str(&tail);
+                Some((Cow::Owned(expanded), next_phys))
             }
         }
-        _ => Some(Cow::Borrowed(&line[after_gt..])),
+        _ => Some((Cow::Borrowed(&line[after_gt..]), col_after_gt)),
     }
 }
 
 struct ParsedListMarker<'a> {
     content_indent: usize,
+    rest_phys_col: usize,
     marker_kind: ListMarkerKind,
-    rest: &'a str,
+    rest: Cow<'a, str>,
 }
 
-/// CommonMark §5.2 list marker at `base_col`.
+impl ParsedListMarker<'_> {
+    fn into_owned(self) -> ParsedListMarker<'static> {
+        ParsedListMarker {
+            content_indent: self.content_indent,
+            rest_phys_col: self.rest_phys_col,
+            marker_kind: self.marker_kind,
+            rest: Cow::Owned(self.rest.into_owned()),
+        }
+    }
+}
+
+/// CommonMark §5.2 list marker at relative column `base_col` and physical column `phys_col`.
 ///
 /// When `sibling_marker` matches this marker's [`ListMarkerKind`], the item continues an already
 /// open list at this level rather than starting a new list interrupting a paragraph, so empty items
@@ -1043,6 +1138,7 @@ struct ParsedListMarker<'a> {
 fn parse_list_marker<'a>(
     line: &'a str,
     base_col: usize,
+    phys_col: usize,
     in_paragraph: bool,
     sibling_marker: Option<ListMarkerKind>,
 ) -> Option<ParsedListMarker<'a>> {
@@ -1083,8 +1179,9 @@ fn parse_list_marker<'a>(
 
     let marker_cols = marker_end - start;
     let col_after_marker = base_col + indent + marker_cols;
+    let phys_after_marker = phys_col + indent + marker_cols;
 
-    // Measure spaces/tabs after the marker.
+    // Measure spaces/tabs after the marker relative to physical column stops.
     let mut space_cols = 0usize;
     let mut content_byte = marker_end;
     while content_byte < bytes.len() {
@@ -1094,7 +1191,7 @@ fn parse_list_marker<'a>(
                 content_byte += 1;
             }
             b'\t' => {
-                let col = col_after_marker + space_cols;
+                let col = phys_after_marker + space_cols;
                 space_cols += 4 - (col % 4);
                 content_byte += 1;
             }
@@ -1115,22 +1212,37 @@ fn parse_list_marker<'a>(
     // CommonMark §5.2: if blank after marker or >= 5 spaces after marker, content_indent is
     // marker + 1 space (and in the >= 5 case the extra 4+ spaces remain as an indented code
     // block in `rest`).
-    let (content_indent, rest) = if is_empty {
-        (col_after_marker + 1, "")
+    let (content_indent, rest_phys_col, rest) = if is_empty {
+        (
+            col_after_marker + 1,
+            phys_after_marker + 1,
+            Cow::Borrowed(""),
+        )
     } else if space_cols >= 5 {
         // Consume 1 space column after the marker; keep the remaining spaces in `rest`.
-        let one_after = if bytes[marker_end] == b' ' {
-            &line[marker_end + 1..]
-        } else {
-            &line[marker_end..]
-        };
-        (col_after_marker + 1, one_after)
+        let remaining_spaces = space_cols - 1;
+        let tail = &line[content_byte..];
+        let mut expanded = String::with_capacity(remaining_spaces + tail.len());
+        for _ in 0..remaining_spaces {
+            expanded.push(' ');
+        }
+        expanded.push_str(tail);
+        (
+            col_after_marker + 1,
+            phys_after_marker + 1,
+            Cow::Owned(expanded),
+        )
     } else {
-        (col_after_marker + space_cols, &line[content_byte..])
+        (
+            col_after_marker + space_cols,
+            phys_after_marker + space_cols,
+            Cow::Borrowed(&line[content_byte..]),
+        )
     };
 
     Some(ParsedListMarker {
         content_indent,
+        rest_phys_col,
         marker_kind,
         rest,
     })

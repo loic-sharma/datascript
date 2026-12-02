@@ -1065,6 +1065,7 @@ fn line_strategy() -> impl Strategy<Value = String> {
         1 => Just("- ".to_string()),
         1 => Just("- ```ds".to_string()),
         1 => Just("\t# Heading".to_string()),
+        1 => Just("  \t# Heading".to_string()),
         1 => Just("\t<!--".to_string()),
         1 => Just("\t```ds".to_string()),
         2 => Just("1. ordered".to_string()),
@@ -1076,6 +1077,7 @@ fn line_strategy() -> impl Strategy<Value = String> {
         2 => Just("> quote".to_string()),
         2 => Just("> ```ds".to_string()),
         1 => Just("> # Heading".to_string()),
+        1 => Just("> \t# Heading".to_string()),
         1 => Just("  > quote".to_string()),
         2 => Just("from 'orders.csv' | extend s = '```'".to_string()),
         2 => Just("Café 😀 naïve".to_string()),
@@ -2004,4 +2006,75 @@ fn html_block_edge_cases_and_position_mapping() {
         assert_eq!(pos.utf16_offset, sf.utf16_offset(pos.byte_offset as u32));
         assert_eq!(md.cell_offset_from_file_byte(pos.byte_offset), Some(off));
     }
+
+    // Additional Type 7 grammar edge cases: unquoted value containing `/`, quoted value containing
+    // `>`, and closing tag with trailing space before `>` (`</pre >`).
+    for valid_t7 in [
+        "<a b=1/>\n```ds\nfrom 'a.csv'\n```\n",
+        "<a b=\"x>y\">\n```ds\nfrom 'a.csv'\n```\n",
+        "</pre >\n```ds\nfrom 'a.csv'\n```\n",
+    ] {
+        let nb = parse(valid_t7);
+        assert_eq!(
+            nb.cells.len(),
+            1,
+            "expected Type 7 HTML block for:\n{valid_t7}"
+        );
+        assert_eq!(nb.cells[0].kind, CellKind::Markdown);
+    }
+}
+
+#[test]
+fn commonmark_tab_expansion_at_nonzero_column_and_deep_nesting_safety() {
+    // 1. ATX heading after `  \t` inside `- item` (`list_w = 2`, tab at col 2 = 2 spaces).
+    let tab_heading = "- item\n  \t# Heading\ncontinued\n  ```ds\n  from 'a.csv'\n  ```\n";
+    assert_eq!(
+        parse(tab_heading).to_cells(),
+        vec![
+            Cell::markdown("- item\n  \t# Heading\ncontinued"),
+            Cell::datascript("from 'a.csv'"),
+        ]
+    );
+
+    // 2. Blockquote after blank line + `  \t` inside `- item` (tab at col 2 = 2 spaces, not 4).
+    let tab_bq = "- item\n\n  \t> quote\nlazy\n  ```ds\n  from 'a.csv'\n  ```\n";
+    assert_eq!(parse(tab_bq).cells.len(), 1);
+    assert_eq!(parse(tab_bq).cells[0].kind, CellKind::Markdown);
+
+    // 3. Closing fence after `  \t` inside `- item` closes the json fence so `para` + `continued`
+    //    keep the list open.
+    let tab_close_fence =
+        "- item\n  ```json\n  body\n  \t```\n  para\ncontinued\n  ```ds\n  from 'a.csv'\n  ```\n";
+    assert_eq!(parse(tab_close_fence).cells.len(), 1);
+    assert_eq!(parse(tab_close_fence).cells[0].kind, CellKind::Markdown);
+
+    // 4. Tabs inside blockquotes: `> \t# Heading` (tab at col 2 = 2 spaces) and `> -\ta` (tab at
+    //    col 3 = 1 space) both close the blockquote's paragraph so `<span>` starts Type 7.
+    let bq_tab_heading = "> para\n> \t# Heading\n<span>\n```ds\nfrom 'a.csv'\n```\n";
+    assert_eq!(parse(bq_tab_heading).cells.len(), 1);
+    assert_eq!(parse(bq_tab_heading).cells[0].kind, CellKind::Markdown);
+
+    let bq_tab_list = "> -\ta\n>   ===\n<span>\n```ds\nfrom 'a.csv'\n```\n";
+    assert_eq!(parse(bq_tab_list).cells.len(), 1);
+    assert_eq!(parse(bq_tab_list).cells[0].kind, CellKind::Markdown);
+
+    // 5. Boundary reorder: moving an untouched 2-space indented DataScript cell after a list-nested
+    //    blockquote or list-nested unclosed HTML block breaks out cleanly.
+    for md in ["- item\n  > quote", "- item\n  <!--\n  hello"] {
+        let base = format!("  ```ds\n  from 'a.csv'\n  ```\n\n{md}\n");
+        let moved = vec![Cell::markdown(md), Cell::datascript("from 'a.csv'")];
+        let saved = serialize_with_base(&base, &moved);
+        assert_eq!(parse(&saved).to_cells(), moved);
+    }
+
+    // 6. Pathological nesting on a single line must not stack-overflow.
+    let deep_list = format!("{}x\n", "- ".repeat(20_000));
+    let nb_list = parse(&deep_list);
+    assert_eq!(nb_list.cells.len(), 1);
+    assert_eq!(nb_list.cells[0].kind, CellKind::Markdown);
+
+    let deep_bq = format!("{}x\n", "> ".repeat(100));
+    let nb_bq = parse(&deep_bq);
+    assert_eq!(nb_bq.cells.len(), 1);
+    assert_eq!(nb_bq.cells[0].kind, CellKind::Markdown);
 }

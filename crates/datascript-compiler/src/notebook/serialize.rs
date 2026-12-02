@@ -96,11 +96,7 @@ pub(crate) fn serialize_cells_with_base(base_text: &str, cells: &[Cell]) -> Stri
         }
         if let Some(fm) = &base.frontmatter {
             out.push_str(&fm.raw);
-            if base.cells.is_empty() {
-                out.push_str(&base_text[base.layout.trailing_bytes.clone()]);
-            } else {
-                out.push_str(eol);
-            }
+            out.push_str(eol);
         }
         return out;
     }
