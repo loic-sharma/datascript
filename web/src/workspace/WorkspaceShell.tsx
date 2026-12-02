@@ -1,5 +1,13 @@
 import { RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  extractNotebookOutline,
+  extractScriptOutline,
+  findLetStatementSpan,
+  type NotebookCellOutlineItem,
+  type NotebookHeadingOutlineItem,
+  type ScriptOutlineItem,
+} from "../components/inspector/index.ts";
 import {
   rewriteQueryWithRender,
   rewriteQueryWithSort,
@@ -18,6 +26,7 @@ import {
   type CellSuggestion,
   type CellUtf16Span,
   type IdeRequest,
+  type LetSummary,
   type RenderKind,
   type RunMode,
   type Runtime,
@@ -235,6 +244,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
 
   const {
     tabsRef,
+    activeTabIdRef,
+    canvasScrollRef,
     editorHandlesRef,
     editorStateCacheRef,
     editorDiagnosticsCacheRef,
@@ -383,6 +394,175 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       jumpToSpanUnchecked(tabId, span);
     },
     [tabsRef, jumpToSpanUnchecked],
+  );
+
+  // Outline & Scope navigation helpers (M4-17): scroll the center canvas deterministically
+  // to a heading or cell without shifting sidebars or leaving the Outline/Scope tab.
+  const scrollCanvasToElement = useCallback(
+    (targetEl: Element | null) => {
+      const container = canvasScrollRef.current;
+      if (!container || !targetEl) {
+        return;
+      }
+      const containerRect = container.getBoundingClientRect();
+      const targetRect = targetEl.getBoundingClientRect();
+      const nextTop = Math.max(
+        0,
+        container.scrollTop + (targetRect.top - containerRect.top) - 16,
+      );
+      container.scrollTop = nextTop;
+    },
+    [canvasScrollRef],
+  );
+
+  const findCellElement = useCallback(
+    (cellId: string): Element | null => {
+      const container = canvasScrollRef.current;
+      if (!container) {
+        return null;
+      }
+      const cells = container.querySelectorAll('[data-testid="notebook-cell"]');
+      for (const el of cells) {
+        if (el.getAttribute("data-cell-id") === cellId) {
+          return el;
+        }
+      }
+      return null;
+    },
+    [canvasScrollRef],
+  );
+
+  const {
+    handleFocusCellWithInspector,
+    runKeepingInspectorMode,
+  } = inspector;
+
+  const handleJumpToHeading = useCallback(
+    (item: NotebookHeadingOutlineItem) => {
+      const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+      if (!tab || tab.kind === "script") {
+        return;
+      }
+      const targetCell = tab.cells.find((c) => c.id === item.cellId);
+      if (!targetCell) {
+        return;
+      }
+      handleFocusCellWithInspector(tab.id, targetCell.id);
+
+      if (targetCell.kind === "markdown" && targetCell.editing) {
+        const handle = editorHandlesRef.current.get(targetCell.id);
+        if (handle) {
+          handle.selectRange(item.offset, item.offset);
+          return;
+        }
+      }
+
+      const cellEl = findCellElement(targetCell.id);
+      if (!cellEl) {
+        return;
+      }
+      const headings = cellEl.querySelectorAll(
+        '[data-testid="markdown-rendered"] h1, [data-testid="markdown-rendered"] h2, [data-testid="markdown-rendered"] h3, [data-testid="markdown-rendered"] h4, [data-testid="markdown-rendered"] h5, [data-testid="markdown-rendered"] h6',
+      );
+      const headingEl = headings[item.headingIndexInCell] ?? cellEl;
+      scrollCanvasToElement(headingEl);
+    },
+    [
+      tabsRef,
+      activeTabIdRef,
+      handleFocusCellWithInspector,
+      editorHandlesRef,
+      findCellElement,
+      scrollCanvasToElement,
+    ],
+  );
+
+  const handleJumpToOutlineCell = useCallback(
+    (item: NotebookCellOutlineItem) => {
+      const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+      if (!tab || tab.kind === "script") {
+        return;
+      }
+      const targetCell = tab.cells.find((c) => c.id === item.cellId);
+      if (!targetCell) {
+        return;
+      }
+      handleFocusCellWithInspector(tab.id, targetCell.id);
+      scrollCanvasToElement(findCellElement(targetCell.id));
+      editorHandlesRef.current.get(targetCell.id)?.focus();
+    },
+    [
+      tabsRef,
+      activeTabIdRef,
+      handleFocusCellWithInspector,
+      scrollCanvasToElement,
+      findCellElement,
+      editorHandlesRef,
+    ],
+  );
+
+  const handleJumpToScriptStatement = useCallback(
+    (item: ScriptOutlineItem) => {
+      const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+      if (!tab || tab.kind !== "script") {
+        return;
+      }
+      editorHandlesRef.current
+        .get(tab.scriptEditorId)
+        ?.selectRange(item.start, item.end);
+    },
+    [tabsRef, activeTabIdRef, editorHandlesRef],
+  );
+
+  const handleJumpToLet = useCallback(
+    (letSummary: LetSummary) => {
+      const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+      if (!tab) {
+        return;
+      }
+      // Reject stale jumps whose cell indices predate a reorder, insert, delete, or failed check.
+      if (!canApplySuggestionForTab(tab, checkByTabIdRef.current[tab.id])) {
+        return;
+      }
+      if (tab.kind === "script") {
+        const handle = editorHandlesRef.current.get(tab.scriptEditorId);
+        if (!handle) {
+          return;
+        }
+        const span = findLetStatementSpan(tab.scriptText, letSummary.name);
+        if (span) {
+          handle.selectRange(span.start, span.end);
+        } else {
+          handle.focus();
+        }
+        return;
+      }
+
+      const targetCell = tab.cells[letSummary.cellIndex];
+      if (!targetCell || targetCell.kind !== "datascript") {
+        return;
+      }
+      handleFocusCellWithInspector(tab.id, targetCell.id);
+      scrollCanvasToElement(findCellElement(targetCell.id));
+
+      const handle = editorHandlesRef.current.get(targetCell.id);
+      if (handle) {
+        const span = findLetStatementSpan(targetCell.text, letSummary.name);
+        if (span) {
+          handle.selectRange(span.start, span.end);
+        } else {
+          handle.focus();
+        }
+      }
+    },
+    [
+      tabsRef,
+      activeTabIdRef,
+      editorHandlesRef,
+      handleFocusCellWithInspector,
+      scrollCanvasToElement,
+      findCellElement,
+    ],
   );
 
   // Sort in query (D-066): rewrites `| sort by <col> asc|desc` before any trailing `| render`
@@ -614,8 +794,6 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     [runtime, showToast],
   );
 
-  const { runKeepingInspectorMode } = inspector;
-
   const handleInsertSelectedSourceKeepingMode = useCallback(
     (source: SelectedSource) => {
       runKeepingInspectorMode(() => snippets.handleInsertSelectedSource(source));
@@ -794,6 +972,123 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     },
   });
 
+  // Outline & Scope payloads for the active tab (M4-17)
+  const activeTabForInspector = tabsState.activeTab;
+  const activeTabCheckState =
+    liveCheck.checkByTabId[activeTabForInspector.id] ?? EMPTY_TAB_CHECK_STATE;
+  const activeTabOutputsForOutline =
+    execution.outputsByTabId[activeTabForInspector.id];
+
+  const activeCellIndex = useMemo(() => {
+    if (activeTabForInspector.kind === "script") {
+      return -1;
+    }
+    if (activeTabForInspector.activeCellId) {
+      const idx = activeTabForInspector.cells.findIndex(
+        (c) => c.id === activeTabForInspector.activeCellId,
+      );
+      if (idx >= 0) {
+        return idx;
+      }
+    }
+    return activeTabForInspector.cells.length > 0 ? 0 : -1;
+  }, [activeTabForInspector]);
+
+  const activeCell =
+    activeCellIndex >= 0
+      ? (activeTabForInspector.cells[activeCellIndex] ?? null)
+      : null;
+
+  const notebookOutlineItems = useMemo(() => {
+    if (
+      !inspector.rightOpen ||
+      inspector.inspectorTab !== "outline" ||
+      activeTabForInspector.kind === "script"
+    ) {
+      return [];
+    }
+    const renderTitleByCellId: Record<string, string | undefined> = {};
+    if (activeTabOutputsForOutline) {
+      for (const cell of activeTabForInspector.cells) {
+        if (cell.kind !== "datascript" || cell.text.trim().length === 0) {
+          continue;
+        }
+        const output = activeTabOutputsForOutline[cell.id];
+        if (!output || output.cellTextSnapshot !== cell.text) {
+          continue;
+        }
+        const firstTitled = output.results.find((r) => r.render?.title?.trim());
+        const title = firstTitled?.render?.title?.trim();
+        if (title) {
+          renderTitleByCellId[cell.id] = title;
+        }
+      }
+    }
+    const errorCountByCellId: Record<string, number> = {};
+    for (const [cellId, diags] of Object.entries(
+      activeTabCheckState.diagnosticsByCellId,
+    )) {
+      let errors = 0;
+      for (const d of diags) {
+        if (d.severity === "error") {
+          errors += 1;
+        }
+      }
+      if (errors > 0) {
+        errorCountByCellId[cellId] = errors;
+      }
+    }
+    return extractNotebookOutline(activeTabForInspector.cells, {
+      renderTitleByCellId,
+      errorCountByCellId,
+    });
+  }, [
+    inspector.rightOpen,
+    inspector.inspectorTab,
+    activeTabForInspector.kind,
+    activeTabForInspector.cells,
+    activeTabOutputsForOutline,
+    activeTabCheckState.diagnosticsByCellId,
+  ]);
+
+  const scriptOutlineItems = useMemo(() => {
+    if (
+      !inspector.rightOpen ||
+      inspector.inspectorTab !== "outline" ||
+      activeTabForInspector.kind !== "script"
+    ) {
+      return [];
+    }
+    return extractScriptOutline(activeTabForInspector.scriptText);
+  }, [
+    inspector.rightOpen,
+    inspector.inspectorTab,
+    activeTabForInspector.kind,
+    activeTabForInspector.scriptText,
+  ]);
+
+  const scopeContextLabel =
+    activeTabForInspector.kind === "script"
+      ? "script"
+      : activeCellIndex >= 0
+        ? `cell ${activeCellIndex + 1}`
+        : "notebook";
+
+  const scopeLets = useMemo(() => {
+    if (activeTabForInspector.kind === "script") {
+      return activeTabCheckState.scriptInScopeLets;
+    }
+    if (!activeCell || activeCell.kind !== "datascript") {
+      return [];
+    }
+    return activeTabCheckState.inScopeLetsByCellId[activeCell.id] ?? [];
+  }, [activeTabForInspector.kind, activeTabCheckState, activeCell]);
+
+  const scopeCheckStale =
+    !activeTabForInspector.loading &&
+    activeTabForInspector.loadError === null &&
+    !canApplySuggestionForTab(activeTabForInspector, activeTabCheckState);
+
   // ---------------------------------------------------------------------------
   // Render
   // ---------------------------------------------------------------------------
@@ -906,6 +1201,15 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             inspector.clearFocusedColumn();
             void tabsState.handleCloseTab(id);
           }}
+          onTogglePinTab={tabsState.handleTogglePinTab}
+          onCloseOtherTabs={(keepId) => {
+            inspector.clearFocusedColumn();
+            void tabsState.handleCloseOtherTabs(keepId);
+          }}
+          onCloseUnpinnedTabs={() => {
+            inspector.clearFocusedColumn();
+            void tabsState.handleCloseUnpinnedTabs();
+          }}
           onNewScratchpad={() => {
             inspector.clearFocusedColumn();
             tabsState.handleNewScratchpad();
@@ -990,6 +1294,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           <InspectorPane
             runtime={runtime}
             width={inspector.rightWidth}
+            activeTab={inspector.inspectorTab}
+            onActiveTabChange={inspector.setInspectorTab}
             mode={inspector.inspectorMode}
             onModeChange={inspector.setInspectorMode}
             selectedSource={inspector.selectedSource}
@@ -997,10 +1303,30 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             activeProfileContext={inspector.activeProfileContext}
             focusedColumn={inspector.focusedProfileColumn}
             onConsumeFocusedColumn={inspector.clearFocusedColumn}
+            activeTabId={activeTab.id}
             activeFilePath={activeTab.path}
             activeTabKind={activeTab.kind}
+            activeTabLoading={activeTab.loading}
+            activeTabLoadError={activeTab.loadError}
             activeTabActionsDisabled={
               activeTab.loading || activeTab.loadError !== null
+            }
+            notebookOutlineItems={notebookOutlineItems}
+            scriptOutlineItems={scriptOutlineItems}
+            activeCellId={activeCell?.id ?? null}
+            activeCellIndex={activeCellIndex}
+            activeCellKind={activeCell?.kind ?? null}
+            scopeContextLabel={scopeContextLabel}
+            scopeLets={scopeLets}
+            scopeChecking={activeTabCheckState.checking}
+            scopeCheckStale={scopeCheckStale}
+            scopeCheckError={activeTabCheckState.checkError}
+            onJumpToHeading={handleJumpToHeading}
+            onJumpToCell={handleJumpToOutlineCell}
+            onJumpToScriptStatement={handleJumpToScriptStatement}
+            onJumpToLet={handleJumpToLet}
+            onRetryScopeCheck={() =>
+              liveCheck.triggerImmediateCheck(activeTab.id)
             }
             onClose={inspector.handleCloseRightPane}
             onInsertSelectedSource={handleInsertSelectedSourceKeepingMode}

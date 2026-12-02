@@ -21,7 +21,11 @@ import {
   applyDeleteCell,
   applyMoveCell,
   applySetCellEditing,
+  applyTogglePinTab,
+  canReplaceInitialScratchpad,
   createScratchpadTab,
+  getClosableOtherTabIds,
+  getClosableUnpinnedTabIds,
   isPristineScratchpad,
   nextClientId,
   removeTabOnClose,
@@ -56,7 +60,7 @@ export async function requestTabClose(
   deps: RequestTabCloseDeps,
 ): Promise<void> {
   const closing = deps.getTabs().find((t) => t.id === tabId);
-  if (!closing) {
+  if (!closing || closing.pinned) {
     return;
   }
   if (closing.path === null && !isPristineScratchpad(closing)) {
@@ -127,6 +131,85 @@ export async function requestTabClose(
   deps.closeTabImmediately(tabId);
 }
 
+/**
+ * Closes a batch of unpinned tabs safely (used by "Close other tabs" and "Close unpinned tabs"):
+ * - Pinned tabs are always skipped (even if pinned mid-flush).
+ * - Clean saved tabs and pristine Scratchpads close immediately.
+ * - Tabs with pending auto-save flush before closing; if flush fails or is cancelled, they stay open.
+ * - Tabs with unsaved Scratchpad edits, auto-save init errors, conflicts, or save errors are kept
+ *   open rather than silently discarded, and a summary toast reports how many were kept.
+ */
+export async function requestBatchCloseTabs(
+  tabIds: readonly string[],
+  deps: Pick<
+    RequestTabCloseDeps,
+    | "getTabs"
+    | "saveQueues"
+    | "closingTabIds"
+    | "closeTabImmediately"
+    | "showToast"
+  >,
+): Promise<void> {
+  let keptUnsavedCount = 0;
+
+  for (const tabId of tabIds) {
+    const tab = deps.getTabs().find((t) => t.id === tabId);
+    if (!tab || tab.pinned) {
+      continue;
+    }
+
+    if (tab.path === null && !isPristineScratchpad(tab)) {
+      keptUnsavedCount += 1;
+      continue;
+    }
+    if (tab.autoSaveInitError) {
+      keptUnsavedCount += 1;
+      continue;
+    }
+
+    const queue = deps.saveQueues.get(tabId);
+    const state = queue?.getState();
+    if (state && state.hasUnsavedChanges) {
+      if (state.status === "conflict" || state.status === "error") {
+        keptUnsavedCount += 1;
+        continue;
+      }
+      if (deps.closingTabIds.has(tabId)) {
+        continue;
+      }
+      deps.closingTabIds.add(tabId);
+      try {
+        const result = await queue!.flush();
+        const latest = deps.getTabs().find((t) => t.id === tabId);
+        if (!latest || latest.pinned) {
+          continue;
+        }
+        if (result.ok) {
+          if (deps.closingTabIds.has(tabId)) {
+            deps.closeTabImmediately(tabId);
+          }
+        } else {
+          keptUnsavedCount += 1;
+        }
+      } finally {
+        deps.closingTabIds.delete(tabId);
+      }
+      continue;
+    }
+
+    deps.closeTabImmediately(tabId);
+  }
+
+  if (keptUnsavedCount > 0) {
+    deps.showToast(
+      keptUnsavedCount === 1
+        ? "Kept 1 tab with unsaved changes open."
+        : `Kept ${keptUnsavedCount} tabs with unsaved changes open.`,
+      "warning",
+    );
+  }
+}
+
 export interface UseOpenTabsOptions {
   readonly runtime: Runtime;
   readonly showToast: ShowToast;
@@ -162,6 +245,9 @@ export interface OpenTabsState {
   readonly handleOpenFile: (entry: FileEntry) => void;
   readonly handleNewScratchpad: () => void;
   readonly handleCloseTab: (tabId: string) => Promise<void>;
+  readonly handleTogglePinTab: (tabId: string) => void;
+  readonly handleCloseOtherTabs: (keepTabId: string) => Promise<void>;
+  readonly handleCloseUnpinnedTabs: () => Promise<void>;
   readonly confirmDiscardTab: () => void;
   readonly cancelDiscardTab: () => void;
   readonly handleCellChange: (
@@ -436,13 +522,14 @@ export function useOpenTabs({
         scriptEditorId: nextClientId("script"),
         activeCellId: null,
         quickPreviewDismissed: true,
+        pinned: false,
         saveState: null,
       };
 
-      // Replace a single pristine untouched Scratchpad so the tab bar stays clean.
-      const onlyPristineScratchpad =
-        tabsRef.current.length === 1 &&
-        isPristineScratchpad(tabsRef.current[0]!);
+      // Replace a single unpinned, pristine untouched Scratchpad so the tab bar stays clean.
+      const onlyPristineScratchpad = canReplaceInitialScratchpad(
+        tabsRef.current,
+      );
 
       if (onlyPristineScratchpad) {
         disposeTabResources(tabsRef.current[0]!);
@@ -514,6 +601,46 @@ export function useOpenTabs({
       showToast,
     ],
   );
+
+  const handleTogglePinTab = useCallback(
+    (tabId: string) => {
+      const target = tabsRef.current.find((t) => t.id === tabId);
+      if (!target) {
+        return;
+      }
+      if (!target.pinned) {
+        // Pinning a tab whose close flush is in flight cancels the pending close.
+        closingTabIdsRef.current.delete(tabId);
+      }
+      updateTabs((prev) => applyTogglePinTab(prev, tabId) ?? prev);
+    },
+    [updateTabs],
+  );
+
+  const handleCloseOtherTabs = useCallback(
+    async (keepTabId: string) => {
+      const targets = getClosableOtherTabIds(tabsRef.current, keepTabId);
+      await requestBatchCloseTabs(targets, {
+        getTabs: () => tabsRef.current,
+        saveQueues,
+        closingTabIds: closingTabIdsRef.current,
+        closeTabImmediately,
+        showToast,
+      });
+    },
+    [saveQueues, closeTabImmediately, showToast],
+  );
+
+  const handleCloseUnpinnedTabs = useCallback(async () => {
+    const targets = getClosableUnpinnedTabIds(tabsRef.current);
+    await requestBatchCloseTabs(targets, {
+      getTabs: () => tabsRef.current,
+      saveQueues,
+      closingTabIds: closingTabIdsRef.current,
+      closeTabImmediately,
+      showToast,
+    });
+  }, [saveQueues, closeTabImmediately, showToast]);
 
   const cancelDiscardTab = useCallback(() => {
     setPendingDiscardTab(null);
@@ -772,6 +899,9 @@ export function useOpenTabs({
     handleOpenFile,
     handleNewScratchpad,
     handleCloseTab,
+    handleTogglePinTab,
+    handleCloseOtherTabs,
+    handleCloseUnpinnedTabs,
     confirmDiscardTab,
     cancelDiscardTab,
     handleCellChange,

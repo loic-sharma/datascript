@@ -20,6 +20,8 @@ export interface TabCheckState {
   >;
   readonly inScopeLetsByCellId: Readonly<Record<string, readonly LetSummary[]>>;
   readonly scriptDiagnostics: readonly CellDiagnostic[];
+  /** In-scope `let` summaries for `.ds` script tabs (used by M4-17 Scope tab). */
+  readonly scriptInScopeLets: readonly LetSummary[];
   readonly unattachedDiagnostics: readonly CellDiagnostic[];
   /** Checked text per cell id matching `diagnosticsByCellId` spans (avoids caret/preview drift while typing). */
   readonly checkedTextByCellId: Readonly<Record<string, string>>;
@@ -35,6 +37,7 @@ export const EMPTY_TAB_CHECK_STATE: TabCheckState = {
   diagnosticsByCellId: {},
   inScopeLetsByCellId: {},
   scriptDiagnostics: [],
+  scriptInScopeLets: [],
   unattachedDiagnostics: [],
   checkedTextByCellId: {},
   checkedScriptText: "",
@@ -201,6 +204,8 @@ export class LiveCheckScheduler {
               inScopeLetsByCellId: {},
               scriptDiagnostics:
                 mapped.diagnosticsByCellId[snapshotTab.scriptEditorId] ?? [],
+              scriptInScopeLets:
+                mapped.inScopeLetsByCellId[snapshotTab.scriptEditorId] ?? [],
               unattachedDiagnostics: mapped.unattachedDiagnostics,
               checkedTextByCellId: {},
               checkedScriptText: snapshotTab.scriptText,
@@ -221,6 +226,7 @@ export class LiveCheckScheduler {
               diagnosticsByCellId: mapped.diagnosticsByCellId,
               inScopeLetsByCellId: mapped.inScopeLetsByCellId,
               scriptDiagnostics: [],
+              scriptInScopeLets: [],
               unattachedDiagnostics: mapped.unattachedDiagnostics,
               checkedTextByCellId,
               checkedScriptText: "",

@@ -9,18 +9,32 @@ import {
   Table,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
+import {
+  OutlineView,
   ResultProfilerView,
+  ScopeView,
   SourceSchemaView,
   copyTextToClipboard,
   formatSchemaAsText,
   type FocusedProfilerColumn,
+  type NotebookCellOutlineItem,
+  type NotebookHeadingOutlineItem,
+  type NotebookOutlineItem,
+  type ScriptOutlineItem,
 } from "../components/inspector/index.ts";
 import type { StatementResultState } from "../components/results/index.ts";
+import { cn } from "../components/ui/cn.ts";
 import { EmptyState, Icon, IconButton, Tooltip } from "../components/ui/index.ts";
 import {
   isRuntimeError,
+  type LetSummary,
   type Runtime,
   type SchemaResponse,
 } from "../runtime/index.ts";
@@ -28,7 +42,18 @@ import { formatBytes, formatSourceSnippet } from "./paths.ts";
 import { formatShortcutKeys } from "./platform.ts";
 import type { SelectedSource, TabKind } from "./types.ts";
 
+export type InspectorTab = "inspector" | "outline" | "scope";
+
 export type InspectorMode = "profile" | "source";
+
+const INSPECTOR_TABS: readonly {
+  readonly id: InspectorTab;
+  readonly label: string;
+}[] = [
+  { id: "inspector", label: "Inspector" },
+  { id: "outline", label: "Outline" },
+  { id: "scope", label: "Scope" },
+];
 
 export type ProfileEmptyReason =
   | "running"
@@ -57,6 +82,8 @@ export interface ActiveProfileContext {
 export interface InspectorPaneProps {
   runtime: Pick<Runtime, "schemaOf">;
   width: number;
+  activeTab: InspectorTab;
+  onActiveTabChange: (tab: InspectorTab) => void;
   mode: InspectorMode;
   onModeChange: (mode: InspectorMode) => void;
   selectedSource: SelectedSource | null;
@@ -65,9 +92,28 @@ export interface InspectorPaneProps {
   activeProfileContext: ActiveProfileContext | null;
   focusedColumn: FocusedProfilerColumn | null;
   onConsumeFocusedColumn?: () => void;
+  activeTabId: string;
   activeFilePath: string | null;
   activeTabKind?: TabKind;
+  activeTabLoading?: boolean;
+  activeTabLoadError?: string | null;
   activeTabActionsDisabled?: boolean;
+  /** Outline & Scope context (M4-17). */
+  notebookOutlineItems: readonly NotebookOutlineItem[];
+  scriptOutlineItems: readonly ScriptOutlineItem[];
+  activeCellId: string | null;
+  activeCellIndex: number;
+  activeCellKind: "datascript" | "markdown" | null;
+  scopeContextLabel: string;
+  scopeLets: readonly LetSummary[];
+  scopeChecking: boolean;
+  scopeCheckStale?: boolean;
+  scopeCheckError: string | null;
+  onJumpToHeading: (item: NotebookHeadingOutlineItem) => void;
+  onJumpToCell: (item: NotebookCellOutlineItem) => void;
+  onJumpToScriptStatement: (item: ScriptOutlineItem) => void;
+  onJumpToLet: (letSummary: LetSummary) => void;
+  onRetryScopeCheck?: () => void;
   onClose: () => void;
   onInsertSelectedSource: (source: SelectedSource) => void;
   onPreviewSelectedSource: (source: SelectedSource) => void;
@@ -105,6 +151,8 @@ function formatSchemaError(err: unknown): string {
 export function InspectorPane({
   runtime,
   width,
+  activeTab,
+  onActiveTabChange,
   mode,
   onModeChange,
   selectedSource,
@@ -112,9 +160,27 @@ export function InspectorPane({
   activeProfileContext,
   focusedColumn,
   onConsumeFocusedColumn,
+  activeTabId,
   activeFilePath,
   activeTabKind = "notebook",
+  activeTabLoading = false,
+  activeTabLoadError = null,
   activeTabActionsDisabled = false,
+  notebookOutlineItems,
+  scriptOutlineItems,
+  activeCellId,
+  activeCellIndex,
+  activeCellKind,
+  scopeContextLabel,
+  scopeLets,
+  scopeChecking,
+  scopeCheckStale = false,
+  scopeCheckError,
+  onJumpToHeading,
+  onJumpToCell,
+  onJumpToScriptStatement,
+  onJumpToLet,
+  onRetryScopeCheck,
   onClose,
   onInsertSelectedSource,
   onPreviewSelectedSource,
@@ -124,6 +190,29 @@ export function InspectorPane({
     () => formatShortcutKeys("B", { mod: true, shift: true }),
     [],
   );
+  const tabButtonRefs = useRef<Map<InspectorTab, HTMLButtonElement>>(new Map());
+
+  const handleTabKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % INSPECTOR_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + INSPECTOR_TABS.length) % INSPECTOR_TABS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = INSPECTOR_TABS.length - 1;
+    }
+    if (nextIndex !== null) {
+      event.preventDefault();
+      const target = INSPECTOR_TABS[nextIndex]!;
+      onActiveTabChange(target.id);
+      tabButtonRefs.current.get(target.id)?.focus();
+    }
+  };
 
   const [retryCount, setRetryCount] = useState(0);
   const [schemaState, setSchemaState] = useState<SchemaFetchState>({
@@ -164,9 +253,16 @@ export function InspectorPane({
     }
   }, [effectiveMode, sourceKey, activeProfileContext?.resultKey]);
 
-  // Fetch schema via `runtime.schemaOf` whenever Source Schema is active or refreshed.
+  const loadedSchemaRequestRef = useRef<string | null>(null);
+
+  // Fetch schema via `runtime.schemaOf` whenever Source Schema is active or refreshed, without
+  // re-fetching or flashing "Refreshing schema…" when switching away to Outline/Scope and back.
   useEffect(() => {
-    if (effectiveMode !== "source" || !sourceKey) {
+    if (activeTab !== "inspector" || effectiveMode !== "source" || !sourceKey) {
+      return;
+    }
+    const requestKey = `${sourceKey}\0${schemaRefreshNonce}\0${retryCount}`;
+    if (loadedSchemaRequestRef.current === requestKey) {
       return;
     }
     let active = true;
@@ -184,6 +280,7 @@ export function InspectorPane({
         if (!active) {
           return;
         }
+        loadedSchemaRequestRef.current = requestKey;
         setSchemaState({
           sourceKey,
           loading: false,
@@ -195,6 +292,7 @@ export function InspectorPane({
         if (!active) {
           return;
         }
+        loadedSchemaRequestRef.current = requestKey;
         setSchemaState({
           sourceKey,
           loading: false,
@@ -206,7 +304,7 @@ export function InspectorPane({
     return () => {
       active = false;
     };
-  }, [runtime, effectiveMode, sourceKey, schemaRefreshNonce, retryCount]);
+  }, [runtime, activeTab, effectiveMode, sourceKey, schemaRefreshNonce, retryCount]);
 
   const currentSchema =
     schemaState.sourceKey === sourceKey ? schemaState.schema : null;
@@ -287,84 +385,59 @@ export function InspectorPane({
     <aside
       aria-label="Inspector"
       data-testid="right-pane"
+      data-inspector-tab={activeTab}
       data-inspector-mode={effectiveMode}
       style={{ width }}
       className="shrink-0 min-w-0 min-h-0 flex flex-col bg-surface-sunken"
     >
-      {/* 40px pane header */}
-      <div className="h-10 shrink-0 flex items-center gap-1 pl-3 pr-2 border-b border-border-subtle">
+      {/* 40px pane header with Inspector / Outline / Scope tabs (WEB_UI.md §4.3) */}
+      <div className="h-10 shrink-0 flex items-center justify-between gap-1 pl-1 pr-2 border-b border-border-subtle">
         <div
-          data-testid="inspector-header-title"
-          className="flex-1 min-w-0 flex items-center gap-1.5 font-sans text-[13px] font-semibold leading-5 text-text-primary truncate"
+          role="tablist"
+          aria-label="Inspector sections"
+          data-testid="inspector-tablist"
+          className="self-stretch flex items-stretch min-w-0"
         >
-          {effectiveMode === "source" && selectedSource ? (
-            <span className="truncate">Source schema</span>
-          ) : effectiveMode === "profile" && activeProfileContext?.result ? (
-            <>
-              <span className="shrink-0">Result profile</span>
-              <span className="font-normal text-text-tertiary truncate">
-                · {activeProfileContext.label}
-              </span>
-            </>
-          ) : (
-            <span className="truncate">Inspector</span>
-          )}
+          {INSPECTOR_TABS.map((tabDef, idx) => {
+            const isSelected = activeTab === tabDef.id;
+            return (
+              <button
+                key={tabDef.id}
+                ref={(el) => {
+                  if (el) {
+                    tabButtonRefs.current.set(tabDef.id, el);
+                  } else {
+                    tabButtonRefs.current.delete(tabDef.id);
+                  }
+                }}
+                id={`inspector-tab-${tabDef.id}`}
+                type="button"
+                role="tab"
+                tabIndex={isSelected ? 0 : -1}
+                aria-selected={isSelected}
+                aria-controls={`inspector-panel-${tabDef.id}`}
+                data-testid={`inspector-tab-${tabDef.id}`}
+                onClick={() => onActiveTabChange(tabDef.id)}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                className={cn(
+                  "relative self-stretch px-3 flex items-center font-sans text-[12px] leading-4 whitespace-nowrap select-none cursor-pointer transition-colors duration-100 ease-ds",
+                  "focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]",
+                  isSelected
+                    ? "font-semibold text-text-primary"
+                    : "font-medium text-text-tertiary hover:text-text-primary hover:bg-fill-hover active:bg-fill-pressed",
+                )}
+              >
+                <span>{tabDef.label}</span>
+                {isSelected && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-2 bottom-0 h-[2px] bg-accent rounded-t-full"
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
-
-        {canSwitchToProfile && (
-          <Tooltip
-            content={`Switch to Result profile (${activeProfileContext?.label ?? "active cell"})`}
-            side="bottom"
-            align="end"
-          >
-            <IconButton
-              aria-label="Show result profile"
-              data-testid="inspector-switch-profile"
-              onClick={() => onModeChange("profile")}
-            >
-              <Icon icon={BarChart3} size={16} />
-            </IconButton>
-          </Tooltip>
-        )}
-
-        {canSwitchToSource && selectedSource && (
-          <Tooltip
-            content={`Switch to Source schema (${selectedSource.kind === "table" ? selectedSource.name : selectedSource.entry.name})`}
-            side="bottom"
-            align="end"
-          >
-            <IconButton
-              aria-label="Show source schema"
-              data-testid="inspector-switch-schema"
-              onClick={() => onModeChange("source")}
-            >
-              <Icon
-                icon={selectedSource.kind === "table" ? Database : Table}
-                size={16}
-              />
-            </IconButton>
-          </Tooltip>
-        )}
-
-        {copyableColumns && copyableColumns.length > 0 && (
-          <Tooltip
-            content={copiedSchema ? "Copied schema" : "Copy schema"}
-            side="bottom"
-            align="end"
-          >
-            <IconButton
-              aria-label="Copy schema"
-              data-testid="inspector-copy-schema"
-              onClick={handleCopySchema}
-            >
-              <Icon
-                icon={copiedSchema ? Check : Copy}
-                size={16}
-                className={copiedSchema ? "text-success" : undefined}
-              />
-            </IconButton>
-          </Tooltip>
-        )}
 
         <Tooltip
           content="Close inspector"
@@ -382,87 +455,219 @@ export function InspectorPane({
         </Tooltip>
       </div>
 
-      {/* Body */}
-      {effectiveMode === "source" && selectedSource ? (
-        <SourceSchemaView
-          sourceLabel={
-            selectedSource.kind === "table"
-              ? selectedSource.name
-              : selectedSource.entry.path
-          }
-          sourceKind={selectedSource.kind}
-          insertSnippet={insertSnippet}
-          previewSnippet={previewSnippet}
-          describeSnippet={describeSnippet}
-          previewActionLabel={
-            activeTabKind === "script" ? "Preview query" : "New preview cell"
-          }
-          actionsDisabled={activeTabActionsDisabled}
-          formattedSize={formattedSize}
-          schema={currentSchema}
-          loading={currentSchemaLoading}
-          error={currentSchemaError}
-          onRetry={() => setRetryCount((n) => n + 1)}
-          onInsert={() => onInsertSelectedSource(selectedSource)}
-          onPreview={() => onPreviewSelectedSource(selectedSource)}
-          onDescribe={() => onDescribeSelectedSource(selectedSource)}
-        />
-      ) : activeProfileContext?.result ? (
-        <ResultProfilerView
-          store={activeProfileContext.result.store}
-          resultKey={activeProfileContext.resultKey}
-          truncated={activeProfileContext.result.truncated}
-          rowLimit={activeProfileContext.rowLimit}
-          streaming={activeProfileContext.streaming}
-          focusedColumn={focusedColumn}
-          onConsumeFocusedColumn={onConsumeFocusedColumn}
-        />
+      {/* Tabpanel body */}
+      {activeTab === "outline" ? (
+        <div
+          id="inspector-panel-outline"
+          role="tabpanel"
+          aria-labelledby="inspector-tab-outline"
+          className="flex-1 min-h-0 flex flex-col"
+        >
+          <OutlineView
+            tabKey={activeTabId}
+            mode={activeTabKind === "script" ? "script" : "notebook"}
+            notebookItems={notebookOutlineItems}
+            scriptItems={scriptOutlineItems}
+            activeCellId={activeCellId}
+            loading={activeTabLoading}
+            loadError={activeTabLoadError}
+            onJumpToHeading={onJumpToHeading}
+            onJumpToCell={onJumpToCell}
+            onJumpToScriptStatement={onJumpToScriptStatement}
+          />
+        </div>
+      ) : activeTab === "scope" ? (
+        <div
+          id="inspector-panel-scope"
+          role="tabpanel"
+          aria-labelledby="inspector-tab-scope"
+          className="flex-1 min-h-0 flex flex-col"
+        >
+          <ScopeView
+            tabKey={activeTabId}
+            activeTabKind={activeTabKind}
+            contextLabel={scopeContextLabel}
+            activeCellIndex={activeCellIndex}
+            activeCellKind={activeCellKind}
+            lets={scopeLets}
+            loading={activeTabLoading}
+            loadError={activeTabLoadError}
+            checking={scopeChecking}
+            checkStale={scopeCheckStale}
+            checkError={scopeCheckError}
+            onJumpToLet={onJumpToLet}
+            onRetryCheck={onRetryScopeCheck}
+          />
+        </div>
       ) : (
         <div
-          data-testid="inspector-empty-state"
-          className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col justify-center"
+          id="inspector-panel-inspector"
+          role="tabpanel"
+          aria-labelledby="inspector-tab-inspector"
+          className="flex-1 min-h-0 flex flex-col"
         >
-          {activeProfileContext?.emptyReason === "running" ? (
-            <div className="py-6 flex items-center justify-center gap-2 font-sans text-[12px] leading-4 text-text-tertiary">
-              <Icon icon={Loader2} size={12} className="ds-spin shrink-0" />
-              <span>Running {activeProfileContext.label}…</span>
+          {/* 32px contextual sub-header (Result profile / Source schema) */}
+          <div className="h-8 shrink-0 flex items-center gap-1 pl-3 pr-2 border-b border-border-subtle">
+            <div
+              data-testid="inspector-header-title"
+              className="flex-1 min-w-0 flex items-center gap-1.5 font-sans text-[12px] font-semibold leading-4 text-text-primary truncate"
+            >
+              {effectiveMode === "source" && selectedSource ? (
+                <span className="truncate">Source schema</span>
+              ) : effectiveMode === "profile" && activeProfileContext?.result ? (
+                <>
+                  <span className="shrink-0">Result profile</span>
+                  <span className="font-normal text-text-tertiary truncate">
+                    · {activeProfileContext.label}
+                  </span>
+                </>
+              ) : (
+                <span className="truncate">Contextual inspector</span>
+              )}
             </div>
-          ) : activeProfileContext?.emptyReason === "error" ? (
-            <EmptyState
-              icon={CircleAlert}
-              title="Query failed"
-              description={`Fix the diagnostics in ${activeProfileContext.label} and re-run to profile its columns.`}
+
+            {canSwitchToProfile && (
+              <Tooltip
+                content={`Switch to Result profile (${activeProfileContext?.label ?? "active cell"})`}
+                side="bottom"
+                align="end"
+              >
+                <IconButton
+                  size="sm"
+                  aria-label="Show result profile"
+                  data-testid="inspector-switch-profile"
+                  onClick={() => onModeChange("profile")}
+                >
+                  <Icon icon={BarChart3} size={12} />
+                </IconButton>
+              </Tooltip>
+            )}
+
+            {canSwitchToSource && selectedSource && (
+              <Tooltip
+                content={`Switch to Source schema (${selectedSource.kind === "table" ? selectedSource.name : selectedSource.entry.name})`}
+                side="bottom"
+                align="end"
+              >
+                <IconButton
+                  size="sm"
+                  aria-label="Show source schema"
+                  data-testid="inspector-switch-schema"
+                  onClick={() => onModeChange("source")}
+                >
+                  <Icon
+                    icon={selectedSource.kind === "table" ? Database : Table}
+                    size={12}
+                  />
+                </IconButton>
+              </Tooltip>
+            )}
+
+            {copyableColumns && copyableColumns.length > 0 && (
+              <Tooltip
+                content={copiedSchema ? "Copied schema" : "Copy schema"}
+                side="bottom"
+                align="end"
+              >
+                <IconButton
+                  size="sm"
+                  aria-label="Copy schema"
+                  data-testid="inspector-copy-schema"
+                  onClick={handleCopySchema}
+                >
+                  <Icon
+                    icon={copiedSchema ? Check : Copy}
+                    size={12}
+                    className={copiedSchema ? "text-success" : undefined}
+                  />
+                </IconButton>
+              </Tooltip>
+            )}
+          </div>
+
+          {/* Contextual Inspector Body */}
+          {effectiveMode === "source" && selectedSource ? (
+            <SourceSchemaView
+              sourceLabel={
+                selectedSource.kind === "table"
+                  ? selectedSource.name
+                  : selectedSource.entry.path
+              }
+              sourceKind={selectedSource.kind}
+              insertSnippet={insertSnippet}
+              previewSnippet={previewSnippet}
+              describeSnippet={describeSnippet}
+              previewActionLabel={
+                activeTabKind === "script" ? "Preview query" : "New preview cell"
+              }
+              actionsDisabled={activeTabActionsDisabled}
+              formattedSize={formattedSize}
+              schema={currentSchema}
+              loading={currentSchemaLoading}
+              error={currentSchemaError}
+              onRetry={() => setRetryCount((n) => n + 1)}
+              onInsert={() => onInsertSelectedSource(selectedSource)}
+              onPreview={() => onPreviewSelectedSource(selectedSource)}
+              onDescribe={() => onDescribeSelectedSource(selectedSource)}
             />
-          ) : activeProfileContext?.emptyReason === "cancelled" ? (
-            <EmptyState
-              icon={PanelRight}
-              title="Query cancelled"
-              description={`Re-run ${activeProfileContext.label} to profile its columns, or select a data file to view its schema.`}
-            />
-          ) : activeProfileContext?.emptyReason === "let_only" ? (
-            <EmptyState
-              icon={PanelRight}
-              title="Bindings only"
-              description={`Validated let bindings in ${activeProfileContext.label}. Focus a query cell with results to profile columns, or select a data file to view its schema.`}
-            />
-          ) : activeProfileContext?.emptyReason === "markdown" ? (
-            <EmptyState
-              icon={PanelRight}
-              title="Markdown cell"
-              description="Focus a DataScript cell with query results to profile its output, or select a data file in the left tree to inspect its schema."
-            />
-          ) : activeProfileContext?.emptyReason === "no_results" ? (
-            <EmptyState
-              icon={PanelRight}
-              title="No results yet"
-              description={`Run ${activeProfileContext.label} to profile its columns, or select a data file or attached table in the left tree to inspect its schema.`}
+          ) : activeProfileContext?.result ? (
+            <ResultProfilerView
+              store={activeProfileContext.result.store}
+              resultKey={activeProfileContext.resultKey}
+              truncated={activeProfileContext.result.truncated}
+              rowLimit={activeProfileContext.rowLimit}
+              streaming={activeProfileContext.streaming}
+              focusedColumn={focusedColumn}
+              onConsumeFocusedColumn={onConsumeFocusedColumn}
             />
           ) : (
-            <EmptyState
-              icon={PanelRight}
-              title="Contextual inspector"
-              description="Run a query to profile its columns, or select a data file or attached table in the left tree to inspect its schema."
-            />
+            <div
+              data-testid="inspector-empty-state"
+              className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col justify-center"
+            >
+              {activeProfileContext?.emptyReason === "running" ? (
+                <div className="py-6 flex items-center justify-center gap-2 font-sans text-[12px] leading-4 text-text-tertiary">
+                  <Icon icon={Loader2} size={12} className="ds-spin shrink-0" />
+                  <span>Running {activeProfileContext.label}…</span>
+                </div>
+              ) : activeProfileContext?.emptyReason === "error" ? (
+                <EmptyState
+                  icon={CircleAlert}
+                  title="Query failed"
+                  description={`Fix the diagnostics in ${activeProfileContext.label} and re-run to profile its columns.`}
+                />
+              ) : activeProfileContext?.emptyReason === "cancelled" ? (
+                <EmptyState
+                  icon={PanelRight}
+                  title="Query cancelled"
+                  description={`Re-run ${activeProfileContext.label} to profile its columns, or select a data file to view its schema.`}
+                />
+              ) : activeProfileContext?.emptyReason === "let_only" ? (
+                <EmptyState
+                  icon={PanelRight}
+                  title="Bindings only"
+                  description={`Validated let bindings in ${activeProfileContext.label}. Focus a query cell with results to profile columns, or select a data file to view its schema.`}
+                />
+              ) : activeProfileContext?.emptyReason === "markdown" ? (
+                <EmptyState
+                  icon={PanelRight}
+                  title="Markdown cell"
+                  description="Focus a DataScript cell with query results to profile its output, or select a data file in the left tree to inspect its schema."
+                />
+              ) : activeProfileContext?.emptyReason === "no_results" ? (
+                <EmptyState
+                  icon={PanelRight}
+                  title="No results yet"
+                  description={`Run ${activeProfileContext.label} to profile its columns, or select a data file or attached table in the left tree to inspect its schema.`}
+                />
+              ) : (
+                <EmptyState
+                  icon={PanelRight}
+                  title="Contextual inspector"
+                  description="Run a query to profile its columns, or select a data file or attached table in the left tree to inspect its schema."
+                />
+              )}
+            </div>
           )}
         </div>
       )}

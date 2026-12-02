@@ -2,8 +2,8 @@ import { useCallback, type RefObject } from "react";
 import type { Cell, Runtime } from "../runtime/index.ts";
 import { basenamePosix, dirnamePosix } from "./paths.ts";
 import {
+  canReplaceInitialScratchpad,
   cellsEqual,
-  isPristineScratchpad,
   nextClientId,
   type ShowToast,
 } from "./tabHelpers.ts";
@@ -174,13 +174,14 @@ export function useFileCreation({
         scriptEditorId: nextClientId("script"),
         activeCellId: firstCell.id,
         quickPreviewDismissed: true,
+        pinned: false,
         saveState: null,
       };
       requestEditorFocus(firstCell.id);
 
-      const onlyPristineScratchpad =
-        tabsRef.current.length === 1 &&
-        isPristineScratchpad(tabsRef.current[0]!);
+      const onlyPristineScratchpad = canReplaceInitialScratchpad(
+        tabsRef.current,
+      );
       if (onlyPristineScratchpad) {
         disposeTabResources(tabsRef.current[0]!);
         updateTabs(() => [newTab]);
