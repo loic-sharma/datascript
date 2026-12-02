@@ -15,6 +15,7 @@ mod dynamic;
 mod errors;
 mod json;
 mod lower;
+mod sandbox_store;
 mod sources;
 mod udaf;
 mod udf;
@@ -125,11 +126,40 @@ impl DataFusionEngine {
             .map(|(name, source)| (name.as_str(), source))
     }
 
-    fn context(&self) -> SessionContext {
+    fn context(&self, ctx: &ExecContext) -> SessionContext {
+        let (session, _) = self.context_with_store(ctx);
+        session
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn context_with_store(
+        &self,
+        ctx: &ExecContext,
+    ) -> (
+        SessionContext,
+        Option<Arc<sandbox_store::SandboxedObjectStore>>,
+    ) {
         let config = SessionConfig::new()
             .with_target_partitions(self.config.target_partitions)
             .with_batch_size(self.config.batch_size);
-        SessionContext::new_with_config(config)
+        let session = SessionContext::new_with_config(config);
+        let store = ctx.sandbox.as_ref().map(|root| {
+            let store = Arc::new(sandbox_store::SandboxedObjectStore::new(root));
+            session.register_object_store(
+                datafusion::datasource::object_store::ObjectStoreUrl::local_filesystem().as_ref(),
+                Arc::clone(&store) as Arc<dyn datafusion::object_store::ObjectStore>,
+            );
+            store
+        });
+        (session, store)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn context_with_store(&self, _ctx: &ExecContext) -> (SessionContext, Option<()>) {
+        let config = SessionConfig::new()
+            .with_target_partitions(self.config.target_partitions)
+            .with_batch_size(self.config.batch_size);
+        (SessionContext::new_with_config(config), None)
     }
 
     /// Reads `source` and remembers what was found.
@@ -187,7 +217,7 @@ impl Engine for DataFusionEngine {
         source: &SourceRef,
         ctx: &ExecContext,
     ) -> Result<SchemaRef, SourceError> {
-        let resolved = self.resolve(&self.context(), source, ctx).await?;
+        let resolved = self.resolve(&self.context(ctx), source, ctx).await?;
         Ok(resolved.widened.clone())
     }
 
@@ -196,7 +226,7 @@ impl Engine for DataFusionEngine {
         plan: &QueryPlan,
         ctx: &ExecContext,
     ) -> Result<ResultStream, Diagnostic> {
-        let session = self.context();
+        let (session, sandbox_store) = self.context_with_store(ctx);
         // Resolve every scan first: that reads files, lowering does not.
         let mut resolved = Vec::new();
         for scan in lower::scans(&plan.root) {
@@ -211,11 +241,47 @@ impl Engine for DataFusionEngine {
             // an empty result instead of saying the file is gone. This runs before planning, so
             // a file deleted after it, before DataFusion opens it, still reads as no rows.
             for file in &r.files {
-                // Re-check the sandbox in case a file was swapped for an escaping symlink after
-                // its schema was cached (D-016).
-                sources::check_sandbox(&file.path, ctx)
-                    .map_err(|e| source_failed(scan.span, source, e))?;
-                if let Err(e) = std::fs::metadata(&file.path) {
+                if let Some(root) = &ctx.sandbox {
+                    // Re-verify through the same `SandboxedObjectStore` handle registered on
+                    // `session` in case a file was swapped for an escaping symlink, deleted, or
+                    // locked after its schema was cached (D-016).
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(store) = &sandbox_store {
+                        match store.open_path(&file.path) {
+                            Ok(_) => {}
+                            Err(sandbox_store::OpenError::OutsideSandbox) => {
+                                return Err(source_failed(
+                                    scan.span,
+                                    source,
+                                    sources::outside_sandbox(root),
+                                ));
+                            }
+                            Err(sandbox_store::OpenError::NotFound) => {
+                                return Err(file_gone(scan.span, &file.shown));
+                            }
+                            Err(sandbox_store::OpenError::IsDirectory) => {
+                                return Err(unreadable(
+                                    scan.span,
+                                    &file.shown,
+                                    &ReadProblem::IsDirectory,
+                                ));
+                            }
+                            Err(sandbox_store::OpenError::Io(e)) => {
+                                return Err(unreadable(
+                                    scan.span,
+                                    &file.shown,
+                                    &sources::io_problem(&e),
+                                ));
+                            }
+                        }
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let _ = (root, &sandbox_store);
+                        sources::check_sandbox(&file.path, ctx)
+                            .map_err(|e| source_failed(scan.span, source, e))?;
+                    }
+                } else if let Err(e) = std::fs::metadata(&file.path) {
                     return Err(match e.kind() {
                         std::io::ErrorKind::NotFound => file_gone(scan.span, &file.shown),
                         _ => unreadable(scan.span, &file.shown, &sources::io_problem(&e)),
@@ -630,5 +696,35 @@ mod tests {
         let engine = DataFusionEngine::default();
         let schema = schema_of(&engine, SourceRef::Glob("../data/*.csv".into()), &ctx).unwrap();
         assert_eq!(schema.fields().len(), 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn sandboxed_context_replaces_local_filesystem_store() {
+        use datafusion::datasource::object_store::ObjectStoreUrl;
+
+        let dir = TempDir::new("ctx-store");
+        let engine = DataFusionEngine::default();
+        let url = ObjectStoreUrl::local_filesystem();
+
+        let unsandboxed = engine.context(&dir.ctx());
+        let default_store = unsandboxed.runtime_env().object_store(&url).unwrap();
+        assert!(
+            default_store.to_string().starts_with("LocalFileSystem("),
+            "got {default_store}"
+        );
+
+        let sandbox_ctx = ExecContext {
+            sandbox: Some(dir.0.clone()),
+            ..dir.ctx()
+        };
+        let sandboxed = engine.context(&sandbox_ctx);
+        let sandbox_store = sandboxed.runtime_env().object_store(&url).unwrap();
+        assert!(
+            sandbox_store
+                .to_string()
+                .starts_with("SandboxedObjectStore("),
+            "got {sandbox_store}"
+        );
     }
 }

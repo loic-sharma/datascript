@@ -93,15 +93,32 @@ location under the root; anything else is `DS3007`. `--allow-outside-root` lifts
 want it. The CLI and REPL are not sandboxed (the user runs them on their own files).
 *(Design review, 2026-11-20.)*
 
-*Enforcement notes (M4-12):*
+*Enforcement notes (M4-12, M4-19):*
 - **Fail-closed glob walks:** When a sandboxed glob encounters a directory symlink pointing outside
   the root during a `**` or intermediate wildcard walk, the glob fails closed with `DS3007` rather
   than listing or skipping the outside directory, even if no files inside it would have matched.
-- **TOCTOU and hard links:** Sandbox checks validate resolved paths before DataFusion opens the
-  files (and re-check cached paths at execution time), which leaves an inherent time-of-check to
-  time-of-use window if a file inside the root is swapped for an escaping symlink during execution,
-  and cannot detect hard links to files outside the root. Handle-based opening (`O_NOFOLLOW` /
-  descriptor verification in a sandboxed `ObjectStore`) is tracked as M4-19.
+- **Handle-based `ObjectStore` (M4-19):** When `ExecContext::sandbox` is set on native targets,
+  `DataFusionEngine` replaces DataFusion's default `LocalFileSystem` with a read-only
+  `SandboxedObjectStore` registered on `file://`, and sandboxed file pre-checks and `DS3001`
+  nearby-file listings open through the same verifier:
+  - *Unix:* holds an open directory fd to the canonical sandbox root and traverses every component
+    with `openat(..., O_NOFOLLOW | O_CLOEXEC)` and `readlinkat`, resolving symlinks strictly beneath
+    the root fd and opening leaf files with `O_NONBLOCK` + regular-file `fstat` verification.
+    Escapes fail at open time with `DS3007`.
+  - *Windows:* verifies the resolved path stays inside the canonical root, opens the canonical
+    target with `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS` (rejecting leaf
+    symlink/reparse-point swaps), and verifies post-open that the re-canonicalized path stays inside
+    the root and matches the open handle's file identity (`same-file`). Because safe Rust
+    (`unsafe_code = "forbid"`) does not expose handle-relative `NtCreateFile` or
+    `GetFinalPathNameByHandleW`, an intermediate directory swapped out and back in between open and
+    re-canonicalization remains a residual Windows-only limitation.
+  - *Glob discovery:* `SandboxedGlob` validates each directory and entry against the canonical root
+    before descending; every subsequent schema read and query execution read of matched files goes
+    through `SandboxedObjectStore`, so a directory swap during glob discovery still cannot read
+    outside file contents.
+  - *Hard links (all platforms):* hard links to files outside the root cannot be detected by path
+    or open handle alone, because a hard link shares the same inode with no back-reference to a
+    single originating directory.
 
 ### D-017 — Golden tests run single-partition and order-insensitive by default
 DataFusion returns rows in no fixed order without a `sort`, and parallel float aggregation can

@@ -11,11 +11,13 @@ use std::fmt;
 
 use datafusion::arrow::error::ArrowError;
 use datafusion::error::DataFusionError;
-use datascript_diagnostics::codes::{DS3008, DS4002, DS4003, DS4004};
+use datascript_compiler::SourceRef;
+use datascript_diagnostics::codes::{DS3007, DS3008, DS4002, DS4003, DS4004};
 use datascript_diagnostics::{Diagnostic, Span};
 
 use crate::checked::ValueOutOfRange;
 use crate::json::{JsonReadError, JsonReadErrorKind};
+use crate::sandbox_store::OutsideSandboxError;
 
 /// Why a computation failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,26 +142,57 @@ impl RuntimeError {
     }
 }
 
+/// Metadata recorded for each lowered scan so runtime source errors can point at the right span
+/// and source.
+#[derive(Debug, Clone)]
+pub(crate) struct ScanInfo {
+    pub span: Span,
+    pub source: SourceRef,
+    pub display: String,
+    /// Concrete object-store paths (`ListingTableUrl::prefix`) belonging to this scan.
+    pub urls: Vec<String>,
+}
+
 /// Where errors that carry no span are reported.
 #[derive(Debug, Clone)]
 pub(crate) struct ErrorContext {
-    /// Each scan: its span and the source as written (a path, glob or table name).
-    pub scans: Vec<(Span, String)>,
+    pub scans: Vec<ScanInfo>,
 }
 
 impl ErrorContext {
     /// The diagnostic for a DataFusion error.
     ///
-    /// A [`RuntimeError`] points at its expression and a `UInt64` out of range at the scan. A
-    /// malformed row is `DS3008` at the scan when the query reads one source; otherwise, and for
-    /// every other error, `DS4002` at `fallback`.
+    /// A [`RuntimeError`] points at its expression, a sandbox escape from
+    /// [`crate::sandbox_store::SandboxedObjectStore`] becomes `DS3007` at the offending scan, and
+    /// a `UInt64` out of range points at the scan. A malformed row is `DS3008` at the scan when
+    /// the query reads one source; otherwise, and for every other error, `DS4002` at `fallback`.
     pub(crate) fn diagnostic(&self, fallback: Span, error: &DataFusionError) -> Diagnostic {
         if let Some(e) = find_cause::<RuntimeError>(error) {
             return e.diagnostic();
         }
+        if let Some(escape) = find_cause::<OutsideSandboxError>(error) {
+            let matched = escape
+                .location
+                .as_deref()
+                .and_then(|loc| self.scans.iter().find(|s| s.urls.iter().any(|u| u == loc)))
+                .or(match self.scans.as_slice() {
+                    [only] => Some(only),
+                    _ => None,
+                });
+            if let Some(scan) = matched {
+                return datascript_compiler::source::outside_sandbox_diagnostic(
+                    scan.span,
+                    &scan.source,
+                    &escape.root,
+                );
+            }
+            return Diagnostic::error(DS3007, "a source is outside the allowed root directory")
+                .primary(fallback, "path resolves outside the root")
+                .note(format!("only files inside `{}` can be read", escape.root));
+        }
         if let Some(out_of_range) = find_cause::<ValueOutOfRange>(error) {
             let span = match self.scans.as_slice() {
-                [(span, _)] => *span,
+                [scan] => scan.span,
                 _ => fallback,
             };
             return Diagnostic::error(
@@ -175,8 +208,8 @@ impl ErrorContext {
         }
         if let Some(problem) = read_problem(error) {
             let mut d = match self.scans.as_slice() {
-                [(span, source)] => Diagnostic::error(DS3008, format!("cannot read `{source}`"))
-                    .primary(*span, problem.label),
+                [scan] => Diagnostic::error(DS3008, format!("cannot read `{}`", scan.display))
+                    .primary(scan.span, problem.label),
                 // Several sources: DataFusion does not say which one failed.
                 _ => Diagnostic::error(DS3008, "cannot read one of the query's sources").primary(
                     fallback,
@@ -252,6 +285,12 @@ fn read_problem(error: &DataFusionError) -> Option<ReadProblem> {
         if let Some(DataFusionError::ParquetError(_)) = e.downcast_ref::<DataFusionError>() {
             found = Some(ReadProblem {
                 label: "the Parquet data in this source could not be read",
+                help: None,
+            });
+        }
+        if let Some(DataFusionError::ObjectStore(_)) = e.downcast_ref::<DataFusionError>() {
+            found = Some(ReadProblem {
+                label: "this source could not be read",
                 help: None,
             });
         }

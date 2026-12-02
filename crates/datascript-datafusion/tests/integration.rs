@@ -1159,3 +1159,209 @@ fn sandbox_repeated_double_star_does_not_blow_up() {
         ["n\nlong\n----\n   1\n   2\n"]
     );
 }
+
+// ---- handle-based sandboxed ObjectStore (M4-19) ----
+
+fn write_i64_parquet(path: &Path, values: &[i64]) {
+    use arrow_array::{Int64Array, RecordBatch};
+    use arrow_schema::{DataType, Field, Schema};
+    use parquet::arrow::ArrowWriter;
+
+    let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![Arc::new(Int64Array::from(values.to_vec()))],
+    )
+    .unwrap();
+    let file = std::fs::File::create(path).unwrap();
+    let mut writer = ArrowWriter::try_new(file, schema, None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+}
+
+#[test]
+fn sandbox_reads_csv_tsv_parquet_json_and_ndjson_through_handle_store() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+
+    std::fs::write(root.join("data.csv"), "n\n1\n2\n").unwrap();
+    std::fs::write(root.join("data.tsv"), "n\tlabel\n10\ta\n20\tb\n").unwrap();
+    write_i64_parquet(&root.join("data.parquet"), &[3, 4]);
+    std::fs::write(root.join("array.json"), "[{\"n\": 5}, {\"n\": 6}]\n").unwrap();
+    std::fs::write(root.join("lines.ndjson"), "{\"n\": 7}\n{\"n\": 8}\n").unwrap();
+
+    let session = session();
+    let ctx = sandboxed(&root, &root);
+
+    assert_eq!(
+        run_ok(&session, "from 'data.csv' | sort by n asc", &ctx),
+        ["n\nlong\n----\n   1\n   2\n"]
+    );
+    assert_eq!(
+        run_ok(&session, "from 'data.tsv' | sort by n asc", &ctx),
+        ["n    | label\nlong | string\n-----+-------\n  10 | a\n  20 | b\n"]
+    );
+    assert_eq!(
+        run_ok(&session, "from 'data.parquet' | sort by n asc", &ctx),
+        ["n\nlong\n----\n   3\n   4\n"]
+    );
+    assert_eq!(
+        run_ok(&session, "from 'array.json' | sort by n asc", &ctx),
+        ["n\nlong\n----\n   5\n   6\n"]
+    );
+    assert_eq!(
+        run_ok(&session, "from 'lines.ndjson' | sort by n asc", &ctx),
+        ["n\nlong\n----\n   7\n   8\n"]
+    );
+
+    #[cfg(feature = "compression")]
+    {
+        let gz_src = fixtures().join("compressed/events.ndjson.gz");
+        std::fs::copy(&gz_src, root.join("events.ndjson.gz")).unwrap();
+        assert_eq!(
+            run_ok(&session, "from 'events.ndjson.gz' | sort by id asc", &ctx),
+            ["id   | name\nlong | string\n-----+-------\n   1 | ant\n   2 | bee\n"]
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn sandbox_symlink_swap_after_execute_precheck_fails_with_ds3007_for_csv_parquet_and_json() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+
+    std::fs::write(root.join("data.csv"), "n\n1\n").unwrap();
+    std::fs::write(outside.join("secret.csv"), "n\n999\n").unwrap();
+
+    // Distinct values (`1, 2`) so Parquet cannot satisfy the scan from min/max footer metadata
+    // alone and must fetch data pages via `SandboxedObjectStore::get_ranges()` when polled.
+    write_i64_parquet(&root.join("data.parquet"), &[1, 2]);
+    write_i64_parquet(&outside.join("secret.parquet"), &[999, 1000]);
+
+    std::fs::write(root.join("data.ndjson"), "{\"n\": 1}\n").unwrap();
+    std::fs::write(outside.join("secret.ndjson"), "{\"n\": 999}\n").unwrap();
+
+    let ctx = sandboxed(&root, &root);
+
+    // For CSV, Parquet, and NDJSON: compile and call `execute` to obtain the lazy `ResultStream`
+    // (after the check-time sandbox check, execute's pre-check, and `ListingTable`'s `head()` have
+    // all already passed), then swap the file for a symlink outside the root BEFORE draining the
+    // stream. `SandboxedObjectStore` must reject the open with `DS3007` instead of reading `999`.
+    for (inside_name, outside_name) in [
+        ("data.csv", "secret.csv"),
+        ("data.parquet", "secret.parquet"),
+        ("data.ndjson", "secret.ndjson"),
+    ] {
+        let engine: Arc<dyn Engine> = Arc::new(DataFusionEngine::new(small_batches()));
+        let session = Session::new(Arc::clone(&engine), Arc::new(FixedClock(0)));
+        let query = format!("from '{inside_name}'");
+        let program = block_on(session.compile(&src(&query), FileId(0), &ctx)).unwrap();
+
+        let stream = block_on(engine.execute(&program.queries[0], &ctx)).unwrap();
+
+        let target = root.join(inside_name);
+        std::fs::remove_file(&target).unwrap();
+        symlink(outside.join(outside_name), &target).unwrap();
+
+        let err = block_on(stream.collect(None)).expect_err(&format!(
+            "{inside_name}: symlink swap after execute() must fail with DS3007"
+        ));
+        assert_eq!(err.code, DS3007, "{inside_name}: {err:#?}");
+        assert_eq!(
+            err.message,
+            format!("`{inside_name}` is outside the allowed root directory"),
+            "{inside_name}: {err:#?}"
+        );
+    }
+
+    // Multi-scan query (`join`): swapping only the second file after `execute()` attributes
+    // `DS3007` specifically to that second source.
+    std::fs::write(root.join("left.csv"), "n\n1\n").unwrap();
+    std::fs::write(root.join("right.csv"), "n\n1\n").unwrap();
+    let engine: Arc<dyn Engine> = Arc::new(DataFusionEngine::default());
+    let session = Session::new(Arc::clone(&engine), Arc::new(FixedClock(0)));
+    let query = "from 'left.csv' | join 'right.csv' on n";
+    let program = block_on(session.compile(&src(query), FileId(0), &ctx)).unwrap();
+    let stream = block_on(engine.execute(&program.queries[0], &ctx)).unwrap();
+
+    std::fs::remove_file(root.join("right.csv")).unwrap();
+    symlink(outside.join("secret.csv"), root.join("right.csv")).unwrap();
+
+    let err = block_on(stream.collect(None)).expect_err("join symlink swap must fail with DS3007");
+    assert_eq!(err.code, DS3007, "{err:#?}");
+    assert_eq!(
+        err.message, "`right.csv` is outside the allowed root directory",
+        "{err:#?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn sandbox_concurrent_symlink_race_never_leaks_outside_data() {
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+
+    std::fs::write(root.join("race.csv"), "n\n1\n").unwrap();
+    std::fs::write(outside.join("secret.csv"), "n\n999\n").unwrap();
+
+    let ctx = sandboxed(&root, &root);
+    let engine: Arc<dyn Engine> = Arc::new(DataFusionEngine::default());
+    let session = Session::new(Arc::clone(&engine), Arc::new(FixedClock(0)));
+    let program = block_on(session.compile(&src("from 'race.csv'"), FileId(0), &ctx)).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let root_bg = root.clone();
+    let secret_bg = outside.join("secret.csv");
+    let swapper = std::thread::spawn(move || {
+        let tmp_file = root_bg.join(".tmp_file");
+        let tmp_link = root_bg.join(".tmp_link");
+        let dst = root_bg.join("race.csv");
+        while !stop_bg.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&tmp_link);
+            let _ = symlink(&secret_bg, &tmp_link);
+            let _ = std::fs::rename(&tmp_link, &dst);
+
+            let _ = std::fs::write(&tmp_file, "n\n1\n");
+            let _ = std::fs::rename(&tmp_file, &dst);
+        }
+    });
+
+    for _ in 0..100 {
+        let outcome = block_on(async {
+            let stream = engine.execute(&program.queries[0], &ctx).await?;
+            stream.collect(None).await
+        });
+        match outcome {
+            Ok(result) => {
+                let table = format_table(&result.schema, &result.batches);
+                assert!(
+                    !table.contains("999"),
+                    "leaked outside data during symlink race:\n{table}"
+                );
+            }
+            Err(d) => {
+                assert!(
+                    d.code == DS3007 || d.code == DS3008,
+                    "expected DS3007 or DS3008 during symlink race, got: {d:#?}"
+                );
+            }
+        }
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    swapper.join().unwrap();
+}
