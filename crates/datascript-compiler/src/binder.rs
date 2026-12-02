@@ -1476,6 +1476,16 @@ impl<'a> Binder<'a> {
                                 "keep all items in the `in` list as `dynamic`, or convert every \
                                  `dynamic` item to a scalar first",
                             );
+                        } else if expr.ty == Type::Dynamic {
+                            let lhs = &self.text[expr.span.range()];
+                            let a = &self.text[prev.span.range()];
+                            let b = &self.text[item.span.range()];
+                            let suggestion = if negated {
+                                format!("{lhs} != {a} and {lhs} != {b}")
+                            } else {
+                                format!("{lhs} == {a} or {lhs} == {b}")
+                            };
+                            d = d.help(format!("compare each value separately: `{suggestion}`"));
                         }
                         self.annotate(&mut d, prev, cx);
                         self.annotate(&mut d, item, cx);

@@ -107,4 +107,6 @@ second file with the same nested schema, so the glob (`Merged`) path can be test
 - [x] (from M2-40, amended by D-075) Because D-075 rejects `dynamic` on chart axes (`xcolumn`/`ycolumns`) and `series` (amending D-073), keep `"dynamic"` **out** of `TYPED_COLUMN_TYPES` in `web/src/components/results/visualizeQuery.ts` (update its comment/tests in `visualizeQuery.test.ts` to cite D-075, and update `tests/cases/render/ds5002_categorical_arrow_only.dstest` once `arrow.json` columns are typed as `dynamic` instead of arrow-only).
 
 ## Follow-ups
-- None (all `dynamic` functions and `DS2012` `todynamic`/`parse_json` help belong to M2-35; `mv-expand` belongs to M2-36).
+- Generated names for unnamed `dynamic` member/index access (`d.a.b` → `d_a_b` vs. `column_1`) → [M2-41](M2-41-dynamic-generated-names.md).
+- Deduplicating the RFC 8259 JSON validator/compactor between `datascript-engine::writers` and `datascript-datafusion::dynamic` → carried over to [M2-35](M2-35-dynamic-functions.md).
+- All `dynamic` functions and `DS2012` `todynamic`/`parse_json` help → [M2-35](M2-35-dynamic-functions.md); `mv-expand` → [M2-36](M2-36-mv-expand.md).

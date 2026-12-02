@@ -178,6 +178,8 @@ error[DS2003]: cannot mix `long` and `string` in an `in` list
    |                                        -  ^^^ this is `string`
    |                                        |
    |                                        earlier item is `long`
+   |
+   = help: compare each value separately: `props == 1 or props == "a"`
 
 error[DS2003]: cannot mix `dynamic` and `string` in an `in` list
    --> query:17:45

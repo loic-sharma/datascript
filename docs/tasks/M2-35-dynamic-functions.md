@@ -47,5 +47,6 @@ help pick it up.
 
 ## Carried over
 - [ ] (from M2-03 split) If M2-03 did not already do it, add `todynamic(x)` and `parse_json(x)` to the `DS2012` help (`needs_dynamic` in `crates/datascript-compiler/src/binder.rs`) and to its line in DIAGNOSTICS.md.
+- [ ] (from M2-03) Consider deduplicating the RFC 8259 JSON validator/compactor shared between `crates/datascript-engine/src/writers.rs` (`is_valid_json`, `write_compact_json`) and `crates/datascript-datafusion/src/dynamic.rs` into one shared helper in `datascript-engine` (which `datascript-datafusion` already depends on).
 
 ## Follow-ups

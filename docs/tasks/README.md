@@ -118,6 +118,7 @@ Two shared files are touched by many tasks:
 | [M2-38](M2-38-snake-case-fixtures-examples.md) | snake_case test fixture columns and examples | M1-13 | done |
 | [M2-39](M2-39-snake-case-docs-editor-web.md) | snake_case in docs, catalog examples, editor and web content | M2-37, M2-38 | done |
 | [M2-40](M2-40-categorical-chart-datetime-x.md) | Categorical charts (`columnchart`, `barchart`, `piechart`) fall back to non-`string` typed x-axis columns | M1-10, M4-03 | done |
+| [M2-41](M2-41-dynamic-generated-names.md) | Generated names for `dynamic` member and index access | M2-03 | todo |
 
 ## M3 — Editor experience
 

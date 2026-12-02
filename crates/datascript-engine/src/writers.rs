@@ -18,6 +18,7 @@ use arrow_array::types::{Float64Type, Int32Type, Int64Type};
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::Schema;
 use datascript_compiler::Type;
+use datascript_compiler::arrow::JSON_EXTENSION;
 use serde_json::{Map, Number, Value};
 
 use crate::table::{datascript_type, value_text};
@@ -90,6 +91,12 @@ pub fn json_rows(schema: &Schema, batches: &[RecordBatch]) -> Vec<Map<String, Va
                 .zip(batch.columns())
                 .zip(&types)
                 .map(|((field, array), &ty)| {
+                    let ty = if ty.is_none() && field.extension_type_name() == Some(JSON_EXTENSION)
+                    {
+                        Some(Type::Dynamic)
+                    } else {
+                        ty
+                    };
                     (field.name().clone(), json_value(array.as_ref(), ty, row))
                 })
                 .collect();
@@ -124,12 +131,15 @@ pub fn write_json_row(
         out.write_all(b":")?;
         if array.is_null(row) {
             out.write_all(b"null")?;
-        } else if ty == Some(Type::Dynamic) {
-            let raw = array.as_string::<i32>().value(row);
-            if is_valid_json(raw) {
-                write_compact_json(out, raw)?;
+        } else if ty == Some(Type::Dynamic) || field.extension_type_name() == Some(JSON_EXTENSION) {
+            if let Some(raw) = dynamic_str_value(array.as_ref(), row) {
+                if is_valid_json(raw) {
+                    write_compact_json(out, raw)?;
+                } else {
+                    serde_json::to_writer(&mut *out, raw)?;
+                }
             } else {
-                serde_json::to_writer(&mut *out, raw)?;
+                serde_json::to_writer(&mut *out, &text(array.as_ref(), ty, row))?;
             }
         } else {
             serde_json::to_writer(&mut *out, &json_value(array.as_ref(), ty, row))?;
@@ -183,11 +193,23 @@ fn json_value(array: &dyn Array, ty: Option<Type>, i: usize) -> Value {
             let v = array.as_primitive::<Float64Type>().value(i);
             Number::from_f64(v).map_or_else(|| text(array, ty, i), Value::Number)
         }
-        Some(Type::Dynamic) => {
-            let raw = array.as_string::<i32>().value(i);
-            serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
-        }
+        Some(Type::Dynamic) => match dynamic_str_value(array, i) {
+            Some(raw) => {
+                serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
+            }
+            None => text(array, ty, i),
+        },
         _ => text(array, ty, i),
+    }
+}
+
+fn dynamic_str_value(array: &dyn Array, row: usize) -> Option<&str> {
+    if let Some(s) = array.as_string_opt::<i32>() {
+        Some(s.value(row))
+    } else if let Some(s) = array.as_string_opt::<i64>() {
+        Some(s.value(row))
+    } else {
+        array.as_string_view_opt().map(|s| s.value(row))
     }
 }
 
@@ -657,5 +679,39 @@ mod tests {
         assert!(!is_valid_json(r#""\uD800""#));
         assert!(!is_valid_json(r#""\uDC00""#));
         assert!(!is_valid_json(r#""\uD800\u0041""#));
+    }
+
+    #[test]
+    fn json_handles_large_utf8_and_utf8_view_dynamic_columns() {
+        use arrow_array::{LargeStringArray, StringViewArray};
+
+        let meta = HashMap::from([(
+            EXTENSION_TYPE_NAME_KEY.to_string(),
+            "arrow.json".to_string(),
+        )]);
+        let schema = Schema::new(vec![
+            Field::new("large", DataType::LargeUtf8, true).with_metadata(meta.clone()),
+            Field::new("view", DataType::Utf8View, true).with_metadata(meta),
+        ]);
+        let batch = RecordBatch::try_new(
+            Arc::new(schema.clone()),
+            vec![
+                Arc::new(LargeStringArray::from(vec![Some(r#"{"z":1e400}"#), None])),
+                Arc::new(StringViewArray::from(vec![
+                    Some("[1, 2]"),
+                    Some("not json"),
+                ])),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            written(write_ndjson, &schema, std::slice::from_ref(&batch)),
+            "{\"large\":{\"z\":1e400},\"view\":[1,2]}\n\
+             {\"large\":null,\"view\":\"not json\"}\n"
+        );
+        let rows = json_rows(&schema, &[batch]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["view"], serde_json::json!([1, 2]));
+        assert_eq!(rows[1]["view"], serde_json::json!("not json"));
     }
 }
