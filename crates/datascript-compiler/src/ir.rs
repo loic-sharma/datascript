@@ -324,7 +324,7 @@ impl fmt::Display for Expr {
             }
             ExprKind::DynamicField { base, field } => {
                 write_operand(f, base)?;
-                write!(f, ".{field}")
+                write!(f, ".{}", datascript_syntax::display_name(field))
             }
             ExprKind::DynamicIndex { base, index } => {
                 write_operand(f, base)?;

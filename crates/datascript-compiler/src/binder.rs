@@ -737,9 +737,10 @@ impl<'a> Binder<'a> {
                 if let Some(source) = &column.read_from {
                     d = d.note(format!("column `{name}` was read from {source}"));
                 }
-                self.diagnostics.push(d.note(
-                    "nested, JSON and GUID columns become `dynamic` and `guid` values in M2",
-                ));
+                if arrow.extension.as_deref() == Some("arrow.uuid") {
+                    d = d.note("GUID columns become `guid` values in M2");
+                }
+                self.diagnostics.push(d);
                 return Expr::error(span);
             }
             if column.ty.is_error() {
@@ -1053,6 +1054,7 @@ impl<'a> Binder<'a> {
             ast::DynamicValue::Object(obj) => {
                 // Duplicate keys: last-wins with no diagnostic, keeping written key order (D-075).
                 let mut entries: Vec<(String, String)> = Vec::new();
+                let mut index_by_key: HashMap<String, usize> = HashMap::new();
                 let mut ok = true;
                 for entry in obj.entries() {
                     if self.broken.contains(entry.syntax()) {
@@ -1074,9 +1076,10 @@ impl<'a> Binder<'a> {
                         continue;
                     };
                     let json_val = val.as_json().to_string();
-                    if let Some(slot) = entries.iter_mut().find(|(k, _)| *k == key) {
-                        slot.1 = json_val;
+                    if let Some(&slot) = index_by_key.get(&key) {
+                        entries[slot].1 = json_val;
                     } else {
+                        index_by_key.insert(key.clone(), entries.len());
                         entries.push((key, json_val));
                     }
                 }

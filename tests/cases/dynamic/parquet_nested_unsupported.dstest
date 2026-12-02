@@ -13,7 +13,6 @@ error[DS2008]: column `fixed` has a type DataScript cannot use yet
   |
   = help: it can only be projected as it is: `project fixed`, `project-away fixed`
   = note: column `fixed` was read from ../../data/parquet_nested_unsupported.parquet
-  = note: nested, JSON and GUID columns become `dynamic` and `guid` values in M2
 
 error[DS2008]: column `with_bin` has a type DataScript cannot use yet
   --> query:2:74
@@ -23,4 +22,3 @@ error[DS2008]: column `with_bin` has a type DataScript cannot use yet
   |
   = help: it can only be projected as it is: `project with_bin`, `project-away with_bin`
   = note: column `with_bin` was read from ../../data/parquet_nested_unsupported.parquet
-  = note: nested, JSON and GUID columns become `dynamic` and `guid` values in M2

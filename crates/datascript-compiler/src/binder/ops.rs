@@ -660,6 +660,13 @@ impl Binder<'_> {
             d = d.help(format!(
                 "convert it to one type before the `union`: `union {inner}`"
             ));
+        } else if was == Type::Dynamic {
+            let from_dyn = format!("to{is}");
+            if self.catalog.lookup(&from_dyn).is_ok() {
+                d = d.help(format!(
+                    "convert `{name}` to `{is}` before the `union`: `| extend {name} = {from_dyn}({name})`"
+                ));
+            }
         }
         d
     }

@@ -580,6 +580,9 @@ fn dyn_scalar_cmp(arrays: &[ArrayRef], negate: bool) -> Result<ArrayRef> {
 }
 
 fn cmp_dyn_opt(raw: &str, negate: bool, pred: impl FnOnce(&JsonVal<'_>) -> bool) -> Option<bool> {
+    if is_json_container(raw) {
+        return is_valid_json_iterative(raw).then_some(negate);
+    }
     let val = parse_json(raw)?;
     if matches!(val, JsonVal::Null) {
         return None;
@@ -604,9 +607,28 @@ enum JsonVal<'a> {
     Object(Vec<(Cow<'a, str>, JsonVal<'a>)>),
 }
 
-/// Maximum nesting depth allowed when recursively parsing or comparing JSON values, preventing
-/// uncatchable Rust stack overflows on maliciously deep external inputs.
-const MAX_JSON_DEPTH: usize = 512;
+/// Maximum nesting depth allowed when recursively parsing or comparing JSON values, matching the
+/// parser's 256-level limit and preventing stack overflows on `wasm32` / debug builds.
+const MAX_JSON_DEPTH: usize = 256;
+
+/// Returns `true` if `src` starts with a JSON container (`[` or `{`) after optional whitespace.
+fn is_json_container(src: &str) -> bool {
+    matches!(src.trim_start().as_bytes().first(), Some(b'[' | b'{'))
+}
+
+/// Validates RFC 8259 JSON iteratively (no recursion depth limit, zero tree allocations).
+fn is_valid_json_iterative(src: &str) -> bool {
+    let mut p = JsonParser {
+        src,
+        bytes: src.as_bytes(),
+        pos: 0,
+    };
+    p.skip_ws();
+    p.skip_value().is_some() && {
+        p.skip_ws();
+        p.pos == p.bytes.len()
+    }
+}
 
 /// Parses an entire JSON text into a [`JsonVal`]. Returns `None` if malformed or too deeply nested.
 fn parse_json(src: &str) -> Option<JsonVal<'_>> {
@@ -626,7 +648,7 @@ fn parse_json(src: &str) -> Option<JsonVal<'_>> {
 }
 
 /// Looks up `key` in a top-level JSON object (duplicate keys last-wins), returning its compact
-/// JSON text or `None` if missing, not an object, or JSON `null`.
+/// JSON text or `None` if missing, not an object, malformed, or JSON `null`.
 fn get_key(src: &str, key: &str) -> Option<String> {
     let mut p = JsonParser {
         src,
@@ -661,9 +683,16 @@ fn get_key(src: &str, key: &str) -> Option<String> {
         p.skip_ws();
         match p.peek() {
             Some(b',') => p.pos += 1,
-            Some(b'}') => break,
+            Some(b'}') => {
+                p.pos += 1;
+                break;
+            }
             _ => return None,
         }
+    }
+    p.skip_ws();
+    if p.pos != p.bytes.len() {
+        return None;
     }
     let raw = matched?.trim();
     if raw == "null" {
@@ -674,7 +703,7 @@ fn get_key(src: &str, key: &str) -> Option<String> {
 }
 
 /// Looks up element `index` (negative counts from the end) in a top-level JSON array, returning
-/// its compact JSON text or `None` if out of range, not an array, or JSON `null`.
+/// its compact JSON text or `None` if out of range, not an array, malformed, or JSON `null`.
 fn get_index(src: &str, index: i64) -> Option<String> {
     let mut p = JsonParser {
         src,
@@ -700,9 +729,16 @@ fn get_index(src: &str, index: i64) -> Option<String> {
         p.skip_ws();
         match p.peek() {
             Some(b',') => p.pos += 1,
-            Some(b']') => break,
+            Some(b']') => {
+                p.pos += 1;
+                break;
+            }
             _ => return None,
         }
+    }
+    p.skip_ws();
+    if p.pos != p.bytes.len() {
+        return None;
     }
     let len = elems.len();
     let idx = if index >= 0 {
@@ -1464,6 +1500,9 @@ fn sub_decimal_mag(a: &str, b: &str) -> String {
 // -----------------------------------------------------------------------------------------------
 
 fn is_empty_json(raw: &str) -> bool {
+    if is_json_container(raw) {
+        return !is_valid_json_iterative(raw);
+    }
     match parse_json(raw) {
         Some(JsonVal::Null) | None => true,
         Some(JsonVal::Str(s)) => s.is_empty(),
@@ -1472,6 +1511,9 @@ fn is_empty_json(raw: &str) -> bool {
 }
 
 fn dyn_to_string(raw: &str) -> Option<String> {
+    if is_json_container(raw) {
+        return is_valid_json_iterative(raw).then(|| compact_json_slice(raw.trim()));
+    }
     match parse_json(raw)? {
         JsonVal::Null => None,
         JsonVal::Str(s) => Some(s.into_owned()),
@@ -1512,6 +1554,9 @@ fn format_json_number_as_string(raw: &str) -> String {
 }
 
 fn dyn_to_long(raw: &str) -> Option<i64> {
+    if is_json_container(raw) {
+        return None;
+    }
     match parse_json(raw)? {
         JsonVal::Number(num_raw) => DecimalNum::parse(num_raw)?.trunc_to_i64(),
         JsonVal::Str(s) => s.trim().parse::<i64>().ok(),
@@ -1521,6 +1566,9 @@ fn dyn_to_long(raw: &str) -> Option<i64> {
 }
 
 fn dyn_to_real(raw: &str) -> Option<f64> {
+    if is_json_container(raw) {
+        return None;
+    }
     match parse_json(raw)? {
         JsonVal::Number(num_raw) => num_raw.parse::<f64>().ok().filter(|x| x.is_finite()),
         JsonVal::Str(s) => s.trim().parse::<f64>().ok(),
@@ -1530,6 +1578,9 @@ fn dyn_to_real(raw: &str) -> Option<f64> {
 }
 
 fn dyn_to_bool(raw: &str) -> Option<bool> {
+    if is_json_container(raw) {
+        return None;
+    }
     match parse_json(raw)? {
         JsonVal::Bool(b) => Some(b),
         JsonVal::Number(num_raw) => DecimalNum::parse(num_raw).map(|d| !d.is_zero()),
@@ -1548,6 +1599,9 @@ fn dyn_to_bool(raw: &str) -> Option<bool> {
 }
 
 fn dyn_to_datetime(raw: &str) -> Option<i64> {
+    if is_json_container(raw) {
+        return None;
+    }
     match parse_json(raw)? {
         JsonVal::Str(s) => parse_literal(&s, "datetime"),
         _ => None,
@@ -1555,6 +1609,9 @@ fn dyn_to_datetime(raw: &str) -> Option<i64> {
 }
 
 fn dyn_to_timespan(raw: &str) -> Option<i64> {
+    if is_json_container(raw) {
+        return None;
+    }
     match parse_json(raw)? {
         JsonVal::Str(s) => parse_literal(&s, "timespan"),
         _ => None,
@@ -1659,11 +1716,13 @@ fn write_arrow_value(out: &mut String, array: &dyn Array, field: &Field, row: us
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => {
             let s = utf8_value(array, row)?;
             if field.extension_type_name() == Some(JSON_EXTENSION) {
-                let compact = compact_json_slice(s.trim());
-                if compact.is_empty() {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
                     out.push_str("null");
+                } else if is_valid_json_iterative(trimmed) {
+                    out.push_str(&compact_json_slice(trimmed));
                 } else {
-                    out.push_str(&compact);
+                    write_json_string(out, s);
                 }
             } else {
                 write_json_string(out, s);
@@ -1672,8 +1731,12 @@ fn write_arrow_value(out: &mut String, array: &dyn Array, field: &Field, row: us
         DataType::Dictionary(_, _) => {
             let sliced = array.slice(row, 1);
             let cast_arr = cast(&sliced, &DataType::Utf8)?;
-            let s = cast_arr.as_string::<i32>().value(0);
-            write_json_string(out, s);
+            if cast_arr.is_null(0) {
+                out.push_str("null");
+            } else {
+                let s = cast_arr.as_string::<i32>().value(0);
+                write_json_string(out, s);
+            }
         }
         DataType::Timestamp(unit, _) => {
             let us = timestamp_micros(array, *unit, row);
@@ -1762,16 +1825,21 @@ fn write_arrow_value(out: &mut String, array: &dyn Array, field: &Field, row: us
             let end = offsets[row + 1] as usize;
             // Null keys are skipped; duplicate keys resolve last-wins keeping written order (D-074).
             let mut entries: Vec<(String, String)> = Vec::new();
+            let mut index_by_key: HashMap<String, usize> = HashMap::new();
             for pos in start..end {
                 if ma.entries().is_null(pos) || keys.is_null(pos) {
                     continue;
                 }
-                let k = arrow_map_key_to_string(keys.as_ref(), key_field.as_ref(), pos)?;
+                let Some(k) = arrow_map_key_to_string(keys.as_ref(), key_field.as_ref(), pos)?
+                else {
+                    continue;
+                };
                 let mut v = String::new();
                 write_arrow_value(&mut v, vals.as_ref(), val_field.as_ref(), pos)?;
-                if let Some(slot) = entries.iter_mut().find(|(ek, _)| *ek == k) {
-                    slot.1 = v;
+                if let Some(&slot) = index_by_key.get(&k) {
+                    entries[slot].1 = v;
                 } else {
+                    index_by_key.insert(k.clone(), entries.len());
                     entries.push((k, v));
                 }
             }
@@ -1795,9 +1863,18 @@ fn write_arrow_value(out: &mut String, array: &dyn Array, field: &Field, row: us
     Ok(())
 }
 
-/// Stringifies a non-null primitive Arrow `Map` key using §7 `tostring` rules (D-074).
-fn arrow_map_key_to_string(array: &dyn Array, field: &Field, row: usize) -> Result<String> {
-    Ok(match field.data_type() {
+/// Stringifies a primitive Arrow `Map` key using §7 `tostring` rules (D-074), returning `None`
+/// for a logical dictionary null (valid key pointing at a null dictionary value).
+fn arrow_map_key_to_string(array: &dyn Array, field: &Field, row: usize) -> Result<Option<String>> {
+    if let DataType::Dictionary(_, _) = field.data_type() {
+        let sliced = array.slice(row, 1);
+        let cast_arr = cast(&sliced, &DataType::Utf8)?;
+        if cast_arr.is_null(0) {
+            return Ok(None);
+        }
+        return Ok(Some(cast_arr.as_string::<i32>().value(0).to_string()));
+    }
+    Ok(Some(match field.data_type() {
         DataType::Boolean => if array.as_boolean().value(row) {
             "true"
         } else {
@@ -1842,11 +1919,6 @@ fn arrow_map_key_to_string(array: &dyn Array, field: &Field, row: usize) -> Resu
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => {
             utf8_value(array, row)?.to_string()
         }
-        DataType::Dictionary(_, _) => {
-            let sliced = array.slice(row, 1);
-            let cast_arr = cast(&sliced, &DataType::Utf8)?;
-            cast_arr.as_string::<i32>().value(0).to_string()
-        }
         DataType::Timestamp(unit, _) => {
             datascript_engine::table::format_datetime(timestamp_micros(array, *unit, row))
         }
@@ -1864,7 +1936,7 @@ fn arrow_map_key_to_string(array: &dyn Array, field: &Field, row: usize) -> Resu
         other => {
             return Err(internal(format!("unsupported Arrow Map key type {other}")));
         }
-    })
+    }))
 }
 
 fn utf8_value(array: &dyn Array, row: usize) -> Result<&str> {
@@ -2109,5 +2181,118 @@ mod tests {
         let mut out = String::new();
         write_arrow_value(&mut out, &sa, &struct_field, 0).unwrap();
         assert_eq!(out, r#"{"raw":{"x":[1,2]}}"#);
+    }
+
+    #[test]
+    fn malformed_nested_arrow_json_does_not_corrupt_enclosing_struct() {
+        use arrow_schema::extension::EXTENSION_TYPE_NAME_KEY;
+
+        let json_child = Arc::new(Field::new("raw", DataType::Utf8, true).with_metadata(
+            HashMap::from([(
+                EXTENSION_TYPE_NAME_KEY.to_string(),
+                JSON_EXTENSION.to_string(),
+            )]),
+        ));
+        let ok_child = Arc::new(Field::new("ok", DataType::Int64, true));
+        let struct_fields = arrow_schema::Fields::from(vec![json_child, ok_child]);
+        let sa = StructArray::try_new(
+            struct_fields.clone(),
+            vec![
+                Arc::new(StringArray::from(vec![Some("{bad")])) as ArrayRef,
+                Arc::new(Int64Array::from(vec![Some(1)])) as ArrayRef,
+            ],
+            None,
+        )
+        .unwrap();
+        let struct_field = Field::new("s", DataType::Struct(struct_fields), true);
+        let mut out = String::new();
+        write_arrow_value(&mut out, &sa, &struct_field, 0).unwrap();
+        assert_eq!(out, r#"{"raw":"{bad","ok":1}"#);
+        assert_eq!(get_key(&out, "ok").as_deref(), Some("1"));
+        assert_eq!(get_key(&out, "raw").as_deref(), Some(r#""{bad""#));
+    }
+
+    #[test]
+    fn deep_valid_containers_handled_by_isempty_tostring_and_scalar_cmp() {
+        let deep = format!("{}1{}", "[".repeat(600), "]".repeat(600));
+        assert!(!is_empty_json(&deep));
+        assert_eq!(dyn_to_string(&deep).as_deref(), Some(deep.as_str()));
+        assert_eq!(cmp_dyn_opt(&deep, false, |_| true), Some(false));
+        assert_eq!(cmp_dyn_opt(&deep, true, |_| true), Some(true));
+        assert_eq!(dyn_to_long(&deep), None);
+        assert_eq!(dyn_to_real(&deep), None);
+        assert_eq!(dyn_to_bool(&deep), None);
+        assert_eq!(dyn_to_datetime(&deep), None);
+        assert_eq!(dyn_to_timespan(&deep), None);
+
+        // Trailing garbage after closing delimiter is rejected by get_key and get_index.
+        assert_eq!(get_key(r#"{"a":1} trailing"#, "a"), None);
+        assert_eq!(get_index(r#"[1,2] trailing"#, 0), None);
+    }
+
+    #[test]
+    fn dictionary_logical_nulls_serialize_as_null_and_skip_map_keys() {
+        use datafusion::arrow::array::DictionaryArray;
+        use datafusion::arrow::buffer::OffsetBuffer;
+
+        // Non-null keys [0, 1] pointing to dictionary values [None, Some("ok")].
+        let keys = Int32Array::from(vec![0, 1]);
+        let dict_vals = Arc::new(StringArray::from(vec![None, Some("ok")])) as ArrayRef;
+        let dict = DictionaryArray::try_new(keys, dict_vals).unwrap();
+        let dict_type = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
+        let dict_field = Field::new("d", dict_type.clone(), true);
+
+        let mut out0 = String::new();
+        write_arrow_value(&mut out0, &dict, &dict_field, 0).unwrap();
+        assert_eq!(out0, "null");
+        let mut out1 = String::new();
+        write_arrow_value(&mut out1, &dict, &dict_field, 1).unwrap();
+        assert_eq!(out1, r#""ok""#);
+
+        // Logical dictionary null key returns `Ok(None)` so `MapArray` skips it per D-074.
+        assert_eq!(
+            arrow_map_key_to_string(&dict, &dict_field, 0).unwrap(),
+            None
+        );
+        assert_eq!(
+            arrow_map_key_to_string(&dict, &dict_field, 1).unwrap(),
+            Some("ok".to_string())
+        );
+
+        // Valid dictionary keys in a `MapArray` serialize cleanly with last-wins duplicate keys.
+        let map_keys = DictionaryArray::try_new(
+            Int32Array::from(vec![0, 1, 0]),
+            Arc::new(StringArray::from(vec!["a", "b"])) as ArrayRef,
+        )
+        .unwrap();
+        let key_field = Arc::new(Field::new("keys", dict_type, false));
+        let val_field = Arc::new(Field::new("values", DataType::Int32, true));
+        let entries_fields = arrow_schema::Fields::from(vec![key_field, val_field]);
+        let entries_field = Arc::new(Field::new(
+            "entries",
+            DataType::Struct(entries_fields.clone()),
+            false,
+        ));
+        let entries = StructArray::try_new(
+            entries_fields,
+            vec![
+                Arc::new(map_keys) as ArrayRef,
+                Arc::new(Int32Array::from(vec![Some(10), Some(20), Some(30)])) as ArrayRef,
+            ],
+            None,
+        )
+        .unwrap();
+        let map = MapArray::try_new(
+            entries_field.clone(),
+            OffsetBuffer::new(vec![0i32, 3].into()),
+            entries,
+            None,
+            false,
+        )
+        .unwrap();
+        let map_field = Field::new("m", DataType::Map(entries_field, false), true);
+        let mut out = String::new();
+        write_arrow_value(&mut out, &map, &map_field, 0).unwrap();
+        assert_eq!(out, r#"{"a":30,"b":20}"#);
     }
 }

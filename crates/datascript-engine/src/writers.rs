@@ -400,11 +400,21 @@ impl JsonCheck<'_> {
                 match esc {
                     b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
                     b'u' => {
-                        for _ in 0..4 {
-                            if !self.peek().is_some_and(|c| c.is_ascii_hexdigit()) {
+                        let Some(code) = self.read_hex4() else {
+                            return false;
+                        };
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if !self.eat(b"\\u") {
                                 return false;
                             }
-                            self.pos += 1;
+                            let Some(low) = self.read_hex4() else {
+                                return false;
+                            };
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return false;
+                            }
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return false;
                         }
                     }
                     _ => return false,
@@ -412,6 +422,22 @@ impl JsonCheck<'_> {
             }
         }
         false
+    }
+
+    fn read_hex4(&mut self) -> Option<u16> {
+        let mut val = 0u16;
+        for _ in 0..4 {
+            let b = self.peek()?;
+            let digit = match b {
+                b'0'..=b'9' => u16::from(b - b'0'),
+                b'a'..=b'f' => u16::from(b - b'a' + 10),
+                b'A'..=b'F' => u16::from(b - b'A' + 10),
+                _ => return None,
+            };
+            val = (val << 4) | digit;
+            self.pos += 1;
+        }
+        Some(val)
     }
 
     fn number(&mut self) -> bool {
@@ -623,5 +649,13 @@ mod tests {
         let deep = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
         assert!(is_valid_json(&deep));
         assert!(!is_valid_json(&format!("{deep}]")));
+    }
+
+    #[test]
+    fn json_rejects_unpaired_utf16_surrogates_and_accepts_valid_pairs() {
+        assert!(is_valid_json(r#""\uD83D\uDE00""#));
+        assert!(!is_valid_json(r#""\uD800""#));
+        assert!(!is_valid_json(r#""\uDC00""#));
+        assert!(!is_valid_json(r#""\uD800\u0041""#));
     }
 }

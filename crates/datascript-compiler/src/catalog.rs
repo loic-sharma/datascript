@@ -715,13 +715,13 @@ impl ArgTypeError {
                     Applicability::MaybeIncorrect,
                 ),
             );
-        } else if let Some(help) = arg.and_then(|arg| self.help(arg)) {
+        } else if let Some(help) = arg.and_then(|arg| self.help(arg, call)) {
             diagnostic = diagnostic.help(help);
         }
         diagnostic.note(function.signatures_note())
     }
 
-    fn help(&self, arg: Operand<'_>) -> Option<String> {
+    fn help(&self, arg: Operand<'_>, call: CallSite<'_>) -> Option<String> {
         if self.found == Type::Dynamic
             && let Expected::OneOf(classes) = &self.expected
             && classes
@@ -733,6 +733,28 @@ impl ArgTypeError {
                 "convert the `dynamic` value to a scalar first, e.g. `tostring({text})`, \
                  `tolong({text})` or `toreal({text})`"
             ));
+        }
+        if let Expected::SameAs {
+            index,
+            ty: Type::Dynamic,
+        } = &self.expected
+            && let Some(dyn_arg) = call.args.get(*index)
+        {
+            let conv = match self.found {
+                Type::String => Some("tostring"),
+                Type::Bool => Some("tobool"),
+                Type::Int | Type::Long => Some("tolong"),
+                Type::Real => Some("toreal"),
+                Type::DateTime => Some("todatetime"),
+                Type::TimeSpan => Some("totimespan"),
+                _ => None,
+            };
+            if let Some(conv) = conv {
+                return Some(format!(
+                    "convert the `dynamic` argument first if that is what you meant: `{conv}({})`",
+                    dyn_arg.text
+                ));
+            }
         }
         let targets: Vec<Type> = match &self.expected {
             Expected::OneOf(classes) => classes

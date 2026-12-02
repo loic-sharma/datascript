@@ -263,6 +263,7 @@ error[DS2006]: argument `else` of `iff` must have the same type as argument `the
    |                                          |
    |                                          this is `dynamic` (column `props` was read from events.ndjson)
    |
+   = help: convert the `dynamic` argument first if that is what you meant: `tostring(props)`
    = note: signature: `iff(condition: bool, then: T, else: T) -> T`
 
 error[DS2003]: `union` cannot combine column `props` of types `dynamic` and `string`
@@ -271,6 +272,7 @@ error[DS2003]: `union` cannot combine column `props` of types `dynamic` and `str
 23 | from 'events.ndjson' | union 'strings.csv';
    |                              ^^^^^^^^^^^^^ here `props` is `string`
    |
+   = help: convert `props` to `string` before the `union`: `| extend props = tostring(props)`
    = note: before this table, `props` is `dynamic` (read from events.ndjson)
 
 error[DS5002]: `barchart` needs a non-`dynamic` column for the x-axis, but `props` is a `dynamic`
