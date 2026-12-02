@@ -141,11 +141,22 @@ export function lspSnippetToCmSnippet(template: string): string {
 // ---------------------------------------------------------------------------
 
 // Trigger patterns when typing implicitly (not Ctrl+Space).
-const IMPLICIT_WORD_RE = /(?:\['[^'\]]*|[A-Za-z_][A-Za-z0-9_-]*)$/;
+const IMPLICIT_WORD_RE = /(?:\['[^'\]]*|\["[^"\]]*|[A-Za-z_][A-Za-z0-9_-]*)$/;
 const IMPLICIT_TRIGGER_PUNCT_RE =
   /(?:\|\s*|\.|\/|['"]|(?:kind|header|delimiter|quote|escape|format|null_value|legend|xcolumn|ycolumns|series|title|xtitle|ytitle)\s*=\s*|read_[a-z]+\(\s*|with\s*\(\s*)$/;
 const IMPLICIT_KEYWORD_SPACE_RE =
   /(?:^|[;(\s])(?:from|join|union|where|project|extend|summarize|render|project-away|distinct|by|on)\s$/;
+
+/**
+ * `validFor` filter regexes returned to `@codemirror/autocomplete`:
+ * - Quoted file paths re-query on `/`, `\`, or quote boundaries.
+ * - Identifiers preserve the cached list across bare `[` and bracket-quoted `['...']` / `["..."]`
+ *   typing (including editing inside an already-closed quoted identifier), while invalidating on
+ *   indexing like `[0` or trailing spaces.
+ */
+export const COMPLETION_PATH_VALID_FOR = /^[^/\\'"]*$/;
+export const COMPLETION_IDENT_VALID_FOR =
+  /^(?:\[(?:'[^'\]]*(?:'\])?|"[^"\]]*(?:"\])?)?|[A-Za-z0-9_$-]*)$/;
 
 /**
  * Decides whether implicit typing at `pos` should invoke `POST /api/complete`. Explicit triggers
@@ -404,8 +415,8 @@ function createDsCompletionSource(providerRef: IdeProviderRef) {
       to,
       options,
       validFor: isQuotedPath
-        ? /^[^/'"]*$/
-        : /^(?:\['[^'\]]*|\["[^"\]]*|[A-Za-z0-9_$-]*)$/,
+        ? COMPLETION_PATH_VALID_FOR
+        : COMPLETION_IDENT_VALID_FOR,
     };
   };
 }
@@ -716,9 +727,17 @@ const signatureHelpField = StateField.define<SignatureHelpState>({
         pos: tr.changes.mapPos(next.pos),
       };
     }
-    if (tr.docChanged || tr.selection) {
-      // Typing or moving the cursor clears a previous Escape dismissal once outside or re-triggered.
-      next = { ...next, dismissed: false };
+    if (next.dismissed && (tr.docChanged || tr.selection)) {
+      const pos = tr.state.selection.main.head;
+      const docText = tr.state.doc.toString();
+      const charBefore = pos > 0 ? docText[pos - 1] : "";
+      if (
+        !isInsideOpenCall(docText, pos) ||
+        (tr.docChanged && (charBefore === "(" || charBefore === ","))
+      ) {
+        // Re-enable automatic signature help once the user leaves the call or types `(` / `,`.
+        next = { ...next, dismissed: false };
+      }
     }
     for (const effect of tr.effects) {
       if (effect.is(setSignatureHelpEffect)) {
@@ -842,6 +861,10 @@ function createDsSignatureHelpExtension(
           return;
         }
 
+        if (update.state.field(signatureHelpField, false)?.dismissed) {
+          return;
+        }
+
         const charBefore = pos > 0 ? docText[pos - 1] : "";
         const immediate =
           update.docChanged && (charBefore === "(" || charBefore === ",");
@@ -904,7 +927,7 @@ function createDsSignatureHelpExtension(
           currentField.dismissed ||
           this.view.state.doc !== docSnapshot ||
           this.view.state.selection.main.head !== pos ||
-          !this.view.hasFocus
+          (!explicit && !this.view.hasFocus)
         ) {
           return;
         }

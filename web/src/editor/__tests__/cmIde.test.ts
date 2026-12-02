@@ -3,6 +3,8 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { describe, expect, it, vi } from "vitest";
 import {
+  COMPLETION_IDENT_VALID_FOR,
+  COMPLETION_PATH_VALID_FOR,
   createDsIdeExtensions,
   hasSnippetPlaceholders,
   isInsideOpenCall,
@@ -53,6 +55,8 @@ describe("shouldTriggerAutoComplete", () => {
     expect(shouldTriggerAutoComplete("from 'orders.csv' | join kind = ", false)).toBe(
       true,
     );
+    expect(shouldTriggerAutoComplete("from ['my", false)).toBe(true);
+    expect(shouldTriggerAutoComplete('from ["my', false)).toBe(true);
 
     // Non-triggers to avoid noisy popups
     expect(shouldTriggerAutoComplete("", false)).toBe(false);
@@ -62,6 +66,35 @@ describe("shouldTriggerAutoComplete", () => {
     expect(shouldTriggerAutoComplete("from 'orders.csv' | extend x = strlen(", false)).toBe(
       false,
     );
+  });
+
+  it("keeps cached completion results valid across bracket-quoted identifiers and rejects path separators", () => {
+    // Plain & bracket-quoted identifiers (including first `[` keystroke and closed `['...']` edits)
+    for (const sample of [
+      "",
+      "sales",
+      "project-away",
+      "$left",
+      "[",
+      "['",
+      "['my",
+      "['my customers",
+      "['my customers']",
+      '["',
+      '["my customers"]',
+    ]) {
+      expect(COMPLETION_IDENT_VALID_FOR.test(sample), sample).toBe(true);
+    }
+
+    for (const invalid of ["[0", "[0]", "['my'] ", "foo bar", "a.b"]) {
+      expect(COMPLETION_IDENT_VALID_FOR.test(invalid), invalid).toBe(false);
+    }
+
+    // Quoted path segments invalidate on `/`, `\`, `'`, or `"`
+    expect(COMPLETION_PATH_VALID_FOR.test("orders.csv")).toBe(true);
+    expect(COMPLETION_PATH_VALID_FOR.test("data/")).toBe(false);
+    expect(COMPLETION_PATH_VALID_FOR.test("data\\")).toBe(false);
+    expect(COMPLETION_PATH_VALID_FOR.test("orders'")).toBe(false);
   });
 });
 
@@ -276,6 +309,17 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
         host.querySelector('[data-testid="cm-signature-help"]'),
       ).toBeNull();
 
+      // Subsequent normal typing inside the same call keeps signature help dismissed.
+      view.dispatch({
+        changes: { from: 34, to: 34, insert: "2" },
+        selection: { anchor: 35 },
+      });
+      await new Promise((r) => setTimeout(r, 120));
+      expect(provider.signatureHelp).toHaveBeenCalledTimes(2);
+      expect(
+        host.querySelector('[data-testid="cm-signature-help"]'),
+      ).toBeNull();
+
       // Manual re-trigger (Ctrl-Shift-Space) at the same cursor position clears `dismissed` and reopens.
       view.contentDOM.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -301,6 +345,37 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
         ],
         activeSignature: 0,
         activeParameter: 1,
+      });
+      await vi.waitFor(() => {
+        expect(
+          host.querySelector('[data-testid="cm-signature-help"]'),
+        ).not.toBeNull();
+      });
+
+      // Dismiss again, leave the call by typing `)`, then re-enter via `(` -> automatically re-enabled.
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      expect(
+        host.querySelector('[data-testid="cm-signature-help"]'),
+      ).toBeNull();
+
+      view.dispatch({
+        changes: { from: 35, to: 35, insert: ") + abs(" },
+        selection: { anchor: 43 },
+      });
+      await vi.waitFor(() => {
+        expect(provider.signatureHelp).toHaveBeenCalledTimes(4);
+      });
+      resolveInFlight!({
+        signatures: [
+          {
+            label: "abs(x: T) -> T",
+            parameters: [{ label: "x: T", start: 4, end: 8 }],
+          },
+        ],
+        activeSignature: 0,
+        activeParameter: 0,
       });
       await vi.waitFor(() => {
         expect(
