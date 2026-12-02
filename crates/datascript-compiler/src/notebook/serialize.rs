@@ -2,7 +2,7 @@
 
 use crate::notebook::parse::parse_notebook;
 use crate::notebook::scanner::{
-    LITERAL_SUFFIX, LineAction, MarkdownScanner, OpenFence, UTF8_BOM, is_blank_line,
+    HtmlBlockKind, LITERAL_SUFFIX, LineAction, MarkdownScanner, OpenFence, UTF8_BOM, is_blank_line,
     is_frontmatter_delimiter, normalize_line_endings, split_lines,
 };
 use crate::notebook::{Cell, CellKind, LineEnding, ParsedCell};
@@ -171,9 +171,14 @@ pub(crate) fn serialize_cells_with_base(base_text: &str, cells: &[Cell]) -> Stri
             } else {
                 let raw = &base_text[bc.layout.raw_range.clone()];
                 out.push_str(raw);
-                if has_following && let Some(fence) = bc.layout.unclosed_fence {
-                    let cell_eol = detect_slice_line_ending(raw).unwrap_or(base.line_ending);
-                    append_closing_fence(&mut out, fence, cell_eol.as_str());
+                if has_following {
+                    if let Some(fence) = bc.layout.unclosed_fence {
+                        let cell_eol = detect_slice_line_ending(raw).unwrap_or(base.line_ending);
+                        append_closing_fence(&mut out, fence, cell_eol.as_str());
+                    } else if let Some(html) = bc.layout.unclosed_html {
+                        let cell_eol = detect_slice_line_ending(raw).unwrap_or(base.line_ending);
+                        append_closing_html(&mut out, html, cell_eol.as_str());
+                    }
                 }
                 prev_open_list_indent = bc.layout.ends_with_open_list_indent;
             }
@@ -359,26 +364,42 @@ fn write_canonical_cell(
                     }
                 }
             }
-            if has_following_cell && let Some(fence) = scanner.open_top_level_fence() {
-                append_closing_fence(out, fence, eol);
+            if has_following_cell {
+                if let Some(fence) = scanner.open_top_level_fence() {
+                    append_closing_fence(out, fence, eol);
+                } else if let Some(html) = scanner.open_top_level_unclosed_html() {
+                    append_closing_html(out, html, eol);
+                }
             }
             scanner.min_open_list_indent()
         }
     }
 }
 
-fn append_closing_fence(out: &mut String, fence: OpenFence, eol: &str) {
-    // If `out` ends with a lone `\r` (an untouched unclosed DataScript cell whose final body line
-    // was empty after a CR-terminated line), pushing `\n` directly would fuse into a single `\r\n`
-    // and drop that empty line on reparse. Emit `\r\n` so the previous `\r` stays its own break.
+fn push_closing_eol(out: &mut String, eol: &str) {
+    // If `out` ends with a lone `\r` (e.g. an untouched unclosed DataScript cell whose final body
+    // line was empty after a CR-terminated line), pushing `\n` directly would fuse into a single
+    // `\r\n` and drop that empty line on reparse. Emit `\r\n` so the previous `\r` stays its own
+    // break.
     if out.ends_with('\r') && eol == "\n" {
         out.push_str("\r\n");
     } else {
         out.push_str(eol);
     }
+}
+
+fn append_closing_fence(out: &mut String, fence: OpenFence, eol: &str) {
+    push_closing_eol(out, eol);
     let ch = fence.fence_char as char;
     for _ in 0..fence.fence_len {
         out.push(ch);
+    }
+}
+
+fn append_closing_html(out: &mut String, html: HtmlBlockKind, eol: &str) {
+    if let Some(closer) = html.closing_line() {
+        push_closing_eol(out, eol);
+        out.push_str(closer);
     }
 }
 

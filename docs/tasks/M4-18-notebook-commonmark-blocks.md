@@ -1,6 +1,6 @@
 # M4-18 — `.dsnb` scanner: lazy list continuation and multi-line HTML blocks
 
-**Status:** todo
+**Status:** done — closed CommonMark scanner divergences in `datascript_compiler::notebook` with §5.2 lazy list continuation (including sibling-item rules and §2.2 straddling tab expansion), §4.6 HTML blocks (types 1–7) with serializer closing for unclosed types 1–5, bounded §5.1 blockquote lazy-continuation tracking, updated `WEB_UI.md §2`, and unit/boundary/proptest coverage.
 **Depends on:** M4-13
 **Crates:** `datascript-compiler`
 **Diagnostic codes:** none
@@ -23,17 +23,17 @@ continuations and multi-line HTML blocks.
   property-test invariants continue to hold for every input.
 
 ## Acceptance criteria
-- [ ] Unit tests verifying `- item\ncontinued\n  ```ds\n  x\n  ``` ` parses as one Markdown cell
+- [x] Unit tests verifying `- item\ncontinued\n  ```ds\n  x\n  ``` ` parses as one Markdown cell
       and round-trips without `:literal` escaping.
-- [ ] Unit tests verifying `<!--\n```ds\nfrom 'a.csv'\n```\n-->` parses as one Markdown cell and
+- [x] Unit tests verifying `<!--\n```ds\nfrom 'a.csv'\n```\n-->` parses as one Markdown cell and
       round-trips cleanly, including when an unclosed `<!--` precedes another cell.
-- [ ] Existing `.dsnb` fixture and `proptest` suites in `crates/datascript-compiler/tests/notebook.rs`
+- [x] Existing `.dsnb` fixture and `proptest` suites in `crates/datascript-compiler/tests/notebook.rs`
       pass with lazy-continuation and HTML-block lines added to `line_strategy()`.
-- [ ] `datascript-compiler` still passes `cargo check --target wasm32-unknown-unknown` with zero
+- [x] `datascript-compiler` still passes `cargo check --target wasm32-unknown-unknown` with zero
       new runtime dependencies.
 
 ## Carried over
-- [ ] (from M4-13) Close the two CommonMark scanner divergences noted in
+- [x] (from M4-13) Close the two CommonMark scanner divergences noted in
       `crates/datascript-compiler/src/notebook/mod.rs`: lazy list continuation lines and
       multi-line HTML blocks (`<!-- ... -->`, etc.).
 

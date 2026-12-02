@@ -3,8 +3,9 @@
 use std::ops::Range;
 
 use crate::notebook::scanner::{
-    LITERAL_SUFFIX, LineAction, MarkdownScanner, OpenFence, RawLine, UTF8_BOM, is_blank_line,
-    is_fence_close, is_frontmatter_delimiter, split_lines, strip_leading_spaces, utf16_len,
+    HtmlBlockKind, LITERAL_SUFFIX, LineAction, MarkdownScanner, OpenFence, RawLine, UTF8_BOM,
+    is_blank_line, is_fence_close, is_frontmatter_delimiter, split_lines, strip_leading_spaces,
+    utf16_len,
 };
 use crate::notebook::{CellKind, FilePosition, Frontmatter, LineEnding, Notebook, ParsedCell};
 
@@ -124,6 +125,9 @@ pub(crate) struct CellLayoutMeta {
     pub sep_after: Range<usize>,
     /// For a cell whose top-level fence ran unclosed to EOF, the open fence details.
     pub unclosed_fence: Option<OpenFence>,
+    /// For a Markdown cell whose top-level CommonMark §4.6 HTML block (types 1–5) ran unclosed to
+    /// EOF, the HTML block kind so the serializer can close it before a following cell.
+    pub unclosed_html: Option<HtmlBlockKind>,
     /// Leading spaces (`0..=3`) of a DataScript cell's opening fence.
     pub fence_indent: usize,
     /// True for a Markdown cell whose first line is a `---` frontmatter delimiter.
@@ -169,7 +173,7 @@ pub(crate) fn parse_notebook(text: &str) -> Notebook {
         match scanner.step(raw.content, false) {
             LineAction::TopLevelDsFence(open) => {
                 // Finish any preceding Markdown cell.
-                if let Some(md_cell) = finalize_markdown_cell(&pending_md, &lines, None) {
+                if let Some(md_cell) = finalize_markdown_cell(&pending_md, &lines, None, None) {
                     cells.push(md_cell);
                 }
                 pending_md.clear();
@@ -191,7 +195,7 @@ pub(crate) fn parse_notebook(text: &str) -> Notebook {
                 cells.push(ds_cell);
             }
             LineAction::TopLevelCellDelimiter(_) => {
-                if let Some(md_cell) = finalize_markdown_cell(&pending_md, &lines, None) {
+                if let Some(md_cell) = finalize_markdown_cell(&pending_md, &lines, None, None) {
                     cells.push(md_cell);
                 }
                 pending_md.clear();
@@ -227,9 +231,12 @@ pub(crate) fn parse_notebook(text: &str) -> Notebook {
         }
     }
 
-    // Flush trailing Markdown cell, recording if a top-level fence remained open to EOF.
+    // Flush trailing Markdown cell, recording if a top-level fence or HTML block remained open to EOF.
     let unclosed_md_fence = scanner.open_top_level_fence();
-    if let Some(md_cell) = finalize_markdown_cell(&pending_md, &lines, unclosed_md_fence) {
+    let unclosed_md_html = scanner.open_top_level_unclosed_html();
+    if let Some(md_cell) =
+        finalize_markdown_cell(&pending_md, &lines, unclosed_md_fence, unclosed_md_html)
+    {
         cells.push(md_cell);
     }
 
@@ -272,6 +279,7 @@ fn finalize_markdown_cell(
     pending: &[PendingMdLine],
     lines: &[RawLine<'_>],
     unclosed_fence: Option<OpenFence>,
+    unclosed_html: Option<HtmlBlockKind>,
 ) -> Option<ParsedCell> {
     let first = pending
         .iter()
@@ -337,6 +345,7 @@ fn finalize_markdown_cell(
             content_range: raw_range,
             sep_after: 0..0,
             unclosed_fence,
+            unclosed_html,
             fence_indent: 0,
             starts_with_frontmatter_delim,
             ends_with_open_list_indent,
@@ -458,6 +467,7 @@ fn build_datascript_cell(
             content_range,
             sep_after: 0..0,
             unclosed_fence,
+            unclosed_html: None,
             fence_indent: open.indent,
             starts_with_frontmatter_delim: false,
             ends_with_open_list_indent: None,
