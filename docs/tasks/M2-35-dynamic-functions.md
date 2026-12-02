@@ -47,5 +47,8 @@ help pick it up.
 
 ## Carried over
 - [ ] (from M2-03 split) If M2-03 did not already do it, add `todynamic(x)` and `parse_json(x)` to the `DS2012` help (`needs_dynamic` in `crates/datascript-compiler/src/binder.rs`) and to its line in DIAGNOSTICS.md.
+- [ ] (from Q-010) If Q-010 (method calls and snake_case names, DECISIONS.md) has become a D-entry
+      by the time you start, name new functions by its rules, set the method flag, and add the KQL
+      name to the old-name table when it differs. If it is still an open question, nothing to do.
 
 ## Follow-ups
