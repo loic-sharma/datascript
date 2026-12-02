@@ -56,7 +56,10 @@ describe("shouldTriggerAutoComplete", () => {
       true,
     );
     expect(shouldTriggerAutoComplete("from ['my", false)).toBe(true);
+    expect(shouldTriggerAutoComplete("from ['a[0]'", false)).toBe(true);
+    expect(shouldTriggerAutoComplete("from ['a\\'b", false)).toBe(true);
     expect(shouldTriggerAutoComplete('from ["my', false)).toBe(true);
+    expect(shouldTriggerAutoComplete('from ["a\\"b', false)).toBe(true);
 
     // Non-triggers to avoid noisy popups
     expect(shouldTriggerAutoComplete("", false)).toBe(false);
@@ -69,7 +72,7 @@ describe("shouldTriggerAutoComplete", () => {
   });
 
   it("keeps cached completion results valid across bracket-quoted identifiers and rejects path separators", () => {
-    // Plain & bracket-quoted identifiers (including first `[` keystroke and closed `['...']` edits)
+    // Plain & bracket-quoted identifiers (including first `[`, escapes, literal `]`, and closed `['...']`)
     for (const sample of [
       "",
       "sales",
@@ -78,15 +81,21 @@ describe("shouldTriggerAutoComplete", () => {
       "[",
       "['",
       "['my",
+      "['my'",
       "['my customers",
       "['my customers']",
+      "['a[0]']",
+      "['a\\'b",
+      "['a\\'b']",
       '["',
+      '["my"',
       '["my customers"]',
+      '["a\\"b"]',
     ]) {
       expect(COMPLETION_IDENT_VALID_FOR.test(sample), sample).toBe(true);
     }
 
-    for (const invalid of ["[0", "[0]", "['my'] ", "foo bar", "a.b"]) {
+    for (const invalid of ["[0", "[0]", "['my'] ", "['my']x", "['my'x", "foo bar", "a.b"]) {
       expect(COMPLETION_IDENT_VALID_FOR.test(invalid), invalid).toBe(false);
     }
 
@@ -320,6 +329,17 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
         host.querySelector('[data-testid="cm-signature-help"]'),
       ).toBeNull();
 
+      // Backspacing back onto `,` (deleting `" 2"`) must also stay dismissed (not a `,` insertion).
+      view.dispatch({
+        changes: { from: 33, to: 35, insert: "" },
+        selection: { anchor: 33 },
+      });
+      await new Promise((r) => setTimeout(r, 120));
+      expect(provider.signatureHelp).toHaveBeenCalledTimes(2);
+      expect(
+        host.querySelector('[data-testid="cm-signature-help"]'),
+      ).toBeNull();
+
       // Manual re-trigger (Ctrl-Shift-Space) at the same cursor position clears `dismissed` and reopens.
       view.contentDOM.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -352,7 +372,8 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
         ).not.toBeNull();
       });
 
-      // Dismiss again, leave the call by typing `)`, then re-enter via `(` -> automatically re-enabled.
+      // Dismiss, then leave the call in its own transaction (typing ` 2)`) so `!isInsideOpenCall`
+      // clears `dismissed`, then move cursor back inside the call without typing `(` or `,`.
       view.contentDOM.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
       );
@@ -361,8 +382,11 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
       ).toBeNull();
 
       view.dispatch({
-        changes: { from: 35, to: 35, insert: ") + abs(" },
-        selection: { anchor: 43 },
+        changes: { from: 33, to: 33, insert: " 2)" },
+        selection: { anchor: 36 }, // cursor is now outside the call
+      });
+      view.dispatch({
+        selection: { anchor: 35 }, // move back inside `round(amount, 2|)`
       });
       await vi.waitFor(() => {
         expect(provider.signatureHelp).toHaveBeenCalledTimes(4);
@@ -370,12 +394,49 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
       resolveInFlight!({
         signatures: [
           {
-            label: "abs(x: T) -> T",
-            parameters: [{ label: "x: T", start: 4, end: 8 }],
+            label: "round(x: real[, digits: integer]) -> real",
+            parameters: [
+              { label: "x: real", start: 6, end: 13 },
+              { label: "digits: integer", start: 16, end: 31 },
+            ],
           },
         ],
         activeSignature: 0,
-        activeParameter: 0,
+        activeParameter: 1,
+      });
+      await vi.waitFor(() => {
+        expect(
+          host.querySelector('[data-testid="cm-signature-help"]'),
+        ).not.toBeNull();
+      });
+
+      // Dismiss again, then insert `,` inside the call -> explicitly clears `dismissed` and reopens.
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      expect(
+        host.querySelector('[data-testid="cm-signature-help"]'),
+      ).toBeNull();
+
+      view.dispatch({
+        changes: { from: 35, to: 35, insert: "," },
+        selection: { anchor: 36 },
+      });
+      await vi.waitFor(() => {
+        expect(provider.signatureHelp).toHaveBeenCalledTimes(5);
+      });
+      resolveInFlight!({
+        signatures: [
+          {
+            label: "round(x: real[, digits: integer]) -> real",
+            parameters: [
+              { label: "x: real", start: 6, end: 13 },
+              { label: "digits: integer", start: 16, end: 31 },
+            ],
+          },
+        ],
+        activeSignature: 0,
+        activeParameter: 1,
       });
       await vi.waitFor(() => {
         expect(

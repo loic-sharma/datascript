@@ -11,6 +11,7 @@ import {
 import {
   StateEffect,
   StateField,
+  type ChangeDesc,
   type Extension,
 } from "@codemirror/state";
 import {
@@ -141,7 +142,8 @@ export function lspSnippetToCmSnippet(template: string): string {
 // ---------------------------------------------------------------------------
 
 // Trigger patterns when typing implicitly (not Ctrl+Space).
-const IMPLICIT_WORD_RE = /(?:\['[^'\]]*|\["[^"\]]*|[A-Za-z_][A-Za-z0-9_-]*)$/;
+const IMPLICIT_WORD_RE =
+  /(?:\[(?:'(?:\\.|[^'\\])*|"(?:\\.|[^"\\])*)|[A-Za-z_][A-Za-z0-9_-]*)$/;
 const IMPLICIT_TRIGGER_PUNCT_RE =
   /(?:\|\s*|\.|\/|['"]|(?:kind|header|delimiter|quote|escape|format|null_value|legend|xcolumn|ycolumns|series|title|xtitle|ytitle)\s*=\s*|read_[a-z]+\(\s*|with\s*\(\s*)$/;
 const IMPLICIT_KEYWORD_SPACE_RE =
@@ -151,12 +153,12 @@ const IMPLICIT_KEYWORD_SPACE_RE =
  * `validFor` filter regexes returned to `@codemirror/autocomplete`:
  * - Quoted file paths re-query on `/`, `\`, or quote boundaries.
  * - Identifiers preserve the cached list across bare `[` and bracket-quoted `['...']` / `["..."]`
- *   typing (including editing inside an already-closed quoted identifier), while invalidating on
- *   indexing like `[0` or trailing spaces.
+ *   typing (including escaped quotes, literal `]`, and editing inside an already-closed quoted
+ *   identifier), while invalidating on indexing like `[0` or trailing text after `']`.
  */
 export const COMPLETION_PATH_VALID_FOR = /^[^/\\'"]*$/;
 export const COMPLETION_IDENT_VALID_FOR =
-  /^(?:\[(?:'[^'\]]*(?:'\])?|"[^"\]]*(?:"\])?)?|[A-Za-z0-9_$-]*)$/;
+  /^(?:\[(?:'(?:\\.|[^'\\])*(?:'\]?)?|"(?:\\.|[^"\\])*(?:"\]?)?)?|[A-Za-z0-9_$-]*)$/;
 
 /**
  * Decides whether implicit typing at `pos` should invoke `POST /api/complete`. Explicit triggers
@@ -717,6 +719,31 @@ function buildSignatureHelpTooltip(
   };
 }
 
+/**
+ * Returns `true` when `changes` actually inserted `(` or `,` immediately before `pos`
+ * (so Backspace/Delete landing back onto an existing `(` or `,` does not count as a trigger).
+ */
+function insertedCallTriggerChar(
+  changes: ChangeDesc,
+  pos: number,
+  docText: string,
+): boolean {
+  if (pos <= 0) {
+    return false;
+  }
+  const ch = docText[pos - 1];
+  if (ch !== "(" && ch !== ",") {
+    return false;
+  }
+  let inserted = false;
+  changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+    if (pos > fromB && pos <= toB) {
+      inserted = true;
+    }
+  });
+  return inserted;
+}
+
 const signatureHelpField = StateField.define<SignatureHelpState>({
   create: () => EMPTY_SIG_STATE,
   update(value, tr) {
@@ -730,12 +757,11 @@ const signatureHelpField = StateField.define<SignatureHelpState>({
     if (next.dismissed && (tr.docChanged || tr.selection)) {
       const pos = tr.state.selection.main.head;
       const docText = tr.state.doc.toString();
-      const charBefore = pos > 0 ? docText[pos - 1] : "";
       if (
         !isInsideOpenCall(docText, pos) ||
-        (tr.docChanged && (charBefore === "(" || charBefore === ","))
+        (tr.docChanged && insertedCallTriggerChar(tr.changes, pos, docText))
       ) {
-        // Re-enable automatic signature help once the user leaves the call or types `(` / `,`.
+        // Re-enable automatic signature help once the user leaves the call or inserts `(` / `,`.
         next = { ...next, dismissed: false };
       }
     }
@@ -865,9 +891,9 @@ function createDsSignatureHelpExtension(
           return;
         }
 
-        const charBefore = pos > 0 ? docText[pos - 1] : "";
         const immediate =
-          update.docChanged && (charBefore === "(" || charBefore === ",");
+          update.docChanged &&
+          insertedCallTriggerChar(update.changes, pos, docText);
         this.schedule(immediate ? 0 : 80, false);
       }
 
@@ -1285,7 +1311,8 @@ export const dsIdeTheme = EditorView.theme({
  */
 export function clearDsIdePopups(view: EditorView): void {
   closeCompletion(view);
-  if (view.state.field(signatureHelpField, false)?.response != null) {
+  const sig = view.state.field(signatureHelpField, false);
+  if (sig && (sig.response !== null || sig.dismissed)) {
     view.dispatch({
       effects: setSignatureHelpEffect.of({ response: null, pos: 0 }),
     });
