@@ -1,6 +1,6 @@
 # M4-18 — `.dsnb` scanner: lazy list continuation and multi-line HTML blocks
 
-**Status:** done — closed CommonMark scanner divergences in `datascript_compiler::notebook` with §5.2 lazy list continuation (including sibling-item rules and §2.2 straddling tab expansion), §4.6 HTML blocks (types 1–7) with serializer closing for unclosed types 1–5, bounded §5.1 blockquote lazy-continuation tracking, updated `WEB_UI.md §2`, and unit/boundary/proptest coverage.
+**Status:** done — closed CommonMark scanner divergences in `datascript_compiler::notebook` with §5.2–5.3 lazy list continuation (including popped-list interruption rules and §2.2 physical-column tab expansion), §4.6 HTML blocks (types 1–7) with serializer closing for unclosed types 1–5, bounded §5.1 blockquote lazy-continuation tracking, updated `WEB_UI.md §2`, and unit/boundary/proptest coverage.
 **Depends on:** M4-13
 **Crates:** `datascript-compiler`
 **Diagnostic codes:** none

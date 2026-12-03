@@ -1505,7 +1505,7 @@ fn lazy_list_continuation_keeps_indented_ds_fence_in_markdown_without_escaping()
         ),
         concat!(
             "- item\n",
-            "2. not an interrupting list\n",
+            "  2. not an interrupting nested list\n",
             "  ```ds\n",
             "  from 'a.csv'\n",
             "  ```\n",
@@ -1582,10 +1582,36 @@ fn lazy_list_continuation_ends_on_blank_line_or_paragraph_interrupter() {
             Cell::markdown("1. first\n10. tenth"),
             Cell::datascript("from 'a.csv'"),
         ),
-        // Sibling empty bullet item closes on following blank line (CommonMark §5.2 rule 3).
+        // CommonMark §5.3 Example 302: changed ordered delimiter (`10)`) at the popped list level
+        // starts a new list with content indent 4 (not a lazy continuation of `1.`), so 3-space
+        // fence breaks out to top level.
+        (
+            "1. foo\n10) baz\n   ```ds\n   from 'a.csv'\n   ```\n",
+            Cell::markdown("1. foo\n10) baz"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+        // Bullet list followed by non-1 ordered list at popped list level starts `<ol start="2">`
+        // (content indent 3), so 2-space fence breaks out to top level.
+        (
+            "- item\n2. ordered\n  ```ds\n  from 'a.csv'\n  ```\n",
+            Cell::markdown("- item\n2. ordered"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+        // Sibling empty bullet item (same or changed bullet) closes on following blank line (§5.2 rule 3).
         (
             "- first\n-\n\n  ```ds\n  from 'a.csv'\n  ```\n",
             Cell::markdown("- first\n-"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+        (
+            "- first\n*\n\n  ```ds\n  from 'a.csv'\n  ```\n",
+            Cell::markdown("- first\n*"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+        // Top-level paragraph cannot be interrupted by `2. ordered`, so 3-space fence stays top-level.
+        (
+            "paragraph\n2. not a list\n   ```ds\n   from 'a.csv'\n   ```\n",
+            Cell::markdown("paragraph\n2. not a list"),
             Cell::datascript("from 'a.csv'"),
         ),
     ];

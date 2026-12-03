@@ -349,20 +349,11 @@ pub(crate) struct OpenFence {
     pub list_indent: Option<usize>,
 }
 
-/// Marker kind of a CommonMark list, used to tell whether a new marker continues the same list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ListMarkerKind {
-    Bullet(u8),
-    Ordered(u8),
-}
-
 /// An active CommonMark list item on the scanner's stack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ListFrame {
     /// Column width required for subsequent lines to continue this list item.
     content_indent: usize,
-    /// Marker kind (`-`/`+`/`*` or `.`/`)`) for CommonMark sibling-item interruption rules.
-    marker_kind: ListMarkerKind,
     /// True if the list item started with nothing on its marker line (`-\n`).
     blank_start: bool,
     /// True once a non-blank content line has appeared inside this list item.
@@ -581,7 +572,7 @@ impl MarkdownScanner {
                         return LineAction::Markdown;
                     }
                     if bq.inner.ends_in_paragraph()
-                        && !can_interrupt_paragraph(&rest, list_w, rest_phys_col, false, None)
+                        && !can_interrupt_paragraph(&rest, list_w, rest_phys_col, false, false)
                     {
                         // Lazy continuation of the blockquote's paragraph inside the list item.
                         self.open_blockquote = Some(bq);
@@ -603,13 +594,12 @@ impl MarkdownScanner {
                             let (_, r) = strip_columns(line, outer_w, phys_col);
                             (outer_w, phys_col + outer_w, r)
                         };
-                        let popped_marker = self.list_stack[matched_depth].marker_kind;
                         if !can_interrupt_paragraph(
                             &rest,
                             base_col,
                             rest_phys_col,
                             matched_depth == 0,
-                            Some(popped_marker),
+                            true,
                         ) {
                             // Lazy continuation keeps both the enclosing list items and blockquote.
                             self.open_blockquote = Some(bq);
@@ -626,7 +616,7 @@ impl MarkdownScanner {
                 self.open_blockquote = Some(bq);
                 return LineAction::Markdown;
             } else if bq.inner.ends_in_paragraph()
-                && !can_interrupt_paragraph(line, 0, phys_col, true, None)
+                && !can_interrupt_paragraph(line, 0, phys_col, true, false)
             {
                 // Lazy continuation of the top-level blockquote's paragraph.
                 self.open_blockquote = Some(bq);
@@ -654,7 +644,6 @@ impl MarkdownScanner {
 
         if matched_depth < self.list_stack.len() {
             if self.in_paragraph {
-                let popped_marker = self.list_stack[matched_depth].marker_kind;
                 let (base_col, rest_phys_col, rest) = if matched_depth == 0 {
                     (0, phys_col, Cow::Borrowed(line))
                 } else {
@@ -667,7 +656,7 @@ impl MarkdownScanner {
                     base_col,
                     rest_phys_col,
                     matched_depth == 0,
-                    Some(popped_marker),
+                    true,
                 ) {
                     // Lazy continuation line: keep all open list items and paragraph state active.
                     return LineAction::Markdown;
@@ -760,7 +749,7 @@ impl MarkdownScanner {
             return LineAction::Markdown;
         }
 
-        if let Some(item) = parse_list_marker(line, 0, phys_col, self.in_paragraph, None) {
+        if let Some(item) = parse_list_marker(line, 0, phys_col, self.in_paragraph) {
             self.push_list_item(item);
             return LineAction::Markdown;
         }
@@ -825,8 +814,7 @@ impl MarkdownScanner {
             self.enter_blockquote(&after_gt, next_phys_col, Some(list_w));
             return;
         }
-        if let Some(item) = parse_list_marker(rest, list_w, rest_phys_col, self.in_paragraph, None)
-        {
+        if let Some(item) = parse_list_marker(rest, list_w, rest_phys_col, self.in_paragraph) {
             self.push_list_item(item);
             return;
         }
@@ -837,7 +825,6 @@ impl MarkdownScanner {
         loop {
             self.list_stack.push(ListFrame {
                 content_indent: item.content_indent,
-                marker_kind: item.marker_kind,
                 blank_start: item.rest.is_empty(),
                 has_content: !item.rest.is_empty(),
             });
@@ -879,10 +866,10 @@ impl MarkdownScanner {
             }
             let nested = match &item.rest {
                 Cow::Borrowed(s) => {
-                    parse_list_marker(s, item.content_indent, item.rest_phys_col, false, None)
+                    parse_list_marker(s, item.content_indent, item.rest_phys_col, false)
                 }
                 Cow::Owned(s) => {
-                    parse_list_marker(s, item.content_indent, item.rest_phys_col, false, None)
+                    parse_list_marker(s, item.content_indent, item.rest_phys_col, false)
                         .map(ParsedListMarker::into_owned)
                 }
             };
@@ -898,7 +885,12 @@ impl MarkdownScanner {
 
 /// Whether `rest` (at `base_col` / physical column `phys_col`) starts a CommonMark block construct
 /// that can interrupt an open paragraph (preventing it from acting as a lazy list or blockquote
-/// continuation line per CommonMark §5.1–5.2).
+/// continuation line per CommonMark §5.1–5.3).
+///
+/// When `at_list_level` is `true`, the last matched container is an enclosing list (a list item
+/// failed to match), so any valid list marker—including empty items or ordered items not starting
+/// at 1, even with a changed bullet or delimiter (CommonMark §5.3 Example 302)—closes the previous
+/// item rather than acting as a lazy continuation line.
 ///
 /// Note: indented code blocks, Setext heading underlines (§4.3), and HTML type 7 blocks (§4.6)
 /// cannot interrupt a paragraph or act as lazy continuation blockers.
@@ -907,7 +899,7 @@ fn can_interrupt_paragraph(
     base_col: usize,
     phys_col: usize,
     at_top_level: bool,
-    sibling_marker: Option<ListMarkerKind>,
+    at_list_level: bool,
 ) -> bool {
     (at_top_level && parse_cell_marker(rest).is_some())
         || parse_fence_open(rest).is_some()
@@ -915,7 +907,7 @@ fn can_interrupt_paragraph(
         || is_thematic_break(rest)
         || is_atx_heading(rest)
         || is_blockquote(rest)
-        || parse_list_marker(rest, base_col, phys_col, true, sibling_marker).is_some()
+        || parse_list_marker(rest, base_col, phys_col, !at_list_level).is_some()
 }
 
 /// Leading indentation width in columns starting from physical column `phys_col` (ASCII space = 1,
@@ -1115,7 +1107,6 @@ fn strip_blockquote_marker(line: &str, phys_col: usize) -> Option<(Cow<'_, str>,
 struct ParsedListMarker<'a> {
     content_indent: usize,
     rest_phys_col: usize,
-    marker_kind: ListMarkerKind,
     rest: Cow<'a, str>,
 }
 
@@ -1124,23 +1115,17 @@ impl ParsedListMarker<'_> {
         ParsedListMarker {
             content_indent: self.content_indent,
             rest_phys_col: self.rest_phys_col,
-            marker_kind: self.marker_kind,
             rest: Cow::Owned(self.rest.into_owned()),
         }
     }
 }
 
 /// CommonMark §5.2 list marker at relative column `base_col` and physical column `phys_col`.
-///
-/// When `sibling_marker` matches this marker's [`ListMarkerKind`], the item continues an already
-/// open list at this level rather than starting a new list interrupting a paragraph, so empty items
-/// and ordered items not starting at 1 are permitted per CommonMark §5.2–5.3.
 fn parse_list_marker<'a>(
     line: &'a str,
     base_col: usize,
     phys_col: usize,
     in_paragraph: bool,
-    sibling_marker: Option<ListMarkerKind>,
 ) -> Option<ParsedListMarker<'a>> {
     let indent = count_leading_spaces(line);
     if indent > 3 {
@@ -1150,25 +1135,23 @@ fn parse_list_marker<'a>(
     let start = indent;
     let &first = bytes.get(start)?;
 
-    let (marker_end, marker_kind, is_ordered, starts_at_one) =
-        if matches!(first, b'-' | b'+' | b'*') {
-            (start + 1, ListMarkerKind::Bullet(first), false, false)
-        } else if first.is_ascii_digit() {
-            let mut i = start;
-            while i < bytes.len() && bytes[i].is_ascii_digit() && i - start < 9 {
-                i += 1;
-            }
-            let &delim = bytes.get(i)?;
-            if delim != b'.' && delim != b')' {
-                return None;
-            }
-            let digits = &line[start..i];
-            let is_one =
-                digits.ends_with('1') && digits[..digits.len() - 1].bytes().all(|b| b == b'0');
-            (i + 1, ListMarkerKind::Ordered(delim), true, is_one)
-        } else {
+    let (marker_end, is_ordered, starts_at_one) = if matches!(first, b'-' | b'+' | b'*') {
+        (start + 1, false, false)
+    } else if first.is_ascii_digit() {
+        let mut i = start;
+        while i < bytes.len() && bytes[i].is_ascii_digit() && i - start < 9 {
+            i += 1;
+        }
+        let &delim = bytes.get(i)?;
+        if delim != b'.' && delim != b')' {
             return None;
-        };
+        }
+        let digits = &line[start..i];
+        let is_one = digits.ends_with('1') && digits[..digits.len() - 1].bytes().all(|b| b == b'0');
+        (i + 1, true, is_one)
+    } else {
+        return None;
+    };
 
     // Must be followed by space, tab, or EOL.
     if let Some(&after) = bytes.get(marker_end)
@@ -1201,11 +1184,10 @@ fn parse_list_marker<'a>(
 
     let is_empty = content_byte == bytes.len();
 
-    // CommonMark §5.2 paragraph interruption rules (for the first item in a new list):
+    // CommonMark §5.2 paragraph interruption rules (when interrupting a paragraph directly):
     // - An empty list item cannot interrupt a paragraph.
     // - An ordered list item can interrupt a paragraph only if its start number is 1.
-    let same_list = sibling_marker == Some(marker_kind);
-    if in_paragraph && !same_list && (is_empty || (is_ordered && !starts_at_one)) {
+    if in_paragraph && (is_empty || (is_ordered && !starts_at_one)) {
         return None;
     }
 
@@ -1243,7 +1225,6 @@ fn parse_list_marker<'a>(
     Some(ParsedListMarker {
         content_indent,
         rest_phys_col,
-        marker_kind,
         rest,
     })
 }
