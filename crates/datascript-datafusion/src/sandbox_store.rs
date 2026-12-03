@@ -808,6 +808,7 @@ mod native {
                 };
                 let mut out = Vec::new();
                 let mut visited = HashSet::new();
+                let mut first_io_err = None;
                 self.collect_unix_dir(
                     root,
                     dir_fd,
@@ -815,8 +816,15 @@ mod native {
                     prefix,
                     &mut visited,
                     &mut out,
+                    &mut first_io_err,
                     prefix,
                 )?;
+                if let Some(e) = first_io_err {
+                    return Err(object_store::Error::Generic {
+                        store: STORE_NAME,
+                        source: Box::new(e),
+                    });
+                }
                 Ok(out)
             }
 
@@ -874,6 +882,7 @@ mod native {
                     store: STORE_NAME,
                     source: Box::new(io::Error::from(e)),
                 })?;
+                let mut names = Vec::new();
                 while let Some(entry) = dir.read() {
                     let entry = entry.map_err(|e| object_store::Error::Generic {
                         store: STORE_NAME,
@@ -883,14 +892,20 @@ mod native {
                     if name_bytes == b"." || name_bytes == b".." {
                         continue;
                     }
-                    let name = std::ffi::OsStr::from_bytes(name_bytes);
+                    names.push(OsString::from(std::ffi::OsStr::from_bytes(name_bytes)));
+                }
+                drop(dir);
+                names.sort();
+
+                let mut first_io_err: Option<io::Error> = None;
+                for name in names {
                     let Some(name_str) = name.to_str() else {
                         continue;
                     };
                     let Some(child_loc) = join_segment(prefix, name_str) else {
                         continue;
                     };
-                    let child_path = dir_path.join(name);
+                    let child_path = dir_path.join(&name);
                     match root.open_file_abs(&child_path) {
                         Ok(opened) => {
                             objects.push(convert_metadata(&opened.metadata, child_loc));
@@ -903,12 +918,17 @@ mod native {
                         }
                         Err(OpenError::NotFound) => continue,
                         Err(OpenError::Io(e)) => {
-                            return Err(object_store::Error::Generic {
-                                store: STORE_NAME,
-                                source: Box::new(e),
-                            });
+                            if first_io_err.is_none() {
+                                first_io_err = Some(e);
+                            }
                         }
                     }
+                }
+                if let Some(e) = first_io_err {
+                    return Err(object_store::Error::Generic {
+                        store: STORE_NAME,
+                        source: Box::new(e),
+                    });
                 }
                 Ok(ListResult {
                     common_prefixes: common_prefixes.into_iter().collect(),
@@ -932,6 +952,7 @@ mod native {
             current_prefix: &ObjectPath,
             visited: &mut HashSet<(u64, u64)>,
             out: &mut Vec<ObjectMeta>,
+            first_io_err: &mut Option<io::Error>,
             root_prefix: &ObjectPath,
         ) -> object_store::Result<()> {
             use rustix::fs::{Dir, fstat};
@@ -951,7 +972,7 @@ mod native {
                 store: STORE_NAME,
                 source: Box::new(io::Error::from(e)),
             })?;
-            let mut subdirs = Vec::new();
+            let mut names = Vec::new();
             while let Some(entry) = dir.read() {
                 let entry = entry.map_err(|e| object_store::Error::Generic {
                     store: STORE_NAME,
@@ -961,14 +982,20 @@ mod native {
                 if name_bytes == b"." || name_bytes == b".." {
                     continue;
                 }
-                let name = std::ffi::OsStr::from_bytes(name_bytes);
+                names.push(OsString::from(std::ffi::OsStr::from_bytes(name_bytes)));
+            }
+            drop(dir);
+            names.sort();
+
+            let mut subdirs = Vec::new();
+            for name in names {
                 let Some(name_str) = name.to_str() else {
                     continue;
                 };
                 let Some(child_loc) = join_segment(current_prefix, name_str) else {
                     continue;
                 };
-                let child_path = dir_path.join(name);
+                let child_path = dir_path.join(&name);
                 match root.open_file_abs(&child_path) {
                     Ok(opened) => {
                         out.push(convert_metadata(&opened.metadata, child_loc));
@@ -981,14 +1008,12 @@ mod native {
                     }
                     Err(OpenError::NotFound) => continue,
                     Err(OpenError::Io(e)) => {
-                        return Err(object_store::Error::Generic {
-                            store: STORE_NAME,
-                            source: Box::new(e),
-                        });
+                        if first_io_err.is_none() {
+                            *first_io_err = Some(e);
+                        }
                     }
                 }
             }
-            drop(dir);
 
             for (sub_path, sub_loc) in subdirs {
                 match root.open_dir_abs(&sub_path) {
@@ -1000,6 +1025,7 @@ mod native {
                             &sub_loc,
                             visited,
                             out,
+                            first_io_err,
                             root_prefix,
                         )?;
                     }
@@ -1007,11 +1033,15 @@ mod native {
                         return Err(self.outside_error(Some(root_prefix)));
                     }
                     Err(OpenError::NotFound | OpenError::IsDirectory) => continue,
+                    Err(OpenError::Io(e))
+                        if e.raw_os_error() == Some(rustix::io::Errno::NOTDIR.raw_os_error()) =>
+                    {
+                        continue;
+                    }
                     Err(OpenError::Io(e)) => {
-                        return Err(object_store::Error::Generic {
-                            store: STORE_NAME,
-                            source: Box::new(e),
-                        });
+                        if first_io_err.is_none() {
+                            *first_io_err = Some(e);
+                        }
                     }
                 }
             }
@@ -1046,16 +1076,17 @@ mod native {
             let mut out = Vec::new();
             let mut visited = HashSet::new();
             let mut queue = VecDeque::new();
+            let mut first_io_err: Option<io::Error> = None;
             queue.push_back((resolved, prefix.clone()));
             while let Some((dir, cur_prefix)) = queue.pop_front() {
                 let canon = match std::fs::canonicalize(&dir) {
                     Ok(c) => strip_verbatim(&c),
                     Err(e) if e.kind() == ErrorKind::NotFound => continue,
                     Err(e) => {
-                        return Err(object_store::Error::Generic {
-                            store: STORE_NAME,
-                            source: Box::new(e),
-                        });
+                        if first_io_err.is_none() {
+                            first_io_err = Some(e);
+                        }
+                        continue;
                     }
                 };
                 if !canon.starts_with(&root.root_real) {
@@ -1068,19 +1099,23 @@ mod native {
                     Ok(e) => e,
                     Err(e) if e.kind() == ErrorKind::NotFound => continue,
                     Err(e) => {
-                        return Err(object_store::Error::Generic {
-                            store: STORE_NAME,
-                            source: Box::new(e),
-                        });
+                        if first_io_err.is_none() {
+                            first_io_err = Some(e);
+                        }
+                        continue;
                     }
                 };
+                let mut children = Vec::new();
                 for entry in entries {
                     let entry = entry.map_err(|e| object_store::Error::Generic {
                         store: STORE_NAME,
                         source: Box::new(e),
                     })?;
-                    let child = entry.path();
-                    let name = entry.file_name();
+                    children.push((entry.file_name(), entry.path()));
+                }
+                children.sort_by(|a, b| a.0.cmp(&b.0));
+
+                for (name, child) in children {
                     let Some(name_str) = name.to_str() else {
                         continue;
                     };
@@ -1097,13 +1132,18 @@ mod native {
                         }
                         Err(OpenError::NotFound) => continue,
                         Err(OpenError::Io(e)) => {
-                            return Err(object_store::Error::Generic {
-                                store: STORE_NAME,
-                                source: Box::new(e),
-                            });
+                            if first_io_err.is_none() {
+                                first_io_err = Some(e);
+                            }
                         }
                     }
                 }
+            }
+            if let Some(e) = first_io_err {
+                return Err(object_store::Error::Generic {
+                    store: STORE_NAME,
+                    source: Box::new(e),
+                });
             }
             Ok(out)
         }
@@ -1165,13 +1205,18 @@ mod native {
                 store: STORE_NAME,
                 source: Box::new(e),
             })?;
+            let mut children = Vec::new();
             for entry in entries {
                 let entry = entry.map_err(|e| object_store::Error::Generic {
                     store: STORE_NAME,
                     source: Box::new(e),
                 })?;
-                let child = entry.path();
-                let name = entry.file_name();
+                children.push((entry.file_name(), entry.path()));
+            }
+            children.sort_by(|a, b| a.0.cmp(&b.0));
+
+            let mut first_io_err: Option<io::Error> = None;
+            for (name, child) in children {
                 let Some(name_str) = name.to_str() else {
                     continue;
                 };
@@ -1190,12 +1235,17 @@ mod native {
                     }
                     Err(OpenError::NotFound) => continue,
                     Err(OpenError::Io(e)) => {
-                        return Err(object_store::Error::Generic {
-                            store: STORE_NAME,
-                            source: Box::new(e),
-                        });
+                        if first_io_err.is_none() {
+                            first_io_err = Some(e);
+                        }
                     }
                 }
+            }
+            if let Some(e) = first_io_err {
+                return Err(object_store::Error::Generic {
+                    store: STORE_NAME,
+                    source: Box::new(e),
+                });
             }
             Ok(ListResult {
                 common_prefixes: common_prefixes.into_iter().collect(),
@@ -1752,9 +1802,15 @@ mod tests {
         symlink("../outside/missing.csv", root.join("escape_dangling.csv")).unwrap();
         symlink(&outside, root.join("escape_dir")).unwrap();
 
-        // Symlink loop inside root.
-        symlink(root.join("loop_b.csv"), root.join("loop_a.csv")).unwrap();
-        symlink(root.join("loop_a.csv"), root.join("loop_b.csv")).unwrap();
+        // Symlink loop inside root, named `aaa_*` so it sorts before `escape_*` to verify that
+        // `OutsideSandboxError` is never masked by an earlier I/O error (`ELOOP`) during listing.
+        symlink(root.join("aaa_loop_b.csv"), root.join("aaa_loop_a.csv")).unwrap();
+        symlink(root.join("aaa_loop_a.csv"), root.join("aaa_loop_b.csv")).unwrap();
+
+        let loop_only = root.join("loop_only");
+        std::fs::create_dir(&loop_only).unwrap();
+        symlink(loop_only.join("b.csv"), loop_only.join("a.csv")).unwrap();
+        symlink(loop_only.join("a.csv"), loop_only.join("b.csv")).unwrap();
 
         let store = SandboxedObjectStore::new(&root);
 
@@ -1811,10 +1867,17 @@ mod tests {
         }
 
         // Symlink loop inside root fails with an IO error (ELOOP), not `OutsideSandboxError`.
-        let loop_err = block_on(store.get(&obj_path(&root.join("loop_a.csv")))).unwrap_err();
+        let loop_err = block_on(store.get(&obj_path(&root.join("aaa_loop_a.csv")))).unwrap_err();
         assert!(!is_outside_sandbox(&loop_err), "{loop_err:?}");
 
-        // Listing a directory containing an escaping symlink fails closed.
+        // Listing a directory with only an internal symlink loop reports the IO error (ELOOP).
+        let loop_only_loc = obj_path(&loop_only);
+        let loop_list_err: Result<Vec<_>, _> =
+            block_on(store.list(Some(&loop_only_loc)).try_collect());
+        assert!(!is_outside_sandbox(&loop_list_err.unwrap_err()));
+
+        // Listing a directory containing both an internal symlink loop and an escaping symlink
+        // fails closed with `OutsideSandboxError` regardless of entry ordering.
         let root_loc = obj_path(&root);
         let list_res: Result<Vec<_>, _> = block_on(store.list(Some(&root_loc)).try_collect());
         assert!(is_outside_sandbox(&list_res.unwrap_err()));
