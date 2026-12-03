@@ -23,10 +23,27 @@ export {
 } from "./arrowProfiler.ts";
 export { copyTextToClipboard } from "./clipboard.ts";
 export {
+  decodeDataScriptStringLiteral,
+  extractLetBindingInfo,
+  extractMarkdownHeadings,
+  extractNotebookOutline,
+  extractRenderTitle,
+  extractScriptOutline,
+  findLetStatementSpan,
+  type ExtractNotebookOutlineOptions,
+  type NotebookCellOutlineItem,
+  type NotebookHeadingOutlineItem,
+  type NotebookOutlineItem,
+  type OutlineItemKind,
+  type ScriptOutlineItem,
+} from "./notebookOutline.ts";
+export { OutlineView, type OutlineViewProps } from "./OutlineView.tsx";
+export {
   ResultProfilerView,
   type FocusedProfilerColumn,
   type ResultProfilerViewProps,
 } from "./ResultProfilerView.tsx";
+export { ScopeView, type ScopeViewProps } from "./ScopeView.tsx";
 export {
   SourceSchemaView,
   type SourceSchemaViewProps,

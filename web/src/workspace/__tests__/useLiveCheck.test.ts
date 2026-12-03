@@ -321,7 +321,21 @@ describe("LiveCheckScheduler & stale-fix guards", () => {
     const check = vi.fn(
       async (): Promise<CheckResponse> => ({
         version: 1,
-        cells: [{ cellIndex: 0, diagnostics: [], inScopeLets: [] }],
+        cells: [
+          {
+            cellIndex: 0,
+            diagnostics: [],
+            inScopeLets: [
+              {
+                name: "threshold",
+                kind: "scalar",
+                cellIndex: 0,
+                type: "long",
+                value: "100",
+              },
+            ],
+          },
+        ],
         unattachedDiagnostics: [unattached],
       }),
     );
@@ -341,6 +355,15 @@ describe("LiveCheckScheduler & stale-fix guards", () => {
     await Promise.resolve();
 
     expect(states[scriptTab.id]?.scriptDiagnostics).toEqual([]);
+    expect(states[scriptTab.id]?.scriptInScopeLets).toEqual([
+      {
+        name: "threshold",
+        kind: "scalar",
+        cellIndex: 0,
+        type: "long",
+        value: "100",
+      },
+    ]);
     expect(states[scriptTab.id]?.unattachedDiagnostics).toEqual([unattached]);
 
     // Explicit `forceImmediate` runs immediately even for the same signature (e.g. Reload / Retry).

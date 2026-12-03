@@ -7,9 +7,13 @@ import {
   applyDeleteCell,
   applyMoveCell,
   applySetCellEditing,
+  applyTogglePinTab,
+  canReplaceInitialScratchpad,
   cellsEqual,
   createScratchpadTab,
   findSnippetTargetCell,
+  getClosableOtherTabIds,
+  getClosableUnpinnedTabIds,
   isPristineScratchpad,
   removeTabOnClose,
   resolveDragMove,
@@ -231,5 +235,55 @@ describe("tabHelpers", () => {
     // If the dragged cell itself was removed mid-drag, abort cleanly with null.
     const afterDeleteDragged = cells.slice(0, 2);
     expect(resolveDragMove(afterDeleteDragged, "c3", 0)).toBeNull();
+  });
+
+  it("pins and unpins tabs while keeping pinned tabs grouped at the left", () => {
+    const t1 = makeNotebookTab({ id: "t1", title: "a.dsnb", pinned: false });
+    const t2 = makeNotebookTab({ id: "t2", title: "b.dsnb", pinned: false });
+    const t3 = makeNotebookTab({ id: "t3", title: "c.dsnb", pinned: false });
+
+    // Unknown tab returns null.
+    expect(applyTogglePinTab([t1, t2], "missing")).toBeNull();
+
+    // Pinning t3 moves it to index 0 (end of pinned group).
+    const step1 = applyTogglePinTab([t1, t2, t3], "t3")!;
+    expect(step1.map((t) => [t.id, Boolean(t.pinned)])).toEqual([
+      ["t3", true],
+      ["t1", false],
+      ["t2", false],
+    ]);
+
+    // Pinning t2 appends it to the end of the pinned group (after t3).
+    const step2 = applyTogglePinTab(step1, "t2")!;
+    expect(step2.map((t) => [t.id, Boolean(t.pinned)])).toEqual([
+      ["t3", true],
+      ["t2", true],
+      ["t1", false],
+    ]);
+
+    // Unpinning t3 moves it to the start of the unpinned group (right after t2).
+    const step3 = applyTogglePinTab(step2, "t3")!;
+    expect(step3.map((t) => [t.id, Boolean(t.pinned)])).toEqual([
+      ["t2", true],
+      ["t3", false],
+      ["t1", false],
+    ]);
+
+    // Close-other / close-unpinned always exclude pinned tabs.
+    expect(getClosableOtherTabIds(step2, "t1")).toEqual([]);
+    expect(getClosableOtherTabIds(step3, "t3")).toEqual(["t1"]);
+    expect(getClosableOtherTabIds(step3, "t2")).toEqual(["t3", "t1"]);
+    expect(getClosableUnpinnedTabIds(step3)).toEqual(["t3", "t1"]);
+  });
+
+  it("does not replace a single pristine Scratchpad once pinned", () => {
+    const scratch = createScratchpadTab();
+    expect(canReplaceInitialScratchpad([scratch])).toBe(true);
+    expect(
+      canReplaceInitialScratchpad([{ ...scratch, pinned: true }]),
+    ).toBe(false);
+    expect(
+      canReplaceInitialScratchpad([scratch, makeNotebookTab({ id: "t2" })]),
+    ).toBe(false);
   });
 });

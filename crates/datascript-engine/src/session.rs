@@ -6,10 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use arrow_schema::SchemaRef;
-use datascript_compiler::hir::Hir;
 use datascript_compiler::ir::QueryPlan;
 use datascript_compiler::{
-    Analysis, Program, SchemaLookup, SchemaProvider, SourceError, SourceRef,
+    Analysis, Program, SchemaLookup, SchemaProvider, SourceError, SourceRef, StitchedProgram,
 };
 use datascript_diagnostics::codes::{DS0004, DS9001};
 use datascript_diagnostics::{Diagnostic, FileId, SourceFile};
@@ -229,19 +228,15 @@ impl Session {
         .await
         {
             Ok(analysis) => analysis,
-            Err(diagnostic) => Analysis {
-                hir: Hir::default(),
-                diagnostics: vec![diagnostic],
-                stage_schemas: Vec::new(),
-                pending_sources: Vec::new(),
-                deviations: self
-                    .engine
+            Err(diagnostic) => Analysis::from_error(
+                diagnostic,
+                self.engine
                     .capabilities()
                     .deviations
                     .iter()
                     .cloned()
                     .collect(),
-            },
+            ),
         }
     }
 
@@ -285,6 +280,39 @@ impl Session {
         )
         .await
         .unwrap_or_else(|diagnostic| self.run_stream(file, ctx, vec![diagnostic], Vec::new()))
+    }
+
+    /// Checks, plans and prepares a stitched notebook cell for streaming execution
+    /// (WEB_UI.md §3, D-064, D-067, D-076).
+    ///
+    /// Applies precise upstream `let` blocking via [`StitchedProgram::compile_cell`]:
+    /// - An unsplit upstream cell (`has_upstream_syntax_error`) checks without planning or
+    ///   executing and reports `DS1085`.
+    /// - An unused broken upstream `let` does not prevent the target cell from planning and
+    ///   running.
+    /// - A used broken upstream `let` (directly or through a chain) blocks execution with one
+    ///   `DS1085`.
+    ///
+    /// `RunStream::diagnostics` are mapped to cell [`FileId`]s with upstream diagnostics dropped
+    /// and `DS0004` added when the target cell has no query to run. Runtime diagnostics emitted
+    /// by [`RunStream::next_query`] and batch streams retain [`StitchedProgram::FILE_ID`] spans
+    /// for callers to map via [`StitchedProgram::map_diagnostics`] /
+    /// [`StitchedProgram::map_diagnostics_utf16`].
+    pub async fn start_cell(
+        &self,
+        stitched: &StitchedProgram,
+        name: &str,
+        ctx: &ExecContext,
+    ) -> RunStream {
+        catch_panic_async(
+            Some(stitched.default_file()),
+            "running the program",
+            self.start_cell_inner(stitched, name, ctx),
+        )
+        .await
+        .unwrap_or_else(|diagnostic| {
+            self.run_stream(StitchedProgram::FILE_ID, ctx, vec![diagnostic], Vec::new())
+        })
     }
 
     /// Checks, plans and runs every query in `src`. Warnings from checking are kept. Warns
@@ -408,6 +436,34 @@ impl Session {
             );
         }
         self.run_stream(file, ctx, diagnostics, program.queries)
+    }
+
+    async fn start_cell_inner(
+        &self,
+        stitched: &StitchedProgram,
+        name: &str,
+        ctx: &ExecContext,
+    ) -> RunStream {
+        let src = stitched.source(name);
+        let analysis = self.check_inner(&src, StitchedProgram::FILE_ID, ctx).await;
+        if stitched.has_upstream_syntax_error() {
+            let diagnostics = stitched.map_cell_diagnostics(&analysis);
+            return self.run_stream(StitchedProgram::FILE_ID, ctx, diagnostics, Vec::new());
+        }
+        let (program, mut diagnostics) = match stitched.compile_cell(analysis) {
+            Ok(ok) => ok,
+            Err(diagnostics) => {
+                return self.run_stream(StitchedProgram::FILE_ID, ctx, diagnostics, Vec::new());
+            }
+        };
+        if program.queries.is_empty() {
+            diagnostics.push(
+                Diagnostic::warning(DS0004, "program has no query to run")
+                    .in_file(stitched.default_file())
+                    .help("add a query, such as `from 'data.csv' | take 10`"),
+            );
+        }
+        self.run_stream(StitchedProgram::FILE_ID, ctx, diagnostics, program.queries)
     }
 
     async fn run_inner(

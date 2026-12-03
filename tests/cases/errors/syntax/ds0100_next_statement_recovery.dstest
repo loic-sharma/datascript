@@ -1,0 +1,34 @@
+# Resetting `too_deep` and `last_unclosed` per statement (D-076): after one statement hits
+# `DS0100`, following statements still report `DS0112` and parse `dynamic(...)` lists in full.
+mode: check
+schema: 'orders.csv'(order_id: string, amount: real)
+---- query
+let deep = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))));
+from 'orders.csv' | where (amount > 1;
+from 'orders.csv' | extend d = dynamic([1, bad_ident]);
+---- expected
+error[DS0100]: expression is nested too deeply
+  --> query:1:268
+  |
+1 | ...(((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))...
+  |                                            ^ more than 256 levels deep here
+  |
+  = help: split it into smaller parts with `let`
+
+error[DS0112]: unclosed `(`
+  --> query:2:27
+  |
+2 | from 'orders.csv' | where (amount > 1;
+  |                           ^          - expected `)` before this
+  |                           |
+  |                           this `(` is never closed
+  |
+  = help: add `)` where the bracketed part ends
+
+error[DS0230]: `dynamic(...)` only accepts literal values, not expressions
+  --> query:3:44
+  |
+3 | from 'orders.csv' | extend d = dynamic([1, bad_ident]);
+  |                                            ^^^^^^^^^ expected a JSON literal, found `bad_ident`
+  |
+  = help: write a JSON literal inside `dynamic(...)`, such as `dynamic({"a": 1})` or `dynamic([1, 2])`

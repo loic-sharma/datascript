@@ -696,15 +696,38 @@ async fn ds1085_propagation_statement_vs_cell_mode_bindings_and_ds0004_suppressi
         .await
         .unwrap();
 
-    // 1. Broken upstream `let` emits ONE `DS1085` even when the target cell does not reference it,
-    //    and omits upstream errors themselves.
+    // 1. Broken upstream `let` emits ONE `DS1085` when the target cell uses it (directly,
+    //    indirectly, as a table, or as a `take n` constant), and omits upstream errors themselves;
+    //    when the target cell does NOT use it (or a column shadows it), the target cell executes
+    //    cleanly and streams rows (M4-11, D-076).
     let cells_broken_let = vec![
         Cell::markdown("# Setup"),
-        Cell::datascript("let bad = 1 + 'oops';\nlet also_bad = 2 + 'nope';"),
+        Cell::datascript(
+            "let bad = 1 + 'oops';\n\
+             let also_bad = 2 + 'nope';\n\
+             let bad_tbl = from 'data/orders.csv' | where amount > 'nope';\n\
+             let amount = 1 + 'shadowed';",
+        ),
+        Cell::datascript("let indirect = bad + 1;"),
         Cell::datascript("from 'data/orders.csv' | extend x = bad | take 1"),
-        Cell::datascript("from 'data/orders.csv' | take 1"),
+        Cell::datascript("from 'data/orders.csv' | where amount > indirect | take 1"),
+        Cell::datascript("from bad_tbl | take 1"),
+        Cell::datascript("from 'data/orders.csv' | take amount"),
+        Cell::datascript("from 'data/orders.csv' | where amount > 0 | take 1"),
     ];
-    for (run_id, target) in [("r-uses-bad", 2usize), ("r-ignores-bad", 3usize)] {
+
+    // Blocking targets: direct scalar, indirect chain, tabular, and `take` constant.
+    for (run_id, target, expected_msg, expected_primary_cell_text) in [
+        ("r-uses-bad", 3usize, "`bad` (cell 2)", "bad"),
+        (
+            "r-uses-indirect",
+            4usize,
+            "`bad` (cell 2) has errors (used via `indirect`)",
+            "indirect",
+        ),
+        ("r-uses-bad-tbl", 5usize, "`bad_tbl` (cell 2)", "bad_tbl"),
+        ("r-uses-take-const", 6usize, "`amount` (cell 2)", "amount"),
+    ] {
         send_client(
             &mut ws,
             &WsClientMessage::Run(WsRunRequest {
@@ -738,9 +761,15 @@ async fn ds1085_propagation_statement_vs_cell_mode_bindings_and_ds0004_suppressi
         assert_eq!(ds1085s.len(), 1, "{run_id}: {:?}", done.2);
         assert_eq!(ds1085s[0].cell_index, Some(target));
         assert!(
-            ds1085s[0].message.contains("`bad` (cell 2)"),
-            "{}",
+            ds1085s[0].message.contains(expected_msg),
+            "{run_id}: expected `{expected_msg}` in `{}`",
             ds1085s[0].message
+        );
+        let p = &ds1085s[0].primary.as_ref().expect("primary").span;
+        assert_eq!(
+            &cells_broken_let[target].text[p.start as usize..p.end as usize],
+            expected_primary_cell_text,
+            "{run_id}"
         );
         // Secondary label points back to upstream cell 1.
         assert_eq!(ds1085s[0].secondary.len(), 1);
@@ -752,6 +781,160 @@ async fn ds1085_propagation_statement_vs_cell_mode_bindings_and_ds0004_suppressi
             done.2
         );
     }
+
+    // Non-blocking target (cell 7): ignores `bad`/`also_bad`/`bad_tbl` and resolves `amount` to
+    // the column rather than broken `let amount` -> executes cleanly and streams 1 row!
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-ignores-bad".into(),
+            path: None,
+            cells: cells_broken_let,
+            target_cell_index: 7,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-ignores-bad").await;
+    let done = frames
+        .iter()
+        .find_map(|f| match f {
+            Frame::Json(WsServerMessage::Done {
+                ok,
+                result_count,
+                diagnostics,
+                ..
+            }) => Some((*ok, *result_count, diagnostics)),
+            _ => None,
+        })
+        .expect("Done");
+    assert!(
+        done.0,
+        "unused broken upstream lets must not block: {:?}",
+        done.2
+    );
+    assert_eq!(done.1, 1);
+    assert!(done.2.is_empty(), "{:?}", done.2);
+
+    // 1b. Duplicate upstream `let` (`DS1003`) blocks when used and succeeds when unused, and
+    //     boundary `DS0106` blocks when the broken `let` is used and succeeds when unused.
+    let cells_dup = vec![
+        Cell::datascript("let dup = 10;"),
+        Cell::datascript("let dup = 20;"),
+        Cell::datascript("from 'data/orders.csv' | where amount > dup | take 1"),
+        Cell::datascript("from 'data/orders.csv' | take 1"),
+    ];
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-dup-used".into(),
+            path: None,
+            cells: cells_dup.clone(),
+            target_cell_index: 2,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-dup-used").await;
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::Done {
+            ok: false,
+            result_count: 0,
+            diagnostics,
+            ..
+        }) if diagnostics.len() == 1
+            && diagnostics[0].code == "DS1085"
+            && diagnostics[0].message.contains("`dup` (cell 2)")
+    )));
+
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-dup-unused".into(),
+            path: None,
+            cells: cells_dup,
+            target_cell_index: 3,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-dup-unused").await;
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::Done {
+            ok: true,
+            result_count: 1,
+            diagnostics,
+            ..
+        }) if diagnostics.is_empty()
+    )));
+
+    let cells_boundary = vec![
+        Cell::datascript("let a = 1\nlet b = 2"),
+        Cell::datascript("from 'data/orders.csv' | where amount > a | take 1"),
+        Cell::datascript("from 'data/orders.csv' | where amount > b | take 1"),
+    ];
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-boundary-used".into(),
+            path: None,
+            cells: cells_boundary.clone(),
+            target_cell_index: 1,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-boundary-used").await;
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::Done {
+            ok: false,
+            result_count: 0,
+            diagnostics,
+            ..
+        }) if diagnostics.len() == 1
+            && diagnostics[0].code == "DS1085"
+            && diagnostics[0].message.contains("`a` (cell 1)")
+    )));
+
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-boundary-unused".into(),
+            path: None,
+            cells: cells_boundary,
+            target_cell_index: 2,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-boundary-unused").await;
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::Done {
+            ok: true,
+            result_count: 1,
+            diagnostics,
+            ..
+        }) if diagnostics.is_empty()
+    )));
 
     // 2. Upstream query error (not a `let`) and upstream `let` warning NEVER block target cell.
     let cells_upstream_query_err = vec![

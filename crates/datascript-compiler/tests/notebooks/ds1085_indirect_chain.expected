@@ -1,0 +1,11 @@
+error[DS1085]: cannot run this cell because `threshold` (cell 2) has errors (used via `big` -> `adjusted`)
+  --> cell 5:1:6
+  |
+1 | from big
+  |      ^^^ depends on broken `threshold`
+  --> cell 2:1:1
+  |
+1 | let threshold = 1 + "bad";
+  | ------------------------- `threshold` is defined here
+  |
+  = help: fix the error in cell 2, then run this cell again

@@ -11,6 +11,7 @@ export interface MenuContentProps {
   align?: "start" | "center" | "end";
   side?: "top" | "right" | "bottom" | "left";
   sideOffset?: number;
+  onCloseAutoFocus?: (event: Event) => void;
   className?: string;
 }
 
@@ -22,6 +23,7 @@ export function MenuContent({
   align = "start",
   side = "bottom",
   sideOffset = 4,
+  onCloseAutoFocus,
   className,
 }: MenuContentProps) {
   return (
@@ -30,6 +32,7 @@ export function MenuContent({
         align={align}
         side={side}
         sideOffset={sideOffset}
+        onCloseAutoFocus={onCloseAutoFocus}
         className={cn(
           "z-50 min-w-[220px] p-1 rounded-lg border border-border-default bg-surface-overlay shadow-overlay outline-none",
           className,

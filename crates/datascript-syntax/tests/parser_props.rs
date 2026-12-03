@@ -532,3 +532,19 @@ fn long_comparison_chain_gives_one_error() {
     assert_eq!(codes, ["DS0101"]);
     assert!(parse.errors[0].message.contains("cannot be chained"));
 }
+
+/// A `dynamic({...})` object hitting a stop token before a key must never emit an empty
+/// `DYNAMIC_ENTRY` node (regression for `fragments_parse` on `"null&&dynamic({;"`).
+#[test]
+fn dynamic_object_stop_tokens_never_emit_empty_nodes() {
+    for text in [
+        "null&&dynamic({;",
+        "dynamic({,})",
+        "dynamic({)",
+        "dynamic({])",
+        "dynamic({",
+        "dynamic({let x = 1;})",
+    ] {
+        check(text).unwrap_or_else(|e| panic!("failed on {text:?}: {e}"));
+    }
+}
