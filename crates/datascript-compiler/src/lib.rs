@@ -38,7 +38,7 @@ pub mod source;
 pub mod stitch;
 pub mod types;
 
-pub use binder::StageSchema;
+pub use binder::{LetRef, StageSchema};
 pub use capabilities::Capabilities;
 pub use catalog::{FunctionCatalog, FunctionDef, FunctionKind};
 pub use ir::Program;
@@ -54,7 +54,9 @@ pub use stitch::{
 pub use types::Type;
 
 use datascript_diagnostics::codes::DS9001;
-use datascript_diagnostics::{Diagnostic, DiagnosticSink, Diagnostics, FileId, SourceFile};
+use datascript_diagnostics::{
+    Diagnostic, DiagnosticSink, Diagnostics, FileId, MAX_ERRORS_PER_FILE, SourceFile,
+};
 
 /// What [`check`] found out about a program.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,12 +73,38 @@ pub struct Analysis {
     /// The rules of LANGUAGE.md the engine does not follow, from [`Capabilities::deviations`],
     /// for frontends to show. They produce no diagnostic.
     pub deviations: Vec<capabilities::Deviation>,
+    /// Every `let` reference resolved by the binder, in binding order (M4-11).
+    pub let_refs: Vec<LetRef>,
+    /// Uncapped sorted/deduplicated diagnostics, populated only when the per-file error cap
+    /// (`MAX_ERRORS_PER_FILE`) truncated `diagnostics`, so notebook cell stitching can drop
+    /// upstream errors before capping target-cell errors.
+    pub(crate) uncapped_diagnostics: Option<Vec<Diagnostic>>,
 }
 
 impl Analysis {
+    /// Builds an [`Analysis`] holding a single error diagnostic (for example, a caught panic).
+    pub fn from_error(diagnostic: Diagnostic, deviations: Vec<capabilities::Deviation>) -> Self {
+        Analysis {
+            hir: hir::Hir::default(),
+            diagnostics: vec![diagnostic],
+            stage_schemas: Vec::new(),
+            pending_sources: Vec::new(),
+            deviations,
+            let_refs: Vec::new(),
+            uncapped_diagnostics: None,
+        }
+    }
+
     /// Whether any diagnostic is an error.
     pub fn has_errors(&self) -> bool {
         self.diagnostics.iter().any(Diagnostic::is_error)
+    }
+
+    /// Every sorted, deduplicated diagnostic before the per-file error cap was applied.
+    pub(crate) fn uncapped_diagnostics(&self) -> &[Diagnostic] {
+        self.uncapped_diagnostics
+            .as_deref()
+            .unwrap_or(&self.diagnostics)
     }
 }
 
@@ -108,12 +136,21 @@ pub fn check(
     {
         diagnostics.emit(d);
     }
+    let uncapped = diagnostics.finish_uncapped();
+    let error_count = uncapped.iter().filter(|d| d.is_error()).count();
+    let (diagnostics, uncapped_diagnostics) = if error_count > MAX_ERRORS_PER_FILE {
+        (Diagnostics::cap_errors(uncapped.clone()), Some(uncapped))
+    } else {
+        (uncapped, None)
+    };
     Analysis {
         hir,
-        diagnostics: diagnostics.finish(),
+        diagnostics,
         stage_schemas: binder.stage_schemas,
         pending_sources: binder.pending.into_iter().collect(),
         deviations: caps.deviations.iter().cloned().collect(),
+        let_refs: binder.let_refs,
+        uncapped_diagnostics,
     }
 }
 

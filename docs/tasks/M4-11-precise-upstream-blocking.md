@@ -1,8 +1,8 @@
 # M4-11 — Notebooks: block a cell run only on the upstream `let`s it uses
 
-**Status:** todo
+**Status:** done — recorded binder `LetRef`s on `Analysis`, implemented precise dependency-graph `DS1085` blocking (with indirect chains, duplicate `DS1003`, column-vs-`let` lookup order, and `StitchedProgram::compile_cell` + `Session::start_cell`) while keeping unsplit upstream cells on `CellRunPlan::CheckOnly`, updated compiler/server tests and snapshots, and documented D-076 in `DECISIONS.md`, `WEB_UI.md`, `WEB_UI_WIRE.md`, and `LANGUAGE.md`.
 **Depends on:** M4-08, M4-10
-**Crates:** `datascript-compiler`, `datascript-server`
+**Crates:** `datascript-compiler`, `datascript-engine`, `datascript-server` (plus small fixes in `datascript-diagnostics` and `datascript-syntax`)
 **Diagnostic codes:** none (reuses `DS1085` from M4-08's block, D-018)
 
 ## Goal
@@ -30,14 +30,14 @@ edge cases. Design it with the binder in hand and settle each one in DECISIONS.m
   `datascript-compiler`.
 
 ## Acceptance criteria
-- [ ] A broken upstream `let` the target does not use no longer blocks the run; one it uses
+- [x] A broken upstream `let` the target does not use no longer blocks the run; one it uses
       directly, through a chain, as a table, or as a `take n` constant still gives one `DS1085`
       (naming the chain when indirect); a column named like a broken `let` does not block.
-- [ ] Live check output is unchanged, and the M4-08 and M4-10 `DS1085` tests (and M5-02's, if
+- [x] Live check output is unchanged, and the M4-08 and M4-10 `DS1085` tests (and M5-02's, if
       done) are updated to the new rule.
-- [ ] WEB_UI.md §3, LANGUAGE.md §2.1 and D-064 describe the new rule.
+- [x] WEB_UI.md §3, LANGUAGE.md §2.1 and D-064 describe the new rule.
 
 ## Carried over
-- [ ] (from M4-08) Keep unsplit upstream cells (which might hide a `let` that the target references) routed through `CellRunPlan::CheckOnly` (D-067) so `Session::start` never executes a cell behind an unparseable upstream cell.
+- [x] (from M4-08) Keep unsplit upstream cells (which might hide a `let` that the target references) routed through `CellRunPlan::CheckOnly` (D-067) so `Session::start` never executes a cell behind an unparseable upstream cell.
 
 ## Follow-ups

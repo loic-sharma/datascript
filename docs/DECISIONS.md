@@ -1152,13 +1152,12 @@ box (full specification in [WEB_UI.md](WEB_UI.md); language rules in
 - **Cross-cell `let` scope & `DS1085`**: top-to-bottom lexical order keeping `DS1003` no-shadowing
   (D-007) so `.dsnb` notebooks stay 1:1 with `.ds` scripts. Live `POST /api/check` checks the whole
   notebook in one pass; single-cell runs, exports and IDE requests prepend **every** upstream `let`
-  (the same `let`s live check binds), and `StitchedProgram` emits one `DS1085` when any upstream
+  (the same `let`s live check binds), and `StitchedProgram` emits one `DS1085` when an upstream
   `let` has an error, instead of repeating upstream errors. Warnings and upstream queries do not
-  block. This is deliberately coarse: a broken `let` blocks every cell below it, even ones that
-  don't use it. An earlier draft blocked only on the `let`s a cell uses; four review rounds kept
-  finding binder-level edge cases (column vs `let` lookup order, duplicates, spans of text left out
-  of the program), so that refinement moved to M4-11, to be designed with the binder in hand. The
-  rule and the diagnostic's shape are defined once in [WEB_UI.md §3](WEB_UI.md#upstream-let-prepending--ds1085). Lazy
+  block. M4 v1 was deliberately coarse (blocking on any broken upstream `let`); **amended by
+  D-076 (M4-11)** to block only on upstream `let`s the target cell actually uses (directly or
+  through a chain) plus unsplit upstream cells. The rule and the diagnostic's shape are defined
+  once in [WEB_UI.md §3](WEB_UI.md#upstream-let-prepending--ds1085). Lazy
   `let` re-scans are surfaced via distinct `SourceRef` counts (`PlanNode::Scan`) per result;
   `let`-only validation suppresses `DS0004`.
 - **Auth, persistence, CSP & workspace safety**: `ds ui` exchanges the launch `?token=` for an
@@ -1232,7 +1231,10 @@ operator, and the menu lists only what the server can write.
   `StitchedProgram::into_run_plan` returns `CellRunPlan::Execute(program)` or
   `CellRunPlan::CheckOnly(program)`, making run and export callers branch at compile time so
   `CheckOnly` runs `Session::check` (never `Session::start`) and still reports the earliest broken
-  upstream statement in document order.
+  upstream statement in document order. *(Amended by D-076 (M4-11): per-`let` boundary errors
+  `DS0106`/`DS0153` are tracked per upstream `let` and enforced by `StitchedProgram::compile_cell`
+  / `Session::start_cell` so unused broken `let`s do not block, while unsplit upstream cells —
+  top-level `ERROR` nodes and `DS0006` — remain on `CellRunPlan::CheckOnly`.)*
 *(M4-08, 2026-11-28.)*
 
 ### D-068 — Plain error envelopes for `datascript-server` HTTP/WS request errors (M4-01, M4-20, M4-10)
@@ -1545,6 +1547,67 @@ carrying Arrow's canonical extension type `arrow.json` in field metadata (D-024)
   optional trailing commas are accepted in arrays and objects (D-059). Duplicate keys in
   `dynamic({...})` are allowed with **last wins** and no diagnostic, uniform with D-061 and KQL.
 *(M2-03 design review, 2026-11-30.)*
+
+### D-076 — Precise upstream `let` blocking in notebooks via binder-recorded `LetRef`s (M4-11)
+**Accepted.** Amends D-064 and D-067 ([WEB_UI.md §3](WEB_UI.md#upstream-let-prepending--ds1085),
+[LANGUAGE.md §2.1](LANGUAGE.md#21-notebooks-dsnb)) so running one notebook cell blocks on a broken
+upstream `let` only when the target cell actually uses it, directly or through a chain of upstream
+`let`s, while keeping live whole-notebook checking unchanged.
+
+- **Keep every upstream `let` in the stitched program.** `StitchedProgram::for_cell` still prepends
+  every upstream `let` in document order, so scoping, `DS1003` duplicate handling, and span mapping
+  remain identical to live check (no spans are ever lost for excluded declarations). Because
+  `plan::plan_query` plans only `analysis.hir.queries()` — and `for_cell` omits upstream queries —
+  unused broken upstream `let`s never enter any query plan, so `StitchedProgram::compile_cell`
+  (wrapped by `Session::start_cell`) plans and runs the target cell directly when no used upstream
+  `let` is broken.
+- **Exact lookup order comes from the binder (`Analysis::let_refs`).** Rather than guessing from
+  syntax, the binder records a `LetRef { span, name, def_span }` at every site where it actually
+  resolves an identifier to `self.lets`: `Binder::name_ref` (only reached after `Cols::Known`
+  column lookup, so a column named like a broken `let` never blocks, while under `Cols::Unknown`
+  the `let` wins), `Binder::bind_source` (table positions: `from`, `join`, `union`, parenthesized
+  sources), and `Binder::const_value_of` (constant positions: `take n`, `top n`, scalar `render`
+  properties). Speculative broken-node stage-schema guards (D-060) truncate `let_refs` alongside
+  `diagnostics`. `LetEntry::Table` in a scalar position is not recorded because it already emits
+  `DS1006` directly in the current statement.
+- **Direct errors, indirect chains, and `DS1085` wording.** Any error-severity diagnostic inside an
+  upstream `let`'s stitched span (including typed-but-failing `let`s such as `DS4004`, `DS4001`, or
+  a broken tabular `let` with known columns) or a per-`let` boundary error (`DS0106`, `DS0153`)
+  marks that `let`'s name as directly broken at its earliest failing upstream statement. Active
+  (first-defined) upstream `let` dependencies form a DAG from `Analysis::let_refs`, and BFS from
+  each target-cell reference into upstream `let`s finds all reachable broken root causes and their
+  shortest chains. When multiple blocks exist, one `DS1085` is emitted for the earliest root cause
+  in document order, breaking ties by shortest chain (direct beats indirect) then earliest reference
+  in the target cell. Indirect uses append `(used via \`c\` -> \`b\`)` to the message and label the
+  primary span ``depends on broken `a` `` while keeping the single secondary jump label on the root
+  cause.
+- **Duplicates (`DS1003`).** With `let a` declared twice upstream, live check keeps the first
+  binding and reports `DS1003` on the second. Using `a` (directly or through a chain) blocks with
+  `DS1085` pointing at the duplicate declaration so a cell cannot silently run against the earlier
+  value while the user expects the second; cells that do not use `a` (or where a column shadows `a`)
+  run normally. Only the active (first) binding's RHS contributes outgoing dependency edges, so an
+  unrelated broken `let` referenced inside a duplicate's RHS is never blamed.
+- **Unsplit upstream cells and unnamed `let`s still block unconditionally.** Top-level `ERROR`
+  nodes (`)))`) and unclosed block comments (`DS0006`) stay routed through
+  `CellRunPlan::CheckOnly` (D-067) so `Session::start` / `Session::start_cell` never executes behind
+  an unparseable upstream cell that might hide a `let`; unnamed broken upstream `let`s (`let = 1;`)
+  likewise block unconditionally because their intended binding name is unknown. Per-`let` boundary
+  errors (`DS0106`, `DS0153`) move from `CheckOnly` to per-`let` tracking enforced by
+  `compile_cell` / `Session::start_cell`, so an unused `let` with a missing semicolon no longer
+  blocks unrelated cells.
+- **Shared implementation for parity.** All dependency resolution, `DS1085` construction, and
+  query planning live in `datascript-compiler` (`StitchedProgram::map_cell_diagnostics` and
+  `StitchedProgram::compile_cell`), exposed to runtimes through `datascript_engine::Session::start_cell`,
+  so `datascript-server` (WS runs and M4-14 exports) and `datascript-wasm` (M5-02) share one
+  `wasm32`-compatible implementation.
+- **Per-statement parser recovery reset (`too_deep` / `last_unclosed`).** Previously
+  `grammar::program` never cleared `Parser::too_deep` or `last_unclosed` after a statement hit
+  `DS0100` (>256 nesting levels), which caused later statements in the same program (or a target
+  cell behind an unused upstream `DS0100` `let`) to skip `DS0112` unclosed-bracket diagnostics and
+  truncate `dynamic(...)` lists (`grammar::dynamic_list` checks `p.too_deep`). Resetting both flags
+  at each statement boundary fixes the cross-cell leak and also improves single-file `.ds` and
+  live-check recovery after `DS0100` (`tests/cases/errors/syntax/ds0100_next_statement_recovery.dstest`).
+*(M4-11, 2026-12-02.)*
 
 ## Proposed (open questions)
 

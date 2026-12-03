@@ -59,7 +59,6 @@ PROGRAM@0..67
       L_PAREN@60..61 "("
       DYNAMIC_OBJECT@61..64
         L_BRACE@61..62 "{"
-        DYNAMIC_ENTRY@62..62
         COMMA@62..63 ","
         R_BRACE@63..64 "}"
       R_PAREN@64..65 ")"

@@ -244,28 +244,40 @@ restating it.
   statement from the DataScript cells above it**, in document order, followed by the part of cell
   $k$ being run. Upstream query statements are left out. Because these are the same `let`s live
   check binds, scoping, duplicates (`DS1003`), and lookup order behave exactly as in live check.
-- **`DS1085`** (error) blocks the run, and nothing else in it runs, when **any upstream `let`
-  statement has an error-severity diagnostic** (lexical, syntax, or semantic, including `DS1003`),
-  or an upstream cell has a syntax error that prevents splitting it into statements (it might hide
-  a `let`). The run reports one `DS1085`, naming the first broken upstream statement in document
-  order. A run never shows diagnostics located in upstream text (errors or warnings): live check
-  already shows them on their own cells.
-  Errors in upstream query statements and warnings anywhere never block. Errors in cell $k$
-  itself are reported normally.
-- **This is deliberately coarse**: a typo in any upstream `let` blocks every cell below it, even a
-  cell that doesn't use it, until the typo is fixed (live check underlines it immediately).
-  Blocking only on the `let`s a cell actually uses is follow-up work, tracked in
-  [M4-11](tasks/M4-11-precise-upstream-blocking.md).
+- **`DS1085`** (error) blocks the run, and nothing else in it runs, when:
+  1. **an upstream `let` that cell $k$ actually uses** — directly, or transitively through a chain
+     of active upstream `let`s — has an error-severity diagnostic (lexical, syntax, semantic,
+     boundary `DS0106`/`DS0153`, or duplicate upstream `DS1003` on that `let`'s name); or
+  2. **an upstream cell cannot be split into statements** (top-level syntax error or unclosed block
+     comment `DS0006`, routed through `CellRunPlan::CheckOnly`, D-067) or has an unnamed `let`
+     syntax error (`let = 1;`), because its intended binding names cannot be known.
+
+  A broken upstream `let` that cell $k$ does **not** use (including one shadowed by a column of
+  the same name in a row expression with known columns) does not block: cell $k$ still plans and
+  executes (`StitchedProgram::compile_cell` / `Session::start_cell`, D-076). Lookup order matches
+  live check in every position (columns win over scalar `let`s under known columns; `let`s win
+  under unknown columns, in table positions, and in constant positions such as `take n` and scalar
+  `render` properties). The run reports one `DS1085`, naming the earliest blocking upstream cause
+  in document order (breaking ties by shortest chain, then earliest reference in cell $k$). A run
+  never shows diagnostics located in upstream text (errors or warnings): live check already shows
+  them on their own cells. Errors in upstream query statements and warnings anywhere never block.
+  Errors in cell $k$ itself are reported normally.
 - **`DS1085` shape** (DIAGNOSTICS.md style):
-  - message: ``cannot run this cell because `orders` (cell 2) has errors`` (or ``because cell 2
-    has a syntax error`` when no `let` name is known);
-  - primary span: the first reference in cell $k$ to the broken `let`'s name, or else cell $k$'s
-    first statement;
-  - secondary label: the broken upstream statement (`` `orders` is defined here ``);
+  - message:
+    - direct use: ``cannot run this cell because `orders` (cell 2) has errors``;
+    - indirect use through a chain (`big` → `adjusted` → broken `threshold`):
+      ``cannot run this cell because `threshold` (cell 2) has errors (used via `big` -> `adjusted`)``;
+    - unsplit upstream cell or unnamed `let`: ``cannot run this cell because cell 2 has a syntax error``;
+  - primary span: the resolved reference in cell $k$ (labelled `references broken binding` when
+    direct, or ``depends on broken `threshold` `` when indirect), or cell $k$'s first statement
+    (`blocked by upstream error`) for an unsplit upstream cell or unnamed `let`;
+  - secondary label: the broken upstream statement (`` `orders` is defined here ``, or
+    `syntax error here` for an unsplit upstream cell or unnamed `let`);
   - help: ``fix the error in cell 2, then run this cell again``. The web UI renders the secondary
     label as a jump link to that cell.
-- **What the target cell contributes**: `Session::start` checks the whole program and runs nothing
-  if it has any error, so the part of cell $k$ included decides what in the cell can block a run:
+- **What the target cell contributes**: `Session::start_cell` checks the stitched program and runs
+  nothing if cell $k$ or any upstream `let` it uses has an error (unused broken upstream `let`s are
+  ignored), so the part of cell $k$ included decides what in the cell can block a run:
   - **Run cell** (`mode: "cell"`) includes every statement of cell $k$. An error in any of them
     blocks the whole cell run (no partial results), reported on that statement.
   - **Run statement at cursor** (`mode: "statement"`) and **Export full result** include cell
