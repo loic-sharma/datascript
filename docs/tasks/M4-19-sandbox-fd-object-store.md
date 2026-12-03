@@ -28,3 +28,7 @@ path string to `LocalFileSystem` after checking it.
       passes.
 
 ## Follow-ups
+- Tracked as [M4-34](M4-34-windows-sandbox-handle-opens.md): close the residual Windows-only
+  intermediate-directory double-swap TOCTOU window (and avoid rejecting cloud-synced / dedup
+  reparse points) using `GetFinalPathNameByHandleW` or `NtCreateFile` with `RootDirectory` via
+  `windows-sys`.

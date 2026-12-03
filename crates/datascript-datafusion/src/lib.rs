@@ -266,6 +266,13 @@ impl Engine for DataFusionEngine {
                                     &ReadProblem::IsDirectory,
                                 ));
                             }
+                            Err(sandbox_store::OpenError::NotRegularFile) => {
+                                return Err(unreadable(
+                                    scan.span,
+                                    &file.shown,
+                                    &ReadProblem::Io("not a regular file".into()),
+                                ));
+                            }
                             Err(sandbox_store::OpenError::Io(e)) => {
                                 return Err(unreadable(
                                     scan.span,

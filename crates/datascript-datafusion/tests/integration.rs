@@ -1365,3 +1365,74 @@ fn sandbox_concurrent_symlink_race_never_leaks_outside_data() {
     stop.store(true, Ordering::Relaxed);
     swapper.join().unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn sandbox_relative_symlinks_climbing_through_root_and_back_succeed() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    let sub = root.join("sub");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+
+    std::fs::write(root.join("v2.csv"), "n\n42\n").unwrap();
+    std::fs::write(sub.join("x.csv"), "n\n7\n").unwrap();
+    std::fs::write(outside.join("secret.csv"), "n\n999\n").unwrap();
+
+    // Relative symlinks that step up through `root`'s parent and straight back inside `root`.
+    symlink("../root/v2.csv", root.join("latest.csv")).unwrap();
+    symlink("../root/sub", root.join("cur")).unwrap();
+    // Escaping relative symlink must still fail with DS3007.
+    symlink("../outside/secret.csv", root.join("escape.csv")).unwrap();
+
+    let session = session();
+    let ctx = sandboxed(&root, &root);
+
+    assert_eq!(
+        run_ok(&session, "from 'latest.csv'", &ctx),
+        ["n\nlong\n----\n  42\n"]
+    );
+    assert_eq!(
+        run_ok(&session, "from 'cur/x.csv'", &ctx),
+        ["n\nlong\n----\n   7\n"]
+    );
+    assert_fails_with(&run(&session, "from 'escape.csv'", &ctx), DS3007);
+}
+
+#[test]
+fn object_store_read_failure_after_execute_is_ds3008() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+
+    // Deleting the file after `execute()` returns the lazy `ResultStream` hits
+    // `DataFusionError::ObjectStore` during `get()` in both unsandboxed and sandboxed modes.
+    for is_sandboxed in [false, true] {
+        let data = root.join("gone.csv");
+        std::fs::write(&data, "n\n1\n").unwrap();
+
+        let engine: Arc<dyn Engine> = Arc::new(DataFusionEngine::default());
+        let session = Session::new(Arc::clone(&engine), Arc::new(FixedClock(0)));
+        let run_ctx = if is_sandboxed {
+            sandboxed(&root, &root)
+        } else {
+            ctx(&root)
+        };
+        let program =
+            block_on(session.compile(&src("from 'gone.csv'"), FileId(0), &run_ctx)).unwrap();
+        let stream = block_on(engine.execute(&program.queries[0], &run_ctx)).unwrap();
+
+        std::fs::remove_file(&data).unwrap();
+
+        let err = block_on(stream.collect(None)).expect_err("deleted file must fail");
+        assert_eq!(err.code, DS3008, "sandboxed={is_sandboxed}: {err:#?}");
+        assert_eq!(err.message, "cannot read `gone.csv`");
+        assert!(
+            said(&err).contains("this source could not be read"),
+            "sandboxed={is_sandboxed}: {err:#?}"
+        );
+    }
+}

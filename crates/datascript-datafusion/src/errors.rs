@@ -12,7 +12,7 @@ use std::fmt;
 use datafusion::arrow::error::ArrowError;
 use datafusion::error::DataFusionError;
 use datascript_compiler::SourceRef;
-use datascript_diagnostics::codes::{DS3007, DS3008, DS4002, DS4003, DS4004};
+use datascript_diagnostics::codes::{DS3008, DS4002, DS4003, DS4004};
 use datascript_diagnostics::{Diagnostic, Span};
 
 use crate::checked::ValueOutOfRange;
@@ -186,9 +186,10 @@ impl ErrorContext {
                     &escape.root,
                 );
             }
-            return Diagnostic::error(DS3007, "a source is outside the allowed root directory")
-                .primary(fallback, "path resolves outside the root")
-                .note(format!("only files inside `{}` can be read", escape.root));
+            return datascript_compiler::source::outside_sandbox_unknown_source_diagnostic(
+                fallback,
+                &escape.root,
+            );
         }
         if let Some(out_of_range) = find_cause::<ValueOutOfRange>(error) {
             let span = match self.scans.as_slice() {
@@ -332,5 +333,45 @@ fn walk<'a>(error: &'a (dyn Error + 'static), visit: &mut dyn FnMut(&'a (dyn Err
     }
     if let Some(source) = error.source() {
         walk(source, visit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datascript_diagnostics::FileId;
+    use datascript_diagnostics::codes::DS3007;
+
+    #[test]
+    fn unmatched_multi_scan_escape_uses_shared_fallback_ds3007() {
+        let span = Span::new(FileId(0), 0, 10);
+        let ctx = ErrorContext {
+            scans: vec![
+                ScanInfo {
+                    span,
+                    source: SourceRef::Path("a.csv".into()),
+                    display: "a.csv".into(),
+                    urls: vec!["root/a.csv".into()],
+                },
+                ScanInfo {
+                    span,
+                    source: SourceRef::Path("b.csv".into()),
+                    display: "b.csv".into(),
+                    urls: vec!["root/b.csv".into()],
+                },
+            ],
+        };
+        let err =
+            DataFusionError::ObjectStore(Box::new(datafusion::object_store::Error::Generic {
+                store: "SandboxedObjectStore",
+                source: Box::new(OutsideSandboxError {
+                    root: "/sandbox".into(),
+                    location: Some("root/other_prefix".into()),
+                }),
+            }));
+        let d = ctx.diagnostic(span, &err);
+        assert_eq!(d.code, DS3007);
+        assert_eq!(d.message, "a source is outside the allowed root directory");
+        assert_eq!(d.notes, ["only files inside `/sandbox` can be read"]);
     }
 }

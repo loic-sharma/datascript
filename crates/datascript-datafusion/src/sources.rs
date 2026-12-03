@@ -570,6 +570,10 @@ fn single_file(path: &str, ctx: &ExecContext) -> Result<(PathBuf, String), Sourc
                 file: shown,
                 problem: ReadProblem::IsDirectory,
             }),
+            Err(crate::sandbox_store::OpenError::NotRegularFile) => Err(SourceError::Unreadable {
+                file: shown,
+                problem: ReadProblem::Io("not a regular file".into()),
+            }),
             Err(crate::sandbox_store::OpenError::NotFound) => Err(SourceError::NotFound {
                 nearby: crate::sandbox_store::list_nearby_files_in_sandbox(root, &resolved),
             }),

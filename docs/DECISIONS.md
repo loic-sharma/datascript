@@ -111,7 +111,8 @@ want it. The CLI and REPL are not sandboxed (the user runs them on their own fil
     the root and matches the open handle's file identity (`same-file`). Because safe Rust
     (`unsafe_code = "forbid"`) does not expose handle-relative `NtCreateFile` or
     `GetFinalPathNameByHandleW`, an intermediate directory swapped out and back in between open and
-    re-canonicalization remains a residual Windows-only limitation.
+    re-canonicalization (and rejecting non-symlink reparse points such as OneDrive cloud
+    placeholders) remains a residual Windows-only limitation, tracked as M4-34.
   - *Glob discovery:* `SandboxedGlob` validates each directory and entry against the canonical root
     before descending; every subsequent schema read and query execution read of matched files goes
     through `SandboxedObjectStore`, so a directory swap during glob discovery still cannot read
