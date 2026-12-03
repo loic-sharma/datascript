@@ -12,11 +12,21 @@ export const MAX_SCAN_DEPTH = 4;
 export const MAX_PICKER_SCAN_DIRS = 120;
 export const MAX_PICKER_SCAN_DEPTH = 8;
 export const MAX_PREVIEW_DATA_FILES = 20;
+/** Default concurrency cap for parallel directory tree scans (M4-02 carry-over). */
+export const DEFAULT_SCAN_CONCURRENCY = 6;
 
 export type ListFilesFn = (
   dir: string,
   options?: { includeHidden?: boolean },
 ) => Promise<FileEntry[]>;
+
+async function runBoundedWorkers(
+  concurrency: number,
+  worker: () => Promise<void>,
+): Promise<void> {
+  const count = Math.max(1, Math.floor(concurrency));
+  await Promise.all(Array.from({ length: count }, () => worker()));
+}
 
 export interface WorkspaceTreeSummary {
   readonly workspaceFolders: readonly string[];
@@ -87,11 +97,13 @@ export interface RunWorkspaceTreeScanOptions {
   readonly onRootLoaded?: (rootEntries: FileEntry[]) => void;
   readonly maxScanDirs?: number;
   readonly maxScanDepth?: number;
+  readonly concurrency?: number;
 }
 
 /**
- * Performs a bounded breadth-first scan of the workspace starting at `""`, then reloads any
- * currently expanded directories that fell outside the BFS budget. Returns `null` if superseded
+ * Performs a bounded parallel breadth-first scan of the workspace starting at `""` (capped at
+ * `concurrency` concurrent `listFiles` calls, defaulting to 6), then reloads any currently
+ * expanded directories that fell outside the BFS budget. Returns `null` if superseded
  * (`isStale()` became true).
  */
 export async function runWorkspaceTreeScan(
@@ -105,6 +117,7 @@ export async function runWorkspaceTreeScan(
     onRootLoaded,
     maxScanDirs = MAX_SCAN_DIRS,
     maxScanDepth = MAX_SCAN_DEPTH,
+    concurrency = DEFAULT_SCAN_CONCURRENCY,
   } = options;
 
   const rootEntries = await listFiles("", { includeHidden });
@@ -116,39 +129,81 @@ export async function runWorkspaceTreeScan(
   };
   onRootLoaded?.(rootEntries);
 
-  // Background breadth-first scan (bounded) so Scratchpad quick-preview, folder dropdowns,
-  // and live filename filter see nested workspace entries immediately.
+  // Background breadth-first scan (bounded & parallelized) so Scratchpad quick-preview, folder
+  // dropdowns, and live filename filter see nested workspace entries immediately.
   const queue: Array<{ dir: string; depth: number }> = [];
+  const seen = new Set<string>([""]);
   for (const entry of rootEntries) {
-    if (entry.kind === "directory") {
+    if (entry.kind === "directory" && 1 <= maxScanDepth && !seen.has(entry.path)) {
+      seen.add(entry.path);
       queue.push({ dir: entry.path, depth: 1 });
     }
   }
 
   let scanned = 1;
-  while (queue.length > 0 && scanned < maxScanDirs) {
-    if (isStale()) {
-      return null;
+  let inFlight = 0;
+  const waiters: Array<() => void> = [];
+  const wakeAll = () => {
+    while (waiters.length > 0) {
+      waiters.pop()!();
     }
-    const current = queue.shift()!;
-    if (current.depth > maxScanDepth) {
-      continue;
-    }
-    scanned += 1;
-    try {
-      const children = await listFiles(current.dir, { includeHidden });
-      if (isStale()) {
-        return null;
-      }
-      scannedMap[current.dir] = children;
-      for (const child of children) {
-        if (child.kind === "directory" && current.depth < maxScanDepth) {
-          queue.push({ dir: child.path, depth: current.depth + 1 });
+  };
+
+  const workerCount = Math.min(
+    Math.max(1, Math.floor(concurrency)),
+    Math.max(1, maxScanDirs - 1),
+  );
+
+  if (queue.length > 0 && scanned < maxScanDirs) {
+    await runBoundedWorkers(workerCount, async () => {
+      while (true) {
+        if (isStale()) {
+          wakeAll();
+          return;
+        }
+        const next = queue.shift();
+        if (!next) {
+          if (inFlight === 0 || scanned >= maxScanDirs) {
+            wakeAll();
+            return;
+          }
+          await new Promise<void>((resolve) => {
+            waiters.push(resolve);
+          });
+          continue;
+        }
+        if (next.depth > maxScanDepth || scanned >= maxScanDirs) {
+          if (scanned >= maxScanDirs) {
+            queue.length = 0;
+            wakeAll();
+            return;
+          }
+          continue;
+        }
+        scanned += 1;
+        inFlight += 1;
+        try {
+          const children = await listFiles(next.dir, { includeHidden });
+          if (isStale()) {
+            return;
+          }
+          scannedMap[next.dir] = children;
+          if (next.depth < maxScanDepth && scanned < maxScanDirs) {
+            for (const child of children) {
+              if (child.kind === "directory" && !seen.has(child.path)) {
+                seen.add(child.path);
+                queue.push({ dir: child.path, depth: next.depth + 1 });
+              }
+            }
+          }
+        } catch {
+          // Skip unreadable subdirectories during background scan.
+        } finally {
+          inFlight -= 1;
+          wakeAll();
         }
       }
-    } catch {
-      // Skip unreadable subdirectories during background scan.
-    }
+    });
   }
 
   if (isStale()) {
@@ -161,15 +216,30 @@ export async function runWorkspaceTreeScan(
     .filter((dir) => !(dir in scannedMap))
     .sort((a, b) => a.split("/").length - b.split("/").length);
 
-  for (const dir of missingExpanded) {
-    if (isStale()) {
-      return null;
-    }
-    try {
-      scannedMap[dir] = await listFiles(dir, { includeHidden });
-    } catch {
-      // Directory may have been removed or hidden when hidden files were toggled off.
-    }
+  if (missingExpanded.length > 0) {
+    let nextIdx = 0;
+    await runBoundedWorkers(
+      Math.min(concurrency, missingExpanded.length),
+      async () => {
+        while (!isStale()) {
+          const idx = nextIdx;
+          if (idx >= missingExpanded.length) {
+            return;
+          }
+          nextIdx += 1;
+          const dir = missingExpanded[idx]!;
+          try {
+            const children = await listFiles(dir, { includeHidden });
+            if (isStale()) {
+              return;
+            }
+            scannedMap[dir] = children;
+          } catch {
+            // Directory may have been removed or hidden when hidden files were toggled off.
+          }
+        }
+      },
+    );
   }
 
   if (isStale()) {
@@ -186,11 +256,12 @@ export interface RunPickerFolderScanOptions {
   readonly isStale: () => boolean;
   readonly maxPickerDirs?: number;
   readonly maxPickerDepth?: number;
+  readonly concurrency?: number;
 }
 
 /**
- * Continues scanning unloaded directories beyond the initial tree scan budget so New Notebook
- * and Save Scratchpad folder pickers can list deeper folders on demand.
+ * Continues scanning unloaded directories beyond the initial tree scan budget in parallel (capped
+ * at `concurrency`, defaulting to 6) so folder pickers can list deeper folders on demand.
  */
 export async function runPickerFolderScan(
   options: RunPickerFolderScanOptions,
@@ -202,6 +273,7 @@ export async function runPickerFolderScan(
     isStale,
     maxPickerDirs = MAX_PICKER_SCAN_DIRS,
     maxPickerDepth = MAX_PICKER_SCAN_DEPTH,
+    concurrency = DEFAULT_SCAN_CONCURRENCY,
   } = options;
 
   const queue: Array<{ dir: string; depth: number }> = [];
@@ -225,32 +297,65 @@ export async function runPickerFolderScan(
 
   const discovered: Record<string, readonly FileEntry[]> = {};
   let visited = 0;
-  while (queue.length > 0 && visited < maxPickerDirs) {
-    if (isStale()) {
-      return null;
+  let inFlight = 0;
+  const waiters: Array<() => void> = [];
+  const wakeAll = () => {
+    while (waiters.length > 0) {
+      waiters.pop()!();
     }
-    const current = queue.shift()!;
-    visited += 1;
-    try {
-      const children = await listFiles(current.dir, { includeHidden });
+  };
+
+  const workerCount = Math.min(
+    Math.max(1, Math.floor(concurrency)),
+    Math.max(1, maxPickerDirs),
+  );
+
+  await runBoundedWorkers(workerCount, async () => {
+    while (true) {
       if (isStale()) {
-        return null;
+        wakeAll();
+        return;
       }
-      discovered[current.dir] = children;
-      for (const child of children) {
-        if (
-          child.kind === "directory" &&
-          !seen.has(child.path) &&
-          current.depth < maxPickerDepth
-        ) {
-          seen.add(child.path);
-          queue.push({ dir: child.path, depth: current.depth + 1 });
+      const next = queue.shift();
+      if (!next) {
+        if (inFlight === 0 || visited >= maxPickerDirs) {
+          wakeAll();
+          return;
         }
+        await new Promise<void>((resolve) => {
+          waiters.push(resolve);
+        });
+        continue;
       }
-    } catch {
-      // Ignore unreadable directories.
+      if (visited >= maxPickerDirs) {
+        queue.length = 0;
+        wakeAll();
+        return;
+      }
+      visited += 1;
+      inFlight += 1;
+      try {
+        const children = await listFiles(next.dir, { includeHidden });
+        if (isStale()) {
+          return;
+        }
+        discovered[next.dir] = children;
+        if (next.depth < maxPickerDepth && visited < maxPickerDirs) {
+          for (const child of children) {
+            if (child.kind === "directory" && !seen.has(child.path)) {
+              seen.add(child.path);
+              queue.push({ dir: child.path, depth: next.depth + 1 });
+            }
+          }
+        }
+      } catch {
+        // Ignore unreadable directories.
+      } finally {
+        inFlight -= 1;
+        wakeAll();
+      }
     }
-  }
+  });
 
   if (isStale()) {
     return null;
@@ -286,6 +391,18 @@ export interface WorkspaceTreeState {
   readonly refreshDirsForChanges: (
     changes: readonly WorkspaceFileChange[],
   ) => Promise<void>;
+  /** Returns `true` once the initial workspace tree scan has finished (M4-09 cold-start sync). */
+  readonly hasInitialScanCompleted: () => boolean;
+  /** Remaps expanded directories and refreshes affected folders after a folder rename (M4-16). */
+  readonly handleFolderRenamed: (
+    oldPath: string,
+    newPath: string,
+  ) => Promise<void>;
+  /** Drops deleted folder cache/expansion state and refreshes parent dirs after a delete (M4-16). */
+  readonly handlePathsDeleted: (
+    deletedPaths: readonly string[],
+    refreshDirs?: readonly string[],
+  ) => Promise<void>;
 }
 
 /**
@@ -314,6 +431,7 @@ export function useWorkspaceTree({
   expandedDirsRef.current = expandedDirs;
 
   const treeScanGenRef = useRef(0);
+  const initialScanCompletedRef = useRef(false);
   // Track directories loaded by `loadDirectory` / `scanFoldersForPicker` during the current
   // `treeScanGenRef` so an atomic `scanWorkspaceTree` commit never clobbers a folder expanded mid-scan.
   const scanGenExtraDirsRef = useRef<{
@@ -322,6 +440,11 @@ export function useWorkspaceTree({
   }>({ gen: 0, entries: {} });
 
   const [treeError, setTreeError] = useState<string | null>(null);
+
+  const hasInitialScanCompleted = useCallback(
+    () => initialScanCompletedRef.current,
+    [],
+  );
 
   const scanWorkspaceTree = useCallback(
     async (includeHidden?: boolean) => {
@@ -364,6 +487,7 @@ export function useWorkspaceTree({
             ? scanGenExtraDirsRef.current.entries
             : {};
         setEntriesByDir({ ...scannedMap, ...extra });
+        initialScanCompletedRef.current = true;
       } catch (err: unknown) {
         if (scanGen !== treeScanGenRef.current) {
           return;
@@ -533,6 +657,15 @@ export function useWorkspaceTree({
 
       // Drop cached entries for any removed directories (or subdirs under them).
       if (removedPrefixes.length > 0) {
+        for (const dir of Object.keys(scanGenExtraDirsRef.current.entries)) {
+          if (
+            removedPrefixes.some(
+              (prefix) => dir === prefix || dir.startsWith(`${prefix}/`),
+            )
+          ) {
+            delete scanGenExtraDirsRef.current.entries[dir];
+          }
+        }
         setEntriesByDir((prev) => {
           let changed = false;
           const next: Record<string, readonly FileEntry[]> = {};
@@ -568,6 +701,7 @@ export function useWorkspaceTree({
           } catch {
             // Directory may itself have been removed concurrently; remove stale cache entry.
             if (dir !== "" && scanGen === treeScanGenRef.current) {
+              delete scanGenExtraDirsRef.current.entries[dir];
               setEntriesByDir((prev) => {
                 if (!(dir in prev)) {
                   return prev;
@@ -582,6 +716,126 @@ export function useWorkspaceTree({
       );
     },
     [runtime],
+  );
+
+  const handleFolderRenamed = useCallback(
+    async (oldPath: string, newPath: string) => {
+      const remappedExpanded = new Set<string>();
+      const dirsToReload = new Set<string>([
+        dirnamePosix(oldPath),
+        dirnamePosix(newPath),
+      ]);
+      for (const ancestor of getAncestorDirs(newPath)) {
+        remappedExpanded.add(ancestor);
+        if (entriesByDirRef.current[ancestor] === undefined) {
+          dirsToReload.add(ancestor);
+        }
+      }
+      for (const dir of expandedDirsRef.current) {
+        if (dir === oldPath) {
+          remappedExpanded.add(newPath);
+          dirsToReload.add(newPath);
+        } else if (dir.startsWith(`${oldPath}/`)) {
+          const mapped = `${newPath}${dir.slice(oldPath.length)}`;
+          remappedExpanded.add(mapped);
+          dirsToReload.add(mapped);
+        } else {
+          remappedExpanded.add(dir);
+        }
+      }
+      expandedDirsRef.current = remappedExpanded;
+      setExpandedDirs(remappedExpanded);
+
+      // Remap and reload every cached directory under `oldPath` (including collapsed cached
+      // subfolders so folder pickers and `treeScanTruncated` stay accurate), and prune stale
+      // old-prefix keys from both state and `scanGenExtraDirsRef`.
+      for (const dir of Object.keys(entriesByDirRef.current)) {
+        if (dir === oldPath) {
+          dirsToReload.add(newPath);
+        } else if (dir.startsWith(`${oldPath}/`)) {
+          dirsToReload.add(`${newPath}${dir.slice(oldPath.length)}`);
+        }
+      }
+      for (const dir of Object.keys(scanGenExtraDirsRef.current.entries)) {
+        if (dir === oldPath || dir.startsWith(`${oldPath}/`)) {
+          delete scanGenExtraDirsRef.current.entries[dir];
+        }
+      }
+
+      setEntriesByDir((prev) => {
+        const next: Record<string, readonly FileEntry[]> = {};
+        for (const [dir, list] of Object.entries(prev)) {
+          if (dir === oldPath || dir.startsWith(`${oldPath}/`)) {
+            continue;
+          }
+          next[dir] = list;
+        }
+        return next;
+      });
+
+      await Promise.all(
+        [...dirsToReload].map((dir) => loadDirectory(dir, showHiddenRef.current)),
+      );
+    },
+    [loadDirectory],
+  );
+
+  const handlePathsDeleted = useCallback(
+    async (
+      deletedPaths: readonly string[],
+      extraRefreshDirs: readonly string[] = [],
+    ) => {
+      const deletedSet = new Set(deletedPaths);
+      const isDeletedPrefix = (dir: string) =>
+        deletedPaths.some((p) => dir === p || dir.startsWith(`${p}/`));
+
+      const nextExpanded = new Set<string>();
+      let expandedChanged = false;
+      for (const dir of expandedDirsRef.current) {
+        if (isDeletedPrefix(dir)) {
+          expandedChanged = true;
+        } else {
+          nextExpanded.add(dir);
+        }
+      }
+      if (expandedChanged) {
+        expandedDirsRef.current = nextExpanded;
+        setExpandedDirs(nextExpanded);
+      }
+
+      for (const dir of Object.keys(scanGenExtraDirsRef.current.entries)) {
+        if (isDeletedPrefix(dir)) {
+          delete scanGenExtraDirsRef.current.entries[dir];
+        }
+      }
+
+      setEntriesByDir((prev) => {
+        let changed = false;
+        const next: Record<string, readonly FileEntry[]> = {};
+        for (const [dir, list] of Object.entries(prev)) {
+          if (isDeletedPrefix(dir)) {
+            changed = true;
+          } else {
+            next[dir] = list;
+          }
+        }
+        return changed ? next : prev;
+      });
+
+      const dirsToRefresh = new Set<string>(extraRefreshDirs);
+      for (const p of deletedPaths) {
+        const parent = dirnamePosix(p);
+        if (!deletedSet.has(parent) && !isDeletedPrefix(parent)) {
+          dirsToRefresh.add(parent);
+        }
+      }
+      await Promise.all(
+        [...dirsToRefresh].map((dir) =>
+          loadDirectory(dir, showHiddenRef.current),
+        ),
+      );
+    },
+    [loadDirectory],
   );
 
   const { workspaceFolders, workspaceDataFiles, treeScanTruncated } = useMemo(
@@ -606,5 +860,8 @@ export function useWorkspaceTree({
     handleCollapseAll,
     expandAndRefreshParentChain,
     refreshDirsForChanges,
+    hasInitialScanCompleted,
+    handleFolderRenamed,
+    handlePathsDeleted,
   };
 }

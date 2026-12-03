@@ -491,7 +491,9 @@ export function normalizeNewWorkspaceFilePath(
     trimmed === "." ||
     trimmed === ".." ||
     trimmed.startsWith("..") ||
-    trimmed.endsWith(".")
+    trimmed.endsWith(".") ||
+    trimmed.includes(":") ||
+    trimmed.includes("\0")
   ) {
     return { ok: false, error: "Enter a valid file name." };
   }
@@ -512,6 +514,149 @@ export function normalizeNewWorkspaceFilePath(
   }
 
   const normalizedDir = normalizeWorkspaceDir(folder);
+  const fullPath = normalizedDir ? `${normalizedDir}/${fileName}` : fileName;
+  return { ok: true, path: fullPath, fileName };
+}
+
+/** Known non-DataScript file extensions rejected upfront in the rename dialog. */
+const DISALLOWED_RENAME_EXTENSIONS = new Set([
+  "csv",
+  "tsv",
+  "parquet",
+  "pq",
+  "json",
+  "jsonl",
+  "ndjson",
+  "xlsx",
+  "xls",
+  "xlsm",
+  "ods",
+  "gz",
+  "zst",
+  "bz2",
+  "xz",
+  "txt",
+  "md",
+  "markdown",
+  "sql",
+  "py",
+  "rs",
+  "js",
+  "ts",
+  "jsx",
+  "tsx",
+  "html",
+  "xml",
+  "yaml",
+  "yml",
+  "toml",
+  "log",
+  "pdf",
+  "png",
+  "jpg",
+  "jpeg",
+  "svg",
+  "zip",
+  "tar",
+]);
+
+/**
+ * Validates a user-entered folder name and joins it with the chosen parent workspace directory.
+ */
+export function normalizeNewFolderPath(
+  parentFolder: string,
+  rawName: string,
+): NormalizedFilePathResult | NormalizedFilePathError {
+  const trimmed = rawName.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, error: "Enter a folder name." };
+  }
+  if (trimmed.includes("/") || trimmed.includes("\\")) {
+    return {
+      ok: false,
+      error: "Folder name cannot contain slashes; pick a parent folder below instead.",
+    };
+  }
+  if (
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.endsWith(".") ||
+    trimmed.includes(":") ||
+    trimmed.includes("\0")
+  ) {
+    return { ok: false, error: "Enter a valid folder name." };
+  }
+  const normalizedParent = normalizeWorkspaceDir(parentFolder);
+  const fullPath = normalizedParent
+    ? `${normalizedParent}/${trimmed}`
+    : trimmed;
+  return { ok: true, path: fullPath, fileName: trimmed };
+}
+
+/**
+ * Validates a rename target for an existing `.dsnb` notebook, `.ds` script, or folder.
+ *
+ * For notebooks and scripts, preserves the current extension when the user omits an extension
+ * (e.g. renaming `sales.dsnb` to `sales.q3` yields `sales.q3.dsnb`) and refuses known
+ * non-`.dsnb`/`.ds` extensions upfront with clear guidance.
+ */
+export function normalizeRenameWorkspacePath(
+  entryKind: "notebook" | "script" | "directory",
+  targetFolder: string,
+  rawName: string,
+): NormalizedFilePathResult | NormalizedFilePathError {
+  if (entryKind === "directory") {
+    return normalizeNewFolderPath(targetFolder, rawName);
+  }
+
+  const trimmed = rawName.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, error: "Enter a file name." };
+  }
+  if (trimmed.includes("/") || trimmed.includes("\\")) {
+    return {
+      ok: false,
+      error: "File name cannot contain slashes; pick a folder below instead.",
+    };
+  }
+  if (
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.startsWith("..") ||
+    trimmed.endsWith(".") ||
+    trimmed.includes(":") ||
+    trimmed.includes("\0")
+  ) {
+    return { ok: false, error: "Enter a valid file name." };
+  }
+
+  const defaultExt = entryKind === "script" ? ".ds" : ".dsnb";
+  const lower = trimmed.toLowerCase();
+  let fileName: string;
+  if (lower.endsWith(".dsnb")) {
+    fileName = `${trimmed.slice(0, -5)}.dsnb`;
+  } else if (lower.endsWith(".ds")) {
+    fileName = `${trimmed.slice(0, -3)}.ds`;
+  } else {
+    const dot = lower.lastIndexOf(".");
+    if (dot > 0) {
+      const maybeExt = lower.slice(dot + 1);
+      if (DISALLOWED_RENAME_EXTENSIONS.has(maybeExt)) {
+        return {
+          ok: false,
+          error: "File name must end with .dsnb or .ds.",
+        };
+      }
+    }
+    fileName = `${trimmed}${defaultExt}`;
+  }
+
+  const stem = fileName.slice(0, fileName.lastIndexOf("."));
+  if (stem.trim().length === 0) {
+    return { ok: false, error: "Enter a file name before the extension." };
+  }
+
+  const normalizedDir = normalizeWorkspaceDir(targetFolder);
   const fullPath = normalizedDir ? `${normalizedDir}/${fileName}` : fileName;
   return { ok: true, path: fullPath, fileName };
 }

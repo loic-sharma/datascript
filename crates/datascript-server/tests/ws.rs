@@ -2568,3 +2568,106 @@ async fn multiplexed_runs_duplicate_run_id_and_query_start_error() {
 
     server2.stop().await;
 }
+
+#[tokio::test]
+async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_external_changes() {
+    let (tmp, root) = setup_workspace();
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, client) = server.sign_in().await;
+    let origin = server.origin();
+    let mut ws = server
+        .connect_ws(Some(&cookie), Some(&origin))
+        .await
+        .expect("connect ws");
+
+    // Allow the OS recursive watcher a brief moment to settle before mutations.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // 1. Server creates a folder, creates a notebook inside it, renames the file, renames the
+    //    folder, and deletes the folder — none of these own mutations should be broadcast.
+    let mk = client
+        .post(server.url("/api/dir"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "path": "own_dir" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mk.status(), StatusCode::CREATED);
+
+    let mk_file = client
+        .post(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({
+            "path": "own_dir/draft.dsnb",
+            "cells": [{ "kind": "datascript", "text": "let a = 1;" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mk_file.status(), StatusCode::CREATED);
+
+    let mv_file = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "from": "own_dir/draft.dsnb", "to": "own_dir/final.dsnb" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mv_file.status(), StatusCode::OK);
+
+    let mv_dir = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "from": "own_dir", "to": "own_dir_renamed" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mv_dir.status(), StatusCode::OK);
+
+    let rm_dir = client
+        .delete(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .query(&[("path", "own_dir_renamed")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rm_dir.status(), StatusCode::OK);
+
+    // Wait past the watcher's coalesce window, then write an external marker file.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::write(root.join("external_marker.ds"), "let ext = 1;\n").unwrap();
+
+    let mut seen_paths = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !rem.is_zero(),
+            "timed out waiting for external_marker.ds; seen={seen_paths:?}"
+        );
+        let frame = recv_frame(&mut ws, rem).await;
+        if let Frame::Json(WsServerMessage::WorkspaceChanged(ev)) = frame {
+            for change in ev.changes {
+                seen_paths.push(change.path);
+            }
+            if seen_paths.iter().any(|p| p == "external_marker.ds") {
+                break;
+            }
+        }
+    }
+
+    for own in [
+        "own_dir",
+        "own_dir/draft.dsnb",
+        "own_dir/final.dsnb",
+        "own_dir_renamed",
+        "own_dir_renamed/final.dsnb",
+    ] {
+        assert!(
+            !seen_paths.iter().any(|p| p == own),
+            "server-initiated path `{own}` must not be broadcast as external; seen={seen_paths:?}"
+        );
+    }
+
+    server.stop().await;
+}

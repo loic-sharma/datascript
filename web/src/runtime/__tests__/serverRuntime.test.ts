@@ -1214,4 +1214,152 @@ describe("ServerRuntime — WS /api/ws streaming runs & workspace sync (M4-09)",
 
     runtime.dispose();
   });
+
+  it("createDir, renameFile, and deleteFile call /api/dir and /api/file and parse partialDelete errors (M4-16)", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            name: "reports",
+            path: "reports",
+            kind: "directory",
+            isHidden: false,
+          },
+          201,
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            name: "revenue.dsnb",
+            path: "reports/revenue.dsnb",
+            kind: "notebook",
+            sizeBytes: 42,
+            isHidden: false,
+            version: "v2",
+          },
+          200,
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ deleted: ["reports/revenue.dsnb"] }, 200),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: "folder `work` was only partially deleted",
+            partial: true,
+            deleted: ["work/a.dsnb"],
+            remaining: ["work", "work/new.csv"],
+          },
+          409,
+        ),
+      );
+
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: fetchMock,
+    });
+
+    const dir = await runtime.createDir("reports");
+    expect(dir).toMatchObject({ path: "reports", kind: "directory" });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("http://127.0.0.1:7777/api/dir");
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ path: "reports" }),
+    });
+
+    const renamed = await runtime.renameFile(
+      "notebooks/sales.dsnb",
+      "reports/revenue.dsnb",
+    );
+    expect(renamed).toMatchObject({
+      path: "reports/revenue.dsnb",
+      version: "v2",
+    });
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("http://127.0.0.1:7777/api/file");
+    expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({
+      method: "PATCH",
+      body: JSON.stringify({
+        from: "notebooks/sales.dsnb",
+        to: "reports/revenue.dsnb",
+      }),
+    });
+
+    const deleted = await runtime.deleteFile("reports/revenue.dsnb");
+    expect(deleted).toEqual({ deleted: ["reports/revenue.dsnb"] });
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      "http://127.0.0.1:7777/api/file?path=reports%2Frevenue.dsnb",
+    );
+    expect(fetchMock.mock.calls[2]?.[1]).toMatchObject({ method: "DELETE" });
+
+    let caught: unknown;
+    try {
+      await runtime.deleteFile("work");
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RuntimeError);
+    const rErr = caught as RuntimeError;
+    expect(rErr.kind).toBe("conflict");
+    expect(rErr.status).toBe(409);
+    expect(rErr.partialDelete).toEqual({
+      partial: true,
+      deleted: ["work/a.dsnb"],
+      remaining: ["work", "work/new.csv"],
+    });
+  });
+
+  it("invokes subscribeWorkspace onOpen once on initial socket open without emitting rescan, and emits rescan on reconnect (M4-09 carry-over)", async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: FakeWebSocket[] = [];
+      const runtime = new ServerRuntime({
+        baseUrl: "http://127.0.0.1:7777",
+        fetch: vi.fn<typeof fetch>(),
+        wsReconnectDelayMs: 50,
+        createWebSocket: (url) => {
+          const ws = new FakeWebSocket(url);
+          sockets.push(ws);
+          return ws;
+        },
+      });
+
+      const events: WorkspaceEvent[] = [];
+      const onOpen = vi.fn();
+      const unsub = runtime.subscribeWorkspace((ev) => events.push(ev), {
+        onOpen,
+      });
+
+      expect(onOpen).not.toHaveBeenCalled();
+      sockets[0]!.open();
+      expect(onOpen).toHaveBeenCalledTimes(1);
+      expect(events).toEqual([]);
+
+      // Late subscriber attaching to an already-open socket receives onOpen on microtask.
+      const lateOnOpen = vi.fn();
+      const unsubLate = runtime.subscribeWorkspace(() => {}, {
+        onOpen: lateOnOpen,
+      });
+      await Promise.resolve();
+      expect(lateOnOpen).toHaveBeenCalledTimes(1);
+      unsubLate();
+
+      // Drop and reconnect -> emits rescan: true without re-firing onOpen.
+      sockets[0]!.drop();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(sockets).toHaveLength(2);
+      sockets[1]!.open();
+      expect(onOpen).toHaveBeenCalledTimes(1);
+      expect(events).toEqual([
+        { type: "workspaceChanged", changes: [], rescan: true },
+      ]);
+
+      unsub();
+      runtime.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

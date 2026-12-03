@@ -139,6 +139,9 @@ Plain error envelope for HTTP-level errors (`400`, `401`, `403`, `404`, `409`, `
 | `GET /api/file?path=` | query param `path` (`.dsnb`, `.ds`, or non-data UTF-8 text/Markdown file; `403` for data files, `422` for invalid UTF-8 or NUL bytes, `413` above `MAX_EDITABLE_FILE_BYTES`) | `{ path, kind: "notebook" \| "script" \| "text" \| "markdown", version, cells?, frontmatter?, text?, readOnly? }` (leading UTF-8 BOM stripped on `text`/`markdown`, `version` computed over raw bytes; `readOnly: true` for hidden/clutter or Unix-executable text/Markdown files, omitted when `false`) |
 | `POST /api/file` | `{ path, cells? \| text? }` (`.dsnb` or `.ds` only; `403` for all other extensions; JSON body up to `MAX_DOCUMENT_JSON_BODY_BYTES` = 33 MiB and serialized file up to `MAX_EDITABLE_FILE_BYTES` = 16 MiB, `413` JSON `ApiError` above) | `201 Created` with `FileEntry` including initial `version` |
 | `PUT /api/file` | `{ path, expectedVersion, cells? \| text? }` (`.dsnb`, `.ds`, or existing writable UTF-8 text/Markdown file; `403` for data files or hidden/clutter/Unix-executable text/Markdown files, `400` for NUL bytes in body, `413` JSON `ApiError` above `MAX_DOCUMENT_JSON_BODY_BYTES` = 33 MiB or `MAX_EDITABLE_FILE_BYTES` = 16 MiB, `422` if on-disk file is invalid UTF-8 or has NUL bytes, `428` without `expectedVersion`, `409` on external edit, idempotent `200` if disk matches; preserves dominant line ending and leading UTF-8 BOM) | `{ version }` |
+| `POST /api/dir` | `{ path }` (relative path inside workspace root; `403` for symlink/escape, `404` if parent missing, `409` if path already exists; M4-16) | `201 Created` with `FileEntry` (`kind: "directory"`) |
+| `PATCH /api/file` | `{ from, to }` (renames/moves a `.dsnb`/`.ds` file or safe folder containing only `.dsnb`/`.ds`, nested safe subfolders, and OS clutter; atomic no-clobber via `rustix` `RENAME_NOREPLACE`/`RENAME_EXCL` on Unix and `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows, `hard_link` fallback for files only; `400` for identical paths or moving a folder into itself, `403` for symlinks, data/non-`.dsnb`/`.ds` files, or folders containing disallowed files/symlinks, `404` if missing, `409` if `to` exists, `422` if filesystem lacks safe no-replace support; M4-16) | `FileEntry` for `to` (includes `version` for files) |
+| `DELETE /api/file?path=` | query param `path` (deletes a `.dsnb`/`.ds` file or safe folder via two-phase verify-then-delete bottom-up without `remove_dir_all`; `403` for symlinks, non-`.dsnb`/`.ds` files, or folders containing symlinks or files other than `.dsnb`/`.ds` and OS clutter naming the first blocking path, `404` if missing, `409` `PartialDeleteError` `{ error, partial: true, deleted, remaining }` if a concurrent change stops deletion mid-way; M4-16) | `{ deleted: string[] }` |
 | `POST /api/complete` | `{ path?, cells, targetCellIndex, offset }` (`offset` in UTF-16 code units inside the target DataScript cell; JSON body up to `MAX_DOCUMENT_JSON_BODY_BYTES`; `400` if `targetCellIndex` is out of bounds or not DataScript) | `{ from, to, items: [{ label, kind, detail?, documentation?, insertText?, snippet?, retrigger? }] }` (`from`/`to` UTF-16 offsets in the target cell; `kind`: `"column" \| "property" \| "value" \| "table" \| "variable" \| "function" \| "operator" \| "keyword" \| "file" \| "folder"`; files sandboxed to workspace root, D-016) |
 | `POST /api/hover` | `{ path?, cells, targetCellIndex, offset }` | `{ contents, span?: CellUtf16Span } \| null` (`contents` is Markdown) |
 | `POST /api/signature-help` | `{ path?, cells, targetCellIndex, offset }` | `{ signatures: [{ label, documentation?, parameters: [{ label, start, end }], activeParameter? }], activeSignature, activeParameter? } \| null` (`start`/`end` are UTF-16 offsets inside `signature.label`) |
@@ -450,10 +453,11 @@ externally. The server automatically invalidates `Session`'s schema cache before
 - `rescan` *(optional boolean, omitted when `false`)*: `true` when the OS watcher overflowed or a
   slow WebSocket client lagged past the broadcast buffer; clients should refresh their file tree
   and re-check open files.
-- **Server-save suppression:** events caused by `PUT /api/file` or `POST /api/file` (temporary
-  `.ds-tmp-*` files, parent directory metadata updates, and the saved file whose on-disk `version`
-  matches the server's last written version under the per-path lock) are dropped and never
-  broadcast.
+- **Server-mutation suppression:** events caused by `PUT /api/file`, `POST /api/file`,
+  `POST /api/dir`, `PATCH /api/file`, and `DELETE /api/file` (temporary `.ds-tmp-*` files, parent
+  directory metadata updates, saved/renamed files whose on-disk `version` matches the server's last
+  written version under the per-path lock, and server-recorded directory creations and removals) are
+  dropped and never broadcast.
 
 #### `error`
 

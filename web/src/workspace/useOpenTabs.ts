@@ -14,6 +14,7 @@ import type {
   SaveQueueState,
 } from "../runtime/index.ts";
 import type { CodeMirrorHandle } from "./CodeMirrorEditor.tsx";
+import { basenamePosix } from "./paths.ts";
 import {
   applyAddCell,
   applyCellChange,
@@ -246,6 +247,13 @@ export interface OpenTabsState {
   readonly handleOpenFile: (entry: FileEntry) => void;
   readonly handleNewScratchpad: () => void;
   readonly handleCloseTab: (tabId: string) => Promise<void>;
+  /** Closes a tab immediately without confirmation (e.g. after deleting the backing file; M4-16). */
+  readonly closeTabImmediately: (tabId: string) => void;
+  /** Updates open tabs and their save queues in place after a file or folder rename (M4-16). */
+  readonly retargetTabsForRename: (
+    oldPath: string,
+    renamedEntry: FileEntry,
+  ) => void;
   readonly handleTogglePinTab: (tabId: string) => void;
   readonly handleCloseOtherTabs: (keepTabId: string) => Promise<void>;
   readonly handleCloseUnpinnedTabs: () => Promise<void>;
@@ -424,8 +432,13 @@ export function useOpenTabs({
 
       try {
         const doc = await runtime.readFile(filePath);
-        // Ignore if the tab was closed while loading.
-        if (!tabsRef.current.some((t) => t.id === tabId)) {
+        // Ignore if the tab was closed while loading; if it was renamed in flight, reload the new path.
+        const latest = tabsRef.current.find((t) => t.id === tabId);
+        if (!latest) {
+          return;
+        }
+        if (latest.path && latest.path !== filePath) {
+          void fetchIntoTab(tabId, latest.path);
           return;
         }
 
@@ -469,7 +482,12 @@ export function useOpenTabs({
           saveQueues.attach(tabId, doc.path, doc.version);
         }
       } catch (err: unknown) {
-        if (!tabsRef.current.some((t) => t.id === tabId)) {
+        const latest = tabsRef.current.find((t) => t.id === tabId);
+        if (!latest) {
+          return;
+        }
+        if (latest.path && latest.path !== filePath) {
+          void fetchIntoTab(tabId, latest.path);
           return;
         }
         updateTabs((prev) =>
@@ -601,6 +619,60 @@ export function useOpenTabs({
       scrollTabToTop,
       showToast,
     ],
+  );
+
+  const retargetTabsForRename = useCallback(
+    (oldPath: string, renamedEntry: FileEntry) => {
+      const reloadTargets: Array<{ tabId: string; newPath: string }> = [];
+
+      if (renamedEntry.kind === "directory") {
+        const prefix = `${oldPath}/`;
+        updateTabs((prev) =>
+          prev.map((tab) => {
+            if (!tab.path || !tab.path.startsWith(prefix)) {
+              return tab;
+            }
+            const nextPath = `${renamedEntry.path}${tab.path.slice(oldPath.length)}`;
+            saveQueues.retarget(tab.id, nextPath);
+            return { ...tab, path: nextPath };
+          }),
+        );
+        return;
+      }
+
+      const nextKind = renamedEntry.kind === "script" ? "script" : "notebook";
+      updateTabs((prev) =>
+        prev.map((tab) => {
+          if (tab.path !== oldPath) {
+            return tab;
+          }
+          const nextTitle =
+            renamedEntry.name || basenamePosix(renamedEntry.path);
+          if (tab.kind !== nextKind) {
+            disposeTabResources(tab);
+            reloadTargets.push({ tabId: tab.id, newPath: renamedEntry.path });
+            return {
+              ...tab,
+              kind: nextKind,
+              path: renamedEntry.path,
+              title: nextTitle,
+              saveState: null,
+            };
+          }
+          saveQueues.retarget(tab.id, renamedEntry.path, renamedEntry.version);
+          return {
+            ...tab,
+            path: renamedEntry.path,
+            title: nextTitle,
+          };
+        }),
+      );
+
+      for (const item of reloadTargets) {
+        void fetchIntoTab(item.tabId, item.newPath);
+      }
+    },
+    [updateTabs, saveQueues, disposeTabResources, fetchIntoTab],
   );
 
   const handleTogglePinTab = useCallback(
@@ -900,6 +972,8 @@ export function useOpenTabs({
     handleOpenFile,
     handleNewScratchpad,
     handleCloseTab,
+    closeTabImmediately,
+    retargetTabsForRename,
     handleTogglePinTab,
     handleCloseOtherTabs,
     handleCloseUnpinnedTabs,

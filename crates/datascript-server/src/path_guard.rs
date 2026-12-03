@@ -172,8 +172,11 @@ pub(crate) enum PathError {
     Forbidden(String),
     /// Target file or parent directory does not exist (`404 Not Found`).
     NotFound(String),
-    /// Target file already exists on `POST /api/file` (`409 Conflict`).
+    /// Target file or folder already exists on create/rename (`409 Conflict`).
     AlreadyExists(String),
+    /// Filesystem or platform cannot perform the requested operation safely (`422 Unprocessable
+    /// Entity`), e.g. renaming a folder on a filesystem without atomic no-replace rename.
+    Unsupported(String),
     /// Unexpected filesystem I/O error (`500 Internal Server Error`).
     Io(io::Error),
 }
@@ -192,6 +195,9 @@ impl PathError {
             }
             PathError::AlreadyExists(msg) => {
                 (StatusCode::CONFLICT, Json(ApiError::new(msg))).into_response()
+            }
+            PathError::Unsupported(msg) => {
+                (StatusCode::UNPROCESSABLE_ENTITY, Json(ApiError::new(msg))).into_response()
             }
             PathError::Io(err) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -880,6 +886,394 @@ pub(crate) fn create_new_file_nofollow(
         }
         Err(e) => Err(map_nofollow_open_err(e, &resolved.rel_posix, false)),
     }
+}
+
+/// A verified file inside a safe folder tree (`.dsnb`, `.ds`, or OS clutter).
+#[derive(Debug, Clone)]
+pub(crate) struct VerifiedFolderFile {
+    pub(crate) rel_posix: String,
+    pub(crate) full_path: PathBuf,
+    /// `true` for `.dsnb`/`.ds` files; `false` for allowed OS clutter (`.DS_Store`, `._*`, etc.).
+    pub(crate) is_editable: bool,
+}
+
+/// One directory step in post-order (bottom-up) order for safe folder verification and deletion.
+#[derive(Debug, Clone)]
+pub(crate) struct VerifiedDirStep {
+    pub(crate) rel_posix: String,
+    pub(crate) full_path: PathBuf,
+    /// Direct verified regular files inside this directory, sorted deterministically.
+    pub(crate) files: Vec<VerifiedFolderFile>,
+}
+
+/// Complete verification plan for a safe workspace folder (WEB_UI.md §4.1, M4-16).
+#[derive(Debug, Clone)]
+pub(crate) struct VerifiedFolderTree {
+    /// Directories in bottom-up post-order (deepest subdirectories first, target folder last).
+    pub(crate) dirs_bottom_up: Vec<VerifiedDirStep>,
+}
+
+impl VerifiedFolderTree {
+    /// Returns every verified file and directory workspace-relative POSIX path in this tree.
+    pub(crate) fn all_rel_paths(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for dir in &self.dirs_bottom_up {
+            for f in &dir.files {
+                out.push(f.rel_posix.clone());
+            }
+            out.push(dir.rel_posix.clone());
+        }
+        out
+    }
+}
+
+/// Verifies every parent component of `resolved` has no symlinks, verifies the leaf does not exist
+/// (and is not a symlink — including dangling symlinks), and creates the directory atomically with
+/// `std::fs::create_dir` (M4-16 `POST /api/dir`).
+pub(crate) fn create_new_dir_nofollow(
+    root: &Path,
+    resolved: &ResolvedPath,
+) -> Result<(), PathError> {
+    verify_parent_dirs_exist(root, resolved)?;
+
+    match std::fs::symlink_metadata(&resolved.full_path) {
+        Ok(meta) if is_symlink_or_reparse(&meta) => {
+            return Err(PathError::Forbidden(
+                "workspace path must not be or traverse a symlink".into(),
+            ));
+        }
+        Ok(_) => {
+            return Err(PathError::AlreadyExists(format!(
+                "path `{}` already exists",
+                resolved.rel_posix
+            )));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(PathError::Io(e)),
+    }
+
+    match std::fs::create_dir(&resolved.full_path) {
+        Ok(()) => {
+            verify_canonical_under_root(root, &resolved.full_path)?;
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            if std::fs::symlink_metadata(&resolved.full_path)
+                .is_ok_and(|m| is_symlink_or_reparse(&m))
+            {
+                return Err(PathError::Forbidden(
+                    "workspace path must not be or traverse a symlink".into(),
+                ));
+            }
+            Err(PathError::AlreadyExists(format!(
+                "path `{}` already exists",
+                resolved.rel_posix
+            )))
+        }
+        Err(e) => Err(PathError::Io(e)),
+    }
+}
+
+/// Maximum directory nesting depth walked by [`verify_safe_folder_tree`] so pathologically deep
+/// directory trees cannot overflow the call stack.
+const MAX_FOLDER_WALK_DEPTH: usize = 64;
+
+/// Phase 1 of safe folder deletion and folder renaming (WEB_UI.md §4.1, M4-16):
+/// recursively walks `folder` via `symlink_metadata` (never following symlinks) and refuses
+/// before anything is mutated if it finds a symlink, non-regular file, or any file other than
+/// `.dsnb`/`.ds` and OS clutter (`.DS_Store`, `Thumbs.db`, `desktop.ini`, `._*`).
+///
+/// Entries are sorted deterministically at each directory level so the first blocking path named
+/// in the error is stable across filesystems.
+pub(crate) fn verify_safe_folder_tree(
+    root: &Path,
+    folder: &ResolvedPath,
+    action: &str,
+) -> Result<VerifiedFolderTree, PathError> {
+    verify_existing_dir(root, folder)?;
+    let mut dirs_bottom_up = Vec::new();
+    verify_safe_folder_recursive(
+        root,
+        &folder.rel_posix,
+        &folder.rel_posix,
+        &folder.full_path,
+        action,
+        0,
+        &mut dirs_bottom_up,
+    )?;
+    Ok(VerifiedFolderTree { dirs_bottom_up })
+}
+
+fn verify_safe_folder_recursive(
+    root: &Path,
+    target_rel: &str,
+    cur_rel: &str,
+    cur_full: &Path,
+    action: &str,
+    depth: usize,
+    dirs_bottom_up: &mut Vec<VerifiedDirStep>,
+) -> Result<(), PathError> {
+    if depth > MAX_FOLDER_WALK_DEPTH {
+        return Err(PathError::Forbidden(format!(
+            "cannot {action} folder `{target_rel}`: nesting exceeds maximum depth ({MAX_FOLDER_WALK_DEPTH}) at `{cur_rel}`"
+        )));
+    }
+    let read_dir = std::fs::read_dir(cur_full).map_err(PathError::Io)?;
+    let mut raw_entries: Vec<(String, PathBuf)> = Vec::new();
+    for item in read_dir {
+        let entry = item.map_err(PathError::Io)?;
+        let name = entry.file_name().into_string().map_err(|_| {
+            PathError::Forbidden(format!(
+                "cannot {action} folder `{target_rel}`: contains an entry with a non-UTF-8 name in `{cur_rel}`"
+            ))
+        })?;
+        raw_entries.push((name, entry.path()));
+    }
+    raw_entries.sort_by(|(a, _), (b, _)| {
+        a.to_ascii_lowercase()
+            .cmp(&b.to_ascii_lowercase())
+            .then_with(|| a.cmp(b))
+    });
+
+    let mut direct_files = Vec::new();
+    let mut subdirs = Vec::new();
+
+    for (name, full_path) in raw_entries {
+        let child_rel = format!("{cur_rel}/{name}");
+        let meta = std::fs::symlink_metadata(&full_path).map_err(PathError::Io)?;
+        if is_symlink_or_reparse(&meta) {
+            return Err(PathError::Forbidden(format!(
+                "cannot {action} folder `{target_rel}`: contains symlink `{child_rel}`"
+            )));
+        }
+        if meta.is_dir() {
+            verify_canonical_under_root(root, &full_path)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+                    .open(&full_path)
+                    .map_err(|e| map_nofollow_open_err(e, &child_rel, true))?;
+            }
+            subdirs.push((child_rel, full_path));
+        } else if meta.is_file() {
+            let is_editable = editable_file_kind(Path::new(&name)).is_some();
+            if !is_editable && !is_os_clutter(&name) {
+                return Err(PathError::Forbidden(format!(
+                    "cannot {action} folder `{target_rel}`: contains `{child_rel}` (only `.dsnb`, `.ds`, and OS clutter files are allowed)"
+                )));
+            }
+            direct_files.push(VerifiedFolderFile {
+                rel_posix: child_rel,
+                full_path,
+                is_editable,
+            });
+        } else {
+            return Err(PathError::Forbidden(format!(
+                "cannot {action} folder `{target_rel}`: contains non-regular file `{child_rel}`"
+            )));
+        }
+    }
+
+    for (sub_rel, sub_full) in subdirs {
+        verify_safe_folder_recursive(
+            root,
+            target_rel,
+            &sub_rel,
+            &sub_full,
+            action,
+            depth + 1,
+            dirs_bottom_up,
+        )?;
+    }
+
+    dirs_bottom_up.push(VerifiedDirStep {
+        rel_posix: cur_rel.to_owned(),
+        full_path: cur_full.to_path_buf(),
+        files: direct_files,
+    });
+    Ok(())
+}
+
+/// Checks via `symlink_metadata` that `to` does not already exist and is not a symlink/reparse
+/// point, returning `403` for symlinks and `409` for existing files or folders.
+pub(crate) fn verify_dest_absent(to: &ResolvedPath) -> Result<(), PathError> {
+    match std::fs::symlink_metadata(&to.full_path) {
+        Ok(meta) if is_symlink_or_reparse(&meta) => Err(PathError::Forbidden(
+            "workspace path must not be or traverse a symlink".into(),
+        )),
+        Ok(_) => Err(PathError::AlreadyExists(format!(
+            "destination `{}` already exists",
+            to.rel_posix
+        ))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PathError::Io(e)),
+    }
+}
+
+/// Atomically renames `from` to `to` without ever overwriting an existing destination
+/// (WEB_UI.md §4.1, M4-16):
+/// - On Linux (`RENAME_NOREPLACE`) and macOS (`RENAME_EXCL`), uses `rustix::fs::renameat_with`
+///   for both files and folders.
+/// - On Windows, uses `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` for both files and
+///   folders.
+/// - Where the OS/filesystem reports that no-replace rename is unsupported (`EINVAL`/`ENOTSUP`/
+///   `EOPNOTSUPP`/`ENOSYS`), **files** fall back to `hard_link` + `remove_file`; **folders** have
+///   no safe fallback and return [`PathError::Unsupported`].
+pub(crate) fn rename_no_replace(
+    from: &ResolvedPath,
+    to: &ResolvedPath,
+    is_dir: bool,
+) -> Result<(), PathError> {
+    verify_dest_absent(to)?;
+
+    rename_no_replace_raw(
+        &from.full_path,
+        &to.full_path,
+        is_dir,
+        &from.rel_posix,
+        &to.rel_posix,
+    )
+}
+
+fn map_existing_dest_err(to_full: &Path, to_rel: &str) -> PathError {
+    if std::fs::symlink_metadata(to_full).is_ok_and(|m| is_symlink_or_reparse(&m)) {
+        return PathError::Forbidden("workspace path must not be or traverse a symlink".into());
+    }
+    PathError::AlreadyExists(format!("destination `{to_rel}` already exists"))
+}
+
+fn rename_no_replace_raw(
+    from_full: &Path,
+    to_full: &Path,
+    is_dir: bool,
+    from_rel: &str,
+    to_rel: &str,
+) -> Result<(), PathError> {
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "redox"
+    ))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        use rustix::io::Errno;
+
+        match renameat_with(CWD, from_full, CWD, to_full, RenameFlags::NOREPLACE) {
+            Ok(()) => Ok(()),
+            Err(Errno::EXIST) => Err(map_existing_dest_err(to_full, to_rel)),
+            Err(Errno::XDEV) => Err(PathError::Unsupported(format!(
+                "cannot rename `{from_rel}` across different filesystems"
+            ))),
+            Err(errno) if is_noreplace_unsupported(errno) => {
+                fallback_rename_no_replace(from_full, to_full, is_dir, from_rel, to_rel)
+            }
+            Err(errno) => Err(PathError::Io(io::Error::from(errno))),
+        }
+    }
+
+    #[cfg(all(
+        unix,
+        not(any(
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "android",
+            target_os = "redox"
+        ))
+    ))]
+    {
+        fallback_rename_no_replace(from_full, to_full, is_dir, from_rel, to_rel)
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+        let _ = (is_dir, from_rel);
+        let from_wide: Vec<u16> = from_full.as_os_str().encode_wide().chain(Some(0)).collect();
+        let to_wide: Vec<u16> = to_full.as_os_str().encode_wide().chain(Some(0)).collect();
+
+        // SAFETY: `MoveFileExW` reads two valid NUL-terminated UTF-16 pointers (`from_wide` and
+        // `to_wide`) that stay alive for the duration of the call. Passing `dwFlags = 0` (without
+        // `MOVEFILE_REPLACE_EXISTING`) guarantees atomic no-clobber semantics for both files and
+        // folders on Windows (WEB_UI.md §4.1, AGENTS.md).
+        #[allow(unsafe_code)]
+        let ok = unsafe { MoveFileExW(from_wide.as_ptr(), to_wide.as_ptr(), 0) };
+        if ok != 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::AlreadyExists {
+            return Err(map_existing_dest_err(to_full, to_rel));
+        }
+        Err(PathError::Io(err))
+    }
+}
+
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "redox"
+))]
+fn is_noreplace_unsupported(errno: rustix::io::Errno) -> bool {
+    use rustix::io::Errno;
+    errno == Errno::INVAL
+        || errno == Errno::NOTSUP
+        || errno == Errno::OPNOTSUPP
+        || errno == Errno::NOSYS
+}
+
+/// Safe non-overwriting fallback for Unix filesystems that do not support `RENAME_NOREPLACE` /
+/// `RENAME_EXCL` (`hard_link` + `remove_file` for files only; folders are refused because folders
+/// cannot be hard-linked, WEB_UI.md §4.1).
+#[cfg(unix)]
+pub(crate) fn fallback_rename_no_replace(
+    from_full: &Path,
+    to_full: &Path,
+    is_dir: bool,
+    from_rel: &str,
+    to_rel: &str,
+) -> Result<(), PathError> {
+    if is_dir {
+        return Err(PathError::Unsupported(format!(
+            "cannot rename folder `{from_rel}` safely: this filesystem does not support atomic no-replace rename"
+        )));
+    }
+    match std::fs::hard_link(from_full, to_full) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(map_existing_dest_err(to_full, to_rel));
+        }
+        Err(e) if is_hard_link_unsupported_error(&e) => {
+            return Err(PathError::Unsupported(format!(
+                "cannot rename `{from_rel}` safely: this filesystem does not support atomic no-replace rename or hard links"
+            )));
+        }
+        Err(e) => return Err(PathError::Io(e)),
+    }
+    std::fs::remove_file(from_full).map_err(PathError::Io)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn is_hard_link_unsupported_error(err: &io::Error) -> bool {
+    if err.kind() == io::ErrorKind::Unsupported {
+        return true;
+    }
+    let Some(code) = err.raw_os_error() else {
+        return false;
+    };
+    code == libc::ENOSYS
+        || code == libc::EOPNOTSUPP
+        || code == libc::ENOTSUP
+        || code == libc::EXDEV
+        || code == libc::EPERM
+        || code == libc::EINVAL
 }
 
 /// Checks via `symlink_metadata` that `resolved.full_path` is an existing regular file and not a

@@ -25,6 +25,7 @@ import {
   isRuntimeError,
   type CellSuggestion,
   type CellUtf16Span,
+  type FileEntry,
   type IdeRequest,
   type LetSummary,
   type RenderKind,
@@ -39,8 +40,11 @@ import {
   planMultiCellSuggestionEdits,
 } from "./diagnosticMapping.ts";
 import {
+  ConfirmDeleteDialog,
   ConfirmDiscardTabDialog,
+  NewFolderDialog,
   NewNotebookDialog,
+  RenameEntryDialog,
   SaveScratchpadDialog,
 } from "./Dialogs.tsx";
 import { FileTreePane } from "./FileTreePane.tsx";
@@ -54,6 +58,7 @@ import {
 } from "./useCellExecution.ts";
 import { useConflictResolution } from "./useConflictResolution.ts";
 import { useFileCreation } from "./useFileCreation.ts";
+import { useFileManagement } from "./useFileManagement.ts";
 import { useGlobalShortcuts } from "./useGlobalShortcuts.ts";
 import {
   DEFAULT_INSPECTOR_WIDTH,
@@ -114,8 +119,19 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
 
   // Dialogs & toast feedback
   const [newNotebookOpen, setNewNotebookOpen] = useState(false);
+  const [newNotebookInitialFolder, setNewNotebookInitialFolder] = useState<
+    string | undefined
+  >(undefined);
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFolderInitialParent, setNewFolderInitialParent] = useState<
+    string | undefined
+  >(undefined);
+  const [renameTarget, setRenameTarget] = useState<FileEntry | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<FileEntry | null>(null);
   const [saveScratchpadOpen, setSaveScratchpadOpen] = useState(false);
   const [gridFullscreenOpen, setGridFullscreenOpen] = useState(false);
+  const fileTreeFocusRowRef = useRef<((path: string) => boolean) | null>(null);
+  const dialogReturnFocusPathRef = useRef<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -211,6 +227,20 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     showToast,
   });
 
+  const fileManagement = useFileManagement({
+    runtime,
+    tabsRef: tabsState.tabsRef,
+    saveQueues: tabsState.saveQueues,
+    closeTabImmediately: tabsState.closeTabImmediately,
+    retargetTabsForRename: tabsState.retargetTabsForRename,
+    cancelTabRuns: execution.cancelTabRuns,
+    expandAndRefreshParentChain: tree.expandAndRefreshParentChain,
+    loadDirectory: tree.loadDirectory,
+    handleFolderRenamed: tree.handleFolderRenamed,
+    handlePathsDeleted: tree.handlePathsDeleted,
+    showToast,
+  });
+
   const conflict = useConflictResolution({
     runtime,
     tabsRef: tabsState.tabsRef,
@@ -227,7 +257,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     activeTabId: tabsState.activeTabId,
   });
 
-  // Live workspace sync over WS /api/ws (M4-09)
+  // Live workspace sync over WS /api/ws (M4-09, M4-16 cold-start carry-over)
   useWorkspaceSync({
     runtime,
     enabled:
@@ -239,6 +269,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     scanWorkspaceTree: tree.scanWorkspaceTree,
     refreshDirsForChanges: tree.refreshDirsForChanges,
     triggerImmediateCheck: liveCheck.triggerImmediateCheck,
+    hasInitialScanCompleted: tree.hasInitialScanCompleted,
     onWorkspaceChanged: inspector.handleWorkspaceChanged,
   });
 
@@ -932,13 +963,61 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     });
   }, [resolvedTheme, setTheme, runtime, showToast]);
 
-  // Dialog openers (trigger deeper folder discovery on demand when truncated)
-  const openNewNotebookDialog = useCallback(() => {
-    setNewNotebookOpen(true);
-    if (treeScanTruncated) {
-      void scanFoldersForPicker();
+  const handleRegisterFocusTreeRow = useCallback(
+    (fn: ((path: string) => boolean) | null) => {
+      fileTreeFocusRowRef.current = fn;
+    },
+    [],
+  );
+
+  const handleDialogCloseAutoFocus = useCallback((event: Event) => {
+    const path = dialogReturnFocusPathRef.current;
+    dialogReturnFocusPathRef.current = null;
+    if (path && fileTreeFocusRowRef.current?.(path)) {
+      event.preventDefault();
     }
-  }, [treeScanTruncated, scanFoldersForPicker]);
+  }, []);
+
+  // Dialog openers (trigger deeper folder discovery on demand when truncated)
+  const openNewNotebookDialog = useCallback(
+    (initialFolder?: string) => {
+      dialogReturnFocusPathRef.current = initialFolder ?? null;
+      setNewNotebookInitialFolder(initialFolder);
+      setNewNotebookOpen(true);
+      if (treeScanTruncated) {
+        void scanFoldersForPicker();
+      }
+    },
+    [treeScanTruncated, scanFoldersForPicker],
+  );
+
+  const openNewFolderDialog = useCallback(
+    (initialFolder?: string) => {
+      dialogReturnFocusPathRef.current = initialFolder ?? null;
+      setNewFolderInitialParent(initialFolder);
+      setNewFolderOpen(true);
+      if (treeScanTruncated) {
+        void scanFoldersForPicker();
+      }
+    },
+    [treeScanTruncated, scanFoldersForPicker],
+  );
+
+  const openRenameDialog = useCallback(
+    (entry: FileEntry) => {
+      dialogReturnFocusPathRef.current = entry.path;
+      setRenameTarget(entry);
+      if (treeScanTruncated) {
+        void scanFoldersForPicker();
+      }
+    },
+    [treeScanTruncated, scanFoldersForPicker],
+  );
+
+  const openDeleteDialog = useCallback((entry: FileEntry) => {
+    dialogReturnFocusPathRef.current = entry.path;
+    setDeleteTarget(entry);
+  }, []);
 
   const openSaveScratchpadDialog = useCallback(() => {
     setSaveScratchpadOpen(true);
@@ -952,6 +1031,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     isReady: connection.status === "ready",
     isModalOpen:
       newNotebookOpen ||
+      newFolderOpen ||
+      renameTarget !== null ||
+      deleteTarget !== null ||
       saveScratchpadOpen ||
       gridFullscreenOpen ||
       tabsState.pendingDiscardTab !== null,
@@ -1155,6 +1237,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             expandedDirs={tree.expandedDirs}
             showHidden={tree.showHidden}
             workspaceFilesEnabled={info.capabilities.workspaceFiles}
+            fileManagementEnabled={fileManagement.canManageFiles}
             treeScanTruncated={tree.treeScanTruncated}
             treeError={tree.treeError}
             activeFilePath={activeTab.path}
@@ -1164,6 +1247,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             onCollapseAll={tree.handleCollapseAll}
             onToggleHidden={tree.handleToggleHidden}
             onNewNotebook={openNewNotebookDialog}
+            onNewFolder={openNewFolderDialog}
+            onRequestRename={openRenameDialog}
+            onRequestDelete={openDeleteDialog}
             onRetryLoad={() => void tree.scanWorkspaceTree()}
             onOpenFile={(entry) => {
               inspector.clearFocusedColumn();
@@ -1172,6 +1258,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             onSelectSource={inspector.handleSelectSource}
             onInsertDataFile={handleInsertDataFileKeepingMode}
             onInsertHostTable={handleInsertHostTableKeepingMode}
+            onRegisterFocusRow={handleRegisterFocusTreeRow}
           />
           <Splitter
             aria-label="Resize files sidebar"
@@ -1341,8 +1428,45 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         open={newNotebookOpen}
         onOpenChange={setNewNotebookOpen}
         folders={tree.workspaceFolders}
+        initialFolder={newNotebookInitialFolder}
         foldersTruncated={tree.treeScanTruncated}
-        onCreate={fileCreation.handleCreateNotebook}
+        onCreate={async (fullPath) => {
+          await fileCreation.handleCreateNotebook(fullPath);
+          dialogReturnFocusPathRef.current = null;
+        }}
+        onCloseAutoFocus={handleDialogCloseAutoFocus}
+      />
+
+      <NewFolderDialog
+        open={newFolderOpen}
+        onOpenChange={setNewFolderOpen}
+        folders={tree.workspaceFolders}
+        initialFolder={newFolderInitialParent}
+        foldersTruncated={tree.treeScanTruncated}
+        onCreate={fileManagement.handleCreateFolder}
+        onCloseAutoFocus={handleDialogCloseAutoFocus}
+      />
+
+      <RenameEntryDialog
+        entry={renameTarget}
+        onClose={() => setRenameTarget(null)}
+        folders={tree.workspaceFolders}
+        foldersTruncated={tree.treeScanTruncated}
+        onRename={async (entry, targetPath) => {
+          await fileManagement.handleRenameEntry(entry, targetPath);
+          dialogReturnFocusPathRef.current = targetPath;
+        }}
+        onCloseAutoFocus={handleDialogCloseAutoFocus}
+      />
+
+      <ConfirmDeleteDialog
+        entry={deleteTarget}
+        affectedTabs={
+          deleteTarget ? fileManagement.getAffectedOpenTabs(deleteTarget) : []
+        }
+        onClose={() => setDeleteTarget(null)}
+        onConfirmDelete={fileManagement.handleDeleteEntry}
+        onCloseAutoFocus={handleDialogCloseAutoFocus}
       />
 
       <SaveScratchpadDialog

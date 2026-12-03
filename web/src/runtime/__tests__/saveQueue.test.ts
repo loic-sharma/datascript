@@ -869,4 +869,36 @@ describe("FileSaveQueue", () => {
       hasUnsavedChanges: false,
     });
   });
+
+  it("retargetPath updates the queue path and optional version without triggering conflict (M4-16)", async () => {
+    const writeFile = vi.fn(async () => ({ version: "v3" }));
+    const queue = new FileSaveQueue({
+      runtime: { writeFile },
+      path: "notebooks/sales.dsnb",
+      initialVersion: "v1",
+      debounceMs: 50,
+    });
+
+    const states: string[] = [];
+    queue.subscribe((s) => states.push(`${s.path}@${s.version}:${s.status}`));
+
+    queue.retargetPath("notebooks/revenue.dsnb", "v2");
+    expect(queue.path).toBe("notebooks/revenue.dsnb");
+    expect(queue.getState()).toMatchObject({
+      path: "notebooks/revenue.dsnb",
+      version: "v2",
+      status: "idle",
+      hasUnsavedChanges: false,
+    });
+
+    queue.enqueue(nb("from 'orders.csv' | take 20"));
+    const res = await queue.flush();
+    expect(res).toEqual({ ok: true, status: "idle", version: "v3" });
+    expect(writeFile).toHaveBeenCalledWith(
+      "notebooks/revenue.dsnb",
+      nb("from 'orders.csv' | take 20"),
+      "v2",
+    );
+    expect(states[0]).toBe("notebooks/revenue.dsnb@v2:idle");
+  });
 });

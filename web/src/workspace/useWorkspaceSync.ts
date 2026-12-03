@@ -20,6 +20,13 @@ export interface UseWorkspaceSyncOptions {
     changes: readonly WorkspaceFileChange[],
   ) => Promise<void>;
   readonly triggerImmediateCheck: (tabId: string) => void;
+  /**
+   * Returns `true` when the initial `GET /api/files` tree scan has already finished.
+   * When `WS /api/ws` finishes opening AFTER the initial scan completes, `useWorkspaceSync`
+   * triggers one rescan so any file created on disk in that cold-start gap is never missed
+   * (without double-scanning on normal startup where WS opens first; M4-09 carry-over).
+   */
+  readonly hasInitialScanCompleted?: () => boolean;
   /** Optional listener invoked on every `workspaceChanged` event (e.g. to refresh Source Schema). */
   readonly onWorkspaceChanged?: (ev: WorkspaceEvent) => void;
 }
@@ -50,18 +57,21 @@ export function useWorkspaceSync({
   scanWorkspaceTree,
   refreshDirsForChanges,
   triggerImmediateCheck,
+  hasInitialScanCompleted,
   onWorkspaceChanged,
 }: UseWorkspaceSyncOptions): void {
   const callbacksRef = useRef({
     scanWorkspaceTree,
     refreshDirsForChanges,
     triggerImmediateCheck,
+    hasInitialScanCompleted,
     onWorkspaceChanged,
   });
   callbacksRef.current = {
     scanWorkspaceTree,
     refreshDirsForChanges,
     triggerImmediateCheck,
+    hasInitialScanCompleted,
     onWorkspaceChanged,
   };
 
@@ -71,6 +81,21 @@ export function useWorkspaceSync({
     }
 
     let active = true;
+    let handledInitialOpen = false;
+
+    const handleInitialWsOpen = () => {
+      if (!active || handledInitialOpen) {
+        return;
+      }
+      handledInitialOpen = true;
+      // Only rescan when the initial `GET /api/files` tree scan already completed BEFORE
+      // `WS /api/ws` finished opening, closing the cold-start race without double-scanning on
+      // normal startup (M4-09 carry-over).
+      if (callbacksRef.current.hasInitialScanCompleted?.()) {
+        void callbacksRef.current.scanWorkspaceTree();
+        callbacksRef.current.triggerImmediateCheck(activeTabIdRef.current);
+      }
+    };
 
     const handleWorkspaceEvent = (ev: WorkspaceEvent) => {
       if (!active) {
@@ -186,7 +211,9 @@ export function useWorkspaceSync({
       }
     };
 
-    const unsubscribe = runtime.subscribeWorkspace(handleWorkspaceEvent);
+    const unsubscribe = runtime.subscribeWorkspace(handleWorkspaceEvent, {
+      onOpen: handleInitialWsOpen,
+    });
     return () => {
       active = false;
       unsubscribe();

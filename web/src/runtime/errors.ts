@@ -1,4 +1,4 @@
-import type { JsonReport } from "./types.ts";
+import type { JsonReport, PartialDeleteDetails } from "./types.ts";
 
 /**
  * Discriminated error categories produced by `Runtime` implementations so the UI can switch on
@@ -21,6 +21,7 @@ export type RuntimeErrorKind =
 export interface RuntimeErrorOptions {
   status?: number;
   diagnostics?: JsonReport;
+  partialDelete?: PartialDeleteDetails;
   cause?: unknown;
 }
 
@@ -32,6 +33,7 @@ export class RuntimeError extends Error {
   readonly kind: RuntimeErrorKind;
   readonly status: number | undefined;
   readonly diagnostics: JsonReport | undefined;
+  readonly partialDelete: PartialDeleteDetails | undefined;
 
   constructor(
     kind: RuntimeErrorKind,
@@ -43,6 +45,7 @@ export class RuntimeError extends Error {
     this.kind = kind;
     this.status = options?.status;
     this.diagnostics = options?.diagnostics;
+    this.partialDelete = options?.partialDelete;
   }
 }
 
@@ -88,6 +91,33 @@ function isApiErrorPayload(value: unknown): value is ApiErrorPayload {
   );
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === "string")
+  );
+}
+
+function extractPartialDeleteDetails(
+  value: unknown,
+): PartialDeleteDetails | undefined {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const obj = value as Record<string, unknown>;
+  if (
+    obj.partial === true &&
+    isStringArray(obj.deleted) &&
+    isStringArray(obj.remaining)
+  ) {
+    return {
+      partial: true,
+      deleted: obj.deleted,
+      remaining: obj.remaining,
+    };
+  }
+  return undefined;
+}
+
 function isJsonReport(value: unknown): value is JsonReport {
   return (
     typeof value === "object" &&
@@ -131,7 +161,11 @@ export async function responseToRuntimeError(
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (isApiErrorPayload(parsed) && parsed.error.trim().length > 0) {
-      return new RuntimeError(kind, parsed.error, { status: response.status });
+      const partialDelete = extractPartialDeleteDetails(parsed);
+      return new RuntimeError(kind, parsed.error, {
+        status: response.status,
+        partialDelete,
+      });
     }
     if (isJsonReport(parsed)) {
       const primaryDiag =

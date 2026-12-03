@@ -1,6 +1,6 @@
 # M4-16 — Web UI: safe file & folder management
 
-**Status:** todo
+**Status:** done — Added safe `POST /api/dir`, `PATCH /api/file`, and `DELETE /api/file` endpoints with atomic no-clobber rename, verify-then-delete folder safety, and own-change watcher suppression; wired file-tree dialogs, live tab retargeting/closing, parallel tree scans, and cold-start WS resync.
 **Depends on:** M4-02, M4-10, M4-20
 **Crates:** `datascript-server`, `web/`
 **Diagnostic codes:** none
@@ -24,18 +24,19 @@ Split out of M4-05.
   instead of showing the "changed on disk" banner.
 
 ## Acceptance criteria
-- [ ] Server API tests for `POST /api/dir`, `PATCH`, and `DELETE`: data-file and in-root symlink
+- [x] Server API tests for `POST /api/dir`, `PATCH`, and `DELETE`: data-file and in-root symlink
       rejection (`notes.ds -> data/orders.csv`), folder-with-data-files/symlinks rejection, atomic
       no-clobber rename refusal on existing files (files and folders), verify-then-delete folder
       deletion with nested subfolders, a folder containing only notebooks and `.DS_Store` deleting
       cleanly, a folder with one hidden data file refused before anything is deleted (the error
       names the file), and a concurrent new file reported as a partial delete.
-- [ ] Playwright test of rename and delete from the file tree, including renaming the open
+- [x] Playwright test of rename and delete from the file tree, including renaming the open
       notebook (the view follows the new path, no banner).
 
 ## Carried over
-- [ ] (from M4-02) Parallelize directory tree scans in `useWorkspaceTree.ts` (`runWorkspaceTreeScan` and `runPickerFolderScan`, which currently await `listFiles` one directory at a time) with a small concurrency cap (e.g. 6), or add a depth-limited recursive listing endpoint in `datascript-server`.
-- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
-- [ ] (from M4-09) Close the cold-start race where a file created on disk after the initial `GET /api/files` tree scan completes but before `WS /api/ws` finishes opening is missed until another change happens in that folder — trigger a rescan only when the initial scan finished before the first WS open (avoiding a double tree scan on normal startup), with a unit test in `serverRuntime.test.ts` or `useWorkspaceSync`.
+- [x] (from M4-02) Parallelize directory tree scans in `useWorkspaceTree.ts` (`runWorkspaceTreeScan` and `runPickerFolderScan`, which currently await `listFiles` one directory at a time) with a small concurrency cap (e.g. 6), or add a depth-limited recursive listing endpoint in `datascript-server`.
+- [x] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+- [x] (from M4-09) Close the cold-start race where a file created on disk after the initial `GET /api/files` tree scan completes but before `WS /api/ws` finishes opening is missed until another change happens in that folder — trigger a rescan only when the initial scan finished before the first WS open (avoiding a double tree scan on normal startup), with a unit test in `serverRuntime.test.ts` or `useWorkspaceSync`.
 
 ## Follow-ups
+- Note: On case-insensitive filesystems (macOS APFS / Windows NTFS), a case-only rename such as `sales.dsnb` → `Sales.dsnb` is refused with `409 Conflict` by strict no-clobber (`verify_dest_absent` + `RENAME_EXCL` / `MoveFileExW` without replace). This is intentional under the no-clobber contract; users can rename via an intermediate name if changing only letter case.

@@ -3,21 +3,31 @@ import {
   Eye,
   FilePlus,
   Folder,
+  FolderPlus,
+  MoreHorizontal,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
+  Trash2,
 } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Banner,
   Button,
   EmptyState,
   Icon,
   IconButton,
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuSeparator,
+  MenuTrigger,
   TextInput,
   Tooltip,
   TreeRow,
 } from "../components/ui/index.ts";
+import { cn } from "../components/ui/cn.ts";
 import type { FileEntry } from "../runtime/types.ts";
 import { formatDataFileSnippet } from "./paths.ts";
 import type { SelectedSource } from "./types.ts";
@@ -35,6 +45,8 @@ export interface FileTreePaneProps {
   showHidden: boolean;
   /** Whether the runtime exposes workspace file listing/editing (`capabilities.workspaceFiles`). */
   workspaceFilesEnabled?: boolean;
+  /** Whether safe file/folder creation, rename, and delete actions are enabled (M4-16). */
+  fileManagementEnabled?: boolean;
   /** True when the initial bounded scan stopped before visiting every nested folder. */
   treeScanTruncated?: boolean;
   /** Error loading the root directory, if any. */
@@ -51,8 +63,14 @@ export interface FileTreePaneProps {
   onCollapseAll: () => void;
   /** Called when the user toggles "Show hidden files". */
   onToggleHidden: () => void;
-  /** Called when the user clicks "New notebook". */
-  onNewNotebook: () => void;
+  /** Called when the user clicks "New notebook" (optionally pre-targeted at `initialFolder`). */
+  onNewNotebook: (initialFolder?: string) => void;
+  /** Called when the user clicks "New folder" (optionally pre-targeted at `initialFolder`). */
+  onNewFolder?: (initialFolder?: string) => void;
+  /** Called when the user chooses Rename on a `.dsnb`/`.ds` file or folder (M4-16). */
+  onRequestRename?: (entry: FileEntry) => void;
+  /** Called when the user chooses Delete on a `.dsnb`/`.ds` file or folder (M4-16). */
+  onRequestDelete?: (entry: FileEntry) => void;
   /** Called to reload the root directory after an error. */
   onRetryLoad: () => void;
   /** Called when the user opens a `.dsnb` or `.ds` file. */
@@ -63,6 +81,8 @@ export interface FileTreePaneProps {
   onInsertDataFile: (entry: FileEntry) => void;
   /** Called when the user double-clicks (or clicks Insert on) an attached table. */
   onInsertHostTable: (tableName: string) => void;
+  /** Optional callback registering a helper to focus a rendered `TreeRow` by path (returns true if focused). */
+  onRegisterFocusRow?: (fn: ((path: string) => boolean) | null) => void;
 }
 
 interface FlatTreeItem {
@@ -147,6 +167,7 @@ export function FileTreePane({
   expandedDirs,
   showHidden,
   workspaceFilesEnabled = true,
+  fileManagementEnabled = false,
   treeScanTruncated = false,
   treeError,
   activeFilePath,
@@ -156,15 +177,43 @@ export function FileTreePane({
   onCollapseAll,
   onToggleHidden,
   onNewNotebook,
+  onNewFolder,
+  onRequestRename,
+  onRequestDelete,
   onRetryLoad,
   onOpenFile,
   onSelectSource,
   onInsertDataFile,
   onInsertHostTable,
+  onRegisterFocusRow,
 }: FileTreePaneProps) {
   const [filterQuery, setFilterQuery] = useState("");
+  const [openMenuPath, setOpenMenuPath] = useState<string | null>(null);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const menuOpenedDialogRef = useRef(false);
+
+  useEffect(() => {
+    if (!onRegisterFocusRow) {
+      return;
+    }
+    onRegisterFocusRow((path: string) => {
+      const el = rowRefs.current.get(path);
+      if (el && el.isConnected) {
+        el.focus();
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      onRegisterFocusRow(null);
+    };
+  }, [onRegisterFocusRow]);
   const trimmedFilter = filterQuery.trim();
   const isFiltering = trimmedFilter.length > 0;
+  const canManage =
+    workspaceFilesEnabled &&
+    fileManagementEnabled &&
+    Boolean(onRequestRename && onRequestDelete);
 
   const handleFilterChange = (next: string) => {
     setFilterQuery(next);
@@ -219,11 +268,23 @@ export function FileTreePane({
             aria-label="New notebook"
             data-testid="new-notebook-button"
             disabled={!workspaceFilesEnabled}
-            onClick={onNewNotebook}
+            onClick={() => onNewNotebook()}
           >
             <Icon icon={FilePlus} size={16} />
           </IconButton>
         </Tooltip>
+        {onNewFolder && (
+          <Tooltip content="New folder" side="bottom" align="end">
+            <IconButton
+              aria-label="New folder"
+              data-testid="new-folder-button"
+              disabled={!workspaceFilesEnabled || !fileManagementEnabled}
+              onClick={() => onNewFolder()}
+            >
+              <Icon icon={FolderPlus} size={16} />
+            </IconButton>
+          </Tooltip>
+        )}
         <Tooltip
           content={showHidden ? "Hide hidden files" : "Show hidden files"}
           side="bottom"
@@ -308,7 +369,7 @@ export function FileTreePane({
                 variant="secondary"
                 size="sm"
                 leadingIcon={<Icon icon={FilePlus} size={12} />}
-                onClick={onNewNotebook}
+                onClick={() => onNewNotebook()}
               >
                 New notebook
               </Button>
@@ -363,7 +424,10 @@ export function FileTreePane({
               const isSelected = isOpenDoc || isSelectedData;
               const isEditable =
                 entry.kind === "notebook" || entry.kind === "script";
+              const isDirectory = entry.kind === "directory";
               const isData = entry.kind === "data";
+              const isManageable = canManage && (isEditable || isDirectory);
+              const isMenuOpen = isManageable && openMenuPath === entry.path;
 
               let trailing: ReactNode;
               if (isData) {
@@ -387,27 +451,60 @@ export function FileTreePane({
                     </IconButton>
                   </Tooltip>
                 );
+              } else if (isManageable) {
+                trailing = (
+                  <MenuTrigger asChild>
+                    <IconButton
+                      size="xs"
+                      aria-label={`Actions for ${entry.name}`}
+                      data-testid={`tree-actions-${entry.path}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                      }}
+                      className={cn(
+                        isMenuOpen
+                          ? "inline-grid"
+                          : "hidden group-hover/row:inline-grid group-focus-within/row:inline-grid focus-visible:inline-grid",
+                      )}
+                    >
+                      <Icon icon={MoreHorizontal} size={12} />
+                    </IconButton>
+                  </MenuTrigger>
+                );
               }
 
-              return (
+              const row = (
                 <TreeRow
-                  key={entry.path}
+                  ref={(el) => {
+                    if (el) {
+                      rowRefs.current.set(entry.path, el);
+                    } else {
+                      rowRefs.current.delete(entry.path);
+                    }
+                  }}
                   data-testid={`tree-row-${entry.path}`}
                   data-entry-kind={entry.kind}
                   name={entry.name}
                   kind={entry.kind}
                   depth={depth}
                   expanded={expanded}
-                  loading={
-                    entry.kind === "directory" && loadingDirs.has(entry.path)
-                  }
+                  loading={isDirectory && loadingDirs.has(entry.path)}
                   selected={isSelected}
                   active={isOpenDoc}
-                  tooltip={entry.path}
+                  tooltip={isMenuOpen ? false : entry.path}
                   trailing={trailing}
                   className="group/row"
+                  onContextMenu={
+                    isManageable
+                      ? (e) => {
+                          e.preventDefault();
+                          menuOpenedDialogRef.current = false;
+                          setOpenMenuPath(entry.path);
+                        }
+                      : undefined
+                  }
                   onClick={() => {
-                    if (entry.kind === "directory") {
+                    if (isDirectory) {
                       if (!isFiltering) {
                         onToggleDir(entry.path);
                       }
@@ -428,9 +525,14 @@ export function FileTreePane({
                     if (e.target !== e.currentTarget) {
                       return;
                     }
+                    if (e.key === "F2" && isManageable) {
+                      e.preventDefault();
+                      onRequestRename?.(entry);
+                      return;
+                    }
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      if (entry.kind === "directory") {
+                      if (isDirectory) {
                         if (!isFiltering) {
                           onToggleDir(entry.path);
                         }
@@ -442,7 +544,7 @@ export function FileTreePane({
                     } else if (
                       !isFiltering &&
                       e.key === "ArrowRight" &&
-                      entry.kind === "directory" &&
+                      isDirectory &&
                       !expanded
                     ) {
                       e.preventDefault();
@@ -450,7 +552,7 @@ export function FileTreePane({
                     } else if (
                       !isFiltering &&
                       e.key === "ArrowLeft" &&
-                      entry.kind === "directory" &&
+                      isDirectory &&
                       expanded
                     ) {
                       e.preventDefault();
@@ -458,6 +560,90 @@ export function FileTreePane({
                     }
                   }}
                 />
+              );
+
+              if (!isManageable) {
+                return <div key={entry.path}>{row}</div>;
+              }
+
+              return (
+                <Menu
+                  key={entry.path}
+                  open={isMenuOpen}
+                  onOpenChange={(open) => {
+                    if (open) {
+                      menuOpenedDialogRef.current = false;
+                      setOpenMenuPath(entry.path);
+                    } else if (openMenuPath === entry.path) {
+                      setOpenMenuPath(null);
+                    }
+                  }}
+                >
+                  {row}
+                  <MenuContent
+                    side="right"
+                    align="start"
+                    onCloseAutoFocus={(e) => {
+                      if (menuOpenedDialogRef.current) {
+                        menuOpenedDialogRef.current = false;
+                        e.preventDefault();
+                        return;
+                      }
+                      e.preventDefault();
+                      rowRefs.current.get(entry.path)?.focus();
+                    }}
+                  >
+                    {isDirectory && (
+                      <>
+                        <MenuItem
+                          icon={<Icon icon={FilePlus} size={12} />}
+                          data-testid="tree-menu-new-notebook"
+                          onSelect={() => {
+                            menuOpenedDialogRef.current = true;
+                            onNewNotebook(entry.path);
+                          }}
+                        >
+                          New notebook…
+                        </MenuItem>
+                        {onNewFolder && (
+                          <MenuItem
+                            icon={<Icon icon={FolderPlus} size={12} />}
+                            data-testid="tree-menu-new-folder"
+                            onSelect={() => {
+                              menuOpenedDialogRef.current = true;
+                              onNewFolder(entry.path);
+                            }}
+                          >
+                            New folder…
+                          </MenuItem>
+                        )}
+                        <MenuSeparator />
+                      </>
+                    )}
+                    <MenuItem
+                      icon={<Icon icon={Pencil} size={12} />}
+                      shortcut="F2"
+                      data-testid="tree-menu-rename"
+                      onSelect={() => {
+                        menuOpenedDialogRef.current = true;
+                        onRequestRename?.(entry);
+                      }}
+                    >
+                      Rename…
+                    </MenuItem>
+                    <MenuItem
+                      icon={<Icon icon={Trash2} size={12} />}
+                      tone="danger"
+                      data-testid="tree-menu-delete"
+                      onSelect={() => {
+                        menuOpenedDialogRef.current = true;
+                        onRequestDelete?.(entry);
+                      }}
+                    >
+                      Delete…
+                    </MenuItem>
+                  </MenuContent>
+                </Menu>
               );
             })}
 

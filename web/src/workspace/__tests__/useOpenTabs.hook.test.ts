@@ -638,4 +638,97 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       "c.dsnb",
     ]);
   });
+
+  it("retries loading the new path if a tab is renamed while its initial readFile is in flight, and disposes caches on kind change", async () => {
+    const oldRead = makeDeferred<FileDocument>();
+    const newRead = makeDeferred<FileDocument>();
+    const readFile = vi.fn((path: string): Promise<FileDocument> => {
+      if (path === "old.dsnb") return oldRead.promise;
+      if (path === "new.dsnb") return newRead.promise;
+      if (path === "converted.ds") {
+        return Promise.resolve({
+          kind: "script",
+          path: "converted.ds",
+          version: "v3",
+          text: "from 'orders.csv'",
+        });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+    const runtime = createMockRuntime({ readFile });
+
+    const { result } = renderHook(() => useTabsWithSnippets(runtime), {
+      reactStrictMode: true,
+    });
+
+    act(() => {
+      result.current.handleOpenFile(notebookEntry("old.dsnb"));
+    });
+    const tabId = result.current.activeTab.id;
+
+    // Rename the tab while `readFile("old.dsnb")` is still pending.
+    act(() => {
+      result.current.retargetTabsForRename("old.dsnb", {
+        name: "new.dsnb",
+        path: "new.dsnb",
+        kind: "notebook",
+        isHidden: false,
+        version: "v1",
+      });
+    });
+
+    // Stale read rejects (file moved): must retry reading `new.dsnb` instead of recording a loadError.
+    await act(async () => {
+      oldRead.reject(new RuntimeError("not_found", "old.dsnb not found"));
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.loadError).toBeNull();
+    expect(readFile).toHaveBeenCalledWith("new.dsnb");
+
+    await act(async () => {
+      newRead.resolve({
+        kind: "notebook",
+        path: "new.dsnb",
+        version: "v2",
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+      });
+      await Promise.resolve();
+    });
+
+    expect(result.current.activeTab.path).toBe("new.dsnb");
+    expect(result.current.saveQueues.get(tabId)?.getState().path).toBe(
+      "new.dsnb",
+    );
+
+    // Populate editor caches, then rename across `.dsnb` -> `.ds`: old save queue and caches
+    // must be disposed before reloading as a script.
+    const oldCellId = result.current.activeTab.cells[0]!.id;
+    result.current.editorStateCacheRef.current.set(
+      oldCellId,
+      {} as EditorState,
+    );
+    const oldQueue = result.current.saveQueues.get(tabId)!;
+    const disposeSpy = vi.spyOn(oldQueue, "dispose");
+
+    await act(async () => {
+      result.current.retargetTabsForRename("new.dsnb", {
+        name: "converted.ds",
+        path: "converted.ds",
+        kind: "script",
+        isHidden: false,
+        version: "v3",
+      });
+      await Promise.resolve();
+    });
+
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.editorStateCacheRef.current.has(oldCellId)).toBe(
+      false,
+    );
+    expect(result.current.activeTab.kind).toBe("script");
+    expect(result.current.activeTab.path).toBe("converted.ds");
+    expect(result.current.saveQueues.get(tabId)?.getState().path).toBe(
+      "converted.ds",
+    );
+  });
 });

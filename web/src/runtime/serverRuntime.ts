@@ -3,6 +3,7 @@ import type {
   CheckRequest,
   CheckResponse,
   CompletionResponse,
+  DeleteResult,
   ExportRequest,
   FileDocument,
   FileDocumentInput,
@@ -19,6 +20,7 @@ import type {
   RuntimeCapabilities,
   SchemaResponse,
   SignatureHelpResponse,
+  SubscribeWorkspaceOptions,
   WorkspaceEvent,
   WorkspaceInfo,
   WorkspacePrefs,
@@ -130,6 +132,12 @@ interface ActiveRunEntry {
   terminated: boolean;
 }
 
+interface WorkspaceListenerEntry {
+  readonly onEvent: (ev: WorkspaceEvent) => void;
+  readonly onOpen?: () => void;
+  notifiedOpen: boolean;
+}
+
 /**
  * {@link Runtime} implementation backed by the local `datascript-server` (`ds ui`) HTTP/WS API.
  */
@@ -153,7 +161,7 @@ export class ServerRuntime implements Runtime {
   private wsReconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private runSeq = 0;
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
-  private readonly workspaceListeners = new Set<(ev: WorkspaceEvent) => void>();
+  private readonly workspaceListeners = new Set<WorkspaceListenerEntry>();
   private inFlightKeepaliveBytes = 0;
   private disposed = false;
 
@@ -262,6 +270,27 @@ export class ServerRuntime implements Runtime {
     });
   }
 
+  async createDir(path: string): Promise<FileEntry> {
+    return this.requestJson<FileEntry>("/api/dir", {
+      method: "POST",
+      body: { path },
+    });
+  }
+
+  async renameFile(from: string, to: string): Promise<FileEntry> {
+    return this.requestJson<FileEntry>("/api/file", {
+      method: "PATCH",
+      body: { from, to },
+    });
+  }
+
+  async deleteFile(path: string): Promise<DeleteResult> {
+    const params = new URLSearchParams({ path });
+    return this.requestJson<DeleteResult>(`/api/file?${params.toString()}`, {
+      method: "DELETE",
+    });
+  }
+
   run(req: RunRequest, onEvent: (ev: RunEvent) => void): RunHandle {
     this.runSeq += 1;
     const runId = `r-${this.runSeq}`;
@@ -348,14 +377,34 @@ export class ServerRuntime implements Runtime {
     };
   }
 
-  subscribeWorkspace(onEvent: (ev: WorkspaceEvent) => void): () => void {
+  subscribeWorkspace(
+    onEvent: (ev: WorkspaceEvent) => void,
+    options?: SubscribeWorkspaceOptions,
+  ): () => void {
     if (this.disposed) {
       return () => {};
     }
-    this.workspaceListeners.add(onEvent);
-    this.ensureSocket();
+    const entry: WorkspaceListenerEntry = {
+      onEvent,
+      onOpen: options?.onOpen,
+      notifiedOpen: false,
+    };
+    this.workspaceListeners.add(entry);
+    const socket = this.ensureSocket();
+    if (socket && socket.readyState === WS_OPEN && entry.onOpen) {
+      queueMicrotask(() => {
+        if (
+          !this.disposed &&
+          this.workspaceListeners.has(entry) &&
+          !entry.notifiedOpen
+        ) {
+          entry.notifiedOpen = true;
+          entry.onOpen?.();
+        }
+      });
+    }
     return () => {
-      this.workspaceListeners.delete(onEvent);
+      this.workspaceListeners.delete(entry);
       if (this.workspaceListeners.size === 0 && this.activeRuns.size === 0) {
         this.closeSocketCleanly();
       }
@@ -506,14 +555,25 @@ export class ServerRuntime implements Runtime {
         }
       }
 
-      // After a reconnect, tell workspace subscribers to rescan so nothing missed during
-      // disconnection goes stale.
+      // Notify workspace subscribers of the initial socket open (closing the cold-start race where
+      // an initial GET /api/files scan completed before WS /api/ws opened), or trigger a full
+      // rescan after a reconnect so nothing missed during disconnection goes stale.
       if (isReconnect && this.workspaceListeners.size > 0) {
+        for (const listener of [...this.workspaceListeners]) {
+          listener.notifiedOpen = true;
+        }
         this.emitWorkspaceEvent({
           type: "workspaceChanged",
           changes: [],
           rescan: true,
         });
+      } else if (!isReconnect && this.workspaceListeners.size > 0) {
+        for (const listener of [...this.workspaceListeners]) {
+          if (!listener.notifiedOpen) {
+            listener.notifiedOpen = true;
+            listener.onOpen?.();
+          }
+        }
       }
     };
 
@@ -706,7 +766,7 @@ export class ServerRuntime implements Runtime {
 
   private emitWorkspaceEvent(ev: WorkspaceEvent): void {
     for (const listener of [...this.workspaceListeners]) {
-      listener(ev);
+      listener.onEvent(ev);
     }
   }
 

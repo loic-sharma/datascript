@@ -1654,6 +1654,7 @@ dependencies = [
  "notify",
  "reqwest",
  "rust-embed",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -1661,6 +1662,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tower-lsp-server",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

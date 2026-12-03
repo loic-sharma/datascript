@@ -7,6 +7,8 @@
 //! OS config directory, and wires every check and schema lookup to a shared [`Session`] confined
 //! to the workspace root sandbox (D-016).
 
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+
 mod api;
 mod assets;
 mod auth;
@@ -38,8 +40,9 @@ pub use api::{
 };
 pub use assets::CONTENT_SECURITY_POLICY;
 pub use files::{
-    CreateFileRequest, FileDocument, FileEntry, FileListResponse, MAX_EDITABLE_FILE_BYTES,
-    WriteFileRequest, WriteResult, compute_file_version,
+    CreateDirRequest, CreateFileRequest, DeleteResult, FileDocument, FileEntry, FileListResponse,
+    MAX_EDITABLE_FILE_BYTES, PartialDeleteError, RenameFileRequest, WriteFileRequest, WriteResult,
+    compute_file_version,
 };
 pub use ide::{
     CompletionItem, CompletionItemKind, CompletionResponse, HoverResponse, IdeRequest,
@@ -239,14 +242,21 @@ impl BoundServer {
             .route("/schema", get(api::get_schema))
             .route("/files", get(files::get_files))
             .route(
+                "/dir",
+                post(files::post_dir.layer(DefaultBodyLimit::max(api::DEFAULT_JSON_BODY_BYTES))),
+            )
+            .route(
                 "/file",
                 get(files::get_file)
                     .post(
                         files::post_file.layer(DefaultBodyLimit::max(MAX_DOCUMENT_JSON_BODY_BYTES)),
                     )
-                    .put(
-                        files::put_file.layer(DefaultBodyLimit::max(MAX_DOCUMENT_JSON_BODY_BYTES)),
-                    ),
+                    .put(files::put_file.layer(DefaultBodyLimit::max(MAX_DOCUMENT_JSON_BODY_BYTES)))
+                    .patch(
+                        files::patch_file
+                            .layer(DefaultBodyLimit::max(api::DEFAULT_JSON_BODY_BYTES)),
+                    )
+                    .delete(files::delete_file),
             )
             .route("/ws", get(ws::ws_handler))
             .fallback(api::api_not_found)
