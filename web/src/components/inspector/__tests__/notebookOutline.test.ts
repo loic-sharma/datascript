@@ -64,6 +64,19 @@ describe("notebookOutline", () => {
     expect(h.offset).toBe(md.lastIndexOf("# Duplicate Title"));
   });
 
+  it("decodes HTML entities in headings in a single pass and counts inline raw HTML headings", () => {
+    const md = [
+      "Intro with inline <h3>Inline Heading</h3> tag.",
+      "",
+      "# Literal &amp;lt;tag&amp;gt; &amp; &quot;quotes&quot;",
+    ].join("\n");
+
+    const headings = extractMarkdownHeadings(md);
+    expect(headings).toHaveLength(1);
+    expect(headings[0]!.headingIndexInCell).toBe(1);
+    expect(headings[0]!.text).toBe('Literal &lt;tag&gt; & "quotes"');
+  });
+
   it("extracts bare and bracket-quoted let binding names with exact relative spans", () => {
     expect(extractLetBindingInfo("let orders = from 'orders.csv'")).toEqual({
       name: "orders",

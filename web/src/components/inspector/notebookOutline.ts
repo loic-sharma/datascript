@@ -67,25 +67,34 @@ export interface ExtractNotebookOutlineOptions {
 const IDENT_START_RE = /[A-Za-z_]/;
 const IDENT_CONT_RE = /[A-Za-z0-9_]/;
 
+const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  "#39": "'",
+};
+
+/** Single-pass HTML entity decoder (never double-unescapes `&amp;lt;`). */
 function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#(\d+);/g, (_, code: string) => {
-      const n = Number.parseInt(code, 10);
-      return Number.isFinite(n) && n >= 0 && n <= 0x10ffff
-        ? String.fromCodePoint(n)
-        : _;
-    })
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => {
-      const n = Number.parseInt(hex, 16);
-      return Number.isFinite(n) && n >= 0 && n <= 0x10ffff
-        ? String.fromCodePoint(n)
-        : _;
-    });
+  return input.replace(
+    /&(amp|lt|gt|quot|#39|#(\d+)|#x([0-9a-fA-F]+));/g,
+    (match, name: string, dec?: string, hex?: string) => {
+      if (dec !== undefined) {
+        const n = Number.parseInt(dec, 10);
+        return Number.isFinite(n) && n >= 0 && n <= 0x10ffff
+          ? String.fromCodePoint(n)
+          : match;
+      }
+      if (hex !== undefined) {
+        const n = Number.parseInt(hex, 16);
+        return Number.isFinite(n) && n >= 0 && n <= 0x10ffff
+          ? String.fromCodePoint(n)
+          : match;
+      }
+      return NAMED_HTML_ENTITIES[name] ?? match;
+    },
+  );
 }
 
 function extractInlinePlainText(
@@ -527,6 +536,27 @@ export function extractMarkdownHeadings(
     return searchFrom;
   };
 
+  const countInlineHtmlHeadings = (inlineTokens: readonly Token[] | undefined) => {
+    if (!inlineTokens) {
+      return;
+    }
+    for (const tok of inlineTokens) {
+      if (tok.type === "html") {
+        const matches = (tok as Tokens.HTML).raw.match(RAW_HTML_HEADING_OPEN_RE);
+        if (matches) {
+          domHeadingCount += matches.length;
+        }
+      } else {
+        const nested = (tok as Tokens.Generic).tokens as
+          | readonly Token[]
+          | undefined;
+        if (Array.isArray(nested)) {
+          countInlineHtmlHeadings(nested);
+        }
+      }
+    }
+  };
+
   const walk = (list: readonly Token[]) => {
     for (const token of list) {
       if (token.type === "heading") {
@@ -580,7 +610,11 @@ export function extractMarkdownHeadings(
           domHeadingCount += matches.length;
         }
       } else {
-        advanceCursor((token as Tokens.Generic).raw);
+        const generic = token as Tokens.Generic;
+        advanceCursor(generic.raw);
+        if (Array.isArray(generic.tokens)) {
+          countInlineHtmlHeadings(generic.tokens as readonly Token[]);
+        }
       }
     }
   };

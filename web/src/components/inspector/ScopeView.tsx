@@ -110,8 +110,8 @@ function TableLetCard({
       data-defining-cell-index={binding.cellIndex}
       className="border-b border-border-subtle"
     >
-      {/* Header row: expand toggle + name + column count + defining cell link (px-3 aligns right edge with ScalarLetRow) */}
-      <div className="min-h-8 px-3 py-1 flex items-center gap-1 hover:bg-fill-hover transition-colors duration-100">
+      {/* Header row: expand toggle + name + column count grouped left, defining cell link right */}
+      <div className="min-h-8 px-3 py-1 flex items-center gap-2 hover:bg-fill-hover transition-colors duration-100">
         <Tooltip content={toggleTooltip} side="left">
           <button
             type="button"
@@ -133,7 +133,7 @@ function TableLetCard({
             <span className="font-mono text-[12px] font-medium leading-4 text-text-primary truncate">
               {binding.name}
             </span>
-            <span className="ml-auto shrink-0 font-mono text-[11px] leading-4 text-text-tertiary tabular-nums">
+            <span className="shrink-0 font-mono text-[11px] leading-4 text-text-tertiary tabular-nums">
               {colCount !== null
                 ? `${colCount} ${colCount === 1 ? "col" : "cols"}`
                 : "unknown"}
@@ -142,21 +142,23 @@ function TableLetCard({
         </Tooltip>
 
         <Tooltip content={jumpTooltip} side="left">
-          <button
-            type="button"
-            disabled={jumpDisabled}
-            data-testid={`scope-let-jump-${binding.name}`}
-            aria-label={
-              activeTabKind === "script"
-                ? `Jump to ${binding.name}`
-                : `Jump to ${binding.name} in cell ${binding.cellIndex + 1}`
-            }
-            onClick={onJump}
-            className="shrink-0 h-6 px-1 rounded-sm inline-flex items-center gap-1 font-sans text-[11px] leading-4 text-text-tertiary hover:text-text-primary hover:bg-fill-selected active:bg-fill-pressed disabled:text-text-disabled disabled:pointer-events-none transition-colors duration-100 cursor-pointer tabular-nums focus-visible:outline-none focus-visible:shadow-[0_0_0_2px_var(--accent)]"
-          >
-            <span>{jumpLabel}</span>
-            <Icon icon={ArrowUpRight} size={12} />
-          </button>
+          <span className="shrink-0 inline-flex">
+            <button
+              type="button"
+              disabled={jumpDisabled}
+              data-testid={`scope-let-jump-${binding.name}`}
+              aria-label={
+                activeTabKind === "script"
+                  ? `Jump to ${binding.name}`
+                  : `Jump to ${binding.name} in cell ${binding.cellIndex + 1}`
+              }
+              onClick={onJump}
+              className="h-6 px-1 rounded-sm inline-flex items-center gap-1 font-sans text-[11px] leading-4 text-text-tertiary hover:text-text-primary hover:bg-fill-selected active:bg-fill-pressed disabled:text-text-disabled disabled:pointer-events-none transition-colors duration-100 cursor-pointer tabular-nums focus-visible:outline-none focus-visible:shadow-[0_0_0_2px_var(--accent)]"
+            >
+              <span>{jumpLabel}</span>
+              <Icon icon={ArrowUpRight} size={12} />
+            </button>
+          </span>
         </Tooltip>
       </div>
 
@@ -275,21 +277,23 @@ function ScalarLetRow({
         </span>
 
         <Tooltip content={jumpTooltip} side="left">
-          <button
-            type="button"
-            disabled={jumpDisabled}
-            data-testid={`scope-let-jump-${binding.name}`}
-            aria-label={
-              activeTabKind === "script"
-                ? `Jump to ${binding.name}`
-                : `Jump to ${binding.name} in cell ${binding.cellIndex + 1}`
-            }
-            onClick={onJump}
-            className="ml-auto shrink-0 h-6 px-1 rounded-sm inline-flex items-center gap-1 font-sans text-[11px] leading-4 text-text-tertiary hover:text-text-primary hover:bg-fill-selected active:bg-fill-pressed disabled:text-text-disabled disabled:pointer-events-none transition-colors duration-100 cursor-pointer tabular-nums focus-visible:outline-none focus-visible:shadow-[0_0_0_2px_var(--accent)]"
-          >
-            <span>{jumpLabel}</span>
-            <Icon icon={ArrowUpRight} size={12} />
-          </button>
+          <span className="ml-auto shrink-0 inline-flex">
+            <button
+              type="button"
+              disabled={jumpDisabled}
+              data-testid={`scope-let-jump-${binding.name}`}
+              aria-label={
+                activeTabKind === "script"
+                  ? `Jump to ${binding.name}`
+                  : `Jump to ${binding.name} in cell ${binding.cellIndex + 1}`
+              }
+              onClick={onJump}
+              className="h-6 px-1 rounded-sm inline-flex items-center gap-1 font-sans text-[11px] leading-4 text-text-tertiary hover:text-text-primary hover:bg-fill-selected active:bg-fill-pressed disabled:text-text-disabled disabled:pointer-events-none transition-colors duration-100 cursor-pointer tabular-nums focus-visible:outline-none focus-visible:shadow-[0_0_0_2px_var(--accent)]"
+            >
+              <span>{jumpLabel}</span>
+              <Icon icon={ArrowUpRight} size={12} />
+            </button>
+          </span>
         </Tooltip>
       </div>
 
@@ -337,16 +341,29 @@ export function ScopeView({
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  // While filtering, matching tables auto-expand by default, while still allowing explicit
+  // collapse/expand clicks to take immediate effect for the active filter query.
+  const [filteredCollapsedKeys, setFilteredCollapsedKeys] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
 
+  const trimmedFilter = filterQuery.trim();
+  const normalizedFilter = trimmedFilter.toLowerCase();
+
   useEffect(() => {
     setFilterQuery("");
     setCollapsedKeys(new Set());
+    setFilteredCollapsedKeys(new Set());
     setCopiedKey(null);
   }, [tabKey]);
+
+  useEffect(() => {
+    setFilteredCollapsedKeys(new Set());
+  }, [normalizedFilter]);
 
   useEffect(() => {
     return () => {
@@ -357,7 +374,9 @@ export function ScopeView({
   }, []);
 
   const handleToggleCollapse = (key: string) => {
-    setCollapsedKeys((prev) => {
+    const setter =
+      normalizedFilter.length > 0 ? setFilteredCollapsedKeys : setCollapsedKeys;
+    setter((prev) => {
       const next = new Set(prev);
       if (next.has(key)) {
         next.delete(key);
@@ -382,9 +401,6 @@ export function ScopeView({
       }, 1_600);
     });
   };
-
-  const trimmedFilter = filterQuery.trim();
-  const normalizedFilter = trimmedFilter.toLowerCase();
 
   const filteredLets = useMemo(() => {
     if (normalizedFilter.length === 0) {
@@ -517,21 +533,47 @@ export function ScopeView({
             />
           </div>
         ) : filteredLets.length === 0 ? (
-          <div className="p-3">
-            <EmptyState
-              icon={Search}
-              title={`No bindings match “${trimmedFilter}”`}
-              description="Try a different binding name, type, or column name."
-              action={
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setFilterQuery("")}
-                >
-                  Clear filter
-                </Button>
-              }
-            />
+          <div>
+            {checkError && (
+              <div
+                data-testid="scope-error"
+                className="p-3 border-b border-border-subtle"
+              >
+                <Banner
+                  severity="error"
+                  title="Scope may be out of date."
+                  description={checkError}
+                  actions={
+                    onRetryCheck && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        leadingIcon={<Icon icon={RefreshCw} size={12} />}
+                        onClick={onRetryCheck}
+                      >
+                        Retry
+                      </Button>
+                    )
+                  }
+                />
+              </div>
+            )}
+            <div className="p-3">
+              <EmptyState
+                icon={Search}
+                title={`No bindings match “${trimmedFilter}”`}
+                description="Try a different binding name, type, or column name."
+                action={
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setFilterQuery("")}
+                  >
+                    Clear filter
+                  </Button>
+                }
+              />
+            </div>
           </div>
         ) : (
           <div>
@@ -569,8 +611,9 @@ export function ScopeView({
                 {tableLets.map((binding) => {
                   const collapseKey = binding.name;
                   const isCollapsed =
-                    normalizedFilter.length === 0 &&
-                    collapsedKeys.has(collapseKey);
+                    normalizedFilter.length > 0
+                      ? filteredCollapsedKeys.has(collapseKey)
+                      : collapsedKeys.has(collapseKey);
                   return (
                     <TableLetCard
                       key={`${binding.cellIndex}:${binding.name}`}
@@ -617,14 +660,20 @@ export function ScopeView({
         className="h-8 shrink-0 flex items-center justify-between gap-2 px-3 border-t border-border-subtle font-sans text-[11px] leading-4 text-text-tertiary tabular-nums"
       >
         <span className="inline-flex items-center gap-1.5 truncate">
-          {checking && (
+          {!loading && !loadError && checking && (
             <Icon icon={Loader2} size={12} className="ds-spin shrink-0" />
           )}
           <span className="truncate">
-            {checking ? "Updating scope…" : `Visible in ${contextLabel}`}
+            {loading
+              ? "Loading…"
+              : loadError
+                ? "Unavailable"
+                : checking
+                  ? "Updating scope…"
+                  : `Visible in ${contextLabel}`}
           </span>
         </span>
-        {!isMarkdownCell && (
+        {!loading && !loadError && !isMarkdownCell && (
           <span className="shrink-0">
             {trimmedFilter.length > 0
               ? `${filteredLets.length} of ${lets.length}`

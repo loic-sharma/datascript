@@ -422,11 +422,15 @@ export function OutlineView({
         className="h-8 shrink-0 flex items-center justify-between gap-2 px-3 border-t border-border-subtle font-sans text-[11px] leading-4 text-text-tertiary tabular-nums"
       >
         <span className="truncate">
-          {mode === "script"
-            ? `${scriptItems.length} ${scriptItems.length === 1 ? "statement" : "statements"}`
-            : `${headingCount} ${headingCount === 1 ? "heading" : "headings"} · ${cellCount} ${cellCount === 1 ? "cell" : "cells"}`}
+          {loading
+            ? "Loading…"
+            : loadError
+              ? "Unavailable"
+              : mode === "script"
+                ? `${scriptItems.length} ${scriptItems.length === 1 ? "statement" : "statements"}`
+                : `${headingCount} ${headingCount === 1 ? "heading" : "headings"} · ${cellCount} ${cellCount === 1 ? "cell" : "cells"}`}
         </span>
-        {trimmedFilter.length > 0 && (
+        {!loading && !loadError && trimmedFilter.length > 0 && (
           <span className="shrink-0">
             {visibleCount} of {totalCount}
           </span>

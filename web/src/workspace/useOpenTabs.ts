@@ -102,7 +102,8 @@ export async function requestTabClose(
     deps.closingTabIds.add(tabId);
     try {
       const result = await queue!.flush();
-      if (!deps.getTabs().some((t) => t.id === tabId)) {
+      const latest = deps.getTabs().find((t) => t.id === tabId);
+      if (!latest || latest.pinned) {
         return;
       }
       if (result.ok) {

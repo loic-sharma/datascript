@@ -113,11 +113,16 @@ test.describe("M4-17 Tab pinning, Outline & Scope", () => {
         ["notebooks/gamma.dsnb", "false"],
       ]);
 
-      // Pin gamma.dsnb via its hover pin button -> moves to the far left (index 0) and hides direct Close X.
+      // Hovering an unpinned tab does not shift its width or its Close button's position.
       const gammaTab = page.locator(
         '[data-testid="open-tab"][data-tab-path="notebooks/gamma.dsnb"]',
       );
+      const boxBeforeHover = await gammaTab.boundingBox();
       await gammaTab.hover();
+      const boxAfterHover = await gammaTab.boundingBox();
+      expect(boxAfterHover?.width).toBe(boxBeforeHover?.width);
+
+      // Pin gamma.dsnb via its hover pin button -> moves to the far left (index 0) and hides direct Close X.
       await gammaTab.getByTestId("tab-pin-button").click();
       await expect.poll(tabPaths).toEqual([
         ["notebooks/gamma.dsnb", "true"],

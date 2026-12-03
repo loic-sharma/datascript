@@ -253,7 +253,10 @@ export function InspectorPane({
     }
   }, [effectiveMode, sourceKey, activeProfileContext?.resultKey]);
 
-  const loadedSchemaRequestRef = useRef<string | null>(null);
+  const loadedSchemaRequestRef = useRef<{
+    readonly runtime: Pick<Runtime, "schemaOf">;
+    readonly requestKey: string;
+  } | null>(null);
 
   // Fetch schema via `runtime.schemaOf` whenever Source Schema is active or refreshed, without
   // re-fetching or flashing "Refreshing schema…" when switching away to Outline/Scope and back.
@@ -262,7 +265,10 @@ export function InspectorPane({
       return;
     }
     const requestKey = `${sourceKey}\0${schemaRefreshNonce}\0${retryCount}`;
-    if (loadedSchemaRequestRef.current === requestKey) {
+    if (
+      loadedSchemaRequestRef.current?.runtime === runtime &&
+      loadedSchemaRequestRef.current.requestKey === requestKey
+    ) {
       return;
     }
     let active = true;
@@ -280,7 +286,7 @@ export function InspectorPane({
         if (!active) {
           return;
         }
-        loadedSchemaRequestRef.current = requestKey;
+        loadedSchemaRequestRef.current = { runtime, requestKey };
         setSchemaState({
           sourceKey,
           loading: false,
@@ -292,7 +298,7 @@ export function InspectorPane({
         if (!active) {
           return;
         }
-        loadedSchemaRequestRef.current = requestKey;
+        loadedSchemaRequestRef.current = { runtime, requestKey };
         setSchemaState({
           sourceKey,
           loading: false,
@@ -420,7 +426,7 @@ export function InspectorPane({
                 onClick={() => onActiveTabChange(tabDef.id)}
                 onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 className={cn(
-                  "relative self-stretch px-3 flex items-center font-sans text-[12px] leading-4 whitespace-nowrap select-none cursor-pointer transition-colors duration-100 ease-ds",
+                  "relative self-stretch px-2 flex items-center font-sans text-[12px] leading-4 whitespace-nowrap select-none cursor-pointer transition-colors duration-100 ease-ds",
                   "focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]",
                   isSelected
                     ? "font-semibold text-text-primary"

@@ -34,6 +34,7 @@ import type { ResolvedTheme } from "../theme/index.ts";
 import { disambiguateTabHints } from "./paths.ts";
 import { formatShortcutKeys } from "./platform.ts";
 import {
+  canReplaceInitialScratchpad,
   getClosableOtherTabIds,
   getClosableUnpinnedTabIds,
 } from "./tabHelpers.ts";
@@ -126,6 +127,60 @@ function renderTabStatusIndicator(
   );
 }
 
+function TabLeadingSlot({
+  tab,
+  isActive,
+  isPinned,
+  onTogglePin,
+}: {
+  tab: OpenTab;
+  isActive: boolean;
+  isPinned: boolean;
+  onTogglePin: () => void;
+}) {
+  const iconEl = (
+    <FileIcon
+      kind={tabFileIconKind(tab)}
+      className={cn(
+        isActive ? "text-text-secondary" : "text-current",
+        !isPinned &&
+          "transition-opacity duration-100 group-hover/tab:opacity-0 group-focus-within/pin:opacity-0",
+      )}
+    />
+  );
+
+  if (isPinned) {
+    return (
+      <span className="w-5 h-5 shrink-0 inline-grid place-items-center">
+        {iconEl}
+      </span>
+    );
+  }
+
+  // Layer the Pin button over the 20×20px file icon on hover or keyboard focus (mirroring
+  // `TabTrailingSlot`'s status-to-Close overlay) so unpinned tabs keep a fixed width (zero layout
+  // shift), keep full title width, stay visually quiet until hovered, and never clip focus rings.
+  return (
+    <span className="group/pin relative w-5 h-5 shrink-0 inline-grid place-items-center">
+      {iconEl}
+      <Tooltip content="Pin tab" side="bottom" align="center">
+        <IconButton
+          size="xs"
+          aria-label={`Pin ${tab.title}`}
+          data-testid="tab-pin-button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onTogglePin();
+          }}
+          className="absolute inset-0 opacity-0 group-hover/tab:opacity-100 group-focus-within/pin:opacity-100 focus-visible:opacity-100"
+        >
+          <Icon icon={Pin} size={12} />
+        </IconButton>
+      </Tooltip>
+    </span>
+  );
+}
+
 function TabTrailingSlot({
   tabTitle,
   status,
@@ -143,7 +198,7 @@ function TabTrailingSlot({
 }) {
   if (isPinned) {
     return (
-      <span className="shrink-0 inline-flex items-center gap-0.5">
+      <span className="shrink-0 inline-flex items-center gap-1">
         {status !== "saved" && (
           <span className="w-4 h-5 inline-grid place-items-center shrink-0">
             {renderTabStatusIndicator(status, false)}
@@ -154,7 +209,6 @@ function TabTrailingSlot({
             <IconButton
               size="xs"
               aria-label={`Unpin ${tabTitle}`}
-              aria-pressed={true}
               data-testid="tab-pin-button"
               onClick={(e) => {
                 e.stopPropagation();
@@ -178,57 +232,9 @@ function TabTrailingSlot({
     ? "opacity-100"
     : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 focus-visible:opacity-100";
 
-  // On unpinned tabs, keep the Pin button collapsed out of layout until hover/focus so inactive
-  // tabs do not reserve 20px of dead space (preventing premature filename truncation) and active
-  // unpinned tabs remain quiet and visually distinct from pinned tabs.
-  const pinButton = (
-    <span className="w-0 overflow-hidden opacity-0 group-hover/tab:w-5 group-hover/tab:opacity-100 group-focus-within/tab:w-5 group-focus-within/tab:opacity-100 shrink-0 inline-grid place-items-center transition-[width,opacity] duration-100 ease-ds">
-      <Tooltip content="Pin tab" side="bottom" align="center">
-        <IconButton
-          size="xs"
-          aria-label={`Pin ${tabTitle}`}
-          aria-pressed={false}
-          data-testid="tab-pin-button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onTogglePin();
-          }}
-        >
-          <Icon icon={Pin} size={12} />
-        </IconButton>
-      </Tooltip>
-    </span>
-  );
-
   if (status === "saved") {
     return (
-      <span className="shrink-0 inline-flex items-center">
-        {pinButton}
-        <span className="w-5 h-5 shrink-0 inline-grid place-items-center">
-          <IconButton
-            size="xs"
-            aria-label={`Close ${tabTitle}`}
-            data-testid="tab-close-button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onClose();
-            }}
-            className={closeVisibilityCls}
-          >
-            <Icon icon={X} size={12} />
-          </IconButton>
-        </span>
-      </span>
-    );
-  }
-
-  // Overlay the Close button over the status icon with opacity rather than `display: none` so
-  // keyboard users can always reach and trigger Close on Scratchpads, saving, and conflicted tabs.
-  return (
-    <span className="shrink-0 inline-flex items-center">
-      {pinButton}
-      <span className="group/slot relative w-5 h-5 shrink-0 inline-grid place-items-center">
-        {renderTabStatusIndicator(status, true)}
+      <span className="w-5 h-5 shrink-0 inline-grid place-items-center">
         <IconButton
           size="xs"
           aria-label={`Close ${tabTitle}`}
@@ -237,11 +243,31 @@ function TabTrailingSlot({
             e.stopPropagation();
             onClose();
           }}
-          className="absolute inset-0 opacity-0 group-hover/slot:opacity-100 group-focus-within/slot:opacity-100 focus-visible:opacity-100"
+          className={closeVisibilityCls}
         >
           <Icon icon={X} size={12} />
         </IconButton>
       </span>
+    );
+  }
+
+  // Overlay the Close button over the status icon with opacity rather than `display: none` so
+  // keyboard users can always reach and trigger Close on Scratchpads, saving, and conflicted tabs.
+  return (
+    <span className="group/slot relative w-5 h-5 shrink-0 inline-grid place-items-center">
+      {renderTabStatusIndicator(status, true)}
+      <IconButton
+        size="xs"
+        aria-label={`Close ${tabTitle}`}
+        data-testid="tab-close-button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+        className="absolute inset-0 opacity-0 group-hover/slot:opacity-100 group-focus-within/slot:opacity-100 focus-visible:opacity-100"
+      >
+        <Icon icon={X} size={12} />
+      </IconButton>
     </span>
   );
 }
@@ -274,6 +300,9 @@ export function TabBar({
   const hints = useMemo(() => disambiguateTabHints(tabs), [tabs]);
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
   const tabElementRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
+  const contextCloseActionRef = useRef<"normal" | "close">("normal");
   const [contextMenuTabId, setContextMenuTabId] = useState<string | null>(null);
   const pinnedCount = useMemo(
     () => tabs.reduce((count, t) => count + (t.pinned ? 1 : 0), 0),
@@ -283,8 +312,10 @@ export function TabBar({
     () => (activeTab ? getClosableOtherTabIds(tabs, activeTab.id).length : 0),
     [tabs, activeTab],
   );
-  const closableUnpinnedCount = useMemo(
-    () => getClosableUnpinnedTabIds(tabs).length,
+  const canCloseUnpinned = useMemo(
+    () =>
+      !canReplaceInitialScratchpad(tabs) &&
+      getClosableUnpinnedTabIds(tabs).length > 0,
     [tabs],
   );
 
@@ -451,7 +482,14 @@ export function TabBar({
                     />
                   )}
 
-                  {/* Tab identity wrapped in its own Tooltip so Pin/Unpin Tooltip is a sibling (no nesting) */}
+                  <TabLeadingSlot
+                    tab={tab}
+                    isActive={isActive}
+                    isPinned={isPinned}
+                    onTogglePin={() => onTogglePinTab(tab.id)}
+                  />
+
+                  {/* Tab title wrapped in its own Tooltip so Pin/Unpin Tooltip is a sibling (no nesting) */}
                   <Tooltip
                     content={tooltipText}
                     side="bottom"
@@ -459,12 +497,6 @@ export function TabBar({
                     open={isContextOpen ? false : undefined}
                   >
                     <span className="flex items-center gap-1.5 min-w-0 flex-1">
-                      <FileIcon
-                        kind={tabFileIconKind(tab)}
-                        className={
-                          isActive ? "text-text-secondary" : "text-current"
-                        }
-                      />
                       <span className="min-w-[40px] truncate">{tab.title}</span>
                       {hint && (
                         <span className="min-w-0 shrink-[100] truncate text-[12px] leading-4 text-text-tertiary">
@@ -490,13 +522,32 @@ export function TabBar({
                   sideOffset={4}
                   onCloseAutoFocus={(e) => {
                     e.preventDefault();
-                    tabElementRefs.current.get(tab.id)?.focus();
+                    const action = contextCloseActionRef.current;
+                    contextCloseActionRef.current = "normal";
+                    const restoreTabFocus = () => {
+                      // Never steal focus from a modal dialog (e.g. ConfirmDiscardTabDialog).
+                      if (document.querySelector('[role="dialog"]')) {
+                        return;
+                      }
+                      const targetEl =
+                        tabElementRefs.current.get(tab.id) ??
+                        tabElementRefs.current.get(activeTabIdRef.current);
+                      targetEl?.focus();
+                    };
+                    if (action === "close") {
+                      queueMicrotask(restoreTabFocus);
+                    } else {
+                      restoreTabFocus();
+                    }
                   }}
                 >
                   <MenuItem
                     icon={<Icon icon={isPinned ? PinOff : Pin} size={16} />}
                     data-testid="tab-menu-pin"
-                    onSelect={() => onTogglePinTab(tab.id)}
+                    onSelect={() => {
+                      contextCloseActionRef.current = "normal";
+                      onTogglePinTab(tab.id);
+                    }}
                   >
                     {isPinned ? "Unpin tab" : "Pin tab"}
                   </MenuItem>
@@ -505,21 +556,30 @@ export function TabBar({
                     icon={<Icon icon={X} size={16} />}
                     disabled={isPinned}
                     data-testid="tab-menu-close"
-                    onSelect={() => onCloseTab(tab.id)}
+                    onSelect={() => {
+                      contextCloseActionRef.current = "close";
+                      onCloseTab(tab.id);
+                    }}
                   >
                     Close tab
                   </MenuItem>
                   <MenuItem
                     disabled={closableOthersForTab === 0}
                     data-testid="tab-menu-close-others"
-                    onSelect={() => onCloseOtherTabs(tab.id)}
+                    onSelect={() => {
+                      contextCloseActionRef.current = "close";
+                      onCloseOtherTabs(tab.id);
+                    }}
                   >
                     Close other tabs
                   </MenuItem>
                   <MenuItem
-                    disabled={closableUnpinnedCount === 0}
+                    disabled={!canCloseUnpinned}
                     data-testid="tab-menu-close-unpinned"
-                    onSelect={onCloseUnpinnedTabs}
+                    onSelect={() => {
+                      contextCloseActionRef.current = "close";
+                      onCloseUnpinnedTabs();
+                    }}
                   >
                     Close unpinned tabs
                   </MenuItem>
@@ -530,7 +590,7 @@ export function TabBar({
         </div>
 
         {/* New Scratchpad & Tab actions buttons (siblings outside `role="tablist"` for valid ARIA) */}
-        <div className="self-center flex items-center gap-0.5 ml-1 pr-1 shrink-0">
+        <div className="self-center flex items-center gap-1 ml-1 pr-1 shrink-0">
           <Tooltip content="New Scratchpad" side="bottom" align="start">
             <IconButton
               aria-label="New Scratchpad"
@@ -578,7 +638,7 @@ export function TabBar({
                 Close other tabs
               </MenuItem>
               <MenuItem
-                disabled={closableUnpinnedCount === 0}
+                disabled={!canCloseUnpinned}
                 data-testid="tab-bar-menu-close-unpinned"
                 onSelect={onCloseUnpinnedTabs}
               >
