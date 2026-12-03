@@ -864,3 +864,62 @@ fn limited_query_stream_cancels_engine_and_emits_ds4060() {
         Some((0, src.text().len() as u32))
     );
 }
+
+#[test]
+fn start_cell_runs_past_unused_broken_lets_and_blocks_used_or_unsplit() {
+    use datascript_compiler::{Cell, CellMode, StitchedProgram};
+    use datascript_diagnostics::codes::DS1085;
+
+    let (session, engine) = session();
+
+    // Unused broken upstream `let` does not prevent execution.
+    let cells = vec![
+        Cell::datascript("let bad = 1 + 'oops';\nlet good = 10;"),
+        Cell::datascript("from 'orders.csv' | where amount > good | take 1"),
+    ];
+    let stitched = StitchedProgram::for_cell(&cells, 1, CellMode::Cell).unwrap();
+    let mut run = block_on(session.start_cell(&stitched, "<nb>", &ctx(&session)));
+    assert!(!run.has_errors(), "{:?}", run.diagnostics);
+    assert!(run.diagnostics.is_empty(), "{:?}", run.diagnostics);
+    assert_eq!(run.queries().len(), 1);
+    let query = block_on(run.next_query()).unwrap().unwrap();
+    assert!(block_on(query.collect(None)).is_ok());
+    assert_eq!(engine.executions.load(Ordering::SeqCst), 1);
+
+    // Used broken upstream `let` (via indirect chain) blocks with `DS1085` and runs nothing.
+    let cells_chain = vec![
+        Cell::datascript("let bad = 1 + 'oops';"),
+        Cell::datascript("let mid = bad + 1;"),
+        Cell::datascript("from 'orders.csv' | where amount > mid"),
+    ];
+    let stitched = StitchedProgram::for_cell(&cells_chain, 2, CellMode::Cell).unwrap();
+    let mut run = block_on(session.start_cell(&stitched, "<nb>", &ctx(&session)));
+    assert!(run.has_errors());
+    assert_eq!(codes(&run.diagnostics), [DS1085]);
+    assert!(run.diagnostics[0].message.contains("used via `mid`"));
+    assert!(block_on(run.next_query()).is_none());
+    assert_eq!(engine.executions.load(Ordering::SeqCst), 1);
+
+    // Unsplit upstream cell blocks with `DS1085` and never executes even if called directly.
+    let cells_unsplit = vec![
+        Cell::datascript(")))"),
+        Cell::datascript("from 'orders.csv' | take 1"),
+    ];
+    let stitched = StitchedProgram::for_cell(&cells_unsplit, 1, CellMode::Cell).unwrap();
+    let mut run = block_on(session.start_cell(&stitched, "<nb>", &ctx(&session)));
+    assert!(run.has_errors());
+    assert_eq!(codes(&run.diagnostics), [DS1085]);
+    assert!(block_on(run.next_query()).is_none());
+    assert_eq!(engine.executions.load(Ordering::SeqCst), 1);
+
+    // Empty / `let`-only target cell with no errors emits `DS0004` mapped to the target cell.
+    let cells_let_only = vec![
+        Cell::datascript("let bad = 1 + 'oops';"),
+        Cell::datascript("let ok = 1;"),
+    ];
+    let stitched = StitchedProgram::for_cell(&cells_let_only, 1, CellMode::Cell).unwrap();
+    let run = block_on(session.start_cell(&stitched, "<nb>", &ctx(&session)));
+    assert!(!run.has_errors());
+    assert_eq!(codes(&run.diagnostics), [DS0004]);
+    assert_eq!(run.diagnostics[0].file, Some(FileId(1)));
+}

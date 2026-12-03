@@ -12,6 +12,7 @@ import type { WorkspaceEvent } from "../runtime/index.ts";
 import type {
   ActiveProfileContext,
   InspectorMode,
+  InspectorTab,
   ProfileEmptyReason,
 } from "./InspectorPane.tsx";
 import type { OpenTab, SelectedSource } from "./types.ts";
@@ -189,6 +190,7 @@ export function useInspectorState({
   const [selectedSource, setSelectedSource] = useState<SelectedSource | null>(
     null,
   );
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("inspector");
   const [inspectorMode, setInspectorMode] = useState<InspectorMode>("profile");
   const [focusedProfileColumn, setFocusedProfileColumn] =
     useState<FocusedProfilerColumn | null>(null);
@@ -245,6 +247,7 @@ export function useInspectorState({
   const handleSelectSource = useCallback((source: SelectedSource) => {
     setFocusedProfileColumn(null);
     setSelectedSource(source);
+    setInspectorTab("inspector");
     setInspectorMode("source");
     setRightOpen(true);
   }, []);
@@ -328,6 +331,7 @@ export function useInspectorState({
         colIndex,
         nonce: (prev?.nonce ?? 0) + 1,
       }));
+      setInspectorTab("inspector");
       setInspectorMode("profile");
       setRightOpen(true);
     },
@@ -492,6 +496,8 @@ export function useInspectorState({
     rightWidth,
     setRightWidth,
     selectedSource,
+    inspectorTab,
+    setInspectorTab,
     inspectorMode,
     setInspectorMode,
     focusedProfileColumn,

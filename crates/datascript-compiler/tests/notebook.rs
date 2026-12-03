@@ -1,4 +1,5 @@
-//! Tests for `.dsnb` notebook parsing, lossless serialization, and source-position mapping (M4-13).
+//! Tests for `.dsnb` notebook parsing, lossless serialization, and source-position mapping
+//! (M4-13, M4-18).
 
 use datascript_compiler::notebook::{
     Cell, CellKind, FilePosition, LineEnding, normalize_cells, parse, serialize,
@@ -976,9 +977,10 @@ fn position_mapping_clamping_reverse_edges_and_empty_unclosed_fences() {
 // Property tests
 // ---------------------------------------------------------------------------
 
-/// Strips at most one trailing closing-fence line (`\n```+` or `\n~~~+`) that the serializer is
-/// permitted to append when a cell left a top-level fence open before another cell.
-fn equals_up_to_appended_closing_fence(expected: &Cell, actual: &Cell) -> bool {
+/// Strips at most one trailing closing-fence line (`\n```+` or `\n~~~+`) or CommonMark §4.6 type
+/// 1–5 HTML closing line (`\n-->`, `\n</pre>`, etc.) that the serializer is permitted to append
+/// when a cell left a top-level fence or HTML block open before another cell.
+fn equals_up_to_appended_closing_block(expected: &Cell, actual: &Cell) -> bool {
     if expected.kind != actual.kind {
         return false;
     }
@@ -989,8 +991,13 @@ fn equals_up_to_appended_closing_fence(expected: &Cell, actual: &Cell) -> bool {
         && let Some(suffix) = actual.text.strip_prefix(&expected.text)
         && let Some(rest) = suffix.strip_prefix('\n')
     {
-        return rest.len() >= 3
-            && (rest.bytes().all(|b| b == b'`') || rest.bytes().all(|b| b == b'~'));
+        let is_fence =
+            rest.len() >= 3 && (rest.bytes().all(|b| b == b'`') || rest.bytes().all(|b| b == b'~'));
+        let is_html_closer = matches!(
+            rest,
+            "</pre>" | "</script>" | "</style>" | "</textarea>" | "-->" | "?>" | ">" | "]]>"
+        );
+        return is_fence || is_html_closer;
     }
     false
 }
@@ -1001,14 +1008,40 @@ fn line_strategy() -> impl Strategy<Value = String> {
         2 => Just("   ".to_string()),
         1 => Just("\t".to_string()),
         4 => Just("hello world".to_string()),
+        2 => Just("continued".to_string()),
         2 => Just("# Heading".to_string()),
         2 => Just("---".to_string()),
         2 => Just("---   ".to_string()),
+        1 => Just("--".to_string()),
         1 => Just("----".to_string()),
         2 => Just("<!-- ds:cell -->".to_string()),
         2 => Just("<!-- ds:cell:literal -->".to_string()),
         2 => Just("  <!-- ds:cell -->  ".to_string()),
         2 => Just("<!-- ds:cell:literal:literal -->".to_string()),
+        2 => Just("<!--".to_string()),
+        2 => Just("-->".to_string()),
+        1 => Just("<!-- inline comment -->".to_string()),
+        1 => Just("<!-->".to_string()),
+        1 => Just("<pre>".to_string()),
+        1 => Just("</pre>".to_string()),
+        1 => Just("<script>".to_string()),
+        1 => Just("</SCRIPT>".to_string()),
+        1 => Just("<style>".to_string()),
+        1 => Just("<textarea>".to_string()),
+        1 => Just("<?php".to_string()),
+        1 => Just("?>".to_string()),
+        1 => Just("<!DOCTYPE html".to_string()),
+        1 => Just(">".to_string()),
+        1 => Just("<![CDATA[".to_string()),
+        1 => Just("]]>".to_string()),
+        2 => Just("<div>".to_string()),
+        1 => Just("</div>".to_string()),
+        1 => Just("<span>".to_string()),
+        1 => Just("</span>".to_string()),
+        1 => Just("<custom-el a=\"1\">".to_string()),
+        1 => Just("- <!--".to_string()),
+        1 => Just("  <!--".to_string()),
+        1 => Just("  -->".to_string()),
         3 => Just("```ds".to_string()),
         2 => Just("  ```ds".to_string()),
         1 => Just("   ```ds".to_string()),
@@ -1029,12 +1062,24 @@ fn line_strategy() -> impl Strategy<Value = String> {
         1 => Just("===".to_string()),
         2 => Just("- item".to_string()),
         1 => Just("-".to_string()),
+        1 => Just("- ".to_string()),
         1 => Just("- ```ds".to_string()),
+        1 => Just("\t# Heading".to_string()),
+        1 => Just("  \t# Heading".to_string()),
+        1 => Just("\t<!--".to_string()),
+        1 => Just("\t```ds".to_string()),
         2 => Just("1. ordered".to_string()),
         1 => Just("2. ordered".to_string()),
+        1 => Just("10. ordered".to_string()),
         1 => Just("  - nested".to_string()),
+        1 => Just("  -".to_string()),
+        2 => Just("  continued".to_string()),
         2 => Just("  ```ds".to_string()),
+        2 => Just("> quote".to_string()),
         2 => Just("> ```ds".to_string()),
+        1 => Just("> # Heading".to_string()),
+        1 => Just("> \t# Heading".to_string()),
+        1 => Just("  > quote".to_string()),
         2 => Just("from 'orders.csv' | extend s = '```'".to_string()),
         2 => Just("Café 😀 naïve".to_string()),
     ]
@@ -1080,7 +1125,7 @@ proptest! {
         prop_assert_eq!(reparsed.len(), normalized.len(), "serialized:\n{:?}", serialized);
         for (exp, act) in normalized.iter().zip(reparsed.iter()) {
             prop_assert!(
-                equals_up_to_appended_closing_fence(exp, act),
+                equals_up_to_appended_closing_block(exp, act),
                 "mismatch:\nexpected: {:?}\nactual:   {:?}\nserialized:\n{:?}",
                 exp,
                 act,
@@ -1141,7 +1186,7 @@ proptest! {
         prop_assert_eq!(reparsed.len(), expected.len(), "base:\n{:?}\nsaved:\n{:?}", base, saved);
         for (exp, act) in expected.iter().zip(reparsed.iter()) {
             prop_assert!(
-                equals_up_to_appended_closing_fence(exp, act),
+                equals_up_to_appended_closing_block(exp, act),
                 "mismatch:\nexpected: {:?}\nactual:   {:?}\nbase:\n{:?}\nsaved:\n{:?}",
                 exp,
                 act,
@@ -1266,7 +1311,7 @@ proptest! {
         );
         for (exp, act) in expected.iter().zip(reparsed.iter()) {
             prop_assert!(
-                equals_up_to_appended_closing_fence(exp, act),
+                equals_up_to_appended_closing_block(exp, act),
                 "mismatch:\nexpected: {:?}\nactual:   {:?}\nbase:\n{:?}\nsaved:\n{:?}",
                 exp,
                 act,
@@ -1415,4 +1460,670 @@ fn append_closing_fence_after_lone_cr_preserves_trailing_empty_line() {
     let saved = serialize_with_base(base, &cells);
     let reparsed = parse(&saved).to_cells();
     assert_eq!(reparsed, normalize_cells(&cells));
+}
+
+// ---------------------------------------------------------------------------
+// CommonMark §5.2 lazy list continuation and §4.6 multi-line HTML blocks (M4-18)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn lazy_list_continuation_keeps_indented_ds_fence_in_markdown_without_escaping() {
+    let src = "- item\ncontinued\n  ```ds\n  x\n  ```\n";
+    let nb = parse(src);
+    assert_eq!(nb.cells.len(), 1);
+    assert_eq!(nb.cells[0].kind, CellKind::Markdown);
+    assert_eq!(nb.cells[0].text, "- item\ncontinued\n  ```ds\n  x\n  ```");
+
+    let canonical = serialize(&nb.to_cells());
+    assert!(!canonical.contains(":literal"));
+    assert_eq!(canonical, src);
+    assert_eq!(parse(&canonical).to_cells(), nb.to_cells());
+    assert_eq!(serialize_with_base(src, &nb.to_cells()), src);
+
+    // Ordered list, blank line after lazy continuation, and nested list partial lazy continuation.
+    let more_single_md_cases = [
+        concat!(
+            "1. ordered\n",
+            "continued line\n",
+            "   ```ds\n",
+            "   from 'a.csv'\n",
+            "   ```\n",
+        ),
+        concat!(
+            "- item\n",
+            "continued\n",
+            "\n",
+            "  ```ds\n",
+            "  from 'a.csv'\n",
+            "  ```\n",
+        ),
+        concat!(
+            "- item\n",
+            "===\n",
+            "  ```ds\n",
+            "  from 'a.csv'\n",
+            "  ```\n",
+        ),
+        concat!(
+            "- item\n",
+            "  2. not an interrupting nested list\n",
+            "  ```ds\n",
+            "  from 'a.csv'\n",
+            "  ```\n",
+        ),
+        concat!(
+            "- item\n",
+            "<span>\n",
+            "  ```ds\n",
+            "  from 'a.csv'\n",
+            "  ```\n",
+        ),
+        concat!(
+            "1. first\n",
+            "2. second\n",
+            "   ```ds\n",
+            "   from 'a.csv'\n",
+            "   ```\n",
+        ),
+        concat!(
+            "- outer\n",
+            "  - inner\n",
+            "    para\n",
+            "  lazy at outer indent\n",
+            "    ```ds\n",
+            "    from 'a.csv'\n",
+            "    ```\n",
+        ),
+    ];
+
+    for case in more_single_md_cases {
+        let nb = parse(case);
+        assert_eq!(nb.cells.len(), 1, "expected one Markdown cell for:\n{case}");
+        assert_eq!(nb.cells[0].kind, CellKind::Markdown);
+        let canonical = serialize(&nb.to_cells());
+        assert!(
+            !canonical.contains(":literal"),
+            "unexpected :literal escape in:\n{canonical}"
+        );
+        assert_eq!(parse(&canonical).to_cells(), nb.to_cells());
+        assert_eq!(serialize_with_base(case, &nb.to_cells()), case);
+    }
+}
+
+#[test]
+fn lazy_list_continuation_ends_on_blank_line_or_paragraph_interrupter() {
+    let two_cell_cases = [
+        // Blank line before unindented line closes the list; 2-space fence is top-level.
+        (
+            "- item\n\ncontinued\n  ```ds\n  from 'a.csv'\n  ```\n",
+            Cell::markdown("- item\n\ncontinued"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+        // Unindented fence interrupts paragraph and closes the list.
+        (
+            "- item\ncontinued\n```ds\nfrom 'a.csv'\n```\n",
+            Cell::markdown("- item\ncontinued"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+        // Thematic break interrupts paragraph and closes the list.
+        (
+            "- item\n---\n  ```ds\n  from 'a.csv'\n  ```\n",
+            Cell::markdown("- item\n---"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+        // ATX heading interrupts paragraph and closes the list.
+        (
+            "- item\n# Heading\n  ```ds\n  from 'a.csv'\n  ```\n",
+            Cell::markdown("- item\n# Heading"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+        // Sibling ordered item `10.` raises content indent to 4, so 3-space fence is top-level.
+        (
+            "1. first\n10. tenth\n   ```ds\n   from 'a.csv'\n   ```\n",
+            Cell::markdown("1. first\n10. tenth"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+        // CommonMark §5.3 Example 302: changed ordered delimiter (`10)`) at the popped list level
+        // starts a new list with content indent 4 (not a lazy continuation of `1.`), so 3-space
+        // fence breaks out to top level.
+        (
+            "1. foo\n10) baz\n   ```ds\n   from 'a.csv'\n   ```\n",
+            Cell::markdown("1. foo\n10) baz"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+        // Bullet list followed by non-1 ordered list at popped list level starts `<ol start="2">`
+        // (content indent 3), so 2-space fence breaks out to top level.
+        (
+            "- item\n2. ordered\n  ```ds\n  from 'a.csv'\n  ```\n",
+            Cell::markdown("- item\n2. ordered"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+        // Sibling empty bullet item (same or changed bullet) closes on following blank line (§5.2 rule 3).
+        (
+            "- first\n-\n\n  ```ds\n  from 'a.csv'\n  ```\n",
+            Cell::markdown("- first\n-"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+        (
+            "- first\n*\n\n  ```ds\n  from 'a.csv'\n  ```\n",
+            Cell::markdown("- first\n*"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+        // Top-level paragraph cannot be interrupted by `2. ordered`, so 3-space fence stays top-level.
+        (
+            "paragraph\n2. not a list\n   ```ds\n   from 'a.csv'\n   ```\n",
+            Cell::markdown("paragraph\n2. not a list"),
+            Cell::datascript("from 'a.csv'"),
+        ),
+    ];
+
+    for (src, exp0, exp1) in two_cell_cases {
+        let nb = parse(src);
+        assert_eq!(
+            nb.to_cells(),
+            vec![exp0.clone(), exp1.clone()],
+            "unexpected split for:\n{src}"
+        );
+        assert_eq!(serialize_with_base(src, &nb.to_cells()), src);
+    }
+
+    // `<!-- ds:cell -->` interrupts a list item's paragraph and splits Markdown cells.
+    let split_md = "- item\n<!-- ds:cell -->\nsecond\n";
+    let nb = parse(split_md);
+    assert_eq!(
+        nb.to_cells(),
+        vec![Cell::markdown("- item"), Cell::markdown("second")]
+    );
+    assert_eq!(serialize_with_base(split_md, &nb.to_cells()), split_md);
+}
+
+#[test]
+fn boundary_move_indented_datascript_after_lazy_list_continuation() {
+    let src = "  ```ds\n  from 'a.csv'\n  ```\n\n- item\ncontinued\n";
+    let moved = vec![
+        Cell::markdown("- item\ncontinued"),
+        Cell::datascript("from 'a.csv'"),
+    ];
+    let saved = serialize_with_base(src, &moved);
+    assert_eq!(
+        parse(&saved).to_cells(),
+        moved,
+        "indented ds cell must not be swallowed into preceding lazy-continued list item"
+    );
+}
+
+#[test]
+fn multiline_html_comment_keeps_ds_fence_markdown_and_closes_when_followed() {
+    let src = "<!--\n```ds\nfrom 'a.csv'\n```\n-->\n";
+    let nb = parse(src);
+    assert_eq!(nb.cells.len(), 1);
+    assert_eq!(nb.cells[0].kind, CellKind::Markdown);
+    assert_eq!(nb.cells[0].text, "<!--\n```ds\nfrom 'a.csv'\n```\n-->");
+
+    let canonical = serialize(&nb.to_cells());
+    assert!(!canonical.contains(":literal"));
+    assert_eq!(canonical, src);
+    assert_eq!(parse(&canonical).to_cells(), nb.to_cells());
+    assert_eq!(serialize_with_base(src, &nb.to_cells()), src);
+
+    // Unclosed `<!--` at EOF stays untouched when it is the last cell.
+    let unclosed_eof = "<!--\n```ds\nfrom 'a.csv'\n```";
+    let nb_eof = parse(unclosed_eof);
+    assert_eq!(nb_eof.to_cells(), vec![Cell::markdown(unclosed_eof)]);
+    assert_eq!(
+        serialize_with_base(unclosed_eof, &nb_eof.to_cells()),
+        unclosed_eof
+    );
+
+    // Unclosed `<!--` preceding a DataScript cell gets a closing `-->` appended.
+    let with_ds = vec![
+        Cell::markdown("<!--\n```ds\nfrom 'a.csv'\n```"),
+        Cell::datascript("from 'b.csv'"),
+    ];
+    let saved_canon = serialize(&with_ds);
+    assert_eq!(
+        saved_canon,
+        "<!--\n```ds\nfrom 'a.csv'\n```\n-->\n\n```ds\nfrom 'b.csv'\n```\n"
+    );
+    assert_eq!(
+        parse(&saved_canon).to_cells(),
+        vec![
+            Cell::markdown("<!--\n```ds\nfrom 'a.csv'\n```\n-->"),
+            Cell::datascript("from 'b.csv'"),
+        ]
+    );
+
+    // Unclosed `<!--` in an untouched base cell followed by an appended DataScript or Markdown
+    // cell closes with `-->` using the cell's CRLF line ending.
+    let base_crlf = "<!--\r\ncommented out";
+    let appended_ds = vec![
+        Cell::markdown("<!--\ncommented out"),
+        Cell::datascript("from 'b.csv'"),
+    ];
+    let saved_ds = serialize_with_base(base_crlf, &appended_ds);
+    assert!(saved_ds.starts_with("<!--\r\ncommented out\r\n-->\r\n\r\n"));
+    assert_eq!(
+        parse(&saved_ds).to_cells(),
+        vec![
+            Cell::markdown("<!--\ncommented out\n-->"),
+            Cell::datascript("from 'b.csv'"),
+        ]
+    );
+
+    let appended_md = vec![
+        Cell::markdown("<!--\ncommented out"),
+        Cell::markdown("# Next section"),
+    ];
+    let saved_md = serialize_with_base(base_crlf, &appended_md);
+    assert_eq!(
+        parse(&saved_md).to_cells(),
+        vec![
+            Cell::markdown("<!--\ncommented out\n-->"),
+            Cell::markdown("# Next section"),
+        ]
+    );
+
+    // `<!-- ds:cell -->` inside an open `<!--` comment closes the comment on that line rather
+    // than splitting cells, and round-trips cleanly.
+    let nested_delim = "<!--\n<!-- ds:cell -->\n";
+    let nb_nested = parse(nested_delim);
+    assert_eq!(
+        nb_nested.to_cells(),
+        vec![Cell::markdown("<!--\n<!-- ds:cell -->")]
+    );
+    assert_eq!(serialize(&nb_nested.to_cells()), nested_delim);
+}
+
+#[test]
+fn commonmark_html_block_types_1_through_7() {
+    // All 7 CommonMark §4.6 HTML block types keep wrapped `ds` fences as Markdown.
+    let opaque_single_cell_cases = [
+        // Type 1: pre / script / style / textarea (spans blank lines until closing tag).
+        "<pre>\n\n```ds\nfrom 'a.csv'\n```\n</pre>\n",
+        "<SCRIPT type=\"text/plain\">\n```ds\nfrom 'a.csv'\n```\n</script>\n",
+        "<style>\n```ds\nfrom 'a.csv'\n```\n</style>\n",
+        "<textarea>\n```ds\nfrom 'a.csv'\n```\n</textarea>\n",
+        // Type 2: HTML comment (spans blank lines until `-->`).
+        "<!--\n\n```ds\nfrom 'a.csv'\n```\n-->\n",
+        // Type 3: processing instruction (spans blank lines until `?>`).
+        "<?php\n\n```ds\nfrom 'a.csv'\n```\n?>\n",
+        // Type 4: declaration (CommonMark 0.31.2 allows lowercase ASCII letter too).
+        "<!DOCTYPE html\n\n```ds\nfrom 'a.csv'\n```\n>\n",
+        "<!doctype html\n```ds\nfrom 'a.csv'\n```\n>\n",
+        // Type 5: CDATA (spans blank lines until `]]>`).
+        "<![CDATA[\n\n```ds\nfrom 'a.csv'\n```\n]]>\n",
+        // Type 6: standard block tag (stays open until blank line).
+        "<div class=\"box\">\n```ds\nfrom 'a.csv'\n```\n</div>\n",
+        "<search>\n```ds\nfrom 'a.csv'\n```\n</search>\n",
+        // Type 7: standalone complete open/close tag (not interrupting a paragraph; stays open until blank line).
+        "<custom-card data-id=\"1\">\n```ds\nfrom 'a.csv'\n```\n</custom-card>\n",
+        "</span>\n```ds\nfrom 'a.csv'\n```\n",
+    ];
+
+    for src in opaque_single_cell_cases {
+        let nb = parse(src);
+        assert_eq!(nb.cells.len(), 1, "expected 1 Markdown cell for:\n{src}");
+        assert_eq!(nb.cells[0].kind, CellKind::Markdown);
+        let canonical = serialize(&nb.to_cells());
+        assert!(
+            !canonical.contains(":literal"),
+            "unexpected :literal escape in:\n{canonical}"
+        );
+        assert_eq!(parse(&canonical).to_cells(), nb.to_cells());
+        assert_eq!(serialize_with_base(src, &nb.to_cells()), src);
+    }
+
+    // Single-line closures, blank-line closures (types 6–7), and non-matching cases split cells.
+    let two_cell_cases = [
+        // Type 1 closes on same line.
+        "<pre>inline</pre>\n```ds\nfrom 'a.csv'\n```\n",
+        // Type 2 closes on same line (including abrupt `<!-->`).
+        "<!-- note -->\n```ds\nfrom 'a.csv'\n```\n",
+        "<!-->\n```ds\nfrom 'a.csv'\n```\n",
+        // Type 3, 4, 5 close on same line.
+        "<?xml version=\"1.0\"?>\n```ds\nfrom 'a.csv'\n```\n",
+        "<!DOCTYPE html>\n```ds\nfrom 'a.csv'\n```\n",
+        "<![CDATA[ok]]>\n```ds\nfrom 'a.csv'\n```\n",
+        // Type 6 and Type 7 close on blank line.
+        "<div>\nhello\n\n```ds\nfrom 'a.csv'\n```\n",
+        "<span>\nhello\n\n```ds\nfrom 'a.csv'\n```\n",
+        // Type 7 cannot interrupt a paragraph.
+        "paragraph\n<span>\n```ds\nfrom 'a.csv'\n```\n",
+        // Inline tag with trailing content is not Type 7.
+        "<span>hello</span>\n```ds\nfrom 'a.csv'\n```\n",
+        // Self-closing `<pre/>` is neither Type 1 nor Type 7 per CommonMark §4.6.
+        "<pre/>\n```ds\nfrom 'a.csv'\n```\n",
+    ];
+
+    for src in two_cell_cases {
+        let nb = parse(src);
+        assert_eq!(nb.cells.len(), 2, "expected 2 cells for:\n{src}");
+        assert_eq!(nb.cells[0].kind, CellKind::Markdown);
+        assert_eq!(nb.cells[1].to_cell(), Cell::datascript("from 'a.csv'"));
+        assert_eq!(serialize_with_base(src, &nb.to_cells()), src);
+    }
+
+    // Unclosed types 1–5 before another cell append their matching closing line.
+    let unclosed_closers = [
+        ("<pre>\ncode", "</pre>"),
+        ("<script>\ncode", "</script>"),
+        ("<style>\ncode", "</style>"),
+        ("<textarea>\ncode", "</textarea>"),
+        ("<!--\ncomment", "-->"),
+        ("<?php\necho 1;", "?>"),
+        ("<!DOCTYPE html", ">"),
+        ("<![CDATA[\nraw", "]]>"),
+    ];
+    for (md, expected_closer) in unclosed_closers {
+        let cells = vec![Cell::markdown(md), Cell::datascript("from 'a.csv'")];
+        let saved = serialize(&cells);
+        let reparsed = parse(&saved).to_cells();
+        assert_eq!(
+            reparsed,
+            vec![
+                Cell::markdown(format!("{md}\n{expected_closer}")),
+                Cell::datascript("from 'a.csv'"),
+            ],
+            "failed closing unclosed HTML block {md:?}"
+        );
+    }
+
+    // Unclosed types 6–7 need no appended closer because the separator's blank line closes them.
+    for md in ["<div>\nhello", "<span>\nhello"] {
+        let cells = vec![Cell::markdown(md), Cell::datascript("from 'a.csv'")];
+        let saved = serialize(&cells);
+        assert_eq!(parse(&saved).to_cells(), cells);
+    }
+
+    // HTML block inside a list item stays scoped to the list item and closes at indent 0.
+    let list_html =
+        "- <!--\n  ```ds\n  from 'inside.csv'\n  ```\n  -->\n\n```ds\nfrom 'top.csv'\n```\n";
+    let nb = parse(list_html);
+    assert_eq!(
+        nb.to_cells(),
+        vec![
+            Cell::markdown("- <!--\n  ```ds\n  from 'inside.csv'\n  ```\n  -->"),
+            Cell::datascript("from 'top.csv'"),
+        ]
+    );
+    assert_eq!(serialize_with_base(list_html, &nb.to_cells()), list_html);
+
+    // Unclosed HTML comment inside a list item is closed when the list ends at indent 0 (no `-->`
+    // appended even when followed by another cell).
+    let list_unclosed_html = vec![
+        Cell::markdown("- item\n  <!--\n  unclosed inside list"),
+        Cell::markdown("# Next"),
+    ];
+    let saved_list_html = serialize(&list_unclosed_html);
+    assert!(!saved_list_html.contains("-->\n\n<!-- ds:cell -->"));
+    assert_eq!(parse(&saved_list_html).to_cells(), list_unclosed_html);
+}
+
+#[test]
+fn sibling_empty_bullet_straddling_tab_and_blockquote_lazy_continuation_regressions() {
+    // Sibling empty `-` (and `- `) after `- first` starts a new empty list item rather than a
+    // Setext heading underline, so a following 2-space indented `ds` fence stays Markdown.
+    for src in [
+        "- first\n-\n  ```ds\n  from 'a.csv'\n  ```\n",
+        "- first\n- \n  ```ds\n  from 'a.csv'\n  ```\n",
+        "- outer\n  - first\n  -\n    ```ds\n    from 'a.csv'\n    ```\n",
+    ] {
+        let nb = parse(src);
+        assert_eq!(nb.cells.len(), 1, "expected 1 Markdown cell for:\n{src}");
+        assert_eq!(nb.cells[0].kind, CellKind::Markdown);
+        let canonical = serialize(&nb.to_cells());
+        assert!(!canonical.contains(":literal"));
+        assert_eq!(parse(&canonical).to_cells(), nb.to_cells());
+    }
+
+    // Straddling `\t` inside a list item expands to remaining virtual spaces per CommonMark §2.2.
+    let tab_heading = "- item\n\t# Heading\ncontinued\n  ```ds\n  from 'a.csv'\n  ```\n";
+    assert_eq!(
+        parse(tab_heading).to_cells(),
+        vec![
+            Cell::markdown("- item\n\t# Heading\ncontinued"),
+            Cell::datascript("from 'a.csv'"),
+        ]
+    );
+    let tab_html = "- item\n\t<!--\n\t-->\ncontinued\n  ```ds\n  from 'a.csv'\n  ```\n";
+    assert_eq!(
+        parse(tab_html).to_cells(),
+        vec![
+            Cell::markdown("- item\n\t<!--\n\t-->\ncontinued"),
+            Cell::datascript("from 'a.csv'"),
+        ]
+    );
+    let tab_fence_inside_list = "- item\n\n\t```ds\n\tfrom 'a.csv'\n\t```\n";
+    assert_eq!(parse(tab_fence_inside_list).cells.len(), 1);
+    assert_eq!(
+        parse(tab_fence_inside_list).cells[0].kind,
+        CellKind::Markdown
+    );
+
+    // Blockquote ending in a paragraph prevents lazy-continuation `<span>` (Type 7) from starting
+    // an HTML block that swallows `ds`, so `ds` stays a live DataScript cell.
+    let bq_type7 = "> quote\n<span>\n```ds\nfrom 'a.csv'\n```\n";
+    let nb_bq_type7 = parse(bq_type7);
+    assert_eq!(nb_bq_type7.cells.len(), 2);
+    assert_eq!(nb_bq_type7.cells[0].kind, CellKind::Markdown);
+    assert_eq!(
+        nb_bq_type7.cells[1].to_cell(),
+        Cell::datascript("from 'a.csv'")
+    );
+    assert_eq!(
+        serialize_with_base(bq_type7, &nb_bq_type7.to_cells()),
+        bq_type7
+    );
+
+    // By contrast, when a blockquote fails to match `>`, the last matched container is the
+    // document (or enclosing list item), not the paragraph—matching cmark/markdown-it, any list
+    // marker (`2. b`, `-`) starts a new list item so a following indented `ds` fence stays
+    // Markdown without `:literal` escaping.
+    for src in [
+        "> a\n2. b\n   ```ds\n   x\n   ```\n",
+        "> a\n-\n  ```ds\n  x\n  ```\n",
+        "- x\n  > a\n  -\n    ```ds\n    y\n    ```\n",
+    ] {
+        let nb = parse(src);
+        assert_eq!(nb.cells.len(), 1, "expected 1 Markdown cell for:\n{src}");
+        assert_eq!(nb.cells[0].kind, CellKind::Markdown);
+        let canonical = serialize(&nb.to_cells());
+        assert!(
+            !canonical.contains(":literal"),
+            "unexpected :literal escape in:\n{canonical}"
+        );
+        assert_eq!(parse(&canonical).to_cells(), nb.to_cells());
+        assert_eq!(serialize_with_base(src, &nb.to_cells()), src);
+    }
+
+    // Contrast: a blockquote ending in a fence or heading does NOT leave a paragraph open, so a
+    // following `<span>` starts a Type 7 HTML block that keeps an immediate `ds` fence Markdown.
+    let bq_fence_then_type7 = "> ```json\n> quote\n<span>\n```ds\nfrom 'a.csv'\n```\n";
+    assert_eq!(parse(bq_fence_then_type7).cells.len(), 1);
+    assert_eq!(parse(bq_fence_then_type7).cells[0].kind, CellKind::Markdown);
+
+    // Blockquote inside a list item followed by lazy continuation keeps the list open.
+    let list_bq_lazy = "- item\n  > quote\nlazy\n  ```ds\n  from 'a.csv'\n  ```\n";
+    let nb_list_bq = parse(list_bq_lazy);
+    assert_eq!(nb_list_bq.cells.len(), 1);
+    assert_eq!(nb_list_bq.cells[0].kind, CellKind::Markdown);
+    assert!(!serialize(&nb_list_bq.to_cells()).contains(":literal"));
+}
+
+#[test]
+fn html_block_edge_cases_and_position_mapping() {
+    // Type 1 mismatched closing tag closes the block per CommonMark §4.6.
+    let mismatched_t1 = "<pre>\n```ds\nfrom 'a.csv'\n```\n</script>\n```ds\nfrom 'b.csv'\n```\n";
+    assert_eq!(
+        parse(mismatched_t1).to_cells(),
+        vec![
+            Cell::markdown("<pre>\n```ds\nfrom 'a.csv'\n```\n</script>"),
+            Cell::datascript("from 'b.csv'"),
+        ]
+    );
+
+    // Type 7 closing tag of a Type 1 tag name (`</pre>`) opens Type 7 when not in a paragraph,
+    // and cannot interrupt a paragraph.
+    let close_pre_block = "</pre>\n```ds\nfrom 'a.csv'\n```\n";
+    assert_eq!(parse(close_pre_block).cells.len(), 1);
+    assert_eq!(parse(close_pre_block).cells[0].kind, CellKind::Markdown);
+
+    let para_close_pre = "paragraph\n</pre>\n```ds\nfrom 'a.csv'\n```\n";
+    assert_eq!(
+        parse(para_close_pre).to_cells(),
+        vec![
+            Cell::markdown("paragraph\n</pre>"),
+            Cell::datascript("from 'a.csv'"),
+        ]
+    );
+
+    // Type 7 attribute grammar: valid boolean, single-quoted, and unquoted values vs invalid forms.
+    for valid_t7 in [
+        "<custom-el disabled>\n```ds\nfrom 'a.csv'\n```\n",
+        "<a href='x' data-k=val/1>\n```ds\nfrom 'a.csv'\n```\n",
+        "<custom-el a />\n```ds\nfrom 'a.csv'\n```\n",
+    ] {
+        let nb = parse(valid_t7);
+        assert_eq!(
+            nb.cells.len(),
+            1,
+            "expected Type 7 HTML block for:\n{valid_t7}"
+        );
+        assert_eq!(nb.cells[0].kind, CellKind::Markdown);
+    }
+    for invalid_t7 in [
+        "<a b=\"1\"c=\"2\">\n```ds\nfrom 'a.csv'\n```\n",
+        "<a><b>\n```ds\nfrom 'a.csv'\n```\n",
+        "<a b=>\n```ds\nfrom 'a.csv'\n```\n",
+        "</a b=\"1\">\n```ds\nfrom 'a.csv'\n```\n",
+    ] {
+        let nb = parse(invalid_t7);
+        assert_eq!(
+            nb.cells.len(),
+            2,
+            "expected non-Type-7 split for:\n{invalid_t7}"
+        );
+        assert_eq!(nb.cells[1].to_cell(), Cell::datascript("from 'a.csv'"));
+    }
+
+    // Unclosed types 1, 3, 4, 5 in `serialize_with_base` (including trailing blank lines at EOF).
+    let base_cases = [
+        ("<pre>\ncode\n\n", "</pre>"),
+        ("<?php\necho 1;\n\n", "?>"),
+        ("<!DOCTYPE html\n\n", ">"),
+        ("<![CDATA[\nraw\n\n", "]]>"),
+        ("<!--\nhello\n\n", "-->"),
+    ];
+    for (base, closer) in base_cases {
+        let mut cells = parse(base).to_cells();
+        let orig_text = cells[0].text.clone();
+        cells.push(Cell::datascript("from 'next.csv'"));
+        let saved = serialize_with_base(base, &cells);
+        assert_eq!(
+            parse(&saved).to_cells(),
+            vec![
+                Cell::markdown(format!("{orig_text}\n{closer}")),
+                Cell::datascript("from 'next.csv'"),
+            ],
+            "failed serialize_with_base closing for {base:?}"
+        );
+    }
+
+    // Position mapping across a Markdown cell with an HTML block containing `<!-- ds:cell:literal -->`
+    // (not unescaped) followed by a top-level escaped `<!-- ds:cell:literal -->` (unescaped).
+    let src = "<pre>\n<!-- ds:cell:literal -->\n</pre>\n\n<!-- ds:cell:literal -->\n";
+    let nb = parse(src);
+    assert_eq!(nb.cells.len(), 1);
+    let md = &nb.cells[0];
+    assert_eq!(
+        md.text,
+        "<pre>\n<!-- ds:cell:literal -->\n</pre>\n\n<!-- ds:cell -->"
+    );
+    let sf = SourceFile::new("html_pos.dsnb", src);
+    for (off, ch) in md.text.char_indices() {
+        if ch == '\n' {
+            continue;
+        }
+        let pos = md.file_position(off);
+        assert_eq!(src[pos.byte_offset..].chars().next(), Some(ch));
+        assert_eq!(pos.line, sf.line_col(pos.byte_offset as u32).line);
+        assert_eq!(pos.column, sf.line_col(pos.byte_offset as u32).column);
+        assert_eq!(
+            pos.utf16_column,
+            sf.utf16_line_col(pos.byte_offset as u32).column
+        );
+        assert_eq!(pos.utf16_offset, sf.utf16_offset(pos.byte_offset as u32));
+        assert_eq!(md.cell_offset_from_file_byte(pos.byte_offset), Some(off));
+    }
+
+    // Additional Type 7 grammar edge cases: unquoted value containing `/`, quoted value containing
+    // `>`, and closing tag with trailing space before `>` (`</pre >`).
+    for valid_t7 in [
+        "<a b=1/>\n```ds\nfrom 'a.csv'\n```\n",
+        "<a b=\"x>y\">\n```ds\nfrom 'a.csv'\n```\n",
+        "</pre >\n```ds\nfrom 'a.csv'\n```\n",
+    ] {
+        let nb = parse(valid_t7);
+        assert_eq!(
+            nb.cells.len(),
+            1,
+            "expected Type 7 HTML block for:\n{valid_t7}"
+        );
+        assert_eq!(nb.cells[0].kind, CellKind::Markdown);
+    }
+}
+
+#[test]
+fn commonmark_tab_expansion_at_nonzero_column_and_deep_nesting_safety() {
+    // 1. ATX heading after `  \t` inside `- item` (`list_w = 2`, tab at col 2 = 2 spaces).
+    let tab_heading = "- item\n  \t# Heading\ncontinued\n  ```ds\n  from 'a.csv'\n  ```\n";
+    assert_eq!(
+        parse(tab_heading).to_cells(),
+        vec![
+            Cell::markdown("- item\n  \t# Heading\ncontinued"),
+            Cell::datascript("from 'a.csv'"),
+        ]
+    );
+
+    // 2. Blockquote after blank line + `  \t` inside `- item` (tab at col 2 = 2 spaces, not 4).
+    let tab_bq = "- item\n\n  \t> quote\nlazy\n  ```ds\n  from 'a.csv'\n  ```\n";
+    assert_eq!(parse(tab_bq).cells.len(), 1);
+    assert_eq!(parse(tab_bq).cells[0].kind, CellKind::Markdown);
+
+    // 3. Closing fence after `  \t` inside `- item` closes the json fence so `para` + `continued`
+    //    keep the list open.
+    let tab_close_fence =
+        "- item\n  ```json\n  body\n  \t```\n  para\ncontinued\n  ```ds\n  from 'a.csv'\n  ```\n";
+    assert_eq!(parse(tab_close_fence).cells.len(), 1);
+    assert_eq!(parse(tab_close_fence).cells[0].kind, CellKind::Markdown);
+
+    // 4. Tabs inside blockquotes: `> \t# Heading` (tab at col 2 = 2 spaces) and `> -\ta` (tab at
+    //    col 3 = 1 space) both close the blockquote's paragraph so `<span>` starts Type 7.
+    let bq_tab_heading = "> para\n> \t# Heading\n<span>\n```ds\nfrom 'a.csv'\n```\n";
+    assert_eq!(parse(bq_tab_heading).cells.len(), 1);
+    assert_eq!(parse(bq_tab_heading).cells[0].kind, CellKind::Markdown);
+
+    let bq_tab_list = "> -\ta\n>   ===\n<span>\n```ds\nfrom 'a.csv'\n```\n";
+    assert_eq!(parse(bq_tab_list).cells.len(), 1);
+    assert_eq!(parse(bq_tab_list).cells[0].kind, CellKind::Markdown);
+
+    // 5. Boundary reorder: moving an untouched 2-space indented DataScript cell after a list-nested
+    //    blockquote or list-nested unclosed HTML block breaks out cleanly.
+    for md in ["- item\n  > quote", "- item\n  <!--\n  hello"] {
+        let base = format!("  ```ds\n  from 'a.csv'\n  ```\n\n{md}\n");
+        let moved = vec![Cell::markdown(md), Cell::datascript("from 'a.csv'")];
+        let saved = serialize_with_base(&base, &moved);
+        assert_eq!(parse(&saved).to_cells(), moved);
+    }
+
+    // 6. Pathological nesting on a single line must not stack-overflow.
+    let deep_list = format!("{}x\n", "- ".repeat(20_000));
+    let nb_list = parse(&deep_list);
+    assert_eq!(nb_list.cells.len(), 1);
+    assert_eq!(nb_list.cells[0].kind, CellKind::Markdown);
+
+    let deep_bq = format!("{}x\n", "> ".repeat(100));
+    let nb_bq = parse(&deep_bq);
+    assert_eq!(nb_bq.cells.len(), 1);
+    assert_eq!(nb_bq.cells[0].kind, CellKind::Markdown);
 }

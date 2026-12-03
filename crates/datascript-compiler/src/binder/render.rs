@@ -21,7 +21,7 @@ use datascript_syntax::ast::{self, AstNode, LiteralKind, PrefixOp};
 use datascript_syntax::{SyntaxKind, SyntaxNode, display_name, literal};
 
 use super::sources::const_value;
-use super::{Binder, LetEntry};
+use super::{Binder, LetEntry, LetRef};
 use crate::Type;
 use crate::hir::{Column, Expr, ExprKind, Op};
 use crate::ir::{ChartKind, Legend, RenderNumber, RenderSpec, Stacking, Value};
@@ -708,14 +708,29 @@ impl Binder<'_> {
         if let ast::Expr::NameRef(name_ref) = value
             && let Some(name) = name_ref.text()
         {
-            return match self.lets.get(&name).map(|(_, e)| e.clone()) {
-                Some(LetEntry::Scalar(expr)) => Ok(expr),
-                Some(LetEntry::Error) => Err(()),
+            let span = self.span(value);
+            return match self.lets.get(&name).cloned() {
+                Some((def_span, LetEntry::Scalar(expr))) => {
+                    self.let_refs.push(LetRef {
+                        span,
+                        name,
+                        def_span,
+                    });
+                    Ok(expr)
+                }
+                Some((def_span, LetEntry::Error)) => {
+                    self.let_refs.push(LetRef {
+                        span,
+                        name,
+                        def_span,
+                    });
+                    Err(())
+                }
                 // A bare word or a table: not a constant; the caller reports it.
                 _ => Ok(Expr {
                     ty: Type::Error,
                     kind: ExprKind::Column(name),
-                    span: self.span(value),
+                    span,
                 }),
             };
         }

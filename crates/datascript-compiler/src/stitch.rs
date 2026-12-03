@@ -13,22 +13,22 @@
 //!
 //! This module is pure (no I/O, no async, no DataFusion) and builds for `wasm32-unknown-unknown`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fmt;
 
-use datascript_diagnostics::codes::{self, DS1085};
+use datascript_diagnostics::codes::{self, DS1085, DS9001};
 use datascript_diagnostics::{
-    Applicability, Diagnostic, FileId, Label, LineCol, Severity, SourceFile, SourceMap, Span,
+    Applicability, Diagnostic, Diagnostics, FileId, Label, LineCol, Severity, SourceFile,
+    SourceMap, Span,
 };
-use datascript_syntax::ast::{self, AstNode, PrefixOp, Stmt};
-use datascript_syntax::{SyntaxKind, SyntaxNode, literal};
+use datascript_syntax::SyntaxKind;
+use datascript_syntax::ast::{AstNode, PrefixOp, Stmt};
 use serde::{Deserialize, Serialize};
 
-use crate::Analysis;
-use crate::binder::{property_takes_columns, property_words};
 use crate::hir::{self, ExprKind, LetValue, Statement};
 use crate::ir::Value;
 use crate::notebook::{Cell, CellKind};
+use crate::{Analysis, Program};
 
 /// Which part of the target cell [`StitchedProgram::for_cell`] includes (WEB_UI.md §3, D-067).
 ///
@@ -52,25 +52,27 @@ pub enum CellMode {
 }
 
 /// Execution plan for a stitched notebook cell, returned by [`StitchedProgram::into_run_plan`]
-/// (D-067).
+/// (D-067, M4-11).
 ///
-/// Callers executing or exporting a cell should branch on this enum rather than calling
-/// `Session::start` unconditionally on [`StitchedProgram::for_cell`]:
-/// - [`CellRunPlan::Execute`]: safe to pass to `Session::start` (any upstream `let` error is in
-///   the stitched text, so `Session::start` refuses to execute it).
-/// - [`CellRunPlan::CheckOnly`]: an upstream cell could not be split into statements or had a
-///   boundary syntax error (`DS0006`, `DS0106`, `DS0153`) not represented in the stitched text.
-///   Call `Session::check` (never `Session::start`) and pass its diagnostics to
-///   [`StitchedProgram::map_cell_diagnostics`] so no query runs while `DS1085` still reports the
-///   earliest broken upstream statement in document order.
+/// Callers executing or exporting a cell should branch on this enum:
+/// - [`CellRunPlan::Execute`]: safe to execute via `Session::start_cell` (or `Session::check` +
+///   [`StitchedProgram::compile_cell`]), which blocks on any broken upstream `let` the target cell
+///   actually uses (directly or through a chain, including boundary `DS0106`/`DS0153`) while
+///   allowing execution when only unused upstream `let`s have errors.
+/// - [`CellRunPlan::CheckOnly`]: an upstream cell could not be split into statements (top-level
+///   syntax error or unclosed block comment `DS0006`) and might hide a `let` the target cell
+///   references. Call `Session::check` (never `Session::start` or `Session::start_cell`, though
+///   `start_cell` also guards `has_upstream_syntax_error`) and pass the analysis to
+///   [`StitchedProgram::map_cell_diagnostics`] so no query runs while `DS1085` reports the
+///   earliest blocking upstream error.
 #[derive(Debug, Clone)]
 pub enum CellRunPlan {
-    /// Safe to execute with `Session::start`; pass diagnostics through
-    /// [`StitchedProgram::map_cell_diagnostics`].
+    /// Safe to execute via `Session::start_cell` (or `Session::check` +
+    /// [`StitchedProgram::compile_cell`]).
     Execute(StitchedProgram),
-    /// Must not be executed; run `Session::check` and pass diagnostics through
-    /// [`StitchedProgram::map_cell_diagnostics`] to emit `DS1085` for the earliest broken
-    /// upstream statement.
+    /// Must not be executed; run `Session::check` and pass the analysis to
+    /// [`StitchedProgram::map_cell_diagnostics`] to emit `DS1085` for the earliest blocking
+    /// upstream error.
     CheckOnly(StitchedProgram),
 }
 
@@ -358,6 +360,9 @@ struct UpstreamLet {
     stitched_start: u32,
     /// Exclusive end byte offset in the stitched program, including the trailing [`StitchedProgram::GLUE`].
     stitched_end_with_glue: u32,
+    /// Whether this `let` had a boundary syntax error (`DS0106` or `DS0153`) in its cell that
+    /// stitching with [`StitchedProgram::GLUE`] would otherwise mask.
+    has_boundary_error: bool,
 }
 
 /// One broken upstream statement or unsplit syntax error candidate for `DS1085`.
@@ -381,13 +386,13 @@ struct CellContext {
     upstream_end: u32,
     /// Prepended upstream `let` statements in document order.
     upstream_lets: Vec<UpstreamLet>,
-    /// Earliest upstream error found while splitting upstream cells into statements.
-    first_split_error: Option<BrokenUpstream>,
-    /// Fallback primary span in the target cell when the cell does not reference the broken `let`
-    /// (or when no `let` name is known).
+    /// Earliest upstream cell that could not be split into statements (top-level `ERROR` node or
+    /// unclosed block comment `DS0006`). Always blocks because it might hide a `let` the target
+    /// cell references (D-067).
+    first_unsplit_error: Option<BrokenUpstream>,
+    /// Fallback primary span in the target cell when `DS1085` has no specific reference span
+    /// (an unsplit upstream cell or an unnamed upstream `let` syntax error).
     target_fallback_span: Span,
-    /// First reference span in the included part of the target cell for each referenced name.
-    target_refs: BTreeMap<String, Span>,
 }
 
 /// One combined DataScript program stitched from multiple inputs or notebook cells, with exact
@@ -512,7 +517,7 @@ impl StitchedProgram {
         let target_file = Self::cell_file_id(target_cell_index);
         let mut program = StitchedProgram::new(target_file);
         let mut upstream_lets = Vec::new();
-        let mut first_split_error: Option<BrokenUpstream> = None;
+        let mut first_unsplit_error: Option<BrokenUpstream> = None;
 
         for (cell_index, cell) in cells[..target_cell_index].iter().enumerate() {
             if cell.kind != CellKind::DataScript {
@@ -537,19 +542,19 @@ impl StitchedProgram {
                         local_span,
                         stitched_start,
                         stitched_end_with_glue,
+                        has_boundary_error: false,
                     });
                 }
             }
 
             // Record upstream syntax errors that prevent splitting this cell cleanly into
-            // statements (and could hide a `let`), or a missing `;` directly after an upstream
-            // `let` (which stitching with `GLUE` would otherwise mask).
-            let cell_lets = &upstream_lets[cell_lets_start..];
+            // statements (and could hide a `let`), and flag any upstream `let` with a boundary
+            // error (`DS0106`, `DS0153`) that stitching with `GLUE` would otherwise mask.
             for child in ast_program.syntax().children() {
                 if child.kind() == SyntaxKind::ERROR {
                     let r = child.text_range();
                     record_earliest(
-                        &mut first_split_error,
+                        &mut first_unsplit_error,
                         BrokenUpstream {
                             cell_index,
                             name: None,
@@ -558,6 +563,7 @@ impl StitchedProgram {
                     );
                 }
             }
+            let cell_lets = &mut upstream_lets[cell_lets_start..];
             for err in &parsed.errors {
                 if err.code == codes::DS0006 {
                     let span = err
@@ -565,7 +571,7 @@ impl StitchedProgram {
                         .as_ref()
                         .map_or_else(|| Span::empty(file, 0), |l| l.span);
                     record_earliest(
-                        &mut first_split_error,
+                        &mut first_unsplit_error,
                         BrokenUpstream {
                             cell_index,
                             name: None,
@@ -575,30 +581,16 @@ impl StitchedProgram {
                 } else if err.code == codes::DS0106
                     && let Some(primary) = &err.primary
                     && let Some(broken_let) = cell_lets
-                        .iter()
+                        .iter_mut()
                         .find(|u| u.local_span.end == primary.span.start)
                 {
-                    record_earliest(
-                        &mut first_split_error,
-                        BrokenUpstream {
-                            cell_index,
-                            name: broken_let.name.clone(),
-                            local_span: broken_let.local_span,
-                        },
-                    );
+                    broken_let.has_boundary_error = true;
                 } else if err.code == codes::DS0153
                     && let Some(broken_let) = cell_lets
-                        .iter()
+                        .iter_mut()
                         .find(|u| err.secondary.iter().any(|l| l.span.end == u.local_span.end))
                 {
-                    record_earliest(
-                        &mut first_split_error,
-                        BrokenUpstream {
-                            cell_index,
-                            name: broken_let.name.clone(),
-                            local_span: broken_let.local_span,
-                        },
-                    );
+                    broken_let.has_boundary_error = true;
                 }
             }
         }
@@ -606,7 +598,6 @@ impl StitchedProgram {
         let upstream_end = program.len();
         let target_parsed = datascript_syntax::parse(&target_cell.text, target_file);
         let target_program = target_parsed.program();
-        let mut target_refs = BTreeMap::new();
         let target_fallback_span;
 
         match mode {
@@ -627,7 +618,6 @@ impl StitchedProgram {
                             })
                     })
                     .unwrap_or_else(|| Span::empty(target_file, 0));
-                collect_target_refs(target_program.syntax(), target_file, &mut target_refs);
             }
             CellMode::Statement { statement_index } => {
                 let mut included: Vec<(usize, Stmt)> = Vec::new();
@@ -658,13 +648,7 @@ impl StitchedProgram {
                     .first()
                     .map(|(_, s)| s.span(target_file))
                     .unwrap_or_else(|| Span::empty(target_file, 0));
-                push_target_statements(
-                    &mut program,
-                    &target_cell.text,
-                    target_file,
-                    &included,
-                    &mut target_refs,
-                );
+                push_target_statements(&mut program, &target_cell.text, target_file, &included);
             }
             CellMode::Bindings => {
                 let lets: Vec<(usize, Stmt)> = target_program
@@ -679,13 +663,7 @@ impl StitchedProgram {
                 if lets.is_empty() {
                     program.push("", target_file, 0);
                 } else {
-                    push_target_statements(
-                        &mut program,
-                        &target_cell.text,
-                        target_file,
-                        &lets,
-                        &mut target_refs,
-                    );
+                    push_target_statements(&mut program, &target_cell.text, target_file, &lets);
                 }
             }
         }
@@ -693,9 +671,8 @@ impl StitchedProgram {
         program.cell_context = Some(Box::new(CellContext {
             upstream_end,
             upstream_lets,
-            first_split_error,
+            first_unsplit_error,
             target_fallback_span,
-            target_refs,
         }));
         Ok(program)
     }
@@ -747,15 +724,15 @@ impl StitchedProgram {
         SourceFile::new(name, self.text.clone())
     }
 
-    /// Whether stitching detected an upstream cell that cannot be split into statements (or a
-    /// boundary syntax error directly after an upstream `let`).
+    /// Whether stitching detected an upstream cell that cannot be split into statements (top-level
+    /// syntax error or unclosed block comment `DS0006`).
     ///
     /// Prefer [`into_run_plan`](Self::into_run_plan) in execution and export paths so the
     /// `Execute` vs `CheckOnly` branch is enforced by the type system (D-067).
     pub fn has_upstream_syntax_error(&self) -> bool {
         self.cell_context
             .as_ref()
-            .is_some_and(|ctx| ctx.first_split_error.is_some())
+            .is_some_and(|ctx| ctx.first_unsplit_error.is_some())
     }
 
     /// Classifies this stitched program for interactive execution or export (D-067).
@@ -886,28 +863,45 @@ impl StitchedProgram {
             .collect()
     }
 
-    /// Applies the single-cell run `DS1085` rule (WEB_UI.md §3, D-064) and maps remaining
+    /// Applies the single-cell run `DS1085` rule (WEB_UI.md §3, D-064, D-076) and maps remaining
     /// diagnostics back to their cells:
     ///
     /// - Drops every diagnostic whose primary span falls in the prepended upstream text (both
     ///   errors and warnings; live check shows them on their own cells).
-    /// - If any dropped diagnostic was an error, or an upstream cell could not be split into
-    ///   statements, prepends one [`DS1085`] error naming the first broken upstream statement in
-    ///   document order.
+    /// - Blocks with one [`DS1085`] error if an upstream cell cannot be split into statements (or
+    ///   has an unnamed `let` syntax error), or if the target cell references a broken upstream
+    ///   `let` directly or through a chain of upstream `let`s (naming the chain when indirect).
+    ///   Unused broken upstream `let`s do not block.
     /// - Keeps and maps all diagnostics located in the target cell (including secondary labels
     ///   pointing back to upstream cells, such as cross-cell `DS1003`).
     ///
     /// On a program not built with [`StitchedProgram::for_cell`], this falls back to
     /// [`map_diagnostics`](Self::map_diagnostics).
-    pub fn map_cell_diagnostics(&self, diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    pub fn map_cell_diagnostics(&self, analysis: &Analysis) -> Vec<Diagnostic> {
         let Some(ctx) = &self.cell_context else {
-            return self.map_diagnostics(diagnostics);
+            return self.map_diagnostics(analysis.diagnostics.clone());
         };
 
-        let mut earliest_broken = ctx.first_split_error.clone();
-        let mut kept = Vec::with_capacity(diagnostics.len());
+        let mut unconditional_block = ctx.first_unsplit_error.clone();
+        let mut direct_broken: BTreeMap<String, BrokenUpstream> = BTreeMap::new();
 
-        for d in diagnostics {
+        for u in &ctx.upstream_lets {
+            if u.has_boundary_error {
+                let broken = BrokenUpstream {
+                    cell_index: u.cell_index,
+                    name: u.name.clone(),
+                    local_span: u.local_span,
+                };
+                match &u.name {
+                    Some(name) => record_earliest_for(&mut direct_broken, name, broken),
+                    None => record_earliest(&mut unconditional_block, broken),
+                }
+            }
+        }
+
+        let all_diags = analysis.uncapped_diagnostics();
+        let mut kept = Vec::with_capacity(all_diags.len());
+        for d in all_diags {
             let upstream_start = d
                 .primary
                 .as_ref()
@@ -916,77 +910,193 @@ impl StitchedProgram {
 
             if let Some(start) = upstream_start {
                 if d.is_error() {
-                    let broken = find_upstream_let(&ctx.upstream_lets, start)
-                        .map(|u| BrokenUpstream {
-                            cell_index: u.cell_index,
-                            name: u.name.clone(),
-                            local_span: u.local_span,
-                        })
-                        .unwrap_or_else(|| {
+                    match find_upstream_let(&ctx.upstream_lets, start) {
+                        Some(u) => {
+                            let broken = BrokenUpstream {
+                                cell_index: u.cell_index,
+                                name: u.name.clone(),
+                                local_span: u.local_span,
+                            };
+                            match &u.name {
+                                Some(name) => {
+                                    record_earliest_for(&mut direct_broken, name, broken);
+                                }
+                                None => record_earliest(&mut unconditional_block, broken),
+                            }
+                        }
+                        None => {
                             let mapped = self.map_span(
                                 d.primary
                                     .as_ref()
                                     .expect("upstream_start came from primary")
                                     .span,
                             );
-                            BrokenUpstream {
-                                cell_index: mapped.file.0 as usize,
-                                name: None,
-                                local_span: mapped,
-                            }
-                        });
-                    record_earliest(&mut earliest_broken, broken);
+                            record_earliest(
+                                &mut unconditional_block,
+                                BrokenUpstream {
+                                    cell_index: mapped.file.0 as usize,
+                                    name: None,
+                                    local_span: mapped,
+                                },
+                            );
+                        }
+                    }
                 }
                 continue;
             }
 
-            kept.push(self.map_diagnostic(d));
+            kept.push(self.map_diagnostic(d.clone()));
         }
 
-        if let Some(broken) = earliest_broken {
-            let cell_num = broken.cell_index + 1;
-            let (message, secondary_msg) = match &broken.name {
-                Some(name) => (
-                    format!("cannot run this cell because `{name}` (cell {cell_num}) has errors"),
-                    format!("`{name}` is defined here"),
-                ),
-                None => (
-                    format!("cannot run this cell because cell {cell_num} has a syntax error"),
-                    "syntax error here".to_string(),
-                ),
-            };
-            let (primary_span, primary_msg) = match broken
-                .name
-                .as_ref()
-                .and_then(|name| ctx.target_refs.get(name))
-            {
-                Some(&span) => (span, "references broken binding"),
-                None => (ctx.target_fallback_span, "blocked by upstream error"),
-            };
-            let ds1085 = Diagnostic::error(DS1085, message)
-                .primary(primary_span, primary_msg)
-                .secondary(broken.local_span, secondary_msg)
-                .help(format!(
-                    "fix the error in cell {cell_num}, then run this cell again"
-                ));
-            kept.insert(0, ds1085);
+        // Map each named upstream `let` to its active (first) declaration, matching the binder's
+        // `DS1003` rule, then build the active dependency graph and target-cell uses from the
+        // binder's exact `let_refs`.
+        let mut active_let_index: BTreeMap<&str, usize> = BTreeMap::new();
+        for (idx, u) in ctx.upstream_lets.iter().enumerate() {
+            if let Some(name) = &u.name {
+                active_let_index.entry(name.as_str()).or_insert(idx);
+            }
         }
 
-        kept
+        let mut upstream_deps: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut target_uses: BTreeMap<&str, Span> = BTreeMap::new();
+
+        for let_ref in &analysis.let_refs {
+            if let_ref.span.file != Self::FILE_ID || let_ref.def_span.file != Self::FILE_ID {
+                continue;
+            }
+            // Only references resolving to an upstream `let` participate in upstream blocking.
+            if let_ref.def_span.start >= ctx.upstream_end {
+                continue;
+            }
+            if let_ref.span.start < ctx.upstream_end {
+                if let Some(owner_idx) =
+                    find_upstream_let_index(&ctx.upstream_lets, let_ref.span.start)
+                    && let Some(owner_name) = ctx.upstream_lets[owner_idx].name.as_deref()
+                    && active_let_index.get(owner_name) == Some(&owner_idx)
+                {
+                    let deps = upstream_deps.entry(owner_name).or_default();
+                    if !deps.contains(&let_ref.name.as_str()) {
+                        deps.push(let_ref.name.as_str());
+                    }
+                }
+            } else {
+                let mapped = self.map_span(let_ref.span);
+                target_uses
+                    .entry(let_ref.name.as_str())
+                    .and_modify(|existing| {
+                        if mapped.start < existing.start {
+                            *existing = mapped;
+                        }
+                    })
+                    .or_insert(mapped);
+            }
+        }
+
+        let mut best: Option<UpstreamBlock<'_>> = unconditional_block.map(|broken| UpstreamBlock {
+            broken,
+            primary_span: ctx.target_fallback_span,
+            via: Vec::new(),
+        });
+
+        if !direct_broken.is_empty() {
+            for (&start_name, &ref_span) in &target_uses {
+                let mut visited: HashSet<&str> = HashSet::new();
+                let mut queue: VecDeque<(&str, Vec<&str>)> = VecDeque::new();
+                visited.insert(start_name);
+                queue.push_back((start_name, Vec::new()));
+
+                while let Some((current, via)) = queue.pop_front() {
+                    if let Some(broken) = direct_broken.get(current) {
+                        let candidate = UpstreamBlock {
+                            broken: broken.clone(),
+                            primary_span: ref_span,
+                            via: via.clone(),
+                        };
+                        if best
+                            .as_ref()
+                            .is_none_or(|cur| candidate.rank() < cur.rank())
+                        {
+                            best = Some(candidate);
+                        }
+                    }
+                    if let Some(deps) = upstream_deps.get(current) {
+                        for &dep in deps {
+                            if visited.insert(dep) {
+                                let mut next_via = via.clone();
+                                next_via.push(current);
+                                queue.push_back((dep, next_via));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(block) = best {
+            kept.insert(0, build_ds1085(&block));
+        }
+
+        Diagnostics::cap_errors(kept)
     }
 
     /// Runs [`map_cell_diagnostics`](Self::map_cell_diagnostics) and converts the result to UTF-16
     /// [`CellDiagnostic`]s (D-025).
     pub fn map_cell_diagnostics_utf16(
         &self,
-        diagnostics: Vec<Diagnostic>,
+        analysis: &Analysis,
         cells: &[Cell],
     ) -> Vec<CellDiagnostic> {
         let sources = Self::cell_source_map(cells);
-        self.map_cell_diagnostics(diagnostics)
+        self.map_cell_diagnostics(analysis)
             .iter()
             .map(|d| CellDiagnostic::from_diagnostic(d, &sources))
             .collect()
+    }
+
+    /// Resolves a checked cell-stitched [`Analysis`] under the precise upstream blocking rule
+    /// (WEB_UI.md §3, D-064, D-076) and, if no errors remain, plans the target cell's queries.
+    ///
+    /// - Drops all upstream diagnostics (errors and warnings).
+    /// - Blocks with [`DS1085`] when an unsplit upstream cell exists or when the target cell uses
+    ///   a broken upstream `let` directly or through a chain.
+    /// - Ignores unused broken upstream `let`s so the target cell's queries still plan cleanly.
+    ///
+    /// Returned diagnostics (both `Ok` non-error diagnostics and `Err` diagnostics) are mapped to
+    /// cell [`FileId`]s. Planned query spans remain in [`Self::FILE_ID`] so runtime diagnostics
+    /// map cleanly through [`map_diagnostics`](Self::map_diagnostics) and
+    /// [`map_diagnostics_utf16`](Self::map_diagnostics_utf16).
+    pub fn compile_cell(
+        &self,
+        analysis: Analysis,
+    ) -> Result<(Program, Vec<Diagnostic>), Vec<Diagnostic>> {
+        let mut diagnostics = self.map_cell_diagnostics(&analysis);
+        if diagnostics.iter().any(Diagnostic::is_error) {
+            return Err(diagnostics);
+        }
+        if let Some(source) = analysis.pending_sources.first() {
+            diagnostics.push(
+                Diagnostic::error(
+                    DS9001,
+                    format!("internal error: the schema of {source} was never looked up"),
+                )
+                .in_file(self.default_file)
+                .note("this is a bug in DataScript; please report it"),
+            );
+            return Err(diagnostics);
+        }
+        let mut queries = Vec::new();
+        let mut internal = Vec::new();
+        for query in analysis.hir.queries() {
+            match crate::plan::plan_query(query) {
+                Ok(plan) => queries.push(plan),
+                Err(d) => internal.push(self.map_diagnostic(d)),
+            }
+        }
+        if !internal.is_empty() {
+            return Err(internal);
+        }
+        Ok((Program { queries }, diagnostics))
     }
 
     /// Returns, for each cell in `cells` (0-based, Markdown cells included), the `let` bindings
@@ -1127,6 +1237,62 @@ fn len32(text: &str) -> u32 {
     u32::try_from(text.len()).expect("stitched programs must be smaller than 4 GiB")
 }
 
+/// One blocking upstream cause and the target-cell reference (and optional intermediate `let`
+/// chain) that reaches it.
+struct UpstreamBlock<'a> {
+    broken: BrokenUpstream,
+    primary_span: Span,
+    /// Intermediate upstream `let` names from the target cell's reference to `broken` (empty for
+    /// direct references and unconditional unsplit syntax errors).
+    via: Vec<&'a str>,
+}
+
+impl UpstreamBlock<'_> {
+    /// Deterministic selection order: earliest broken root cause in document order, then shortest
+    /// chain (direct beats indirect), then earliest reference in the target cell.
+    fn rank(&self) -> (usize, u32, usize, u32) {
+        let (cell_index, start) = self.broken.order_key();
+        (cell_index, start, self.via.len(), self.primary_span.start)
+    }
+}
+
+fn build_ds1085(block: &UpstreamBlock<'_>) -> Diagnostic {
+    let cell_num = block.broken.cell_index + 1;
+    let (message, primary_msg, secondary_msg) = match &block.broken.name {
+        Some(name) if block.via.is_empty() => (
+            format!("cannot run this cell because `{name}` (cell {cell_num}) has errors"),
+            "references broken binding".to_string(),
+            format!("`{name}` is defined here"),
+        ),
+        Some(name) => {
+            let chain = block
+                .via
+                .iter()
+                .map(|n| format!("`{n}`"))
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            (
+                format!(
+                    "cannot run this cell because `{name}` (cell {cell_num}) has errors (used via {chain})"
+                ),
+                format!("depends on broken `{name}`"),
+                format!("`{name}` is defined here"),
+            )
+        }
+        None => (
+            format!("cannot run this cell because cell {cell_num} has a syntax error"),
+            "blocked by upstream error".to_string(),
+            "syntax error here".to_string(),
+        ),
+    };
+    Diagnostic::error(DS1085, message)
+        .primary(block.primary_span, primary_msg)
+        .secondary(block.broken.local_span, secondary_msg)
+        .help(format!(
+            "fix the error in cell {cell_num}, then run this cell again"
+        ))
+}
+
 fn record_earliest(slot: &mut Option<BrokenUpstream>, candidate: BrokenUpstream) {
     if slot
         .as_ref()
@@ -1136,11 +1302,28 @@ fn record_earliest(slot: &mut Option<BrokenUpstream>, candidate: BrokenUpstream)
     }
 }
 
-fn find_upstream_let(lets: &[UpstreamLet], stitched_offset: u32) -> Option<&UpstreamLet> {
+fn record_earliest_for(
+    map: &mut BTreeMap<String, BrokenUpstream>,
+    name: &str,
+    candidate: BrokenUpstream,
+) {
+    match map.get_mut(name) {
+        Some(cur) if candidate.order_key() < cur.order_key() => *cur = candidate,
+        Some(_) => {}
+        None => {
+            map.insert(name.to_string(), candidate);
+        }
+    }
+}
+
+fn find_upstream_let_index(lets: &[UpstreamLet], stitched_offset: u32) -> Option<usize> {
     let idx = lets.partition_point(|u| u.stitched_start <= stitched_offset);
     idx.checked_sub(1)
-        .map(|i| &lets[i])
-        .filter(|u| stitched_offset < u.stitched_end_with_glue)
+        .filter(|&i| stitched_offset < lets[i].stitched_end_with_glue)
+}
+
+fn find_upstream_let(lets: &[UpstreamLet], stitched_offset: u32) -> Option<&UpstreamLet> {
+    find_upstream_let_index(lets, stitched_offset).map(|i| &lets[i])
 }
 
 fn push_target_statements(
@@ -1148,7 +1331,6 @@ fn push_target_statements(
     target_text: &str,
     target_file: FileId,
     stmts: &[(usize, Stmt)],
-    target_refs: &mut BTreeMap<String, Span>,
 ) {
     // Preserve verbatim gaps between consecutive included statements so syntax errors like a
     // missing `;` (`DS0106`) are never masked by synthetic glue; insert `GLUE` only where one or
@@ -1168,94 +1350,6 @@ fn push_target_statements(
             }
         }
         program.push(&target_text[span.range()], target_file, span.start);
-        collect_target_refs(stmt.syntax(), target_file, target_refs);
         prev = Some((*stmt_index, span.end));
     }
-}
-
-/// Records the first reference span in `node` for every identifier that could refer to an upstream
-/// `let` (skipping callees, member fields, and column-only positions).
-fn collect_target_refs(node: &SyntaxNode, file: FileId, out: &mut BTreeMap<String, Span>) {
-    for desc in node.descendants() {
-        if desc.kind() != SyntaxKind::NAME_REF {
-            continue;
-        }
-        let Some(token) = desc
-            .children_with_tokens()
-            .filter_map(|e| e.into_token())
-            .find(|t| matches!(t.kind(), SyntaxKind::IDENT | SyntaxKind::QUOTED_IDENT))
-        else {
-            continue;
-        };
-        let range = token.text_range();
-        let span = Span::new(file, range.start().into(), range.end().into());
-        let name = match token.kind() {
-            SyntaxKind::IDENT => token.text().to_string(),
-            SyntaxKind::QUOTED_IDENT => {
-                let Ok(name) = literal::quoted_ident(token.text(), span) else {
-                    continue;
-                };
-                name
-            }
-            _ => continue,
-        };
-        if out.contains_key(&name) {
-            continue;
-        }
-        if !can_reference_let(&desc, span.start) {
-            continue;
-        }
-        out.insert(name, span);
-    }
-}
-
-/// Whether a `NAME_REF` node can syntactically refer to a `let` binding (as opposed to a function
-/// callee, member field, or column-only position).
-fn can_reference_let(name_ref: &SyntaxNode, offset: u32) -> bool {
-    if let Some(parent) = name_ref.parent() {
-        match parent.kind() {
-            SyntaxKind::CALL_EXPR if parent.children().next().as_ref() == Some(name_ref) => {
-                return false;
-            }
-            SyntaxKind::FIELD_EXPR
-                if ast::FieldExpr::cast(parent)
-                    .and_then(|f| f.field())
-                    .is_some_and(|f| f.syntax() == name_ref) =>
-            {
-                return false;
-            }
-            _ => {}
-        }
-    }
-
-    for anc in name_ref.ancestors().skip(1) {
-        match anc.kind() {
-            SyntaxKind::JOIN_OP => {
-                let on = anc
-                    .children_with_tokens()
-                    .filter_map(|e| e.into_token())
-                    .find(|t| t.kind() == SyntaxKind::IDENT && t.text() == "on");
-                return on.is_none_or(|t| offset < u32::from(t.text_range().start()));
-            }
-            SyntaxKind::PROJECT_AWAY_OP
-            | SyntaxKind::PROJECT_RENAME_OP
-            | SyntaxKind::DISTINCT_OP => return false,
-            SyntaxKind::RENDER_OP => {
-                let Some(prop) = name_ref
-                    .ancestors()
-                    .find(|n| n.kind() == SyntaxKind::RENDER_PROP)
-                    .and_then(ast::RenderProp::cast)
-                    .and_then(|p| p.name())
-                    .and_then(|n| n.text())
-                else {
-                    return false;
-                };
-                return !property_takes_columns(&prop) && property_words(&prop).is_empty();
-            }
-            SyntaxKind::PIPELINE => return true,
-            _ => {}
-        }
-    }
-
-    true
 }

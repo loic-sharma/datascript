@@ -566,4 +566,76 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       result.current.editorDiagnosticsCacheRef.current.has(addedCellId),
     ).toBe(false);
   });
+
+  it("pins tabs to the left, protects a pinned Scratchpad on file open, and keeps pinned tabs alive across batch close", async () => {
+    const runtime = createMockRuntime({
+      readFile: vi.fn(
+        async (path: string): Promise<FileDocument> => ({
+          kind: "notebook",
+          path,
+          version: "v1",
+          cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        }),
+      ),
+    });
+
+    const { result } = renderHook(() => useTabsWithSnippets(runtime), {
+      reactStrictMode: true,
+    });
+
+    // Pin the initial pristine Scratchpad; opening a file must NOT replace it.
+    const scratchId = result.current.activeTab.id;
+    act(() => {
+      result.current.handleTogglePinTab(scratchId);
+    });
+    expect(result.current.tabs[0]?.pinned).toBe(true);
+
+    await act(async () => {
+      result.current.handleOpenFile(notebookEntry("a.dsnb"));
+      result.current.handleOpenFile(notebookEntry("b.dsnb"));
+      result.current.handleOpenFile(notebookEntry("c.dsnb"));
+      await Promise.resolve();
+    });
+
+    expect(result.current.tabs.map((t) => t.title)).toEqual([
+      "Scratchpad",
+      "a.dsnb",
+      "b.dsnb",
+      "c.dsnb",
+    ]);
+
+    // Pin c.dsnb -> moves immediately after Scratchpad (end of pinned group).
+    const cTab = result.current.tabs.find((t) => t.path === "c.dsnb")!;
+    const aTab = result.current.tabs.find((t) => t.path === "a.dsnb")!;
+    act(() => {
+      result.current.handleTogglePinTab(cTab.id);
+    });
+    expect(result.current.tabs.map((t) => [t.title, Boolean(t.pinned)])).toEqual(
+      [
+        ["Scratchpad", true],
+        ["c.dsnb", true],
+        ["a.dsnb", false],
+        ["b.dsnb", false],
+      ],
+    );
+
+    // Close other tabs keeping a.dsnb -> b.dsnb closes, both pinned tabs survive.
+    await act(async () => {
+      await result.current.handleCloseOtherTabs(aTab.id);
+    });
+    expect(result.current.tabs.map((t) => t.title)).toEqual([
+      "Scratchpad",
+      "c.dsnb",
+      "a.dsnb",
+    ]);
+
+    // Close unpinned tabs -> a.dsnb closes, both pinned tabs survive.
+    await act(async () => {
+      await result.current.handleCloseUnpinnedTabs();
+    });
+    expect(result.current.tabs.map((t) => t.title)).toEqual([
+      "Scratchpad",
+      "c.dsnb",
+    ]);
+  });
 });

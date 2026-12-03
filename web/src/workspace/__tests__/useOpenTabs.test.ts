@@ -12,7 +12,7 @@ import {
 } from "../tabHelpers.ts";
 import type { OpenTab } from "../types.ts";
 import { convertScratchpadToFile } from "../useFileCreation.ts";
-import { requestTabClose } from "../useOpenTabs.ts";
+import { requestBatchCloseTabs, requestTabClose } from "../useOpenTabs.ts";
 
 function makeDeferred<T>() {
   let resolve!: (value: T) => void;
@@ -116,6 +116,26 @@ describe("requestTabClose", () => {
     expect(closeTabImmediately).toHaveBeenNthCalledWith(1, scratch.id);
     expect(closeTabImmediately).toHaveBeenNthCalledWith(2, cleanTab.id);
     queue.dispose();
+  });
+
+  it("ignores direct close requests on pinned tabs", async () => {
+    const pinnedTab = makeNotebookTab({ id: "t-pinned", pinned: true });
+    const closeTabImmediately = vi.fn();
+    const setPendingDiscardTab = vi.fn();
+
+    await requestTabClose(pinnedTab.id, {
+      getTabs: () => [pinnedTab],
+      saveQueues: { get: () => undefined },
+      closingTabIds: new Set<string>(),
+      setPendingDiscardTab,
+      closeTabImmediately,
+      activateTab: vi.fn(),
+      scrollTabToTop: vi.fn(),
+      showToast: vi.fn(),
+    });
+
+    expect(closeTabImmediately).not.toHaveBeenCalled();
+    expect(setPendingDiscardTab).not.toHaveBeenCalled();
   });
 
   it("prompts to discard a tab whose save queue is already in conflict or error state", async () => {
@@ -510,5 +530,85 @@ describe("convertScratchpadToFile", () => {
     });
     expect(updateAfterClose).not.toHaveBeenCalled();
     expect(attachAfterClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("requestBatchCloseTabs", () => {
+  it("skips pinned tabs, keeps dirty/conflicted unpinned tabs with a warning toast, and closes clean unpinned tabs", async () => {
+    const pinned = makeNotebookTab({ id: "t-pinned", pinned: true });
+    const clean = makeNotebookTab({ id: "t-clean", pinned: false });
+    const dirtyScratch = {
+      ...createScratchpadTab(),
+      id: "t-dirty-scratch",
+      cells: [{ id: "c-s", kind: "datascript" as const, text: "from 'a.csv'" }],
+    };
+    const pendingTab = makeNotebookTab({ id: "t-pending", pinned: false });
+
+    const pendingQueue = new FileSaveQueue({
+      runtime: { writeFile: vi.fn(async () => ({ version: "v2" })) },
+      path: pendingTab.path!,
+      initialVersion: "v1",
+      debounceMs: 500,
+    });
+    pendingQueue.enqueue({
+      cells: [{ kind: "datascript", text: "from 'b.csv'" }],
+    });
+
+    const tabs = [pinned, clean, dirtyScratch, pendingTab];
+    const closedIds: string[] = [];
+    const showToast = vi.fn();
+
+    await requestBatchCloseTabs(
+      [pinned.id, clean.id, dirtyScratch.id, pendingTab.id],
+      {
+        getTabs: () => tabs,
+        saveQueues: {
+          get: (id) => (id === pendingTab.id ? pendingQueue : undefined),
+        },
+        closingTabIds: new Set<string>(),
+        closeTabImmediately: (id) => closedIds.push(id),
+        showToast,
+      },
+    );
+
+    expect(closedIds).toEqual(["t-clean", "t-pending"]);
+    expect(showToast).toHaveBeenCalledWith(
+      "Kept 1 tab with unsaved changes open.",
+      "warning",
+    );
+    pendingQueue.dispose();
+  });
+
+  it("aborts closing a tab if it gets pinned while its auto-save flush is in flight", async () => {
+    const writeDeferred = makeDeferred<WriteResult>();
+    const tab = makeNotebookTab({ id: "t-flush", pinned: false });
+    const queue = new FileSaveQueue({
+      runtime: { writeFile: vi.fn(() => writeDeferred.promise) },
+      path: tab.path!,
+      initialVersion: "v1",
+      debounceMs: 500,
+    });
+    queue.enqueue({ cells: [{ kind: "datascript", text: "from 'b.csv'" }] });
+
+    let currentTabs: OpenTab[] = [tab];
+    const closeTabImmediately = vi.fn();
+    const showToast = vi.fn();
+
+    const batchPromise = requestBatchCloseTabs([tab.id], {
+      getTabs: () => currentTabs,
+      saveQueues: { get: () => queue },
+      closingTabIds: new Set<string>(),
+      closeTabImmediately,
+      showToast,
+    });
+
+    // User pins the tab while flush is in flight.
+    currentTabs = [{ ...tab, pinned: true }];
+    writeDeferred.resolve({ version: "v2" });
+    await batchPromise;
+
+    expect(closeTabImmediately).not.toHaveBeenCalled();
+    expect(showToast).not.toHaveBeenCalled();
+    queue.dispose();
   });
 });
