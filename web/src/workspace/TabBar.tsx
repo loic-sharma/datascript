@@ -525,8 +525,12 @@ export function TabBar({
                     const action = contextCloseActionRef.current;
                     contextCloseActionRef.current = "normal";
                     const restoreTabFocus = () => {
-                      // Never steal focus from a modal dialog (e.g. ConfirmDiscardTabDialog).
-                      if (document.querySelector('[role="dialog"]')) {
+                      // Never steal focus from a modal dialog (e.g. ConfirmDiscardTabDialog, which uses role="alertdialog").
+                      if (
+                        document.querySelector(
+                          '[role="dialog"], [role="alertdialog"]',
+                        )
+                      ) {
                         return;
                       }
                       const targetEl =

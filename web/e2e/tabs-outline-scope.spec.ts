@@ -196,6 +196,20 @@ test.describe("M4-17 Tab pinning, Outline & Scope", () => {
       await gammaTab.click();
       await expect(gammaTab.getByTestId("tab-close-button")).toBeVisible();
 
+      // Right-click -> Close tab on the dirty Scratchpad opens ConfirmDiscardTabDialog (role="alertdialog")
+      // and keeps keyboard focus inside the dialog rather than stealing it back to the tab.
+      const scratchTab = page
+        .locator('[data-testid="open-tab"][data-tab-path=""]')
+        .first();
+      await scratchTab.click({ button: "right" });
+      await page.getByTestId("tab-menu-close").click();
+      const discardDialog = page.getByTestId("confirm-discard-dialog");
+      await expect(discardDialog).toBeVisible();
+      await expect(discardDialog).toHaveAttribute("role", "alertdialog");
+      await expect(page.getByTestId("confirm-discard-cancel")).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(discardDialog).toBeHidden();
+
       expect(await monitor.getViolations()).toEqual([]);
       expect(monitor.pageErrors).toEqual([]);
     } finally {
