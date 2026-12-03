@@ -11,11 +11,13 @@ use std::fmt;
 
 use datafusion::arrow::error::ArrowError;
 use datafusion::error::DataFusionError;
+use datascript_compiler::SourceRef;
 use datascript_diagnostics::codes::{DS3008, DS4002, DS4003, DS4004};
 use datascript_diagnostics::{Diagnostic, Span};
 
 use crate::checked::ValueOutOfRange;
 use crate::json::{JsonReadError, JsonReadErrorKind};
+use crate::sandbox_store::OutsideSandboxError;
 
 /// Why a computation failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,26 +142,58 @@ impl RuntimeError {
     }
 }
 
+/// Metadata recorded for each lowered scan so runtime source errors can point at the right span
+/// and source.
+#[derive(Debug, Clone)]
+pub(crate) struct ScanInfo {
+    pub span: Span,
+    pub source: SourceRef,
+    pub display: String,
+    /// Concrete object-store paths (`ListingTableUrl::prefix`) belonging to this scan.
+    pub urls: Vec<String>,
+}
+
 /// Where errors that carry no span are reported.
 #[derive(Debug, Clone)]
 pub(crate) struct ErrorContext {
-    /// Each scan: its span and the source as written (a path, glob or table name).
-    pub scans: Vec<(Span, String)>,
+    pub scans: Vec<ScanInfo>,
 }
 
 impl ErrorContext {
     /// The diagnostic for a DataFusion error.
     ///
-    /// A [`RuntimeError`] points at its expression and a `UInt64` out of range at the scan. A
-    /// malformed row is `DS3008` at the scan when the query reads one source; otherwise, and for
-    /// every other error, `DS4002` at `fallback`.
+    /// A [`RuntimeError`] points at its expression, a sandbox escape from
+    /// [`crate::sandbox_store::SandboxedObjectStore`] becomes `DS3007` at the offending scan, and
+    /// a `UInt64` out of range points at the scan. A malformed row is `DS3008` at the scan when
+    /// the query reads one source; otherwise, and for every other error, `DS4002` at `fallback`.
     pub(crate) fn diagnostic(&self, fallback: Span, error: &DataFusionError) -> Diagnostic {
         if let Some(e) = find_cause::<RuntimeError>(error) {
             return e.diagnostic();
         }
+        if let Some(escape) = find_cause::<OutsideSandboxError>(error) {
+            let matched = escape
+                .location
+                .as_deref()
+                .and_then(|loc| self.scans.iter().find(|s| s.urls.iter().any(|u| u == loc)))
+                .or(match self.scans.as_slice() {
+                    [only] => Some(only),
+                    _ => None,
+                });
+            if let Some(scan) = matched {
+                return datascript_compiler::source::outside_sandbox_diagnostic(
+                    scan.span,
+                    &scan.source,
+                    &escape.root,
+                );
+            }
+            return datascript_compiler::source::outside_sandbox_unknown_source_diagnostic(
+                fallback,
+                &escape.root,
+            );
+        }
         if let Some(out_of_range) = find_cause::<ValueOutOfRange>(error) {
             let span = match self.scans.as_slice() {
-                [(span, _)] => *span,
+                [scan] => scan.span,
                 _ => fallback,
             };
             return Diagnostic::error(
@@ -175,13 +209,11 @@ impl ErrorContext {
         }
         if let Some(problem) = read_problem(error) {
             let mut d = match self.scans.as_slice() {
-                [(span, source)] => Diagnostic::error(DS3008, format!("cannot read `{source}`"))
-                    .primary(*span, problem.label),
+                [scan] => Diagnostic::error(DS3008, format!("cannot read `{}`", scan.display))
+                    .primary(scan.span, problem.label),
                 // Several sources: DataFusion does not say which one failed.
-                _ => Diagnostic::error(DS3008, "cannot read one of the query's sources").primary(
-                    fallback,
-                    "a file read by this query has data that is not valid",
-                ),
+                _ => Diagnostic::error(DS3008, "cannot read one of the query's sources")
+                    .primary(fallback, problem.multi_label),
             }
             .note(format!("DataFusion said: {}", strip(error)));
             if let Some(help) = problem.help {
@@ -199,11 +231,14 @@ fn strip(error: &DataFusionError) -> String {
     error.strip_backtrace()
 }
 
-/// A problem with the data in a file: the label for the scan and an optional help.
+/// A problem reading a file: single-scan label, multi-scan label, and an optional help.
 struct ReadProblem {
     label: &'static str,
+    multi_label: &'static str,
     help: Option<&'static str>,
 }
+
+const INVALID_DATA_MULTI_LABEL: &str = "a file read by this query has data that is not valid";
 
 /// What is wrong with the data, if `error` is a problem reading a file.
 fn read_problem(error: &DataFusionError) -> Option<ReadProblem> {
@@ -217,11 +252,13 @@ fn read_problem(error: &DataFusionError) -> Option<ReadProblem> {
                 JsonReadErrorKind::Syntax { .. } | JsonReadErrorKind::NonObject { .. } => {
                     ReadProblem {
                         label: "a value in this source is not valid JSON",
+                        multi_label: INVALID_DATA_MULTI_LABEL,
                         help: None,
                     }
                 }
                 JsonReadErrorKind::TypeMismatch { .. } => ReadProblem {
                     label: "a value in this source does not match its column's type",
+                    multi_label: INVALID_DATA_MULTI_LABEL,
                     help: Some(
                         "column types are inferred from the first rows of each file; \
                          `read_json(..., infer_rows = n)` reads more rows to infer them",
@@ -233,14 +270,17 @@ fn read_problem(error: &DataFusionError) -> Option<ReadProblem> {
             found = match arrow {
                 ArrowError::CsvError(_) => Some(ReadProblem {
                     label: "a row of this source is not valid CSV",
+                    multi_label: INVALID_DATA_MULTI_LABEL,
                     help: None,
                 }),
                 ArrowError::JsonError(_) => Some(ReadProblem {
                     label: "a value in this source is not valid JSON",
+                    multi_label: INVALID_DATA_MULTI_LABEL,
                     help: None,
                 }),
                 ArrowError::ParseError(_) => Some(ReadProblem {
                     label: "a value in this source does not match its column's type",
+                    multi_label: INVALID_DATA_MULTI_LABEL,
                     help: Some(
                         "column types are inferred from the first rows of each file; \
                          `read_csv(..., infer_rows = n)` reads more rows to infer them",
@@ -252,6 +292,14 @@ fn read_problem(error: &DataFusionError) -> Option<ReadProblem> {
         if let Some(DataFusionError::ParquetError(_)) = e.downcast_ref::<DataFusionError>() {
             found = Some(ReadProblem {
                 label: "the Parquet data in this source could not be read",
+                multi_label: INVALID_DATA_MULTI_LABEL,
+                help: None,
+            });
+        }
+        if let Some(DataFusionError::ObjectStore(_)) = e.downcast_ref::<DataFusionError>() {
+            found = Some(ReadProblem {
+                label: "this source could not be read",
+                multi_label: "a file read by this query could not be read",
                 help: None,
             });
         }
@@ -293,5 +341,45 @@ fn walk<'a>(error: &'a (dyn Error + 'static), visit: &mut dyn FnMut(&'a (dyn Err
     }
     if let Some(source) = error.source() {
         walk(source, visit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datascript_diagnostics::FileId;
+    use datascript_diagnostics::codes::DS3007;
+
+    #[test]
+    fn unmatched_multi_scan_escape_uses_shared_fallback_ds3007() {
+        let span = Span::new(FileId(0), 0, 10);
+        let ctx = ErrorContext {
+            scans: vec![
+                ScanInfo {
+                    span,
+                    source: SourceRef::Path("a.csv".into()),
+                    display: "a.csv".into(),
+                    urls: vec!["root/a.csv".into()],
+                },
+                ScanInfo {
+                    span,
+                    source: SourceRef::Path("b.csv".into()),
+                    display: "b.csv".into(),
+                    urls: vec!["root/b.csv".into()],
+                },
+            ],
+        };
+        let err =
+            DataFusionError::ObjectStore(Box::new(datafusion::object_store::Error::Generic {
+                store: "SandboxedObjectStore",
+                source: Box::new(OutsideSandboxError {
+                    root: "/sandbox".into(),
+                    location: Some("root/other_prefix".into()),
+                }),
+            }));
+        let d = ctx.diagnostic(span, &err);
+        assert_eq!(d.code, DS3007);
+        assert_eq!(d.message, "a source is outside the allowed root directory");
+        assert_eq!(d.notes, ["only files inside `/sandbox` can be read"]);
     }
 }

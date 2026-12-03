@@ -369,6 +369,15 @@ pub fn outside_sandbox_diagnostic(span: Span, source: &SourceRef, root: &str) ->
     }
 }
 
+/// Fallback `DS3007` diagnostic when a runtime sandbox escape cannot be attributed to a single
+/// source in a multi-scan query. Shares the label and note wording with
+/// [`outside_sandbox_diagnostic`].
+pub fn outside_sandbox_unknown_source_diagnostic(span: Span, root: &str) -> Diagnostic {
+    Diagnostic::error(DS3007, "a source is outside the allowed root directory")
+        .primary(span, "path resolves outside the root")
+        .note(format!("only files inside `{root}` can be read"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

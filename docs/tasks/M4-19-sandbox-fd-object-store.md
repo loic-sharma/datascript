@@ -1,6 +1,6 @@
 # M4-19 — Handle-based sandboxed `ObjectStore` (TOCTOU defense)
 
-**Status:** todo
+**Status:** done — Replaced DataFusion's `LocalFileSystem` with a handle-based read-only `SandboxedObjectStore` under `ExecContext::sandbox` (component-wise `openat` + `O_NOFOLLOW` on Unix; `FILE_FLAG_OPEN_REPARSE_POINT` + post-open identity verification on Windows), wired open-time escapes to `DS3007`, documented platform limits in D-016, and added unit/integration/TOCTOU tests.
 **Depends on:** M4-12
 **Crates:** `datascript-datafusion`
 **Diagnostic codes:** none (reuses `DS3007`)
@@ -20,11 +20,15 @@ path string to `LocalFileSystem` after checking it.
   handle alone).
 
 ## Acceptance criteria
-- [ ] Sandboxed reads go through the handle-verified `ObjectStore` rather than raw
+- [x] Sandboxed reads go through the handle-verified `ObjectStore` rather than raw
       `LocalFileSystem`.
-- [ ] Unit/integration tests verify that a symlink race or symlinked leaf fails with `DS3007` at
+- [x] Unit/integration tests verify that a symlink race or symlinked leaf fails with `DS3007` at
       open time, and valid sandboxed CSV/TSV/Parquet/JSON reads continue to pass.
-- [ ] `cargo check -p datascript-datafusion --no-default-features --features wasm --target wasm32-unknown-unknown`
+- [x] `cargo check -p datascript-datafusion --no-default-features --features wasm --target wasm32-unknown-unknown`
       passes.
 
 ## Follow-ups
+- Tracked as [M4-34](M4-34-windows-sandbox-handle-opens.md): close the residual Windows-only
+  intermediate-directory double-swap TOCTOU window (and avoid rejecting cloud-synced / dedup
+  reparse points) using `GetFinalPathNameByHandleW` or `NtCreateFile` with `RootDirectory` via
+  `windows-sys`.

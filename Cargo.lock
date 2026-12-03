@@ -1557,6 +1557,7 @@ dependencies = [
  "arrow-array",
  "arrow-schema",
  "async-trait",
+ "bytes",
  "chrono",
  "datafusion",
  "datascript-compiler",
@@ -1568,6 +1569,8 @@ dependencies = [
  "glob",
  "parquet",
  "regex",
+ "rustix",
+ "same-file",
  "tempfile",
  "tokio",
 ]

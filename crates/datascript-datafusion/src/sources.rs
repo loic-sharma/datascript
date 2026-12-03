@@ -30,6 +30,7 @@ use datascript_compiler::{FileType, OptionValue, ReadProblem, SourceError, Sourc
 use datascript_engine::ExecContext;
 
 use crate::json::{DataScriptJsonFormat, JsonLayout, JsonReadError, SampledSchema, sample_object};
+use crate::sandbox_store::OutsideSandboxError;
 
 /// The default of `infer_rows` for `read_csv` and `read_json` (LANGUAGE.md §3.1).
 const DEFAULT_INFER_ROWS: usize = 1000;
@@ -284,14 +285,10 @@ async fn read(
         let mut combined = SampledSchema::default();
         for (path, shown) in paths {
             let url = file_url(&path, &shown)?;
-            let store =
-                state
-                    .runtime_env()
-                    .object_store(&url)
-                    .map_err(|e| SourceError::Unreadable {
-                        file: shown.clone(),
-                        problem: read_problem(&e),
-                    })?;
+            let store = state
+                .runtime_env()
+                .object_store(&url)
+                .map_err(|e| infer_error(&shown, &e))?;
             let sample = sample_object(
                 &store,
                 url.prefix(),
@@ -301,10 +298,7 @@ async fn read(
                 json.infer_rows,
             )
             .await
-            .map_err(|e| SourceError::Unreadable {
-                file: shown.clone(),
-                problem: read_problem(&e),
-            })?;
+            .map_err(|e| infer_error(&shown, &e))?;
             combined.merge(sample);
             parsed.push((url, path, shown));
         }
@@ -329,14 +323,10 @@ async fn read(
     let mut files = Vec::with_capacity(paths.len());
     for (path, shown) in paths {
         let url = file_url(&path, &shown)?;
-        let raw =
-            options
-                .infer_schema(&state, &url)
-                .await
-                .map_err(|e| SourceError::Unreadable {
-                    file: shown.clone(),
-                    problem: read_problem(&e),
-                })?;
+        let raw = options
+            .infer_schema(&state, &url)
+            .await
+            .map_err(|e| infer_error(&shown, &e))?;
         files.push(SourceFile {
             url,
             path,
@@ -388,6 +378,20 @@ fn compression(request: &Request<'_>) -> Result<FileCompressionType, SourceError
             file: request.path.to_string(),
             problem: ReadProblem::Io("this build cannot read compressed files".into()),
         })
+    }
+}
+
+/// Maps a DataFusion error during schema inference, preserving sandbox escapes as
+/// [`SourceError::OutsideSandbox`] (`DS3007`).
+fn infer_error(shown: &str, error: &DataFusionError) -> SourceError {
+    if let Some(escape) = crate::errors::find_cause::<OutsideSandboxError>(error) {
+        return SourceError::OutsideSandbox {
+            root: escape.root.clone(),
+        };
+    }
+    SourceError::Unreadable {
+        file: shown.to_string(),
+        problem: read_problem(error),
     }
 }
 
@@ -557,6 +561,28 @@ fn single_file(path: &str, ctx: &ExecContext) -> Result<(PathBuf, String), Sourc
     let resolved = resolve_path(path, &ctx.base_dir);
     check_sandbox(&resolved, ctx)?;
     let shown = path.to_string();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(root) = &ctx.sandbox {
+        return match crate::sandbox_store::open_in_sandbox(root, &resolved) {
+            Ok(_) => Ok((resolved, shown)),
+            Err(crate::sandbox_store::OpenError::OutsideSandbox) => Err(outside_sandbox(root)),
+            Err(crate::sandbox_store::OpenError::IsDirectory) => Err(SourceError::Unreadable {
+                file: shown,
+                problem: ReadProblem::IsDirectory,
+            }),
+            Err(crate::sandbox_store::OpenError::NotRegularFile) => Err(SourceError::Unreadable {
+                file: shown,
+                problem: ReadProblem::Io("not a regular file".into()),
+            }),
+            Err(crate::sandbox_store::OpenError::NotFound) => Err(SourceError::NotFound {
+                nearby: crate::sandbox_store::list_nearby_files_in_sandbox(root, &resolved),
+            }),
+            Err(crate::sandbox_store::OpenError::Io(e)) => Err(SourceError::Unreadable {
+                file: shown,
+                problem: io_problem(&e),
+            }),
+        };
+    }
     match std::fs::metadata(&resolved) {
         Ok(meta) if meta.is_dir() => Err(SourceError::Unreadable {
             file: shown,
@@ -871,7 +897,7 @@ pub(crate) fn resolve_path(path: &str, base_dir: &Path) -> PathBuf {
 
 /// Maximum number of symbolic links followed while resolving a path (exceeds POSIX 40 and
 /// Windows's 63-hop reparse limit).
-const MAX_SYMLINK_HOPS: usize = 64;
+pub(crate) const MAX_SYMLINK_HOPS: usize = 64;
 
 /// `OutsideSandbox` if `ctx` has a sandbox and `path` is not inside it (D-016). Paths are
 /// compared after resolving symbolic links (including intermediate and dangling ones) and `..`.
@@ -977,14 +1003,18 @@ fn is_glob_component(s: &OsStr) -> bool {
     s.to_string_lossy().contains(['*', '?', '['])
 }
 
-fn outside_sandbox(root: &Path) -> SourceError {
+pub(crate) fn outside_sandbox_root_display(root: &Path) -> String {
     let shown = if root.is_absolute() {
         strip_verbatim(root)
     } else {
         resolve_real(root).unwrap_or_else(|()| strip_verbatim(root))
     };
+    shown.display().to_string()
+}
+
+pub(crate) fn outside_sandbox(root: &Path) -> SourceError {
     SourceError::OutsideSandbox {
-        root: shown.display().to_string(),
+        root: outside_sandbox_root_display(root),
     }
 }
 
@@ -1023,7 +1053,7 @@ fn push_components_front(queue: &mut VecDeque<Step>, path: &Path) {
 ///
 /// Returns `Err(())` if symlink expansion hits [`MAX_SYMLINK_HOPS`] with further path components
 /// still pending (so `..` can never pop an unfollowed symlink).
-fn resolve_real(path: &Path) -> Result<PathBuf, ()> {
+pub(crate) fn resolve_real(path: &Path) -> Result<PathBuf, ()> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else if let Ok(cwd) = std::env::current_dir() {

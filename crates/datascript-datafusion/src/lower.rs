@@ -33,7 +33,7 @@ use datascript_syntax::ast::StringOp;
 
 use crate::checked;
 use crate::dynamic;
-use crate::errors::ErrorContext;
+use crate::errors::{ErrorContext, ScanInfo};
 use crate::sources::{Resolved, SourceFile};
 use crate::udaf;
 use crate::udf::{self, Kernel};
@@ -726,7 +726,16 @@ impl Lowering {
             .cloned()
             .ok_or_else(|| internal(span, "a scan that was not resolved"))?;
         self.next_scan += 1;
-        self.errors.scans.push((span, source_name(source)));
+        self.errors.scans.push(ScanInfo {
+            span,
+            source: source.clone(),
+            display: source_name(source),
+            urls: resolved
+                .files
+                .iter()
+                .map(|f| f.url.prefix().as_ref().to_string())
+                .collect(),
+        });
         let fail = |e: DataFusionError| self.errors.diagnostic(span, &e);
         let groups: Vec<Vec<&SourceFile>> = if resolved.uniform() {
             vec![resolved.files.iter().collect()]
