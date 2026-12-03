@@ -1600,6 +1600,13 @@ upstream `let` only when the target cell actually uses it, directly or through a
   `StitchedProgram::compile_cell`), exposed to runtimes through `datascript_engine::Session::start_cell`,
   so `datascript-server` (WS runs and M4-14 exports) and `datascript-wasm` (M5-02) share one
   `wasm32`-compatible implementation.
+- **Per-statement parser recovery reset (`too_deep` / `last_unclosed`).** Previously
+  `grammar::program` never cleared `Parser::too_deep` or `last_unclosed` after a statement hit
+  `DS0100` (>256 nesting levels), which caused later statements in the same program (or a target
+  cell behind an unused upstream `DS0100` `let`) to skip `DS0112` unclosed-bracket diagnostics and
+  truncate `dynamic(...)` lists (`grammar::dynamic_list` checks `p.too_deep`). Resetting both flags
+  at each statement boundary fixes the cross-cell leak and also improves single-file `.ds` and
+  live-check recovery after `DS0100` (`tests/cases/errors/syntax/ds0100_next_statement_recovery.dstest`).
 *(M4-11, 2026-12-02.)*
 
 ## Proposed (open questions)
