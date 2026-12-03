@@ -93,26 +93,33 @@ location under the root; anything else is `DS3007`. `--allow-outside-root` lifts
 want it. The CLI and REPL are not sandboxed (the user runs them on their own files).
 *(Design review, 2026-11-20.)*
 
-*Enforcement notes (M4-12, M4-19):*
-- **Fail-closed glob walks:** When a sandboxed glob encounters a directory symlink pointing outside
-  the root during a `**` or intermediate wildcard walk, the glob fails closed with `DS3007` rather
-  than listing or skipping the outside directory, even if no files inside it would have matched.
-- **Handle-based `ObjectStore` (M4-19):** When `ExecContext::sandbox` is set on native targets,
-  `DataFusionEngine` replaces DataFusion's default `LocalFileSystem` with a read-only
+*Enforcement notes (M4-12, M4-19, M4-34):*
+- **Fail-closed glob walks:** When a sandboxed glob encounters a directory symlink (or Windows
+  directory junction) pointing outside the root during a `**` or intermediate wildcard walk, the
+  glob fails closed with `DS3007` rather than listing or skipping the outside directory, even if no
+  files inside it would have matched.
+- **Handle-based `ObjectStore` (M4-19, M4-34):** When `ExecContext::sandbox` is set on native
+  targets, `DataFusionEngine` replaces DataFusion's default `LocalFileSystem` with a read-only
   `SandboxedObjectStore` registered on `file://`, and sandboxed file pre-checks and `DS3001`
   nearby-file listings open through the same verifier:
   - *Unix:* holds an open directory fd to the canonical sandbox root and traverses every component
     with `openat(..., O_NOFOLLOW | O_CLOEXEC)` and `readlinkat`, resolving symlinks strictly beneath
     the root fd and opening leaf files with `O_NONBLOCK` + regular-file `fstat` verification.
     Escapes fail at open time with `DS3007`.
-  - *Windows:* verifies the resolved path stays inside the canonical root, opens the canonical
-    target with `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS` (rejecting leaf
-    symlink/reparse-point swaps), and verifies post-open that the re-canonicalized path stays inside
-    the root and matches the open handle's file identity (`same-file`). Because safe Rust
-    (`unsafe_code = "forbid"`) does not expose handle-relative `NtCreateFile` or
-    `GetFinalPathNameByHandleW`, an intermediate directory swapped out and back in between open and
-    re-canonicalization (and rejecting non-symlink reparse points such as OneDrive cloud
-    placeholders) remains a residual Windows-only limitation, tracked as M4-34.
+  - *Windows (M4-34):* holds an open directory handle (`root_handle`) to the sandbox root, opens
+    targets with `FILE_FLAG_BACKUP_SEMANTICS` and *without* `FILE_FLAG_OPEN_REPARSE_POINT` (so
+    non-symlink storage reparse points such as OneDrive Files On-Demand placeholders, NTFS
+    deduplication, and WOF compression hydrate and read normally), and verifies the opened kernel
+    handle directly via `GetFileType` (`FILE_TYPE_DISK`) and `GetFinalPathNameByHandleW` against
+    `root_handle`'s live final path before inspecting metadata or reading bytes. Pre-open path
+    resolution and glob walks inspect reparse tags via `GetFileInformationByHandleEx`
+    (`FileAttributeTagInfo`) so symlinks and directory junctions (`IO_REPARSE_TAG_SYMLINK`,
+    `IO_REPARSE_TAG_MOUNT_POINT`) are followed and checked while non-link reparse points are not
+    falsely rejected. The three Win32 FFI calls live in a minimal isolated `unsafe` helper in
+    `sandbox_store.rs` (`datascript-datafusion` keeps `forbid(unsafe_code)` on non-Windows targets
+    and `deny(unsafe_code)` on Windows). Because verification queries the already-opened handle
+    directly rather than re-resolving a path string, intermediate-directory junction double-swap
+    races cannot escape the sandbox.
   - *Glob discovery:* `SandboxedGlob` validates each directory and entry against the canonical root
     before descending; every subsequent schema read and query execution read of matched files goes
     through `SandboxedObjectStore`, so a directory swap during glob discovery still cannot read

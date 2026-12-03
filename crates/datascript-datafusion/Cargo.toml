@@ -29,7 +29,11 @@ tokio.workspace = true
 rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
-same-file = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
+] }
 
 # Packages that DataFusion pulls in and that need a feature on wasm32
 # (docs/spikes/datafusion-wasm.md).
@@ -53,5 +57,16 @@ parquet.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 
-[lints]
-workspace = true
+# Mirror `[workspace.lints]` except `unsafe_code = "deny"` so the isolated Windows FFI helper
+# in `sandbox_store.rs` (`GetFinalPathNameByHandleW`, `GetFileType`, `GetFileInformationByHandleEx`)
+# can opt in with `#[expect(unsafe_code)]`; `src/lib.rs` still sets `forbid(unsafe_code)` on
+# non-Windows targets.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+linker_messages = "allow"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+result_large_err = "allow"
