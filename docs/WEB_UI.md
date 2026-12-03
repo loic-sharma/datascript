@@ -77,8 +77,11 @@ A `.dsnb` file is a sequence of cells parsed from and serialized to UTF-8 Markdo
 1. **Optional YAML frontmatter** at the top of the file (`--- ... ---` starting on line 1) is
    preserved verbatim on round-trip.
 2. **DataScript cells** are **top-level** fenced code blocks (0–3 leading spaces of indentation,
-   with CommonMark's content-indent stripping; `ds` fences inside blockquotes or list items stay
-   part of the surrounding Markdown cell) parsed per CommonMark fenced-code-block rules:
+   with CommonMark's content-indent stripping; `ds` fences inside blockquotes, list items —
+   including lazy list continuations — or CommonMark §4.6 HTML blocks stay part of the surrounding
+   Markdown cell, so hand-edited blocks like `<details>`/`<div>` need a blank line before a
+   following `ds` fence and an unclosed `<!--` comment absorbs subsequent fences until `-->`)
+   parsed per CommonMark fenced-code-block rules:
    - Accepts both backtick (`` ``` ``) and tilde (`~~~`) fences of length ≥ 3, tagged with info
      string `ds` or `datascript` (any extra tokens after `ds` on the opening line are ignored in v1
      and preserved on untouched cells).
@@ -116,14 +119,19 @@ A `.dsnb` file is a sequence of cells parsed from and serialized to UTF-8 Markdo
      - a **fence left open at the end of a cell** (a Markdown cell's fence in any language, or an
        unclosed DataScript fence that ran to EOF) gets a matching closing fence line appended when
        any cell follows it, so it cannot swallow the cells after it;
+     - a **multi-line HTML block left open at the end of a Markdown cell** (CommonMark §4.6 types
+       1–5, which a blank line does not close: `<pre>`/`<script>`/`<style>`/`<textarea>`, `<!--`,
+       `<?`, `<!` + ASCII letter such as `<!DOCTYPE`, and `<![CDATA[`) gets its matching closing
+       line appended (e.g. `-->`, `</pre>`) when any cell follows it, so it cannot swallow the
+       cells after it (types 6–7 are already closed by the separator's blank line);
      - when the file has **no frontmatter** and the first cell is Markdown starting with a `---`
        line, the serializer writes one blank separator line first, so the cell is not read back as
        frontmatter.
 
      Property tests assert `parse(serialize(cells)) == normalize(cells)` for every cell list, where
      `normalize` drops empty/whitespace-only Markdown cells and trims leading and trailing blank
-     lines from Markdown cells (those belong to the separator); the appended closing fence is the
-     only other difference.
+     lines from Markdown cells (those belong to the separator); an appended closing fence or HTML
+     block closer is the only other difference.
    - **No persisted cell metadata in v1** (nothing in M4 v1 or its follow-up tasks needs it, keeping the delimiter
      unambiguous).
 4. **Canonical separators & deterministic lossless round-trip**:

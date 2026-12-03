@@ -9,18 +9,10 @@
 //! `wasm32-unknown-unknown`, so `datascript-server`, `ds run`/`ds check`/`ds lsp`, and
 //! `datascript-wasm` share one canonical implementation.
 //!
-//! # Intentional CommonMark scanner limits (tracked in M4-18)
-//!
-//! The scanner is a lightweight line-based top-level block/fence scanner rather than a full
-//! CommonMark parser. Both parser and serializer run the same scanner, so round-trips remain
-//! lossless and self-consistent, with two known divergences from CommonMark rendering:
-//! - **Lazy list continuation**: an unindented paragraph continuation line immediately after a
-//!   list item (`- item\ncontinued\n  ```ds`) closes the list on the continuation line, so a
-//!   following 2–3 space indented `ds` fence parses as a DataScript cell rather than staying
-//!   inside the list item.
-//! - **Multi-line HTML blocks**: HTML blocks such as `<!--\n```ds\n...\n```\n-->` or `<pre>` /
-//!   `<div>` blocks are not tracked as opaque blocks, so a top-level `ds` fence inside a
-//!   multi-line HTML comment still parses as a DataScript cell.
+//! Both parser and serializer run the same CommonMark top-level block scanner (covering fenced
+//! code blocks, list items including §5.2 lazy paragraph continuation, blockquotes, and §4.6 HTML
+//! blocks of types 1–7), so round-trips remain lossless and consistent with GitHub and VS Code
+//! Markdown rendering.
 
 mod parse;
 mod scanner;
