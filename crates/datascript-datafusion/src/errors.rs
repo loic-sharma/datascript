@@ -212,10 +212,8 @@ impl ErrorContext {
                 [scan] => Diagnostic::error(DS3008, format!("cannot read `{}`", scan.display))
                     .primary(scan.span, problem.label),
                 // Several sources: DataFusion does not say which one failed.
-                _ => Diagnostic::error(DS3008, "cannot read one of the query's sources").primary(
-                    fallback,
-                    "a file read by this query has data that is not valid",
-                ),
+                _ => Diagnostic::error(DS3008, "cannot read one of the query's sources")
+                    .primary(fallback, problem.multi_label),
             }
             .note(format!("DataFusion said: {}", strip(error)));
             if let Some(help) = problem.help {
@@ -233,11 +231,14 @@ fn strip(error: &DataFusionError) -> String {
     error.strip_backtrace()
 }
 
-/// A problem with the data in a file: the label for the scan and an optional help.
+/// A problem reading a file: single-scan label, multi-scan label, and an optional help.
 struct ReadProblem {
     label: &'static str,
+    multi_label: &'static str,
     help: Option<&'static str>,
 }
+
+const INVALID_DATA_MULTI_LABEL: &str = "a file read by this query has data that is not valid";
 
 /// What is wrong with the data, if `error` is a problem reading a file.
 fn read_problem(error: &DataFusionError) -> Option<ReadProblem> {
@@ -251,11 +252,13 @@ fn read_problem(error: &DataFusionError) -> Option<ReadProblem> {
                 JsonReadErrorKind::Syntax { .. } | JsonReadErrorKind::NonObject { .. } => {
                     ReadProblem {
                         label: "a value in this source is not valid JSON",
+                        multi_label: INVALID_DATA_MULTI_LABEL,
                         help: None,
                     }
                 }
                 JsonReadErrorKind::TypeMismatch { .. } => ReadProblem {
                     label: "a value in this source does not match its column's type",
+                    multi_label: INVALID_DATA_MULTI_LABEL,
                     help: Some(
                         "column types are inferred from the first rows of each file; \
                          `read_json(..., infer_rows = n)` reads more rows to infer them",
@@ -267,14 +270,17 @@ fn read_problem(error: &DataFusionError) -> Option<ReadProblem> {
             found = match arrow {
                 ArrowError::CsvError(_) => Some(ReadProblem {
                     label: "a row of this source is not valid CSV",
+                    multi_label: INVALID_DATA_MULTI_LABEL,
                     help: None,
                 }),
                 ArrowError::JsonError(_) => Some(ReadProblem {
                     label: "a value in this source is not valid JSON",
+                    multi_label: INVALID_DATA_MULTI_LABEL,
                     help: None,
                 }),
                 ArrowError::ParseError(_) => Some(ReadProblem {
                     label: "a value in this source does not match its column's type",
+                    multi_label: INVALID_DATA_MULTI_LABEL,
                     help: Some(
                         "column types are inferred from the first rows of each file; \
                          `read_csv(..., infer_rows = n)` reads more rows to infer them",
@@ -286,12 +292,14 @@ fn read_problem(error: &DataFusionError) -> Option<ReadProblem> {
         if let Some(DataFusionError::ParquetError(_)) = e.downcast_ref::<DataFusionError>() {
             found = Some(ReadProblem {
                 label: "the Parquet data in this source could not be read",
+                multi_label: INVALID_DATA_MULTI_LABEL,
                 help: None,
             });
         }
         if let Some(DataFusionError::ObjectStore(_)) = e.downcast_ref::<DataFusionError>() {
             found = Some(ReadProblem {
                 label: "this source could not be read",
+                multi_label: "a file read by this query could not be read",
                 help: None,
             });
         }

@@ -385,6 +385,11 @@ mod native {
                                 }
                                 Err(Errno::NOENT) => return Err(OpenError::NotFound),
                                 Err(Errno::ISDIR) => return Err(OpenError::IsDirectory),
+                                // Opening a Unix domain socket fails before returning an fd
+                                // (`EOPNOTSUPP` on macOS/BSD, `ENXIO` on Linux).
+                                Err(Errno::OPNOTSUPP | Errno::NXIO) => {
+                                    return Err(OpenError::NotRegularFile);
+                                }
                                 Err(other) => return Err(OpenError::Io(io::Error::from(other))),
                             }
                         }
@@ -428,12 +433,12 @@ mod native {
         /// Returns:
         /// - `Ok(None)` when `target` does not climb directly above `root` (so normal step-by-step
         ///   `openat` traversal handles it).
-        /// - `Ok(Some(tail))` when `target` climbs above `root` and re-enters `root_real` (or
-        ///   `root_alias`); `tail` is the un-normalized remainder inside the root, which will be
+        /// - `Ok(Some(tail))` when `target` climbs above `root` and descends straight back into
+        ///   `root_real`; `tail` is the un-normalized remainder inside the root, which will be
         ///   walked component-by-component from `root_fd` with `O_NOFOLLOW` so symlinks such as
         ///   `../root/escape_dir/../v2.csv` are never lexically collapsed.
         /// - `Err(OpenError::OutsideSandbox)` when `target` climbs directly above `root` and does
-        ///   not re-enter the sandbox root.
+        ///   not descend straight back into `root_real`.
         #[cfg(unix)]
         fn reanchor_relative_climb(
             &self,
@@ -463,15 +468,11 @@ mod native {
             if !climbs_directly {
                 return Ok(None);
             }
-            if let Some(tail) = try_reanchor_against(&self.root_real, stack, target) {
-                return Ok(Some(tail));
-            }
-            if let Some(alias) = &self.root_alias
-                && let Some(tail) = try_reanchor_against(alias, stack, target)
-            {
-                return Ok(Some(tail));
-            }
-            Err(OpenError::OutsideSandbox)
+            // `..` inside a real directory always traverses `root_real`'s physical parent, never a
+            // symlinked `root_alias`, so re-anchor strictly against `root_real`.
+            try_reanchor_against(&self.root_real, stack, target)
+                .map(Some)
+                .ok_or(OpenError::OutsideSandbox)
         }
 
         /// Opens a directory inside the sandbox root via component-wise `openat(..., O_NOFOLLOW)`,
@@ -658,10 +659,16 @@ mod native {
         }
         let mut iter = target.components();
         let mut climbed_above_root = false;
+        let mut descending = false;
         while let Some(comp) = iter.next() {
             match comp {
                 Component::CurDir => {}
                 Component::ParentDir => {
+                    if descending {
+                        // Never lexically collapse an unverified outside segment such as
+                        // `../outside/../root/v2.csv`.
+                        return None;
+                    }
                     cur.pop()?;
                     if cur.len() < base_comps.len() {
                         climbed_above_root = true;
@@ -669,6 +676,10 @@ mod native {
                 }
                 Component::Normal(s) => {
                     if !climbed_above_root {
+                        return None;
+                    }
+                    descending = true;
+                    if base_comps.get(cur.len()).map(OsString::as_os_str) != Some(s) {
                         return None;
                     }
                     cur.push(s.to_os_string());
@@ -1165,7 +1176,9 @@ mod native {
                         OpenError::NotFound | OpenError::IsDirectory | OpenError::NotRegularFile,
                     ) => continue,
                     Err(OpenError::Io(e))
-                        if e.raw_os_error() == Some(rustix::io::Errno::NOTDIR.raw_os_error()) =>
+                        if e.kind() == ErrorKind::PermissionDenied
+                            || e.raw_os_error()
+                                == Some(rustix::io::Errno::NOTDIR.raw_os_error()) =>
                     {
                         continue;
                     }
@@ -1229,7 +1242,12 @@ mod native {
                 let entries = match std::fs::read_dir(&canon) {
                     Ok(e) => e,
                     Err(e)
-                        if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::NotFound
+                                | ErrorKind::NotADirectory
+                                | ErrorKind::PermissionDenied
+                        ) =>
                     {
                         continue;
                     }
@@ -1953,6 +1971,13 @@ mod tests {
             root.join("escape_reenter_via_dir.csv"),
         )
         .unwrap();
+        // Relative symlink that steps into an unverified outside sibling before climbing back
+        // (`../outside/../root/...`) must not be lexically collapsed.
+        symlink(
+            "../outside/../root/sub/inside.csv",
+            root.join("escape_via_outside_bounce.csv"),
+        )
+        .unwrap();
 
         // Symlink loop inside root, named `aaa_*` so it sorts before `escape_*` to verify that
         // `OutsideSandboxError` is never masked by an earlier I/O error (`ELOOP`) during listing.
@@ -2004,6 +2029,7 @@ mod tests {
             root.join("escape_dangling.csv"),
             root.join("escape_dir/secret.csv"),
             root.join("escape_reenter_via_dir.csv"),
+            root.join("escape_via_outside_bounce.csv"),
         ] {
             let loc = obj_path(&bad);
             assert!(
@@ -2045,26 +2071,32 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn sandboxed_store_list_skips_unreadable_siblings_without_failing_directory() {
+    fn sandboxed_store_list_skips_unreadable_and_socket_siblings_without_failing_directory() {
         use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
 
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("root");
-        std::fs::create_dir(&root).unwrap();
+        let locked_dir = root.join("locked_dir");
+        std::fs::create_dir_all(&locked_dir).unwrap();
         let readable = root.join("ok.csv");
         let unreadable = root.join("locked.csv");
+        let sock = root.join("s.sock");
         std::fs::write(&readable, b"a\n1\n").unwrap();
         std::fs::write(&unreadable, b"secret\n").unwrap();
+        let _listener = UnixListener::bind(&sock).unwrap();
         std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
 
         // Restore permissions on drop so `TempDir` cleans up cleanly.
-        struct Restore(std::path::PathBuf);
+        struct Restore(std::path::PathBuf, u32);
         impl Drop for Restore {
             fn drop(&mut self) {
-                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
             }
         }
-        let _restore = Restore(unreadable.clone());
+        let _restore_file = Restore(unreadable.clone(), 0o644);
+        let _restore_dir = Restore(locked_dir.clone(), 0o755);
 
         // Skip if running as root (where `0o000` is still readable).
         if std::fs::File::open(&unreadable).is_ok() {
@@ -2074,6 +2106,12 @@ mod tests {
         let store = SandboxedObjectStore::new(&root);
         let root_loc = obj_path(&root);
         let ok_loc = obj_path(&readable);
+
+        // Direct open of the socket is rejected as a non-regular file.
+        assert!(matches!(
+            store.open_path(&sock),
+            Err(OpenError::NotRegularFile)
+        ));
 
         let listed: Vec<_> = block_on(store.list(Some(&root_loc)).try_collect()).unwrap();
         assert_eq!(listed.len(), 1);
