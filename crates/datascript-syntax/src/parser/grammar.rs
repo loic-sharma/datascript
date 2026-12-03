@@ -2048,7 +2048,7 @@ fn dynamic_entry(p: &mut Parser<'_>) {
         };
         p.report(d);
         if dynamic_val_stop(p) {
-            m.complete(p, DYNAMIC_ENTRY);
+            m.abandon(p);
             return;
         }
         if !p.at(COLON) {
