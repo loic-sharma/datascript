@@ -36,6 +36,7 @@ export function createScratchpadTab(): OpenTab {
     scriptEditorId: nextClientId("script"),
     activeCellId: firstCell.id,
     quickPreviewDismissed: false,
+    pinned: false,
     saveState: null,
   };
 }
@@ -48,6 +49,60 @@ export function isPristineScratchpad(tab: OpenTab): boolean {
     tab.cells[0]!.kind === "datascript" &&
     tab.cells[0]!.text.length === 0
   );
+}
+
+/**
+ * Returns `true` when the tab list contains only a single unpinned, untouched Scratchpad
+ * that can be replaced in place when opening or creating a file.
+ */
+export function canReplaceInitialScratchpad(tabs: readonly OpenTab[]): boolean {
+  return (
+    tabs.length === 1 &&
+    !tabs[0]!.pinned &&
+    isPristineScratchpad(tabs[0]!)
+  );
+}
+
+/**
+ * Toggles a tab's `pinned` state while keeping all pinned tabs grouped at the left of the tab bar:
+ * - Pinning moves the tab to the end of the pinned group.
+ * - Unpinning moves the tab to the start of the unpinned group.
+ * Returns `null` if `tabId` is not found.
+ */
+export function applyTogglePinTab(
+  tabs: readonly OpenTab[],
+  tabId: string,
+): OpenTab[] | null {
+  const target = tabs.find((t) => t.id === tabId);
+  if (!target) {
+    return null;
+  }
+  const nextPinned = !target.pinned;
+  const updated: OpenTab = { ...target, pinned: nextPinned };
+  const otherPinned = tabs.filter((t) => t.id !== tabId && Boolean(t.pinned));
+  const otherUnpinned = tabs.filter((t) => t.id !== tabId && !t.pinned);
+  return [...otherPinned, updated, ...otherUnpinned];
+}
+
+/**
+ * Returns the IDs of all unpinned tabs other than `keepTabId` (in tab bar order).
+ * Pinned tabs are always excluded so they survive "Close other tabs".
+ */
+export function getClosableOtherTabIds(
+  tabs: readonly OpenTab[],
+  keepTabId: string,
+): string[] {
+  return tabs
+    .filter((t) => t.id !== keepTabId && !t.pinned)
+    .map((t) => t.id);
+}
+
+/**
+ * Returns the IDs of all unpinned tabs (in tab bar order).
+ * Pinned tabs are always excluded so they survive "Close unpinned tabs".
+ */
+export function getClosableUnpinnedTabIds(tabs: readonly OpenTab[]): string[] {
+  return tabs.filter((t) => !t.pinned).map((t) => t.id);
 }
 
 export function cellsEqual(a: readonly Cell[], b: readonly Cell[]): boolean {

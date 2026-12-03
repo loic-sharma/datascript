@@ -43,6 +43,8 @@ export interface OpenTab {
   readonly activeCellId: string | null;
   /** Whether the Scratchpad quick-preview strip has been dismissed. */
   readonly quickPreviewDismissed: boolean;
+  /** Whether this tab is pinned to the left of the tab bar (M4-17). */
+  readonly pinned?: boolean;
   /** Snapshot of the tab's `FileSaveQueue` state (`null` for unsaved Scratchpads). */
   readonly saveState: SaveQueueState | null;
 }
