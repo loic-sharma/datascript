@@ -572,7 +572,7 @@ impl MarkdownScanner {
                         return LineAction::Markdown;
                     }
                     if bq.inner.ends_in_paragraph()
-                        && !can_interrupt_paragraph(&rest, list_w, rest_phys_col, false, false)
+                        && !can_interrupt_paragraph(&rest, list_w, rest_phys_col, false)
                     {
                         // Lazy continuation of the blockquote's paragraph inside the list item.
                         self.open_blockquote = Some(bq);
@@ -599,7 +599,6 @@ impl MarkdownScanner {
                             base_col,
                             rest_phys_col,
                             matched_depth == 0,
-                            true,
                         ) {
                             // Lazy continuation keeps both the enclosing list items and blockquote.
                             self.open_blockquote = Some(bq);
@@ -616,7 +615,7 @@ impl MarkdownScanner {
                 self.open_blockquote = Some(bq);
                 return LineAction::Markdown;
             } else if bq.inner.ends_in_paragraph()
-                && !can_interrupt_paragraph(line, 0, phys_col, true, false)
+                && !can_interrupt_paragraph(line, 0, phys_col, true)
             {
                 // Lazy continuation of the top-level blockquote's paragraph.
                 self.open_blockquote = Some(bq);
@@ -651,13 +650,7 @@ impl MarkdownScanner {
                     let (_, r) = strip_columns(line, outer_w, phys_col);
                     (outer_w, phys_col + outer_w, r)
                 };
-                if !can_interrupt_paragraph(
-                    &rest,
-                    base_col,
-                    rest_phys_col,
-                    matched_depth == 0,
-                    true,
-                ) {
+                if !can_interrupt_paragraph(&rest, base_col, rest_phys_col, matched_depth == 0) {
                     // Lazy continuation line: keep all open list items and paragraph state active.
                     return LineAction::Markdown;
                 }
@@ -884,22 +877,19 @@ impl MarkdownScanner {
 }
 
 /// Whether `rest` (at `base_col` / physical column `phys_col`) starts a CommonMark block construct
-/// that can interrupt an open paragraph (preventing it from acting as a lazy list or blockquote
-/// continuation line per CommonMark §5.1–5.3).
+/// that breaks lazy continuation of an open paragraph inside an unmatched container (blockquote or
+/// list item, per CommonMark §5.1–5.3 and `cmark`'s `open_new_blocks`).
 ///
-/// When `at_list_level` is `true`, the last matched container is an enclosing list (a list item
-/// failed to match), so any valid list marker—including empty items or ordered items not starting
-/// at 1, even with a changed bullet or delimiter (CommonMark §5.3 Example 302)—closes the previous
-/// item rather than acting as a lazy continuation line.
-///
-/// Note: indented code blocks, Setext heading underlines (§4.3), and HTML type 7 blocks (§4.6)
-/// cannot interrupt a paragraph or act as lazy continuation blockers.
+/// Because a container failed to match, the last matched container is the document, list, or
+/// enclosing list item—not the paragraph itself—so any valid list marker (including empty items,
+/// ordered items not starting at 1, or changed bullets/delimiters) starts a new list item rather
+/// than acting as lazy paragraph text. By contrast, indented code blocks, Setext heading
+/// underlines (§4.3), and HTML type 7 blocks (§4.6) cannot break lazy continuation.
 fn can_interrupt_paragraph(
     rest: &str,
     base_col: usize,
     phys_col: usize,
     at_top_level: bool,
-    at_list_level: bool,
 ) -> bool {
     (at_top_level && parse_cell_marker(rest).is_some())
         || parse_fence_open(rest).is_some()
@@ -907,7 +897,7 @@ fn can_interrupt_paragraph(
         || is_thematic_break(rest)
         || is_atx_heading(rest)
         || is_blockquote(rest)
-        || parse_list_marker(rest, base_col, phys_col, !at_list_level).is_some()
+        || parse_list_marker(rest, base_col, phys_col, false).is_some()
 }
 
 /// Leading indentation width in columns starting from physical column `phys_col` (ASCII space = 1,

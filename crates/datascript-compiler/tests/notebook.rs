@@ -1072,6 +1072,7 @@ fn line_strategy() -> impl Strategy<Value = String> {
         1 => Just("2. ordered".to_string()),
         1 => Just("10. ordered".to_string()),
         1 => Just("  - nested".to_string()),
+        1 => Just("  -".to_string()),
         2 => Just("  continued".to_string()),
         2 => Just("  ```ds".to_string()),
         2 => Just("> quote".to_string()),
@@ -1899,17 +1900,39 @@ fn sibling_empty_bullet_straddling_tab_and_blockquote_lazy_continuation_regressi
         CellKind::Markdown
     );
 
-    // Blockquote ending in a paragraph prevents lazy-continuation `<span>` (Type 7) or
-    // non-interrupting `2. ordered` / `-` from starting a new block that swallows `ds`.
+    // Blockquote ending in a paragraph prevents lazy-continuation `<span>` (Type 7) from starting
+    // an HTML block that swallows `ds`, so `ds` stays a live DataScript cell.
+    let bq_type7 = "> quote\n<span>\n```ds\nfrom 'a.csv'\n```\n";
+    let nb_bq_type7 = parse(bq_type7);
+    assert_eq!(nb_bq_type7.cells.len(), 2);
+    assert_eq!(nb_bq_type7.cells[0].kind, CellKind::Markdown);
+    assert_eq!(
+        nb_bq_type7.cells[1].to_cell(),
+        Cell::datascript("from 'a.csv'")
+    );
+    assert_eq!(
+        serialize_with_base(bq_type7, &nb_bq_type7.to_cells()),
+        bq_type7
+    );
+
+    // By contrast, when a blockquote fails to match `>`, the last matched container is the
+    // document (or enclosing list item), not the paragraph—matching cmark/markdown-it, any list
+    // marker (`2. b`, `-`) starts a new list item so a following indented `ds` fence stays
+    // Markdown without `:literal` escaping.
     for src in [
-        "> quote\n<span>\n```ds\nfrom 'a.csv'\n```\n",
-        "> quote\n2. ordered\n   ```ds\n   from 'a.csv'\n   ```\n",
-        "> quote\n-\n  ```ds\n  from 'a.csv'\n  ```\n",
+        "> a\n2. b\n   ```ds\n   x\n   ```\n",
+        "> a\n-\n  ```ds\n  x\n  ```\n",
+        "- x\n  > a\n  -\n    ```ds\n    y\n    ```\n",
     ] {
         let nb = parse(src);
-        assert_eq!(nb.cells.len(), 2, "expected 2 cells for:\n{src}");
+        assert_eq!(nb.cells.len(), 1, "expected 1 Markdown cell for:\n{src}");
         assert_eq!(nb.cells[0].kind, CellKind::Markdown);
-        assert_eq!(nb.cells[1].to_cell(), Cell::datascript("from 'a.csv'"));
+        let canonical = serialize(&nb.to_cells());
+        assert!(
+            !canonical.contains(":literal"),
+            "unexpected :literal escape in:\n{canonical}"
+        );
+        assert_eq!(parse(&canonical).to_cells(), nb.to_cells());
         assert_eq!(serialize_with_base(src, &nb.to_cells()), src);
     }
 

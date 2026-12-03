@@ -79,7 +79,9 @@ A `.dsnb` file is a sequence of cells parsed from and serialized to UTF-8 Markdo
 2. **DataScript cells** are **top-level** fenced code blocks (0–3 leading spaces of indentation,
    with CommonMark's content-indent stripping; `ds` fences inside blockquotes, list items —
    including lazy list continuations — or CommonMark §4.6 HTML blocks stay part of the surrounding
-   Markdown cell) parsed per CommonMark fenced-code-block rules:
+   Markdown cell, so hand-edited blocks like `<details>`/`<div>` need a blank line before a
+   following `ds` fence and an unclosed `<!--` comment absorbs subsequent fences until `-->`)
+   parsed per CommonMark fenced-code-block rules:
    - Accepts both backtick (`` ``` ``) and tilde (`~~~`) fences of length ≥ 3, tagged with info
      string `ds` or `datascript` (any extra tokens after `ds` on the opening line are ignored in v1
      and preserved on untouched cells).
