@@ -30,9 +30,10 @@ use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use datascript_compiler::ir::RenderSpec;
 use datascript_compiler::{Capabilities, SourceError, SourceRef};
-use datascript_diagnostics::{Diagnostic, FileId, Span};
+use datascript_diagnostics::{Diagnostic, Span};
 use futures::{Stream, StreamExt};
 
+pub(crate) use boundary::guard_panics;
 pub use boundary::{catch_panic, catch_panic_async};
 pub use limit::{LimitedBatchStream, LimitedQueryStream, truncation_diagnostic};
 pub use session::{RunOutput, RunStream, Session};
@@ -172,22 +173,6 @@ impl QueryStream {
     pub async fn collect(self, row_limit: Option<usize>) -> Result<QueryResult, Diagnostic> {
         self.limit(row_limit).collect().await
     }
-}
-
-/// `batches`, with a panic while producing one turned into a `DS9001` item that ends the stream.
-pub(crate) fn guard_panics(file: FileId, batches: BatchStream) -> BatchStream {
-    Box::pin(
-        std::panic::AssertUnwindSafe(batches)
-            .catch_unwind()
-            .map(move |item| match item {
-                Ok(item) => item,
-                Err(payload) => Err(boundary::panic_diagnostic(
-                    Some(file),
-                    "running the program",
-                    &*payload,
-                )),
-            }),
-    )
 }
 
 /// The complete result of one query.

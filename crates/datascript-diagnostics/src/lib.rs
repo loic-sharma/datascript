@@ -15,6 +15,7 @@ pub mod codes;
 mod collection;
 mod diagnostic;
 pub mod json;
+mod panic;
 mod render;
 mod source;
 mod span;
@@ -26,6 +27,10 @@ pub use diagnostic::{
     Suggestion, TextEdit,
 };
 pub use json::{JsonReport, render_json};
+pub use panic::{
+    PanicContextGuard, current_panic_context, enter_panic_context, panic_diagnostic,
+    panic_payload_message,
+};
 pub use render::{Renderer, text_width};
 pub use source::{LineCol, SourceFile, SourceMap};
 pub use span::{FileId, Span};

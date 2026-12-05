@@ -17,6 +17,7 @@ mod dynamic;
 mod errors;
 mod json;
 mod lower;
+mod memory_store;
 mod sandbox_store;
 mod sources;
 mod udaf;
@@ -27,8 +28,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use arrow_schema::SchemaRef;
+use bytes::Bytes;
 use datafusion::arrow::array::{ArrayRef, RecordBatch};
 use datafusion::arrow::compute::cast;
+use datafusion::datasource::object_store::ObjectStoreUrl;
+use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
+use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::prelude::{SessionConfig, SessionContext};
 use datascript_compiler::capabilities::FunctionSupport;
 use datascript_compiler::ir::{PlanNode, QueryPlan};
@@ -39,6 +44,7 @@ use datascript_engine::{Engine, ExecContext, ResultStream};
 use futures::StreamExt;
 
 use crate::lower::{Lowering, internal};
+pub use crate::memory_store::RegisterFileError;
 use crate::sources::Resolved;
 
 /// Settings that make results deterministic in tests (D-017).
@@ -76,6 +82,26 @@ impl SourceKey {
     }
 }
 
+#[derive(Debug)]
+enum Storage {
+    #[cfg(not(target_arch = "wasm32"))]
+    Filesystem,
+    InMemory(Arc<memory_store::InMemoryFiles>),
+}
+
+#[derive(Debug, Default)]
+struct ResolvedCache {
+    generation: u64,
+    entries: HashMap<SourceKey, Arc<Resolved>>,
+}
+
+impl ResolvedCache {
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entries.clear();
+    }
+}
+
 /// The DataFusion engine.
 ///
 /// It remembers the files and per-file schemas it found for each source in `schema_of`, so the
@@ -86,9 +112,10 @@ impl SourceKey {
 pub struct DataFusionEngine {
     config: DataFusionConfig,
     capabilities: Capabilities,
+    storage: Storage,
     /// Host tables (`--table name=path`, web UI drag-drop): name to source.
-    tables: BTreeMap<String, SourceRef>,
-    resolved: Mutex<HashMap<SourceKey, Arc<Resolved>>>,
+    tables: Mutex<BTreeMap<String, SourceRef>>,
+    resolved: Mutex<ResolvedCache>,
 }
 
 /// What this backend supports: every join kind and format, the functions it has a mapping for
@@ -101,12 +128,37 @@ fn capabilities() -> Capabilities {
 }
 
 impl DataFusionEngine {
+    /// Creates an engine backed by the local filesystem on native targets, or an in-memory file
+    /// store on `wasm32`.
     pub fn new(config: DataFusionConfig) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            DataFusionEngine {
+                config,
+                capabilities: capabilities(),
+                storage: Storage::Filesystem,
+                tables: Mutex::new(BTreeMap::new()),
+                resolved: Mutex::new(ResolvedCache::default()),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self::new_in_memory(config)
+        }
+    }
+
+    /// Creates an engine backed by an in-memory `ObjectStore` registered at `memory://`, with
+    /// single-partition execution and DataFusion's disk manager disabled.
+    ///
+    /// Files are registered with [`register_file`](Self::register_file) and resolved against
+    /// virtual POSIX paths. Available on both native targets and `wasm32`.
+    pub fn new_in_memory(config: DataFusionConfig) -> Self {
         DataFusionEngine {
             config,
             capabilities: capabilities(),
-            tables: BTreeMap::new(),
-            resolved: Mutex::new(HashMap::new()),
+            storage: Storage::InMemory(Arc::new(memory_store::InMemoryFiles::new())),
+            tables: Mutex::new(BTreeMap::new()),
+            resolved: Mutex::new(ResolvedCache::default()),
         }
     }
 
@@ -116,20 +168,105 @@ impl DataFusionEngine {
     ///
     /// The host checks the path's format first (`datascript_compiler::source::format_of_path`);
     /// a host table whose format cannot be told fails when it is read.
-    pub fn with_table(mut self, name: impl Into<String>, source: SourceRef) -> Self {
-        self.tables.insert(name.into(), source);
+    pub fn with_table(self, name: impl Into<String>, source: SourceRef) -> Self {
+        self.register_table(name, source);
         self
     }
 
+    /// Registers or replaces a host table through a shared reference and invalidates cached
+    /// resolved sources. Callers holding a [`datascript_engine::Session`] should also invalidate
+    /// its schema cache.
+    pub fn register_table(&self, name: impl Into<String>, source: SourceRef) {
+        self.lock_tables().insert(name.into(), source);
+        self.remembered().invalidate();
+    }
+
+    /// Removes a host table, returning `true` if it was registered, and invalidates cached
+    /// resolved sources when removed.
+    pub fn remove_table(&self, name: &str) -> bool {
+        let removed = self.lock_tables().remove(name).is_some();
+        if removed {
+            self.remembered().invalidate();
+        }
+        removed
+    }
+
     /// The registered host tables, sorted by name.
-    pub fn tables(&self) -> impl Iterator<Item = (&str, &SourceRef)> {
-        self.tables
+    pub fn tables(&self) -> Vec<(String, SourceRef)> {
+        self.lock_tables()
             .iter()
-            .map(|(name, source)| (name.as_str(), source))
+            .map(|(name, source)| (name.clone(), source.clone()))
+            .collect()
+    }
+
+    /// Registers or replaces an in-memory file at the virtual POSIX `path` and invalidates cached
+    /// resolved sources. Callers holding a [`datascript_engine::Session`] should also invalidate
+    /// its schema cache.
+    ///
+    /// Returns an error if the engine is not in in-memory mode or if `path` is empty, names a
+    /// directory, contains a NUL byte, or escapes the virtual root.
+    pub fn register_file(
+        &self,
+        path: &str,
+        bytes: impl Into<Bytes>,
+    ) -> Result<(), RegisterFileError> {
+        match &self.storage {
+            Storage::InMemory(files) => {
+                files.register(path, bytes.into())?;
+                self.remembered().invalidate();
+                Ok(())
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Storage::Filesystem => Err(RegisterFileError::NotInMemory),
+        }
+    }
+
+    /// Removes an in-memory file at the virtual POSIX `path`, returning `true` if a file was
+    /// present, and invalidates cached resolved sources when removed.
+    pub fn remove_file(&self, path: &str) -> bool {
+        match &self.storage {
+            Storage::InMemory(files) => {
+                let removed = files.remove(path);
+                if removed {
+                    self.remembered().invalidate();
+                }
+                removed
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Storage::Filesystem => false,
+        }
+    }
+
+    /// Sorted normalized virtual keys of every file currently registered in the in-memory store
+    /// (empty in filesystem mode).
+    pub fn registered_files(&self) -> Vec<String> {
+        match &self.storage {
+            Storage::InMemory(files) => files.list(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Storage::Filesystem => Vec::new(),
+        }
     }
 
     fn context(&self, ctx: &ExecContext) -> SessionContext {
         let (session, _) = self.context_with_store(ctx);
+        session
+    }
+
+    fn in_memory_context(&self, files: &memory_store::InMemoryFiles) -> SessionContext {
+        // Keep single-partition execution in wasm32 / in-memory mode (no background task spawns)
+        // and disable spilling to a filesystem disk manager (docs/spikes/datafusion-wasm.md).
+        let config = SessionConfig::new()
+            .with_target_partitions(1)
+            .with_batch_size(self.config.batch_size);
+        let runtime = RuntimeEnvBuilder::new()
+            .with_disk_manager_builder(
+                DiskManagerBuilder::default().with_mode(DiskManagerMode::Disabled),
+            )
+            .build_arc()
+            .expect("in-memory RuntimeEnv with disabled disk manager always builds");
+        let session = SessionContext::new_with_config_rt(config, runtime);
+        let url = ObjectStoreUrl::parse("memory://").expect("valid memory:// URL");
+        session.register_object_store(url.as_ref(), files.object_store());
         session
     }
 
@@ -141,39 +278,54 @@ impl DataFusionEngine {
         SessionContext,
         Option<Arc<sandbox_store::SandboxedObjectStore>>,
     ) {
-        let config = SessionConfig::new()
-            .with_target_partitions(self.config.target_partitions)
-            .with_batch_size(self.config.batch_size);
-        let session = SessionContext::new_with_config(config);
-        let store = ctx.sandbox.as_ref().map(|root| {
-            let store = Arc::new(sandbox_store::SandboxedObjectStore::new(root));
-            session.register_object_store(
-                datafusion::datasource::object_store::ObjectStoreUrl::local_filesystem().as_ref(),
-                Arc::clone(&store) as Arc<dyn datafusion::object_store::ObjectStore>,
-            );
-            store
-        });
-        (session, store)
+        match &self.storage {
+            Storage::InMemory(files) => (self.in_memory_context(files), None),
+            Storage::Filesystem => {
+                let config = SessionConfig::new()
+                    .with_target_partitions(self.config.target_partitions)
+                    .with_batch_size(self.config.batch_size);
+                let session = SessionContext::new_with_config(config);
+                let store = ctx.sandbox.as_ref().map(|root| {
+                    let store = Arc::new(sandbox_store::SandboxedObjectStore::new(root));
+                    session.register_object_store(
+                        ObjectStoreUrl::local_filesystem().as_ref(),
+                        Arc::clone(&store) as Arc<dyn datafusion::object_store::ObjectStore>,
+                    );
+                    store
+                });
+                (session, store)
+            }
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
     fn context_with_store(&self, _ctx: &ExecContext) -> (SessionContext, Option<()>) {
-        let config = SessionConfig::new()
-            .with_target_partitions(self.config.target_partitions)
-            .with_batch_size(self.config.batch_size);
-        (SessionContext::new_with_config(config), None)
+        let Storage::InMemory(files) = &self.storage;
+        (self.in_memory_context(files), None)
     }
 
-    /// Reads `source` and remembers what was found.
+    /// Reads `source` and remembers what was found unless a concurrent mutation invalidated the
+    /// cache while resolution was in flight.
     async fn resolve(
         &self,
         session: &SessionContext,
         source: &SourceRef,
         ctx: &ExecContext,
     ) -> Result<Arc<Resolved>, SourceError> {
-        let resolved = Arc::new(sources::resolve(session, source, &self.tables, ctx).await?);
-        self.remembered()
-            .insert(SourceKey::new(source, ctx), resolved.clone());
+        let generation = self.remembered().generation;
+        let tables = self.lock_tables().clone();
+        let memory = match &self.storage {
+            Storage::InMemory(files) => Some(files.as_ref()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Storage::Filesystem => None,
+        };
+        let resolved = Arc::new(sources::resolve(session, source, &tables, memory, ctx).await?);
+        let mut cache = self.remembered();
+        if cache.generation == generation {
+            cache
+                .entries
+                .insert(SourceKey::new(source, ctx), resolved.clone());
+        }
         Ok(resolved)
     }
 
@@ -184,15 +336,23 @@ impl DataFusionEngine {
         source: &SourceRef,
         ctx: &ExecContext,
     ) -> Result<Arc<Resolved>, SourceError> {
-        let known = self.remembered().get(&SourceKey::new(source, ctx)).cloned();
+        let known = self
+            .remembered()
+            .entries
+            .get(&SourceKey::new(source, ctx))
+            .cloned();
         match known {
             Some(resolved) => Ok(resolved),
             None => self.resolve(session, source, ctx).await,
         }
     }
 
-    fn remembered(&self) -> std::sync::MutexGuard<'_, HashMap<SourceKey, Arc<Resolved>>> {
-        // A panic while holding the lock leaves the map consistent (inserts are atomic).
+    fn lock_tables(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, SourceRef>> {
+        self.tables.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn remembered(&self) -> std::sync::MutexGuard<'_, ResolvedCache> {
+        // A panic while holding the lock leaves the cache consistent (updates are atomic).
         self.resolved.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -243,58 +403,65 @@ impl Engine for DataFusionEngine {
             // an empty result instead of saying the file is gone. This runs before planning, so
             // a file deleted after it, before DataFusion opens it, still reads as no rows.
             for file in &r.files {
-                if let Some(root) = &ctx.sandbox {
-                    // Re-verify through the same `SandboxedObjectStore` handle registered on
-                    // `session` in case a file was swapped for an escaping symlink, deleted, or
-                    // locked after its schema was cached (D-016).
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(store) = &sandbox_store {
-                        match store.open_path(&file.path) {
-                            Ok(_) => {}
-                            Err(sandbox_store::OpenError::OutsideSandbox) => {
-                                return Err(source_failed(
-                                    scan.span,
-                                    source,
-                                    sources::outside_sandbox(root),
-                                ));
-                            }
-                            Err(sandbox_store::OpenError::NotFound) => {
-                                return Err(file_gone(scan.span, &file.shown));
-                            }
-                            Err(sandbox_store::OpenError::IsDirectory) => {
-                                return Err(unreadable(
-                                    scan.span,
-                                    &file.shown,
-                                    &ReadProblem::IsDirectory,
-                                ));
-                            }
-                            Err(sandbox_store::OpenError::NotRegularFile) => {
-                                return Err(unreadable(
-                                    scan.span,
-                                    &file.shown,
-                                    &ReadProblem::Io("not a regular file".into()),
-                                ));
-                            }
-                            Err(sandbox_store::OpenError::Io(e)) => {
-                                return Err(unreadable(
-                                    scan.span,
-                                    &file.shown,
-                                    &sources::io_problem(&e),
-                                ));
-                            }
+                match &self.storage {
+                    Storage::InMemory(files) => {
+                        let _ = &sandbox_store;
+                        let key = file.path.to_string_lossy();
+                        memory_store::check_virtual_key_sandbox(&key, ctx)
+                            .map_err(|e| source_failed(scan.span, source, e))?;
+                        if !files.contains(&key) {
+                            return Err(file_gone(scan.span, &file.shown));
                         }
                     }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        let _ = (root, &sandbox_store);
-                        sources::check_sandbox(&file.path, ctx)
-                            .map_err(|e| source_failed(scan.span, source, e))?;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Storage::Filesystem => {
+                        if let Some(root) = &ctx.sandbox {
+                            // Re-verify through the same `SandboxedObjectStore` handle registered on
+                            // `session` in case a file was swapped for an escaping symlink, deleted,
+                            // or locked after its schema was cached (D-016).
+                            if let Some(store) = &sandbox_store {
+                                match store.open_path(&file.path) {
+                                    Ok(_) => {}
+                                    Err(sandbox_store::OpenError::OutsideSandbox) => {
+                                        return Err(source_failed(
+                                            scan.span,
+                                            source,
+                                            sources::outside_sandbox(root),
+                                        ));
+                                    }
+                                    Err(sandbox_store::OpenError::NotFound) => {
+                                        return Err(file_gone(scan.span, &file.shown));
+                                    }
+                                    Err(sandbox_store::OpenError::IsDirectory) => {
+                                        return Err(unreadable(
+                                            scan.span,
+                                            &file.shown,
+                                            &ReadProblem::IsDirectory,
+                                        ));
+                                    }
+                                    Err(sandbox_store::OpenError::NotRegularFile) => {
+                                        return Err(unreadable(
+                                            scan.span,
+                                            &file.shown,
+                                            &ReadProblem::Io("not a regular file".into()),
+                                        ));
+                                    }
+                                    Err(sandbox_store::OpenError::Io(e)) => {
+                                        return Err(unreadable(
+                                            scan.span,
+                                            &file.shown,
+                                            &sources::io_problem(&e),
+                                        ));
+                                    }
+                                }
+                            }
+                        } else if let Err(e) = std::fs::metadata(&file.path) {
+                            return Err(match e.kind() {
+                                std::io::ErrorKind::NotFound => file_gone(scan.span, &file.shown),
+                                _ => unreadable(scan.span, &file.shown, &sources::io_problem(&e)),
+                            });
+                        }
                     }
-                } else if let Err(e) = std::fs::metadata(&file.path) {
-                    return Err(match e.kind() {
-                        std::io::ErrorKind::NotFound => file_gone(scan.span, &file.shown),
-                        _ => unreadable(scan.span, &file.shown, &sources::io_problem(&e)),
-                    });
                 }
             }
             resolved.push(r);
@@ -684,7 +851,7 @@ mod tests {
         let deep = schema_of(&engine, SourceRef::Glob("**/*.csv".into()), &ctx).unwrap();
         assert_eq!(deep.fields().len(), 2);
         let key = SourceKey::new(&SourceRef::Glob("**/*.csv".into()), &ctx);
-        let files: Vec<String> = engine.remembered()[&key]
+        let files: Vec<String> = engine.remembered().entries[&key]
             .files
             .iter()
             .map(|f| f.url.as_str().rsplit('/').next().unwrap().to_string())
