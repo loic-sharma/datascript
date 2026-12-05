@@ -1229,7 +1229,7 @@ fn rename_no_replace_raw(
         // `to_wide`) that stay alive for the duration of the call. Passing `dwFlags = 0` (without
         // `MOVEFILE_REPLACE_EXISTING`) guarantees atomic no-clobber semantics for both files and
         // folders on Windows (WEB_UI.md §4.1, AGENTS.md).
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code)]
         let ok = unsafe { MoveFileExW(from_wide.as_ptr(), to_wide.as_ptr(), 0) };
         if ok != 0 {
             return Ok(());

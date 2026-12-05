@@ -1515,12 +1515,23 @@ fn rename_folder_under_lock(
         }
     }
 
-    let mut moved_written: Vec<(String, Option<String>, String, Option<String>)> =
-        Vec::with_capacity(planned_editable.len());
+    struct MovedWritten {
+        old_rel: String,
+        prev_old: Option<String>,
+        dest_rel: String,
+        prev_new: Option<Option<String>>,
+    }
+
+    let mut moved_written: Vec<MovedWritten> = Vec::with_capacity(planned_editable.len());
     for (old_rel, dest_rel, version) in planned_editable {
         let prev_old = state.files.remove_written(&old_rel);
-        let prev_new = version.and_then(|v| state.files.record_written(&dest_rel, v));
-        moved_written.push((old_rel, prev_old, dest_rel, prev_new));
+        let prev_new = version.map(|v| state.files.record_written(&dest_rel, v));
+        moved_written.push(MovedWritten {
+            old_rel,
+            prev_old,
+            dest_rel,
+            prev_new,
+        });
     }
 
     let saved_created = state
@@ -1533,9 +1544,11 @@ fn rename_folder_under_lock(
     if let Err(err) = rename_no_replace(&from_canonical, to, true) {
         state.files.restore_suppression(saved_removed);
         state.files.restore_suppression(saved_created);
-        for (old_rel, prev_old, dest_rel, prev_new) in moved_written {
-            state.files.restore_written(&old_rel, prev_old);
-            state.files.restore_written(&dest_rel, prev_new);
+        for item in moved_written {
+            state.files.restore_written(&item.old_rel, item.prev_old);
+            if let Some(prev_dest) = item.prev_new {
+                state.files.restore_written(&item.dest_rel, prev_dest);
+            }
         }
         return Err(err);
     }

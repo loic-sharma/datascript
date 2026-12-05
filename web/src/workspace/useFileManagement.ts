@@ -40,7 +40,7 @@ export interface FileManagementActions {
   readonly handleRenameEntry: (
     entry: FileEntry,
     targetPath: string,
-  ) => Promise<void>;
+  ) => Promise<FileEntry>;
   readonly handleDeleteEntry: (entry: FileEntry) => Promise<void>;
   readonly getAffectedOpenTabs: (entry: FileEntry) => OpenTab[];
 }
@@ -166,6 +166,7 @@ export function useFileManagement({
       }
 
       showToast(`Renamed to ${renamed.path}.`);
+      return renamed;
     },
     [
       runtime,

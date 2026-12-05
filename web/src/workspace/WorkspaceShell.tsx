@@ -1454,8 +1454,11 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         folders={tree.workspaceFolders}
         foldersTruncated={tree.treeScanTruncated}
         onRename={async (entry, targetPath) => {
-          await fileManagement.handleRenameEntry(entry, targetPath);
-          dialogReturnFocusPathRef.current = targetPath;
+          const renamed = await fileManagement.handleRenameEntry(
+            entry,
+            targetPath,
+          );
+          dialogReturnFocusPathRef.current = renamed.path;
         }}
         onCloseAutoFocus={handleDialogCloseAutoFocus}
       />

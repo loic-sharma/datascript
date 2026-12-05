@@ -732,7 +732,7 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     );
   });
 
-  it("updates tab.saveState path and version synchronously on file and folder renames without clobbering, and avoids duplicate readFile on kind-change while loading", async () => {
+  it("updates tab.saveState path synchronously while preserving base version on file and folder renames, and avoids duplicate readFile on kind-change while loading", async () => {
     const slowRead = makeDeferred<FileDocument>();
     const readFile = vi.fn((path: string): Promise<FileDocument> => {
       if (path === "work/sales.dsnb") {

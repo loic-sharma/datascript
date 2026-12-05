@@ -272,7 +272,7 @@ describe("useFileManagement (M4-16)", () => {
     };
 
     // 1. Success path: marked while rename is pending, cleared after completion.
-    let pendingOk!: Promise<void>;
+    let pendingOk!: Promise<FileEntry>;
     act(() => {
       pendingOk = result.current.handleRenameEntry(
         entry,
@@ -294,7 +294,7 @@ describe("useFileManagement (M4-16)", () => {
     expect(result.current.renamingTabIdsRef.current.has("t1")).toBe(false);
 
     // 2. Failure path: marked while pending, cleared when rename rejects.
-    let pendingFail!: Promise<void>;
+    let pendingFail!: Promise<FileEntry>;
     act(() => {
       pendingFail = result.current.handleRenameEntry(
         entry,
