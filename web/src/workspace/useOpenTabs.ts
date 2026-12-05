@@ -330,6 +330,8 @@ export function useOpenTabs({
 
   // Track tabs currently flushing before close to ignore duplicate Close clicks.
   const closingTabIdsRef = useRef<Set<string>>(new Set());
+  // Per-tab load generation counter so superseded `fetchIntoTab` calls never overwrite or re-fetch.
+  const loadGenByTabRef = useRef<Map<string, number>>(new Map());
   // Shared CodeMirror EditorState cache (preserves undo/redo history across tab switches)
   const editorStateCacheRef = useRef<Map<string, EditorState>>(new Map());
   // Tracks the last diagnostics array pushed into each CodeMirrorEditor (M4-32 carry-over)
@@ -407,6 +409,10 @@ export function useOpenTabs({
     (tab: OpenTab) => {
       saveQueues.dispose(tab.id);
       closingTabIdsRef.current.delete(tab.id);
+      loadGenByTabRef.current.set(
+        tab.id,
+        (loadGenByTabRef.current.get(tab.id) ?? 0) + 1,
+      );
       for (const cell of tab.cells) {
         editorStateCacheRef.current.delete(cell.id);
         editorDiagnosticsCacheRef.current.delete(cell.id);
@@ -424,6 +430,9 @@ export function useOpenTabs({
 
   const fetchIntoTab = useCallback(
     async (tabId: string, filePath: string) => {
+      const loadGen = (loadGenByTabRef.current.get(tabId) ?? 0) + 1;
+      loadGenByTabRef.current.set(tabId, loadGen);
+
       updateTabs((prev) =>
         prev.map((t) =>
           t.id === tabId ? { ...t, loading: true, loadError: null } : t,
@@ -432,7 +441,10 @@ export function useOpenTabs({
 
       try {
         const doc = await runtime.readFile(filePath);
-        // Ignore if the tab was closed while loading; if it was renamed in flight, reload the new path.
+        // Ignore if superseded by a newer fetch (e.g. kind-changing rename) or if the tab closed.
+        if (loadGenByTabRef.current.get(tabId) !== loadGen) {
+          return;
+        }
         const latest = tabsRef.current.find((t) => t.id === tabId);
         if (!latest) {
           return;
@@ -482,6 +494,9 @@ export function useOpenTabs({
           saveQueues.attach(tabId, doc.path, doc.version);
         }
       } catch (err: unknown) {
+        if (loadGenByTabRef.current.get(tabId) !== loadGen) {
+          return;
+        }
         const latest = tabsRef.current.find((t) => t.id === tabId);
         if (!latest) {
           return;
@@ -623,9 +638,8 @@ export function useOpenTabs({
 
   const retargetTabsForRename = useCallback(
     (oldPath: string, renamedEntry: FileEntry) => {
-      const reloadTargets: Array<{ tabId: string; newPath: string }> = [];
-
       if (renamedEntry.kind === "directory") {
+        const retargetOps: Array<{ tabId: string; nextPath: string }> = [];
         const prefix = `${oldPath}/`;
         updateTabs((prev) =>
           prev.map((tab) => {
@@ -633,14 +647,27 @@ export function useOpenTabs({
               return tab;
             }
             const nextPath = `${renamedEntry.path}${tab.path.slice(oldPath.length)}`;
-            saveQueues.retarget(tab.id, nextPath);
+            retargetOps.push({ tabId: tab.id, nextPath });
             return { ...tab, path: nextPath };
           }),
         );
+        // Apply save-queue retargeting AFTER `updateTabs` so synchronous `onSaveStateChange`
+        // notifications are never overwritten by the outer `updateTabs` commit.
+        for (const op of retargetOps) {
+          saveQueues.retarget(op.tabId, op.nextPath);
+        }
         return;
       }
 
       const nextKind = renamedEntry.kind === "script" ? "script" : "notebook";
+      const toDispose: OpenTab[] = [];
+      const retargetOps: Array<{
+        tabId: string;
+        nextPath: string;
+        nextVersion?: string;
+      }> = [];
+      const reloadTargets: Array<{ tabId: string; newPath: string }> = [];
+
       updateTabs((prev) =>
         prev.map((tab) => {
           if (tab.path !== oldPath) {
@@ -649,7 +676,7 @@ export function useOpenTabs({
           const nextTitle =
             renamedEntry.name || basenamePosix(renamedEntry.path);
           if (tab.kind !== nextKind) {
-            disposeTabResources(tab);
+            toDispose.push(tab);
             reloadTargets.push({ tabId: tab.id, newPath: renamedEntry.path });
             return {
               ...tab,
@@ -659,7 +686,11 @@ export function useOpenTabs({
               saveState: null,
             };
           }
-          saveQueues.retarget(tab.id, renamedEntry.path, renamedEntry.version);
+          retargetOps.push({
+            tabId: tab.id,
+            nextPath: renamedEntry.path,
+            nextVersion: renamedEntry.version,
+          });
           return {
             ...tab,
             path: renamedEntry.path,
@@ -668,6 +699,12 @@ export function useOpenTabs({
         }),
       );
 
+      for (const tab of toDispose) {
+        disposeTabResources(tab);
+      }
+      for (const op of retargetOps) {
+        saveQueues.retarget(op.tabId, op.nextPath, op.nextVersion);
+      }
       for (const item of reloadTargets) {
         void fetchIntoTab(item.tabId, item.newPath);
       }

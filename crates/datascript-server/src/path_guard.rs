@@ -978,6 +978,10 @@ pub(crate) fn create_new_dir_nofollow(
 /// directory trees cannot overflow the call stack.
 const MAX_FOLDER_WALK_DEPTH: usize = 64;
 
+/// Maximum total entries (files + subdirectories) walked by [`verify_safe_folder_tree`] so
+/// pathological folders cannot allocate unbounded memory or per-path mutexes.
+const MAX_FOLDER_WALK_ENTRIES: usize = 10_000;
+
 /// Phase 1 of safe folder deletion and folder renaming (WEB_UI.md §4.1, M4-16):
 /// recursively walks `folder` via `symlink_metadata` (never following symlinks) and refuses
 /// before anything is mutated if it finds a symlink, non-regular file, or any file other than
@@ -992,6 +996,7 @@ pub(crate) fn verify_safe_folder_tree(
 ) -> Result<VerifiedFolderTree, PathError> {
     verify_existing_dir(root, folder)?;
     let mut dirs_bottom_up = Vec::new();
+    let mut visited_entries = 0usize;
     verify_safe_folder_recursive(
         root,
         &folder.rel_posix,
@@ -999,11 +1004,13 @@ pub(crate) fn verify_safe_folder_tree(
         &folder.full_path,
         action,
         0,
+        &mut visited_entries,
         &mut dirs_bottom_up,
     )?;
     Ok(VerifiedFolderTree { dirs_bottom_up })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify_safe_folder_recursive(
     root: &Path,
     target_rel: &str,
@@ -1011,6 +1018,7 @@ fn verify_safe_folder_recursive(
     cur_full: &Path,
     action: &str,
     depth: usize,
+    visited_entries: &mut usize,
     dirs_bottom_up: &mut Vec<VerifiedDirStep>,
 ) -> Result<(), PathError> {
     if depth > MAX_FOLDER_WALK_DEPTH {
@@ -1022,6 +1030,12 @@ fn verify_safe_folder_recursive(
     let mut raw_entries: Vec<(String, PathBuf)> = Vec::new();
     for item in read_dir {
         let entry = item.map_err(PathError::Io)?;
+        *visited_entries += 1;
+        if *visited_entries > MAX_FOLDER_WALK_ENTRIES {
+            return Err(PathError::Forbidden(format!(
+                "cannot {action} folder `{target_rel}`: exceeds maximum entry count ({MAX_FOLDER_WALK_ENTRIES})"
+            )));
+        }
         let name = entry.file_name().into_string().map_err(|_| {
             PathError::Forbidden(format!(
                 "cannot {action} folder `{target_rel}`: contains an entry with a non-UTF-8 name in `{cur_rel}`"
@@ -1040,6 +1054,19 @@ fn verify_safe_folder_recursive(
 
     for (name, full_path) in raw_entries {
         let child_rel = format!("{cur_rel}/{name}");
+        // Match `GET /api/files` and `parse_workspace_path`: refuse names containing `\` (or `:` on
+        // Windows) so hidden/unaddressable filenames are never silently deleted or broken on rename.
+        if name.contains('\\') {
+            return Err(PathError::Forbidden(format!(
+                "cannot {action} folder `{target_rel}`: contains unsupported entry name `{child_rel}`"
+            )));
+        }
+        #[cfg(windows)]
+        if name.contains(':') {
+            return Err(PathError::Forbidden(format!(
+                "cannot {action} folder `{target_rel}`: contains unsupported entry name `{child_rel}`"
+            )));
+        }
         let meta = std::fs::symlink_metadata(&full_path).map_err(PathError::Io)?;
         if is_symlink_or_reparse(&meta) {
             return Err(PathError::Forbidden(format!(
@@ -1085,6 +1112,7 @@ fn verify_safe_folder_recursive(
             &sub_full,
             action,
             depth + 1,
+            visited_entries,
             dirs_bottom_up,
         )?;
     }
@@ -1193,7 +1221,7 @@ fn rename_no_replace_raw(
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-        let _ = (is_dir, from_rel);
+        let _ = is_dir;
         let from_wide: Vec<u16> = from_full.as_os_str().encode_wide().chain(Some(0)).collect();
         let to_wide: Vec<u16> = to_full.as_os_str().encode_wide().chain(Some(0)).collect();
 
@@ -1209,6 +1237,12 @@ fn rename_no_replace_raw(
         let err = io::Error::last_os_error();
         if err.kind() == io::ErrorKind::AlreadyExists {
             return Err(map_existing_dest_err(to_full, to_rel));
+        }
+        // `ERROR_NOT_SAME_DEVICE` (17): cross-volume rename is unsupported, matching Unix `EXDEV`.
+        if err.raw_os_error() == Some(17) {
+            return Err(PathError::Unsupported(format!(
+                "cannot rename `{from_rel}` across different filesystems"
+            )));
         }
         Err(PathError::Io(err))
     }

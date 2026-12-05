@@ -1154,7 +1154,7 @@ export function ConfirmDeleteDialog({
               {partialDetails && (
                 <div
                   data-testid="confirm-delete-partial-details"
-                  className="flex flex-col gap-1 pl-5 text-[11px] leading-4 text-text-secondary"
+                  className="flex flex-col gap-1 pl-5 max-h-40 overflow-y-auto text-[11px] leading-4 text-text-secondary"
                 >
                   {partialDetails.deleted.length > 0 && (
                     <div>

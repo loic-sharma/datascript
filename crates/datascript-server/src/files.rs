@@ -1262,6 +1262,7 @@ pub(crate) async fn patch_file(
                     from_verify.rel_posix
                 )));
             }
+            verify_existing_dir(&root_verify, &from_verify)?;
             let from_canonical = resolve_canonical_existing_path(&root_verify, &from_verify)?;
             let verified = verify_safe_folder_tree(&root_verify, &from_canonical, "rename")?;
             let old_prefix = &from_canonical.rel_posix;
@@ -1464,6 +1465,7 @@ fn rename_folder_under_lock(
             from.rel_posix
         )));
     }
+    verify_existing_dir(&state.root, from)?;
     let from_canonical = resolve_canonical_existing_path(&state.root, from)?;
     if is_descendant_path(&from_canonical.rel_posix, &to.rel_posix) {
         return Err(PathError::Invalid(format!(
@@ -1475,8 +1477,8 @@ fn rename_folder_under_lock(
     let verified = verify_safe_folder_tree(&state.root, &from_canonical, "rename")?;
     verify_dest_absent(to)?;
 
-    // Compute exact destination paths & versions before renaming so every OS event for the old
-    // and new trees is suppressed accurately.
+    // Compute exact destination paths & versions in a read-only pass BEFORE mutating any
+    // suppression or `last_written` maps so an early `?` error can never leave partial state.
     let old_prefix = &from_canonical.rel_posix;
     let new_prefix = &to.rel_posix;
     let map_to_dest = |old_rel: &str| -> String {
@@ -1491,7 +1493,7 @@ fn rename_folder_under_lock(
 
     let all_old_paths = verified.all_rel_paths();
     let mut created_suppression: Vec<String> = Vec::new();
-    let mut moved_written: Vec<(String, Option<String>, String, Option<String>)> = Vec::new();
+    let mut planned_editable: Vec<(String, String, Option<String>)> = Vec::new();
 
     for dir in &verified.dirs_bottom_up {
         created_suppression.push(map_to_dest(&dir.rel_posix));
@@ -1502,19 +1504,23 @@ fn rename_folder_under_lock(
                 let version = open_existing_file_nofollow(&state.root, &resolved_child)
                     .ok()
                     .and_then(|(f, m, _)| read_editable_version_if_small(&f, &m));
-                let prev_old = state.files.remove_written(&file.rel_posix);
-                let prev_new = if let Some(ref v) = version {
-                    state.files.record_written(&dest_rel, v.clone())
-                } else {
+                if version.is_none() {
                     created_suppression.push(dest_rel.clone());
-                    None
-                };
-                moved_written.push((file.rel_posix.clone(), prev_old, dest_rel, prev_new));
+                }
+                planned_editable.push((file.rel_posix.clone(), dest_rel, version));
             } else {
                 // OS clutter inside a renamed folder (e.g. `.DS_Store`): suppress its created event.
                 created_suppression.push(dest_rel);
             }
         }
+    }
+
+    let mut moved_written: Vec<(String, Option<String>, String, Option<String>)> =
+        Vec::with_capacity(planned_editable.len());
+    for (old_rel, dest_rel, version) in planned_editable {
+        let prev_old = state.files.remove_written(&old_rel);
+        let prev_new = version.and_then(|v| state.files.record_written(&dest_rel, v));
+        moved_written.push((old_rel, prev_old, dest_rel, prev_new));
     }
 
     let saved_created = state
@@ -1603,7 +1609,7 @@ pub(crate) async fn delete_file(
         let root_verify = state.root.clone();
         let target_verify = target.clone();
         let lock_paths = tokio::task::spawn_blocking(move || -> Result<Vec<String>, PathError> {
-            verify_parent_dirs_exist(&root_verify, &target_verify)?;
+            verify_existing_dir(&root_verify, &target_verify)?;
             let canonical = resolve_canonical_existing_path(&root_verify, &target_verify)?;
             let verified = verify_safe_folder_tree(&root_verify, &canonical, "delete")?;
             Ok(verified.all_rel_paths())
@@ -1617,8 +1623,7 @@ pub(crate) async fn delete_file(
         let result = tokio::task::spawn_blocking(move || -> Result<DeleteResult, Response> {
             let _tree_guard = tree_guard;
             let _path_guards = path_guards;
-            verify_parent_dirs_exist(&state_clone.root, &target)
-                .map_err(PathError::into_response)?;
+            verify_existing_dir(&state_clone.root, &target).map_err(PathError::into_response)?;
             let canonical = resolve_canonical_existing_path(&state_clone.root, &target)
                 .map_err(PathError::into_response)?;
             let verified = verify_safe_folder_tree(&state_clone.root, &canonical, "delete")
@@ -2697,5 +2702,42 @@ mod tests {
         assert!(matches!(err, PathError::Unsupported(_)), "{err:?}");
         assert!(folder_src.exists());
         assert!(!folder_dst.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_folder_rejects_backslash_filenames_and_in_root_dir_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
+
+        // 1. Folder containing a Unix filename with `\` (hidden from `GET /api/files` and
+        //    rejected by `parse_workspace_path`) must be refused before delete or rename.
+        std::fs::create_dir(root.join("backslash_dir")).unwrap();
+        std::fs::write(root.join("backslash_dir/good.dsnb"), "# ok\n").unwrap();
+        std::fs::write(
+            root.join("backslash_dir").join(r"bad\name.ds"),
+            "let x = 1;\n",
+        )
+        .unwrap();
+        let resolved = parse_workspace_path(&root, "backslash_dir", false).unwrap();
+        let err = verify_safe_folder_tree(&root, &resolved, "delete").unwrap_err();
+        match err {
+            PathError::Forbidden(msg) => {
+                assert!(msg.contains(r"bad\name.ds"), "{msg}");
+            }
+            other => panic!("expected Forbidden, got {other:?}"),
+        }
+
+        // 2. An in-root directory symlink (`link_dir -> real_safe`) must be rejected by
+        //    `verify_existing_dir` before any `resolve_canonical_existing_path` call so a
+        //    TOCTOU swap can never redirect folder rename/delete onto `real_safe`.
+        std::fs::create_dir(root.join("real_safe")).unwrap();
+        std::fs::write(root.join("real_safe/a.dsnb"), "# safe\n").unwrap();
+        symlink(root.join("real_safe"), root.join("link_dir")).unwrap();
+        let link_resolved = parse_workspace_path(&root, "link_dir", false).unwrap();
+        let err = verify_existing_dir(&root, &link_resolved).unwrap_err();
+        assert!(matches!(err, PathError::Forbidden(_)), "{err:?}");
     }
 }

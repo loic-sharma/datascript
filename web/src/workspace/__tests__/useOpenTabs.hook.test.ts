@@ -731,4 +731,95 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       "converted.ds",
     );
   });
+
+  it("updates tab.saveState path and version synchronously on file and folder renames without clobbering, and avoids duplicate readFile on kind-change while loading", async () => {
+    const slowRead = makeDeferred<FileDocument>();
+    const readFile = vi.fn((path: string): Promise<FileDocument> => {
+      if (path === "work/sales.dsnb") {
+        return Promise.resolve({
+          kind: "notebook",
+          path,
+          version: "v1",
+          cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        });
+      }
+      if (path === "slow.dsnb") {
+        return slowRead.promise;
+      }
+      if (path === "slow.ds") {
+        return Promise.resolve({
+          kind: "script",
+          path,
+          version: "v2",
+          text: "from 'orders.csv'",
+        });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    });
+    const runtime = createMockRuntime({ readFile });
+
+    const { result } = renderHook(() => useTabsWithSnippets(runtime), {
+      reactStrictMode: true,
+    });
+
+    await act(async () => {
+      result.current.handleOpenFile(notebookEntry("work/sales.dsnb"));
+      await Promise.resolve();
+    });
+
+    // File rename must update BOTH `tab.path` and `tab.saveState.{path,version}` on the tab state.
+    act(() => {
+      result.current.retargetTabsForRename("work/sales.dsnb", {
+        name: "revenue.dsnb",
+        path: "work/revenue.dsnb",
+        kind: "notebook",
+        isHidden: false,
+        version: "v2",
+      });
+    });
+    expect(result.current.activeTab.path).toBe("work/revenue.dsnb");
+    expect(result.current.activeTab.saveState?.path).toBe("work/revenue.dsnb");
+    expect(result.current.activeTab.saveState?.version).toBe("v2");
+
+    // Folder rename must also update `tab.saveState.path` without clobbering.
+    act(() => {
+      result.current.retargetTabsForRename("work", {
+        name: "analyses",
+        path: "analyses",
+        kind: "directory",
+        isHidden: false,
+      });
+    });
+    expect(result.current.activeTab.path).toBe("analyses/revenue.dsnb");
+    expect(result.current.activeTab.saveState?.path).toBe(
+      "analyses/revenue.dsnb",
+    );
+    expect(result.current.activeTab.saveState?.version).toBe("v2");
+
+    // Renaming a still-loading tab across `.dsnb` -> `.ds` must only read `slow.ds` once even
+    // after the superseded `slow.dsnb` read settles.
+    act(() => {
+      result.current.handleOpenFile(notebookEntry("slow.dsnb"));
+    });
+    await act(async () => {
+      result.current.retargetTabsForRename("slow.dsnb", {
+        name: "slow.ds",
+        path: "slow.ds",
+        kind: "script",
+        isHidden: false,
+        version: "v2",
+      });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      slowRead.reject(new RuntimeError("not_found", "slow.dsnb moved"));
+      await Promise.resolve();
+    });
+    expect(
+      readFile.mock.calls.filter(([p]) => p === "slow.ds"),
+    ).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("script");
+    expect(result.current.activeTab.path).toBe("slow.ds");
+    expect(result.current.activeTab.saveState?.path).toBe("slow.ds");
+  });
 });
