@@ -815,7 +815,8 @@ fn path_error_message(err: PathError) -> String {
         PathError::Invalid(msg)
         | PathError::Forbidden(msg)
         | PathError::NotFound(msg)
-        | PathError::AlreadyExists(msg) => msg,
+        | PathError::AlreadyExists(msg)
+        | PathError::Unsupported(msg) => msg,
         PathError::Io(io_err) => format!("filesystem error: {io_err}"),
     }
 }

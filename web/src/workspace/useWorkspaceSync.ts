@@ -15,11 +15,20 @@ export interface UseWorkspaceSyncOptions {
   readonly tabsRef: RefObject<OpenTab[]>;
   readonly activeTabIdRef: RefObject<string>;
   readonly saveQueues: Pick<SaveQueuesHandle, "get">;
+  /** Tab IDs with a UI rename currently in flight (so rescan 404s on old paths do not raise false conflicts). */
+  readonly renamingTabIdsRef?: RefObject<ReadonlySet<string>>;
   readonly scanWorkspaceTree: () => Promise<void>;
   readonly refreshDirsForChanges: (
     changes: readonly WorkspaceFileChange[],
   ) => Promise<void>;
   readonly triggerImmediateCheck: (tabId: string) => void;
+  /**
+   * Returns `true` when the initial `GET /api/files` tree scan has already finished.
+   * When `WS /api/ws` finishes opening AFTER the initial scan completes, `useWorkspaceSync`
+   * triggers one rescan so any file created on disk in that cold-start gap is never missed
+   * (without double-scanning on normal startup where WS opens first; M4-09 carry-over).
+   */
+  readonly hasInitialScanCompleted?: () => boolean;
   /** Optional listener invoked on every `workspaceChanged` event (e.g. to refresh Source Schema). */
   readonly onWorkspaceChanged?: (ev: WorkspaceEvent) => void;
 }
@@ -47,21 +56,25 @@ export function useWorkspaceSync({
   tabsRef,
   activeTabIdRef,
   saveQueues,
+  renamingTabIdsRef,
   scanWorkspaceTree,
   refreshDirsForChanges,
   triggerImmediateCheck,
+  hasInitialScanCompleted,
   onWorkspaceChanged,
 }: UseWorkspaceSyncOptions): void {
   const callbacksRef = useRef({
     scanWorkspaceTree,
     refreshDirsForChanges,
     triggerImmediateCheck,
+    hasInitialScanCompleted,
     onWorkspaceChanged,
   });
   callbacksRef.current = {
     scanWorkspaceTree,
     refreshDirsForChanges,
     triggerImmediateCheck,
+    hasInitialScanCompleted,
     onWorkspaceChanged,
   };
 
@@ -71,6 +84,21 @@ export function useWorkspaceSync({
     }
 
     let active = true;
+    let handledInitialOpen = false;
+
+    const handleInitialWsOpen = () => {
+      if (!active || handledInitialOpen) {
+        return;
+      }
+      handledInitialOpen = true;
+      // Only rescan when the initial `GET /api/files` tree scan already completed BEFORE
+      // `WS /api/ws` finished opening, closing the cold-start race without double-scanning on
+      // normal startup (M4-09 carry-over).
+      if (callbacksRef.current.hasInitialScanCompleted?.()) {
+        void callbacksRef.current.scanWorkspaceTree();
+        callbacksRef.current.triggerImmediateCheck(activeTabIdRef.current);
+      }
+    };
 
     const handleWorkspaceEvent = (ev: WorkspaceEvent) => {
       if (!active) {
@@ -103,6 +131,7 @@ export function useWorkspaceSync({
               const latestQueue = saveQueues.get(tabId);
               if (
                 latestTab &&
+                latestTab.path === filePath &&
                 latestQueue === queue &&
                 latestQueue.getVersionSeq() === capturedVersionSeq
               ) {
@@ -115,14 +144,19 @@ export function useWorkspaceSync({
             },
             (err: unknown) => {
               // Only flag conflict when the file was genuinely removed on disk; ignore transient
-              // network/timeout/5xx errors during reconnect rescan.
+              // network/timeout/5xx errors during reconnect rescan, and ignore 404s for tabs whose
+              // path was retargeted or has a rename currently in flight.
               if (!active || !isRuntimeError(err) || err.kind !== "not_found") {
+                return;
+              }
+              if (renamingTabIdsRef?.current.has(tabId)) {
                 return;
               }
               const latestTab = tabsRef.current.find((t) => t.id === tabId);
               const latestQueue = saveQueues.get(tabId);
               if (
                 latestTab &&
+                latestTab.path === filePath &&
                 latestQueue === queue &&
                 latestQueue.getVersionSeq() === capturedVersionSeq
               ) {
@@ -186,10 +220,12 @@ export function useWorkspaceSync({
       }
     };
 
-    const unsubscribe = runtime.subscribeWorkspace(handleWorkspaceEvent);
+    const unsubscribe = runtime.subscribeWorkspace(handleWorkspaceEvent, {
+      onOpen: handleInitialWsOpen,
+    });
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [runtime, enabled, tabsRef, activeTabIdRef, saveQueues]);
+  }, [runtime, enabled, tabsRef, activeTabIdRef, saveQueues, renamingTabIdsRef]);
 }

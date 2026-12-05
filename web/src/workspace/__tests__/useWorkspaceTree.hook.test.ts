@@ -177,4 +177,47 @@ describe("useWorkspaceTree (renderHook)", () => {
     });
     expect(result.current.expandedDirs.size).toBe(0);
   });
+
+  it("remaps and reloads collapsed cached subfolders on handleFolderRenamed without flipping treeScanTruncated", async () => {
+    let renamed = false;
+    const listFiles = vi.fn(async (dir = ""): Promise<FileEntry[]> => {
+      if (!renamed) {
+        if (dir === "") return [dirEntry("old")];
+        if (dir === "old") return [dirEntry("old/sub")];
+        if (dir === "old/sub") return [dataEntry("old/sub/a.csv")];
+        return [];
+      }
+      if (dir === "") return [dirEntry("renamed")];
+      if (dir === "renamed") return [dirEntry("renamed/sub")];
+      if (dir === "renamed/sub") return [dataEntry("renamed/sub/a.csv")];
+      return [];
+    });
+
+    const runtime = createMockRuntime({ listFiles });
+    const { result } = renderHook(
+      () => useWorkspaceTree({ runtime, showToast: vi.fn() }),
+      { reactStrictMode: true },
+    );
+
+    await act(async () => {
+      await result.current.scanWorkspaceTree();
+    });
+    expect(result.current.treeScanTruncated).toBe(false);
+    expect(result.current.expandedDirs.size).toBe(0);
+    expect(result.current.entriesByDir["old/sub"]?.map((e) => e.path)).toEqual([
+      "old/sub/a.csv",
+    ]);
+
+    renamed = true;
+    await act(async () => {
+      await result.current.handleFolderRenamed("old", "renamed");
+    });
+
+    expect(result.current.treeScanTruncated).toBe(false);
+    expect(result.current.entriesByDir["old"]).toBeUndefined();
+    expect(result.current.entriesByDir["old/sub"]).toBeUndefined();
+    expect(
+      result.current.entriesByDir["renamed/sub"]?.map((e) => e.path),
+    ).toEqual(["renamed/sub/a.csv"]);
+  });
 });

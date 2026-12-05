@@ -93,6 +93,17 @@ export interface WriteResult {
   version: string;
 }
 
+export interface DeleteResult {
+  /** Workspace-relative POSIX paths removed from disk, in deletion order. */
+  deleted: string[];
+}
+
+export interface PartialDeleteDetails {
+  readonly partial: true;
+  readonly deleted: readonly string[];
+  readonly remaining: readonly string[];
+}
+
 export interface WriteFileOptions {
   /**
    * Hint to pass `fetch(..., { keepalive: true })` during `pagehide` unload flushes so browsers
@@ -484,6 +495,15 @@ export interface WorkspaceEvent {
   rescan?: boolean;
 }
 
+export interface SubscribeWorkspaceOptions {
+  /**
+   * Invoked once when the underlying live-sync channel finishes its initial open (or on a
+   * microtask if already open). Used by `useWorkspaceSync` to close the cold-start race where
+   * the initial `GET /api/files` scan finished before `WS /api/ws` opened (M4-09 carry-over).
+   */
+  readonly onOpen?: () => void;
+}
+
 // ---------------------------------------------------------------------------
 // The `Runtime` interface (WEB_UI.md §6)
 // ---------------------------------------------------------------------------
@@ -532,8 +552,11 @@ export interface Runtime {
   // Added in M4-16:
   createDir?(path: string): Promise<FileEntry>;
   renameFile?(from: string, to: string): Promise<FileEntry>;
-  deleteFile?(path: string): Promise<void>;
+  deleteFile?(path: string): Promise<DeleteResult | void>;
 
   // Added in M4-09 (consumes M4-10's WS file-change events):
-  subscribeWorkspace?(onEvent: (ev: WorkspaceEvent) => void): () => void;
+  subscribeWorkspace?(
+    onEvent: (ev: WorkspaceEvent) => void,
+    options?: SubscribeWorkspaceOptions,
+  ): () => void;
 }

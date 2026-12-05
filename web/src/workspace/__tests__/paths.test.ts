@@ -12,7 +12,9 @@ import {
   formatSourceSnippet,
   isHostTablePosition,
   isTablePosition,
+  normalizeNewFolderPath,
   normalizeNewWorkspaceFilePath,
+  normalizeRenameWorkspacePath,
   normalizeWorkspaceDir,
   quoteDataScriptString,
   relativePosixPath,
@@ -499,5 +501,75 @@ describe("tab disambiguation & file path validation helpers", () => {
     expect(getTabSaveStatusLabel("error")).toBe("Save failed");
     expect(getTabSaveStatusLabel("load_error")).toBe("Could not open");
     expect(getTabSaveStatusLabel("unsaved")).toBe("Unsaved");
+  });
+});
+
+describe("M4-16 folder and rename path validation", () => {
+  it("validates new folder paths and rejects slashes or dot segments", () => {
+    expect(normalizeNewFolderPath(".", "reports")).toEqual({
+      ok: true,
+      path: "reports",
+      fileName: "reports",
+    });
+    expect(normalizeNewFolderPath("reports", "q3")).toEqual({
+      ok: true,
+      path: "reports/q3",
+      fileName: "q3",
+    });
+    expect(normalizeNewFolderPath(".", "").ok).toBe(false);
+    expect(normalizeNewFolderPath(".", "a/b").ok).toBe(false);
+    expect(normalizeNewFolderPath(".", "..").ok).toBe(false);
+    expect(normalizeNewFolderPath(".", "reports.").ok).toBe(false);
+    expect(normalizeNewFolderPath(".", "bad:name").ok).toBe(false);
+  });
+
+  it("validates rename targets for notebooks, scripts, and folders", () => {
+    expect(
+      normalizeRenameWorkspacePath("notebook", "notebooks", "revenue"),
+    ).toEqual({
+      ok: true,
+      path: "notebooks/revenue.dsnb",
+      fileName: "revenue.dsnb",
+    });
+    expect(
+      normalizeRenameWorkspacePath("notebook", "notebooks", "sales.q3"),
+    ).toEqual({
+      ok: true,
+      path: "notebooks/sales.q3.dsnb",
+      fileName: "sales.q3.dsnb",
+    });
+    expect(normalizeRenameWorkspacePath("script", ".", "daily")).toEqual({
+      ok: true,
+      path: "daily.ds",
+      fileName: "daily.ds",
+    });
+    expect(normalizeRenameWorkspacePath("script", ".", "daily.v2")).toEqual({
+      ok: true,
+      path: "daily.v2.ds",
+      fileName: "daily.v2.ds",
+    });
+    expect(
+      normalizeRenameWorkspacePath("notebook", ".", "orders.csv"),
+    ).toEqual({
+      ok: false,
+      error: "File name must end with .dsnb or .ds.",
+    });
+    expect(normalizeRenameWorkspacePath("script", ".", "notes.txt")).toEqual({
+      ok: false,
+      error: "File name must end with .dsnb or .ds.",
+    });
+    expect(
+      normalizeRenameWorkspacePath("notebook", ".", "report.md").ok,
+    ).toBe(false);
+    expect(
+      normalizeRenameWorkspacePath("notebook", ".", "bad:name.dsnb").ok,
+    ).toBe(false);
+    expect(
+      normalizeRenameWorkspacePath("directory", "reports", "2026"),
+    ).toEqual({
+      ok: true,
+      path: "reports/2026",
+      fileName: "2026",
+    });
   });
 });

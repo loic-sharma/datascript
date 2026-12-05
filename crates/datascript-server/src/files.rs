@@ -1,5 +1,5 @@
-//! Workspace files API (`GET /api/files`, `GET /api/file`, `POST /api/file`, `PUT /api/file`)
-//! (WEB_UI.md §2, §4.1, §6; M4-20, M4-25).
+//! Workspace files API (`GET /api/files`, `GET/POST/PUT/PATCH/DELETE /api/file`, `POST /api/dir`)
+//! (WEB_UI.md §2, §4.1, §6; M4-20, M4-25, M4-16).
 //!
 //! - Lists directories under the workspace root (hiding dotfiles and clutter by default),
 //!   classifying `.dsnb`, `.ds`, and data files by extension and probing other regular files over
@@ -7,7 +7,8 @@
 //! - Reads `.dsnb` notebooks as parsed `{ kind, text }` cells + optional frontmatter via M4-13
 //!   (`datascript_compiler::notebook`), or `.ds` scripts and non-data UTF-8 text/Markdown files as
 //!   UTF-8 text, plus an opaque `version` token (etag from mtime + SHA-256 content hash).
-//! - Creates `.dsnb`/`.ds` files atomically with `O_CREAT|O_EXCL` (`OpenOptions::create_new`).
+//! - Creates `.dsnb`/`.ds` files atomically with `O_CREAT|O_EXCL` (`OpenOptions::create_new`) and
+//!   creates folders atomically via `POST /api/dir`.
 //! - Saves existing `.dsnb`, `.ds`, and non-hidden UTF-8 text/Markdown files under a per-path
 //!   `tokio::sync::Mutex` with required `expectedVersion` (`428` without it), idempotent `200`
 //!   when disk already matches the request, `409` on real external edits, lossless `.dsnb` content
@@ -15,14 +16,18 @@
 //!   leading UTF-8 BOM preservation on text/Markdown/script saves, atomic temp-file + `sync_all` +
 //!   permission-preserving rename, and last-written version tracking so M4-10's file watcher can
 //!   suppress the server's own saves.
+//! - Safely renames (`PATCH /api/file`, atomic no-clobber) and deletes (`DELETE /api/file`,
+//!   two-phase verify-then-delete bottom-up) `.dsnb`/`.ds` files and safe folders (containing only
+//!   `.dsnb`/`.ds`, nested safe subfolders, and OS clutter), never touching data files or symlinks,
+//!   and recording its own mutations so the watcher never broadcasts them as external changes.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
@@ -34,15 +39,16 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::AppState;
-use crate::api::{ApiError, DocumentJson};
+use crate::api::{ApiError, ApiJson, DocumentJson};
 use crate::path_guard::{
-    self, DataScriptFileKind, FileEntryKind, PathError, ReadOnlyReason, WorkspaceFileKind,
-    classify_entry_kind, classify_entry_kind_by_name, create_new_file_nofollow, is_dataless_file,
-    is_hidden_or_clutter, is_symlink_open_error, is_symlink_or_reparse, open_entry_file_nofollow,
+    self, DataScriptFileKind, FileEntryKind, PathError, ReadOnlyReason, VerifiedFolderTree,
+    WorkspaceFileKind, classify_entry_kind, classify_entry_kind_by_name, create_new_dir_nofollow,
+    create_new_file_nofollow, editable_file_kind, is_dataless_file, is_hidden_or_clutter,
+    is_symlink_open_error, is_symlink_or_reparse, open_entry_file_nofollow,
     open_existing_file_nofollow, parse_accessible_file_path, parse_creatable_file_path,
     parse_workspace_path, read_only_file_reason, read_only_path_reason, read_text_check_prefix,
-    resolve_canonical_existing_path, verify_existing_dir, verify_leaf_is_regular_file,
-    verify_parent_dirs_exist,
+    rename_no_replace, resolve_canonical_existing_path, verify_dest_absent, verify_existing_dir,
+    verify_leaf_is_regular_file, verify_parent_dirs_exist, verify_safe_folder_tree,
 };
 
 const UTF8_BOM: &str = "\u{FEFF}";
@@ -170,6 +176,48 @@ pub struct WriteResult {
     pub version: String,
 }
 
+/// Request body for `POST /api/dir` (M4-16).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateDirRequest {
+    /// Workspace-relative POSIX path of the new folder.
+    pub path: String,
+}
+
+/// Request body for `PATCH /api/file` (M4-16).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameFileRequest {
+    /// Existing workspace-relative POSIX path of the `.dsnb`/`.ds` file or safe folder.
+    pub from: String,
+    /// Destination workspace-relative POSIX path (must not already exist).
+    pub to: String,
+}
+
+/// Response body for a completed `DELETE /api/file` (M4-16).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteResult {
+    /// Workspace-relative POSIX paths removed from disk, in deletion order.
+    pub deleted: Vec<String>,
+}
+
+/// Response body returned with `409 Conflict` when a two-phase folder delete (`DELETE /api/file`)
+/// stops midway because a concurrent new file appeared or an entry changed before `rmdir`
+/// (WEB_UI.md §4.1, M4-16).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialDeleteError {
+    /// Human-readable one-line explanation matching [`ApiError`].
+    pub error: String,
+    /// Always `true` so clients can distinguish a partial delete from other `409` errors.
+    pub partial: bool,
+    /// Workspace-relative POSIX paths that were already unlinked or removed before stopping.
+    pub deleted: Vec<String>,
+    /// Workspace-relative POSIX paths still remaining on disk inside the target folder.
+    pub remaining: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ListFilesQuery {
@@ -203,29 +251,61 @@ pub(crate) struct ReadFileQuery {
     path: String,
 }
 
-/// Per-path async locks and last-written version tracking shared across workspace file handlers
-/// (and M4-10's file watcher).
+/// How long server-initiated directory creations, removals, and folder-move side effects stay
+/// suppressed in the file watcher so bursts of OS events from `POST /api/dir`, `PATCH /api/file`,
+/// and `DELETE /api/file` are never broadcast as external changes (WEB_UI.md §4.1, M4-16).
+const OWN_CHANGE_SUPPRESSION_TTL: Duration = Duration::from_secs(3);
+
+/// Saved suppression entries returned by [`WorkspaceFiles::record_created_paths`] /
+/// [`WorkspaceFiles::record_removed_paths`] so a failed syscall restores any pre-existing
+/// suppression state instead of erasing an earlier valid mutation's entry.
+#[derive(Debug, Default)]
+pub(crate) struct SavedSuppressionState {
+    prev_created: Vec<(String, Option<Instant>)>,
+    prev_removed: Vec<(String, Option<Instant>)>,
+}
+
+/// Per-path async locks and last-written / recent-mutation tracking shared across workspace file
+/// handlers (and M4-10's file watcher).
 ///
-/// # Watcher coordination (M4-10)
+/// # Lock order (deadlock-free)
 ///
-/// `PUT /api/file` records the new file's expected version **before** renaming the temp file into
-/// place (and updates or restores it immediately after) while holding `lock_for(rel_posix)`. M4-10's
-/// file watcher should:
-/// 1. Ignore temporary `.ds-tmp-*` files created during atomic saves;
-/// 2. Acquire `lock_for(rel_posix)` before reading a changed file and checking `is_last_written`,
-///    so watch events can never race with an in-flight `PUT` or `POST`.
+/// 1. `tree_lock`: single-path file/dir mutations (`POST /api/file`, `PUT /api/file`,
+///    `POST /api/dir`, single-file `PATCH`/`DELETE`) take a shared read lock; folder-level
+///    `PATCH`/`DELETE` take an exclusive write lock so no concurrent file create/save can race
+///    inside a folder being renamed or deleted.
+/// 2. Per-path locks (`lock_for` / `lock_many`), always acquired in strict sorted key order.
+///    The file watcher acquires only per-path locks (never `tree_lock`), so no cycle is possible.
 #[derive(Debug, Default)]
 pub(crate) struct WorkspaceFiles {
+    /// Serializes whole-folder renames/deletes against single-file creates/saves inside the tree.
+    tree_lock: Arc<tokio::sync::RwLock<()>>,
     /// Weak map of normalized lock key -> per-path async mutex.
     locks: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     /// Last `version` written by the server per normalized lock key, so M4-10's file watcher can
     /// suppress events caused by the server's own saves (WEB_UI.md §2).
     last_written: Mutex<HashMap<String, String>>,
+    /// Server-initiated directory creations (or OS-clutter entries moved inside a renamed folder),
+    /// suppressed from broadcasting `Created` while still present on disk.
+    recent_created: Mutex<HashMap<String, Instant>>,
+    /// Server-initiated deletions or rename source paths, suppressed from broadcasting `Removed`
+    /// while missing from disk.
+    recent_removed: Mutex<HashMap<String, Instant>>,
 }
 
 impl WorkspaceFiles {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Acquires the shared workspace tree read lock (taken by single-path mutations).
+    pub(crate) async fn read_tree_lock(&self) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        Arc::clone(&self.tree_lock).read_owned().await
+    }
+
+    /// Acquires the exclusive workspace tree write lock (taken by folder renames and deletes).
+    pub(crate) async fn write_tree_lock(&self) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        Arc::clone(&self.tree_lock).write_owned().await
     }
 
     /// Normalizes a POSIX relative path for per-path locking and watcher version lookup.
@@ -260,11 +340,54 @@ impl WorkspaceFiles {
         mutex
     }
 
+    /// Acquires per-path locks for every path in `paths` in deterministic sorted lock-key order
+    /// (deduplicated) so multi-path operations (`PATCH`, folder `DELETE`) can never deadlock.
+    pub(crate) async fn lock_many(
+        &self,
+        paths: impl IntoIterator<Item = String>,
+    ) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+        let mut keys: Vec<String> = paths.into_iter().map(|p| Self::key_for(&p)).collect();
+        keys.sort();
+        keys.dedup();
+
+        let mutexes: Vec<Arc<tokio::sync::Mutex<()>>> = {
+            let mut guard = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.len() >= 64 {
+                guard.retain(|_, weak| weak.strong_count() > 0);
+            }
+            keys.into_iter()
+                .map(|key| {
+                    if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
+                        existing
+                    } else {
+                        let mutex = Arc::new(tokio::sync::Mutex::new(()));
+                        guard.insert(key, Arc::downgrade(&mutex));
+                        mutex
+                    }
+                })
+                .collect()
+        };
+
+        let mut guards = Vec::with_capacity(mutexes.len());
+        for mutex in mutexes {
+            guards.push(mutex.lock_owned().await);
+        }
+        guards
+    }
+
     /// Records the `version` written by the server for normalized POSIX path `rel_posix`,
     /// returning the previously recorded version (if any) so failed renames can restore it.
     pub(crate) fn record_written(&self, rel_posix: &str, version: String) -> Option<String> {
+        let key = Self::key_for(rel_posix);
+        {
+            let mut removed = self
+                .recent_removed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            removed.remove(&key);
+        }
         let mut guard = self.last_written.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert(Self::key_for(rel_posix), version)
+        guard.insert(key, version)
     }
 
     /// Restores or removes the recorded version for `rel_posix` (used on rename rollback and by
@@ -283,9 +406,10 @@ impl WorkspaceFiles {
     }
 
     /// Removes any recorded version for `rel_posix` (used by the file watcher on deletion and by
-    /// M4-16 on file deletion/rename).
-    pub(crate) fn remove_written(&self, rel_posix: &str) {
-        self.restore_written(rel_posix, None);
+    /// M4-16 on file deletion/rename), returning the previous entry if any.
+    pub(crate) fn remove_written(&self, rel_posix: &str) -> Option<String> {
+        let mut guard = self.last_written.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&Self::key_for(rel_posix))
     }
 
     /// Returns whether the server has recorded a last-written version for `rel_posix`.
@@ -301,6 +425,174 @@ impl WorkspaceFiles {
         guard
             .get(&Self::key_for(rel_posix))
             .is_some_and(|v| v == version)
+    }
+
+    /// Records paths created or moved into place by the server (`POST /api/dir`, `PATCH /api/file`)
+    /// so the file watcher suppresses their `Created` events while still present on disk.
+    /// Returns the prior entries so failed mutations can restore them cleanly without erasing
+    /// an earlier valid suppression entry.
+    pub(crate) fn record_created_paths<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> SavedSuppressionState {
+        let now = Instant::now();
+        let keys: Vec<String> = paths.into_iter().map(Self::key_for).collect();
+        let mut saved = SavedSuppressionState::default();
+        if keys.is_empty() {
+            return saved;
+        }
+        {
+            let mut removed = self
+                .recent_removed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for key in &keys {
+                saved.prev_removed.push((key.clone(), removed.remove(key)));
+            }
+        }
+        let mut created = self
+            .recent_created
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if created.len() >= 64 {
+            created.retain(|_, ts| now.saturating_duration_since(*ts) < OWN_CHANGE_SUPPRESSION_TTL);
+        }
+        for key in keys {
+            let prev = created.insert(key.clone(), now);
+            saved.prev_created.push((key, prev));
+        }
+        saved
+    }
+
+    /// Restores suppression maps from a [`SavedSuppressionState`] after a failed mutation.
+    pub(crate) fn restore_suppression(&self, saved: SavedSuppressionState) {
+        {
+            let mut created = self
+                .recent_created
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for (key, prev) in saved.prev_created {
+                match prev {
+                    Some(ts) => {
+                        created.insert(key, ts);
+                    }
+                    None => {
+                        created.remove(&key);
+                    }
+                }
+            }
+        }
+        {
+            let mut removed = self
+                .recent_removed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for (key, prev) in saved.prev_removed {
+                match prev {
+                    Some(ts) => {
+                        removed.insert(key, ts);
+                    }
+                    None => {
+                        removed.remove(&key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Clears recorded server-created suppression entries for `paths` (used when the watcher
+    /// observes a path vanished externally).
+    pub(crate) fn clear_created_paths<'a>(&self, paths: impl IntoIterator<Item = &'a str>) {
+        let mut created = self
+            .recent_created
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for path in paths {
+            created.remove(&Self::key_for(path));
+        }
+    }
+
+    /// Returns whether `rel_posix` was recently created by the server within the suppression window.
+    pub(crate) fn is_recently_created(&self, rel_posix: &str) -> bool {
+        let key = Self::key_for(rel_posix);
+        let now = Instant::now();
+        let mut created = self
+            .recent_created
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match created.get(&key).copied() {
+            Some(ts) if now.saturating_duration_since(ts) < OWN_CHANGE_SUPPRESSION_TTL => true,
+            Some(_) => {
+                created.remove(&key);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Records paths deleted or moved away by the server (`DELETE /api/file`, `PATCH /api/file`)
+    /// so the file watcher suppresses their `Removed` events while absent from disk.
+    pub(crate) fn record_removed_paths<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> SavedSuppressionState {
+        let now = Instant::now();
+        let keys: Vec<String> = paths.into_iter().map(Self::key_for).collect();
+        let mut saved = SavedSuppressionState::default();
+        if keys.is_empty() {
+            return saved;
+        }
+        {
+            let mut created = self
+                .recent_created
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for key in &keys {
+                saved.prev_created.push((key.clone(), created.remove(key)));
+            }
+        }
+        let mut removed = self
+            .recent_removed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if removed.len() >= 64 {
+            removed.retain(|_, ts| now.saturating_duration_since(*ts) < OWN_CHANGE_SUPPRESSION_TTL);
+        }
+        for key in keys {
+            let prev = removed.insert(key.clone(), now);
+            saved.prev_removed.push((key, prev));
+        }
+        saved
+    }
+
+    /// Clears recorded server-removed suppression entries for `paths` (used on rollback, partial
+    /// delete remaining entries, and when the watcher observes a path re-created on disk).
+    pub(crate) fn clear_removed_paths<'a>(&self, paths: impl IntoIterator<Item = &'a str>) {
+        let mut removed = self
+            .recent_removed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for path in paths {
+            removed.remove(&Self::key_for(path));
+        }
+    }
+
+    /// Returns whether `rel_posix` was recently removed by the server within the suppression window.
+    pub(crate) fn is_recently_removed(&self, rel_posix: &str) -> bool {
+        let key = Self::key_for(rel_posix);
+        let now = Instant::now();
+        let mut removed = self
+            .recent_removed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match removed.get(&key).copied() {
+            Some(ts) if now.saturating_duration_since(ts) < OWN_CHANGE_SUPPRESSION_TTL => true,
+            Some(_) => {
+                removed.remove(&key);
+                false
+            }
+            None => false,
+        }
     }
 
     /// Returns the last version recorded by the server for `rel_posix`, if any.
@@ -678,12 +970,14 @@ pub(crate) async fn post_file(
         return Err(file_too_large_response(&editable.path.rel_posix));
     }
 
+    let _tree_guard = state.files.read_tree_lock().await;
     let path_lock = state.files.lock_for(&editable.path.rel_posix);
     let guard = path_lock.lock_owned().await;
 
     let root = state.root.clone();
     let files = Arc::clone(&state);
     let entry = tokio::task::spawn_blocking(move || -> Result<FileEntry, PathError> {
+        let _tree_guard = _tree_guard;
         let _guard = guard;
         let mut file = create_new_file_nofollow(&root, &editable.path)?;
         let bytes = initial_text.as_bytes();
@@ -761,11 +1055,13 @@ pub(crate) async fn put_file(
                 .into_response()
         })?;
 
+    let _tree_guard = state.files.read_tree_lock().await;
     let path_lock = state.files.lock_for(&target.path.rel_posix);
     let guard = path_lock.lock_owned().await;
 
     let state_clone = Arc::clone(&state);
     let result = tokio::task::spawn_blocking(move || -> Result<WriteResult, Response> {
+        let _tree_guard = _tree_guard;
         let _guard = guard;
         let (file, disk_meta, canonical) =
             open_existing_file_nofollow(&state_clone.root, &target.path)
@@ -842,6 +1138,783 @@ pub(crate) async fn put_file(
     .map_err(join_error_response)??;
 
     Ok(Json(result))
+}
+
+/// `POST /api/dir` (M4-16) — creates a workspace subdirectory atomically, rejecting symlinks,
+/// escapes, and existing paths, and suppressing the server's own creation event in the watcher.
+pub(crate) async fn post_dir(
+    State(state): State<Arc<AppState>>,
+    ApiJson(req): ApiJson<CreateDirRequest>,
+) -> Result<(StatusCode, Json<FileEntry>), Response> {
+    let resolved =
+        parse_workspace_path(&state.root, &req.path, false).map_err(PathError::into_response)?;
+    let _tree_guard = state.files.read_tree_lock().await;
+    let path_lock = state.files.lock_for(&resolved.rel_posix);
+    let guard = path_lock.lock_owned().await;
+
+    let state_clone = Arc::clone(&state);
+    let entry = tokio::task::spawn_blocking(move || -> Result<FileEntry, PathError> {
+        let _tree_guard = _tree_guard;
+        let _guard = guard;
+        // Pre-check parent dirs and absence before touching suppression maps so duplicate 409
+        // requests never disturb an earlier valid creation's suppression entry.
+        verify_parent_dirs_exist(&state_clone.root, &resolved)?;
+        verify_dest_absent(&resolved)?;
+
+        let saved_created = state_clone
+            .files
+            .record_created_paths([resolved.rel_posix.as_str()]);
+        if let Err(err) = create_new_dir_nofollow(&state_clone.root, &resolved) {
+            state_clone.files.restore_suppression(saved_created);
+            return Err(err);
+        }
+
+        let canonical = resolve_canonical_existing_path(&state_clone.root, &resolved)
+            .unwrap_or_else(|_| resolved.clone());
+        if canonical.rel_posix != resolved.rel_posix {
+            let _ = state_clone
+                .files
+                .record_created_paths([canonical.rel_posix.as_str()]);
+        }
+
+        let name = canonical
+            .rel_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&canonical.rel_posix)
+            .to_owned();
+        let is_hidden = is_hidden_or_clutter(&name);
+        Ok(FileEntry {
+            name,
+            path: canonical.rel_posix,
+            kind: FileEntryKind::Directory,
+            size_bytes: None,
+            is_hidden,
+            version: None,
+        })
+    })
+    .await
+    .map_err(join_error_response)?
+    .map_err(PathError::into_response)?;
+
+    Ok((StatusCode::CREATED, Json(entry)))
+}
+
+/// `PATCH /api/file` (M4-16) — atomically renames or moves a `.dsnb`/`.ds` file or safe folder
+/// without ever overwriting an existing destination or touching data files / symlinks.
+pub(crate) async fn patch_file(
+    State(state): State<Arc<AppState>>,
+    ApiJson(req): ApiJson<RenameFileRequest>,
+) -> Result<Json<FileEntry>, Response> {
+    let from =
+        parse_workspace_path(&state.root, &req.from, false).map_err(PathError::into_response)?;
+    let to = parse_workspace_path(&state.root, &req.to, false).map_err(PathError::into_response)?;
+
+    if from.rel_posix == to.rel_posix {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError::new("source and destination paths are the same")),
+        )
+            .into_response());
+    }
+
+    // Determine whether `from` is a directory so folder renames take the exclusive `tree_lock`
+    // write guard (serializing against concurrent creates/saves inside the folder) while single
+    // file renames take the shared read guard.
+    let root_probe = state.root.clone();
+    let from_probe = from.clone();
+    let to_probe = to.clone();
+    let is_dir = tokio::task::spawn_blocking(move || -> Result<bool, PathError> {
+        verify_parent_dirs_exist(&root_probe, &from_probe)?;
+        verify_parent_dirs_exist(&root_probe, &to_probe)?;
+        let meta = match std::fs::symlink_metadata(&from_probe.full_path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(PathError::NotFound(format!(
+                    "path `{}` does not exist",
+                    from_probe.rel_posix
+                )));
+            }
+            Err(e) => return Err(PathError::Io(e)),
+        };
+        if is_symlink_or_reparse(&meta) {
+            return Err(PathError::Forbidden(
+                "workspace path must not be or traverse a symlink".into(),
+            ));
+        }
+        Ok(meta.is_dir())
+    })
+    .await
+    .map_err(join_error_response)?
+    .map_err(PathError::into_response)?;
+
+    if is_dir {
+        let tree_guard = state.files.write_tree_lock().await;
+        let root_verify = state.root.clone();
+        let from_verify = from.clone();
+        let to_verify = to.clone();
+        let lock_paths = tokio::task::spawn_blocking(move || -> Result<Vec<String>, PathError> {
+            verify_parent_dirs_exist(&root_verify, &from_verify)?;
+            verify_parent_dirs_exist(&root_verify, &to_verify)?;
+            if is_descendant_path(&from_verify.rel_posix, &to_verify.rel_posix) {
+                return Err(PathError::Invalid(format!(
+                    "cannot move folder `{}` into itself",
+                    from_verify.rel_posix
+                )));
+            }
+            verify_existing_dir(&root_verify, &from_verify)?;
+            let from_canonical = resolve_canonical_existing_path(&root_verify, &from_verify)?;
+            let verified = verify_safe_folder_tree(&root_verify, &from_canonical, "rename")?;
+            let old_prefix = &from_canonical.rel_posix;
+            let new_prefix = &to_verify.rel_posix;
+            let mut paths = vec![old_prefix.clone(), new_prefix.clone()];
+            for rel in verified.all_rel_paths() {
+                if let Some(suffix) = rel.strip_prefix(old_prefix) {
+                    paths.push(format!("{new_prefix}{suffix}"));
+                }
+                paths.push(rel);
+            }
+            Ok(paths)
+        })
+        .await
+        .map_err(join_error_response)?
+        .map_err(PathError::into_response)?;
+
+        let path_guards = state.files.lock_many(lock_paths).await;
+        let state_clone = Arc::clone(&state);
+        let entry = tokio::task::spawn_blocking(move || -> Result<FileEntry, PathError> {
+            let _tree_guard = tree_guard;
+            let _path_guards = path_guards;
+            verify_parent_dirs_exist(&state_clone.root, &from)?;
+            verify_parent_dirs_exist(&state_clone.root, &to)?;
+            rename_folder_under_lock(&state_clone, &from, &to)
+        })
+        .await
+        .map_err(join_error_response)?
+        .map_err(PathError::into_response)?;
+
+        return Ok(Json(entry));
+    }
+
+    let tree_guard = state.files.read_tree_lock().await;
+    let path_guards = state
+        .files
+        .lock_many([from.rel_posix.clone(), to.rel_posix.clone()])
+        .await;
+    let state_clone = Arc::clone(&state);
+
+    let entry = tokio::task::spawn_blocking(move || -> Result<FileEntry, PathError> {
+        let _tree_guard = tree_guard;
+        let _path_guards = path_guards;
+        verify_parent_dirs_exist(&state_clone.root, &from)?;
+        verify_parent_dirs_exist(&state_clone.root, &to)?;
+
+        let meta = match std::fs::symlink_metadata(&from.full_path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(PathError::NotFound(format!(
+                    "path `{}` does not exist",
+                    from.rel_posix
+                )));
+            }
+            Err(e) => return Err(PathError::Io(e)),
+        };
+        if is_symlink_or_reparse(&meta) {
+            return Err(PathError::Forbidden(
+                "workspace path must not be or traverse a symlink".into(),
+            ));
+        }
+
+        if meta.is_file() {
+            rename_regular_file_under_lock(&state_clone, &from, &to)
+        } else if meta.is_dir() {
+            Err(PathError::Invalid(format!(
+                "`{}` changed to a directory; retry the rename",
+                from.rel_posix
+            )))
+        } else {
+            Err(PathError::Invalid(format!(
+                "`{}` is not a regular file or directory",
+                from.rel_posix
+            )))
+        }
+    })
+    .await
+    .map_err(join_error_response)?
+    .map_err(PathError::into_response)?;
+
+    Ok(Json(entry))
+}
+
+fn is_descendant_path(parent_rel: &str, candidate_rel: &str) -> bool {
+    let parent_key = WorkspaceFiles::key_for(parent_rel);
+    let candidate_key = WorkspaceFiles::key_for(candidate_rel);
+    candidate_key.len() > parent_key.len()
+        && candidate_key.starts_with(&parent_key)
+        && candidate_key.as_bytes()[parent_key.len()] == b'/'
+}
+
+fn read_editable_version_if_small(file: &File, meta: &Metadata) -> Option<String> {
+    if meta.len() > MAX_EDITABLE_FILE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_EDITABLE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_EDITABLE_FILE_BYTES {
+        return None;
+    }
+    Some(compute_file_version(meta, &bytes))
+}
+
+fn rename_regular_file_under_lock(
+    state: &AppState,
+    from: &path_guard::ResolvedPath,
+    to: &path_guard::ResolvedPath,
+) -> Result<FileEntry, PathError> {
+    if editable_file_kind(&from.rel_path).is_none() {
+        return Err(PathError::Forbidden(
+            "only `.dsnb` and `.ds` files can be renamed through `/api/file`".into(),
+        ));
+    }
+    let to_kind = editable_file_kind(&to.rel_path).ok_or_else(|| {
+        PathError::Forbidden("destination must have a `.dsnb` or `.ds` extension".into())
+    })?;
+
+    let (file, from_meta, from_canonical) = open_existing_file_nofollow(&state.root, from)?;
+    // Pre-check destination before mutating suppression state so a 409/403 refusal never disturbs
+    // an earlier valid suppression entry on `to`.
+    verify_dest_absent(to)?;
+
+    let pre_version = read_editable_version_if_small(&file, &from_meta);
+    drop(file);
+
+    // Record own-change suppression BEFORE executing the OS rename so the file watcher cannot
+    // race ahead and broadcast the rename as an external delete + create.
+    let prev_from_written = state.files.remove_written(&from_canonical.rel_posix);
+    let (prev_to_written, saved_created) = if let Some(ref v) = pre_version {
+        (state.files.record_written(&to.rel_posix, v.clone()), None)
+    } else {
+        (
+            None,
+            Some(state.files.record_created_paths([to.rel_posix.as_str()])),
+        )
+    };
+    let saved_removed = state
+        .files
+        .record_removed_paths([from_canonical.rel_posix.as_str()]);
+
+    if let Err(err) = rename_no_replace(&from_canonical, to, false) {
+        state.files.restore_suppression(saved_removed);
+        if let Some(saved) = saved_created {
+            state.files.restore_suppression(saved);
+        }
+        state
+            .files
+            .restore_written(&from_canonical.rel_posix, prev_from_written);
+        if pre_version.is_some() {
+            state.files.restore_written(&to.rel_posix, prev_to_written);
+        }
+        return Err(err);
+    }
+
+    let (to_canonical, to_meta, final_version) = match open_existing_file_nofollow(&state.root, to)
+    {
+        Ok((to_file, meta, canonical)) => {
+            let v = read_editable_version_if_small(&to_file, &meta).or(pre_version);
+            if let Some(ref version) = v {
+                state
+                    .files
+                    .record_written(&canonical.rel_posix, version.clone());
+            }
+            (canonical, meta, v)
+        }
+        Err(_) => (to.clone(), from_meta, pre_version),
+    };
+
+    let name = to_canonical
+        .rel_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&to_canonical.rel_posix)
+        .to_owned();
+    let is_hidden = is_hidden_or_clutter(&name);
+    let kind = match to_kind {
+        DataScriptFileKind::Notebook => FileEntryKind::Notebook,
+        DataScriptFileKind::Script => FileEntryKind::Script,
+    };
+    Ok(FileEntry {
+        name,
+        path: to_canonical.rel_posix,
+        kind,
+        size_bytes: Some(to_meta.len()),
+        is_hidden,
+        version: final_version,
+    })
+}
+
+fn rename_folder_under_lock(
+    state: &AppState,
+    from: &path_guard::ResolvedPath,
+    to: &path_guard::ResolvedPath,
+) -> Result<FileEntry, PathError> {
+    if is_descendant_path(&from.rel_posix, &to.rel_posix) {
+        return Err(PathError::Invalid(format!(
+            "cannot move folder `{}` into itself",
+            from.rel_posix
+        )));
+    }
+    verify_existing_dir(&state.root, from)?;
+    let from_canonical = resolve_canonical_existing_path(&state.root, from)?;
+    if is_descendant_path(&from_canonical.rel_posix, &to.rel_posix) {
+        return Err(PathError::Invalid(format!(
+            "cannot move folder `{}` into itself",
+            from_canonical.rel_posix
+        )));
+    }
+
+    let verified = verify_safe_folder_tree(&state.root, &from_canonical, "rename")?;
+    verify_dest_absent(to)?;
+
+    // Compute exact destination paths & versions in a read-only pass BEFORE mutating any
+    // suppression or `last_written` maps so an early `?` error can never leave partial state.
+    let old_prefix = &from_canonical.rel_posix;
+    let new_prefix = &to.rel_posix;
+    let map_to_dest = |old_rel: &str| -> String {
+        if old_rel == old_prefix {
+            new_prefix.clone()
+        } else if let Some(suffix) = old_rel.strip_prefix(old_prefix) {
+            format!("{new_prefix}{suffix}")
+        } else {
+            old_rel.to_owned()
+        }
+    };
+
+    let all_old_paths = verified.all_rel_paths();
+    let mut created_suppression: Vec<String> = Vec::new();
+    let mut planned_editable: Vec<(String, String, Option<String>)> = Vec::new();
+
+    for dir in &verified.dirs_bottom_up {
+        created_suppression.push(map_to_dest(&dir.rel_posix));
+        for file in &dir.files {
+            let dest_rel = map_to_dest(&file.rel_posix);
+            if file.is_editable {
+                let resolved_child = parse_workspace_path(&state.root, &file.rel_posix, false)?;
+                let version = open_existing_file_nofollow(&state.root, &resolved_child)
+                    .ok()
+                    .and_then(|(f, m, _)| read_editable_version_if_small(&f, &m));
+                if version.is_none() {
+                    created_suppression.push(dest_rel.clone());
+                }
+                planned_editable.push((file.rel_posix.clone(), dest_rel, version));
+            } else {
+                // OS clutter inside a renamed folder (e.g. `.DS_Store`): suppress its created event.
+                created_suppression.push(dest_rel);
+            }
+        }
+    }
+
+    struct MovedWritten {
+        old_rel: String,
+        prev_old: Option<String>,
+        dest_rel: String,
+        prev_new: Option<Option<String>>,
+    }
+
+    let mut moved_written: Vec<MovedWritten> = Vec::with_capacity(planned_editable.len());
+    for (old_rel, dest_rel, version) in planned_editable {
+        let prev_old = state.files.remove_written(&old_rel);
+        let prev_new = version.map(|v| state.files.record_written(&dest_rel, v));
+        moved_written.push(MovedWritten {
+            old_rel,
+            prev_old,
+            dest_rel,
+            prev_new,
+        });
+    }
+
+    let saved_created = state
+        .files
+        .record_created_paths(created_suppression.iter().map(String::as_str));
+    let saved_removed = state
+        .files
+        .record_removed_paths(all_old_paths.iter().map(String::as_str));
+
+    if let Err(err) = rename_no_replace(&from_canonical, to, true) {
+        state.files.restore_suppression(saved_removed);
+        state.files.restore_suppression(saved_created);
+        for item in moved_written {
+            state.files.restore_written(&item.old_rel, item.prev_old);
+            if let Some(prev_dest) = item.prev_new {
+                state.files.restore_written(&item.dest_rel, prev_dest);
+            }
+        }
+        return Err(err);
+    }
+
+    let to_canonical =
+        resolve_canonical_existing_path(&state.root, to).unwrap_or_else(|_| to.clone());
+    let name = to_canonical
+        .rel_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&to_canonical.rel_posix)
+        .to_owned();
+    let is_hidden = is_hidden_or_clutter(&name);
+    Ok(FileEntry {
+        name,
+        path: to_canonical.rel_posix,
+        kind: FileEntryKind::Directory,
+        size_bytes: None,
+        is_hidden,
+        version: None,
+    })
+}
+
+/// `DELETE /api/file?path=` (M4-16) — deletes a `.dsnb`/`.ds` file or safe folder (two-phase
+/// verify-then-delete bottom-up, never calling `remove_dir_all`, refusing symlinks and any folder
+/// containing files other than `.dsnb`/`.ds` and OS clutter).
+pub(crate) async fn delete_file(
+    State(state): State<Arc<AppState>>,
+    query: Result<Query<ReadFileQuery>, QueryRejection>,
+) -> Result<Json<DeleteResult>, Response> {
+    let Query(query) = query.map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError::new(format!("invalid query parameters: {err}"))),
+        )
+            .into_response()
+    })?;
+    let target =
+        parse_workspace_path(&state.root, &query.path, false).map_err(PathError::into_response)?;
+
+    // Probe whether `target` is a directory so folder deletes take the exclusive `tree_lock`
+    // write lock (serializing against concurrent creates/saves inside the folder) while single
+    // file deletes take the shared read lock.
+    let root_probe = state.root.clone();
+    let target_probe = target.clone();
+    let is_dir = tokio::task::spawn_blocking(move || -> Result<bool, PathError> {
+        verify_parent_dirs_exist(&root_probe, &target_probe)?;
+        let meta = match std::fs::symlink_metadata(&target_probe.full_path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(PathError::NotFound(format!(
+                    "path `{}` does not exist",
+                    target_probe.rel_posix
+                )));
+            }
+            Err(e) => return Err(PathError::Io(e)),
+        };
+        if is_symlink_or_reparse(&meta) {
+            return Err(PathError::Forbidden(
+                "workspace path must not be or traverse a symlink".into(),
+            ));
+        }
+        Ok(meta.is_dir())
+    })
+    .await
+    .map_err(join_error_response)?
+    .map_err(PathError::into_response)?;
+
+    if is_dir {
+        let tree_guard = state.files.write_tree_lock().await;
+        let root_verify = state.root.clone();
+        let target_verify = target.clone();
+        let lock_paths = tokio::task::spawn_blocking(move || -> Result<Vec<String>, PathError> {
+            verify_existing_dir(&root_verify, &target_verify)?;
+            let canonical = resolve_canonical_existing_path(&root_verify, &target_verify)?;
+            let verified = verify_safe_folder_tree(&root_verify, &canonical, "delete")?;
+            Ok(verified.all_rel_paths())
+        })
+        .await
+        .map_err(join_error_response)?
+        .map_err(PathError::into_response)?;
+
+        let path_guards = state.files.lock_many(lock_paths).await;
+        let state_clone = Arc::clone(&state);
+        let result = tokio::task::spawn_blocking(move || -> Result<DeleteResult, Response> {
+            let _tree_guard = tree_guard;
+            let _path_guards = path_guards;
+            verify_existing_dir(&state_clone.root, &target).map_err(PathError::into_response)?;
+            let canonical = resolve_canonical_existing_path(&state_clone.root, &target)
+                .map_err(PathError::into_response)?;
+            let verified = verify_safe_folder_tree(&state_clone.root, &canonical, "delete")
+                .map_err(PathError::into_response)?;
+            delete_verified_folder_bottom_up(
+                &canonical.rel_posix,
+                &verified,
+                &state_clone.files,
+                |_, _| {},
+            )
+            .map_err(|partial| (StatusCode::CONFLICT, Json(partial)).into_response())
+        })
+        .await
+        .map_err(join_error_response)??;
+
+        return Ok(Json(result));
+    }
+
+    let tree_guard = state.files.read_tree_lock().await;
+    let path_lock = state.files.lock_for(&target.rel_posix);
+    let guard = path_lock.lock_owned().await;
+    let state_clone = Arc::clone(&state);
+
+    let result = tokio::task::spawn_blocking(move || -> Result<DeleteResult, Response> {
+        let _tree_guard = tree_guard;
+        let _guard = guard;
+        verify_parent_dirs_exist(&state_clone.root, &target).map_err(PathError::into_response)?;
+
+        let meta = match std::fs::symlink_metadata(&target.full_path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(PathError::NotFound(format!(
+                    "path `{}` does not exist",
+                    target.rel_posix
+                ))
+                .into_response());
+            }
+            Err(e) => return Err(PathError::Io(e).into_response()),
+        };
+        if is_symlink_or_reparse(&meta) {
+            return Err(PathError::Forbidden(
+                "workspace path must not be or traverse a symlink".into(),
+            )
+            .into_response());
+        }
+
+        if meta.is_file() {
+            if editable_file_kind(&target.rel_path).is_none() {
+                return Err(PathError::Forbidden(
+                    "only `.dsnb` and `.ds` files can be deleted through `/api/file`".into(),
+                )
+                .into_response());
+            }
+            let canonical = resolve_canonical_existing_path(&state_clone.root, &target)
+                .map_err(PathError::into_response)?;
+            // Re-verify the leaf via symlink_metadata before unlinking.
+            let _ = verify_leaf_is_regular_file(&canonical).map_err(PathError::into_response)?;
+
+            let prev_written = state_clone.files.remove_written(&canonical.rel_posix);
+            let saved_removed = state_clone
+                .files
+                .record_removed_paths([canonical.rel_posix.as_str()]);
+            if let Err(err) = std::fs::remove_file(&canonical.full_path) {
+                state_clone.files.restore_suppression(saved_removed);
+                state_clone
+                    .files
+                    .restore_written(&canonical.rel_posix, prev_written);
+                return Err(PathError::Io(err).into_response());
+            }
+            Ok(DeleteResult {
+                deleted: vec![canonical.rel_posix],
+            })
+        } else if meta.is_dir() {
+            Err(PathError::Invalid(format!(
+                "`{}` changed to a directory; retry the delete",
+                target.rel_posix
+            ))
+            .into_response())
+        } else {
+            Err(PathError::Invalid(format!(
+                "`{}` is not a regular file or directory",
+                target.rel_posix
+            ))
+            .into_response())
+        }
+    })
+    .await
+    .map_err(join_error_response)??;
+
+    Ok(Json(result))
+}
+
+/// Phase 2 of two-phase folder deletion (WEB_UI.md §4.1, M4-16): unlinks every verified regular
+/// file and `rmdir`s each directory deepest-first without ever calling `remove_dir_all`.
+///
+/// Stops immediately on the first failing unlink or `rmdir` (for example when a concurrent new
+/// file appeared before `rmdir`), clears watcher suppression for any remaining paths, and returns
+/// a [`PartialDeleteError`] listing both what was deleted and what remains on disk.
+pub(crate) fn delete_verified_folder_bottom_up<F>(
+    target_rel: &str,
+    verified: &VerifiedFolderTree,
+    tracker: &WorkspaceFiles,
+    mut on_before_rmdir: F,
+) -> Result<DeleteResult, PartialDeleteError>
+where
+    F: FnMut(&Path, &str),
+{
+    let all_paths = verified.all_rel_paths();
+    let mut remaining: BTreeSet<String> = all_paths.iter().cloned().collect();
+    let mut deleted: Vec<String> = Vec::new();
+
+    // Suppress watcher `Removed` events for every verified path before starting unlinks.
+    // Remove `last_written` per-file right before each unlink (not upfront) so untouched files
+    // left behind by a partial delete keep their saved-version suppression intact.
+    let _ = tracker.record_removed_paths(all_paths.iter().map(String::as_str));
+
+    let make_partial = |reason: String,
+                        failed_dir: Option<(&Path, &str)>,
+                        mut remaining: BTreeSet<String>,
+                        deleted: Vec<String>|
+     -> PartialDeleteError {
+        if let Some((dir_full, dir_rel)) = failed_dir {
+            collect_remaining_dir_entries(dir_full, dir_rel, 0, &mut remaining);
+        }
+        let remaining_vec: Vec<String> = remaining.into_iter().collect();
+        // Clear removal suppression on anything left behind so future events on them still fire.
+        tracker.clear_removed_paths(remaining_vec.iter().map(String::as_str));
+        let del_count = deleted.len();
+        let rem_count = remaining_vec.len();
+        let error = format!(
+            "folder `{target_rel}` was only partially deleted: {reason} ({del_count} deleted, {rem_count} remaining)"
+        );
+        PartialDeleteError {
+            error,
+            partial: true,
+            deleted,
+            remaining: remaining_vec,
+        }
+    };
+
+    for dir in &verified.dirs_bottom_up {
+        for file in &dir.files {
+            match std::fs::symlink_metadata(&file.full_path) {
+                Ok(meta) if is_symlink_or_reparse(&meta) || !meta.is_file() => {
+                    return Err(make_partial(
+                        format!("`{}` changed before it could be deleted", file.rel_posix),
+                        Some((&dir.full_path, &dir.rel_posix)),
+                        remaining,
+                        deleted,
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    if file.is_editable {
+                        tracker.remove_written(&file.rel_posix);
+                    }
+                    remaining.remove(&file.rel_posix);
+                    continue;
+                }
+                Err(err) => {
+                    return Err(make_partial(
+                        format!("could not inspect `{}`: {err}", file.rel_posix),
+                        Some((&dir.full_path, &dir.rel_posix)),
+                        remaining,
+                        deleted,
+                    ));
+                }
+            }
+
+            let prev_written = if file.is_editable {
+                tracker.remove_written(&file.rel_posix)
+            } else {
+                None
+            };
+            match std::fs::remove_file(&file.full_path) {
+                Ok(()) => {
+                    remaining.remove(&file.rel_posix);
+                    deleted.push(file.rel_posix.clone());
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    remaining.remove(&file.rel_posix);
+                }
+                Err(err) => {
+                    if file.is_editable {
+                        tracker.restore_written(&file.rel_posix, prev_written);
+                    }
+                    return Err(make_partial(
+                        format!("could not delete `{}`: {err}", file.rel_posix),
+                        Some((&dir.full_path, &dir.rel_posix)),
+                        remaining,
+                        deleted,
+                    ));
+                }
+            }
+        }
+
+        on_before_rmdir(&dir.full_path, &dir.rel_posix);
+
+        match std::fs::remove_dir(&dir.full_path) {
+            Ok(()) => {
+                remaining.remove(&dir.rel_posix);
+                deleted.push(dir.rel_posix.clone());
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                remaining.remove(&dir.rel_posix);
+            }
+            Err(err) => {
+                let reason = if is_dir_not_empty_error(&err) {
+                    format!(
+                        "directory `{}` is no longer empty (a new file appeared concurrently)",
+                        dir.rel_posix
+                    )
+                } else {
+                    format!("could not remove directory `{}`: {err}", dir.rel_posix)
+                };
+                return Err(make_partial(
+                    reason,
+                    Some((&dir.full_path, &dir.rel_posix)),
+                    remaining,
+                    deleted,
+                ));
+            }
+        }
+    }
+
+    Ok(DeleteResult { deleted })
+}
+
+fn is_dir_not_empty_error(err: &io::Error) -> bool {
+    if err.kind() == io::ErrorKind::DirectoryNotEmpty {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(err.raw_os_error(), Some(libc::ENOTEMPTY | libc::EEXIST)) {
+        return true;
+    }
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(145) {
+        // ERROR_DIR_NOT_EMPTY
+        return true;
+    }
+    false
+}
+
+const MAX_REMAINING_REPORT_ENTRIES: usize = 1_000;
+const MAX_REMAINING_REPORT_DEPTH: usize = 32;
+
+/// Non-following best-effort bounded scan of entries still inside `dir_full` after a failed
+/// `rmdir`, so a newly appeared concurrent file is explicitly named in
+/// `PartialDeleteError::remaining` without risking unbounded recursion on a huge moved tree.
+fn collect_remaining_dir_entries(
+    dir_full: &Path,
+    dir_rel: &str,
+    depth: usize,
+    out: &mut BTreeSet<String>,
+) {
+    if depth >= MAX_REMAINING_REPORT_DEPTH || out.len() >= MAX_REMAINING_REPORT_ENTRIES {
+        return;
+    }
+    let Ok(read_dir) = std::fs::read_dir(dir_full) else {
+        return;
+    };
+    for item in read_dir.flatten() {
+        if out.len() >= MAX_REMAINING_REPORT_ENTRIES {
+            break;
+        }
+        let Ok(name) = item.file_name().into_string() else {
+            continue;
+        };
+        let child_rel = format!("{dir_rel}/{name}");
+        out.insert(child_rel.clone());
+        if let Ok(meta) = item.metadata()
+            && !is_symlink_or_reparse(&meta)
+            && meta.is_dir()
+        {
+            collect_remaining_dir_entries(&item.path(), &child_rel, depth + 1, out);
+        }
+    }
 }
 
 enum WriteContent {
@@ -1527,5 +2600,157 @@ mod tests {
                 ("README.md", FileEntryKind::Markdown),
             ]
         );
+    }
+
+    #[test]
+    fn delete_verified_folder_bottom_up_reports_partial_delete_on_concurrent_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
+
+        std::fs::create_dir_all(root.join("work/sub")).unwrap();
+        std::fs::write(root.join("work/sub/a.dsnb"), "```ds\nlet a = 1;\n```\n").unwrap();
+        std::fs::write(root.join("work/b.ds"), "let b = 2;\n").unwrap();
+
+        let target = parse_workspace_path(&root, "work", false).unwrap();
+        let verified = verify_safe_folder_tree(&root, &target, "delete").unwrap();
+        let tracker = WorkspaceFiles::new();
+        tracker.record_written("work/sub/a.dsnb", "v-a".into());
+        tracker.record_written("work/b.ds", "v-b".into());
+
+        // Simulate a concurrent external file appearing inside `work/sub` right after its verified
+        // files are unlinked and right before `rmdir("work/sub")`.
+        let err = delete_verified_folder_bottom_up(
+            &target.rel_posix,
+            &verified,
+            &tracker,
+            |dir_full, dir_rel| {
+                if dir_rel == "work/sub" {
+                    std::fs::write(dir_full.join("concurrent.csv"), "x\n1\n").unwrap();
+                }
+            },
+        )
+        .expect_err("expected partial delete error");
+
+        assert!(err.partial);
+        assert_eq!(err.deleted, vec!["work/sub/a.dsnb".to_owned()]);
+        assert!(
+            err.remaining
+                .contains(&"work/sub/concurrent.csv".to_owned()),
+            "expected newly appeared file in remaining: {:?}",
+            err.remaining
+        );
+        assert!(err.remaining.contains(&"work/sub".to_owned()));
+        assert!(err.remaining.contains(&"work/b.ds".to_owned()));
+        assert!(err.remaining.contains(&"work".to_owned()));
+
+        // Already-unlinked file stays deleted; unvisited files and directories remain untouched.
+        assert!(!root.join("work/sub/a.dsnb").exists());
+        assert!(root.join("work/sub/concurrent.csv").exists());
+        assert!(root.join("work/b.ds").exists());
+
+        // Watcher suppression stays set for deleted items and is cleared for remaining items;
+        // `last_written` is cleared only for deleted files and preserved for untouched files.
+        assert!(tracker.is_recently_removed("work/sub/a.dsnb"));
+        assert!(!tracker.is_recently_removed("work/b.ds"));
+        assert!(!tracker.is_recently_removed("work/sub"));
+        assert!(!tracker.is_recently_removed("work"));
+        assert!(!tracker.has_last_written("work/sub/a.dsnb"));
+        assert!(tracker.has_last_written("work/b.ds"));
+    }
+
+    #[test]
+    fn restore_suppression_preserves_prior_entry_on_failed_retry() {
+        let tracker = WorkspaceFiles::new();
+        let _initial = tracker.record_created_paths(["drafts"]);
+        assert!(tracker.is_recently_created("drafts"));
+
+        // A subsequent operation records the same path and rolls back; the prior suppression entry
+        // must remain active rather than being erased.
+        let saved = tracker.record_created_paths(["drafts", "drafts/other"]);
+        tracker.restore_suppression(saved);
+        assert!(tracker.is_recently_created("drafts"));
+        assert!(!tracker.is_recently_created("drafts/other"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_rename_no_replace_supports_files_no_clobber_and_refuses_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
+
+        let src = root.join("src.ds");
+        let dst = root.join("dst.ds");
+        let existing = root.join("existing.ds");
+        std::fs::write(&src, "let a = 1;\n").unwrap();
+        std::fs::write(&existing, "let keep = 99;\n").unwrap();
+
+        // Refuses overwriting an existing file.
+        let err =
+            path_guard::fallback_rename_no_replace(&src, &existing, false, "src.ds", "existing.ds")
+                .unwrap_err();
+        assert!(matches!(err, PathError::AlreadyExists(_)), "{err:?}");
+        assert_eq!(
+            std::fs::read_to_string(&existing).unwrap(),
+            "let keep = 99;\n"
+        );
+        assert!(src.exists());
+
+        // Succeeds via hard_link + unlink when destination does not exist.
+        path_guard::fallback_rename_no_replace(&src, &dst, false, "src.ds", "dst.ds").unwrap();
+        assert!(!src.exists());
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "let a = 1;\n");
+
+        // Refuses folder rename cleanly (folders cannot be hard-linked).
+        let folder_src = root.join("dir_a");
+        let folder_dst = root.join("dir_b");
+        std::fs::create_dir(&folder_src).unwrap();
+        let err = path_guard::fallback_rename_no_replace(
+            &folder_src,
+            &folder_dst,
+            true,
+            "dir_a",
+            "dir_b",
+        )
+        .unwrap_err();
+        assert!(matches!(err, PathError::Unsupported(_)), "{err:?}");
+        assert!(folder_src.exists());
+        assert!(!folder_dst.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_folder_rejects_backslash_filenames_and_in_root_dir_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
+
+        // 1. Folder containing a Unix filename with `\` (hidden from `GET /api/files` and
+        //    rejected by `parse_workspace_path`) must be refused before delete or rename.
+        std::fs::create_dir(root.join("backslash_dir")).unwrap();
+        std::fs::write(root.join("backslash_dir/good.dsnb"), "# ok\n").unwrap();
+        std::fs::write(
+            root.join("backslash_dir").join(r"bad\name.ds"),
+            "let x = 1;\n",
+        )
+        .unwrap();
+        let resolved = parse_workspace_path(&root, "backslash_dir", false).unwrap();
+        let err = verify_safe_folder_tree(&root, &resolved, "delete").unwrap_err();
+        match err {
+            PathError::Forbidden(msg) => {
+                assert!(msg.contains(r"bad\name.ds"), "{msg}");
+            }
+            other => panic!("expected Forbidden, got {other:?}"),
+        }
+
+        // 2. An in-root directory symlink (`link_dir -> real_safe`) must be rejected by
+        //    `verify_existing_dir` before any `resolve_canonical_existing_path` call so a
+        //    TOCTOU swap can never redirect folder rename/delete onto `real_safe`.
+        std::fs::create_dir(root.join("real_safe")).unwrap();
+        std::fs::write(root.join("real_safe/a.dsnb"), "# safe\n").unwrap();
+        symlink(root.join("real_safe"), root.join("link_dir")).unwrap();
+        let link_resolved = parse_workspace_path(&root, "link_dir", false).unwrap();
+        let err = verify_existing_dir(&root, &link_resolved).unwrap_err();
+        assert!(matches!(err, PathError::Forbidden(_)), "{err:?}");
     }
 }

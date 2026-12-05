@@ -124,7 +124,7 @@ function isOutcomeUnknown(err: RuntimeError): boolean {
  * - Pure TypeScript with no React or DOM dependency.
  */
 export class FileSaveQueue {
-  readonly path: string;
+  private currentPath: string;
 
   private readonly runtime: Pick<Runtime, "writeFile">;
   private readonly debounceMs: number;
@@ -178,7 +178,7 @@ export class FileSaveQueue {
 
   constructor(options: FileSaveQueueOptions) {
     this.runtime = options.runtime;
-    this.path = options.path;
+    this.currentPath = options.path;
     this.version = options.initialVersion;
     this.debounceMs = Math.max(0, options.debounceMs ?? DEFAULT_DEBOUNCE_MS);
     this.maxRetries = Math.max(0, options.maxRetries ?? DEFAULT_MAX_RETRIES);
@@ -190,6 +190,24 @@ export class FileSaveQueue {
           : defaultRetryDelayMs;
 
     this.cachedState = this.buildState();
+  }
+
+  /** Current workspace-relative path targeted by this save queue. */
+  get path(): string {
+    return this.currentPath;
+  }
+
+  /**
+   * Updates the target path after the user renames this file or an ancestor folder through the UI
+   * (M4-16), preserving the queue's existing base `version` so any concurrent external edit on disk
+   * is never silently adopted or overwritten.
+   */
+  retargetPath(newPath: string): void {
+    if (this.disposed || this.currentPath === newPath) {
+      return;
+    }
+    this.currentPath = newPath;
+    this.emitState();
   }
 
   /** Returns the current immutable state snapshot (referentially stable between updates). */

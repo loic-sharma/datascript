@@ -7,9 +7,9 @@ use datascript_compiler::Cell;
 use datascript_datafusion::DataFusionEngine;
 use datascript_engine::{Session, SystemClock};
 use datascript_server::{
-    ApiError, BoundServer, CheckResponse, FileDocument, FileEntry, FileEntryKind, FileListResponse,
-    MAX_DOCUMENT_JSON_BODY_BYTES, MAX_EDITABLE_FILE_BYTES, ServerConfig, WorkspaceFileKind,
-    WorkspaceInfo, WriteResult, compute_file_version,
+    ApiError, BoundServer, CheckResponse, DeleteResult, FileDocument, FileEntry, FileEntryKind,
+    FileListResponse, MAX_DOCUMENT_JSON_BODY_BYTES, MAX_EDITABLE_FILE_BYTES, ServerConfig,
+    WorkspaceFileKind, WorkspaceInfo, WriteResult, compute_file_version,
 };
 use reqwest::header::{CONTENT_TYPE, ORIGIN, SET_COOKIE};
 use reqwest::redirect::Policy;
@@ -3186,6 +3186,517 @@ async fn oversized_json_bodies_and_files_return_413_json_api_error() {
         "JSON schema/type mismatch",
     )
     .await;
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn m4_16_dir_rename_and_delete_require_auth_and_origin() {
+    let (tmp, root) = setup_workspace();
+    std::fs::write(root.join("notebooks/a.ds"), "let x = 1;\n").unwrap();
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+
+    let unauth = Client::new();
+    assert_eq!(
+        unauth
+            .post(server.url("/api/dir"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({ "path": "newdir" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        unauth
+            .patch(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .json(&json!({ "from": "notebooks/a.ds", "to": "notebooks/b.ds" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        unauth
+            .delete(server.url("/api/file"))
+            .header(ORIGIN, server.origin())
+            .query(&[("path", "notebooks/a.ds")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let client = server.signed_in_client().await;
+    // Missing or mismatched Origin -> 403 Forbidden.
+    assert_eq!(
+        client
+            .post(server.url("/api/dir"))
+            .json(&json!({ "path": "newdir" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .patch(server.url("/api/file"))
+            .header(ORIGIN, "http://evil.example")
+            .json(&json!({ "from": "notebooks/a.ds", "to": "notebooks/b.ds" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .delete(server.url("/api/file"))
+            .query(&[("path", "notebooks/a.ds")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert!(root.join("notebooks/a.ds").exists());
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn m4_16_post_dir_creates_folders_and_rejects_conflicts_and_escapes() {
+    let (tmp, root) = setup_workspace();
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let client = server.signed_in_client().await;
+    let origin = server.origin();
+
+    // Create top-level folder and nested subfolder.
+    let resp = client
+        .post(server.url("/api/dir"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "path": "reports" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let entry: FileEntry = resp.json().await.unwrap();
+    assert_eq!(entry.name, "reports");
+    assert_eq!(entry.path, "reports");
+    assert_eq!(entry.kind, FileEntryKind::Directory);
+    assert_eq!(entry.size_bytes, None);
+    assert_eq!(entry.version, None);
+    assert!(root.join("reports").is_dir());
+
+    let nested = client
+        .post(server.url("/api/dir"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "path": "reports/q3" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(nested.status(), StatusCode::CREATED);
+    let nested_entry: FileEntry = nested.json().await.unwrap();
+    assert_eq!(nested_entry.path, "reports/q3");
+    assert!(root.join("reports/q3").is_dir());
+
+    // Already exists -> 409 Conflict.
+    let conflict = client
+        .post(server.url("/api/dir"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "path": "reports/q3" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+
+    // Missing parent -> 404 Not Found.
+    let missing_parent = client
+        .post(server.url("/api/dir"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "path": "no_such_parent/child" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_parent.status(), StatusCode::NOT_FOUND);
+
+    // Escapes and invalid paths rejected.
+    for bad in ["../escape", "/tmp/evil", "reports/../../escape"] {
+        let r = client
+            .post(server.url("/api/dir"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "path": bad }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{bad}");
+    }
+    for invalid in ["", ".", "reports/"] {
+        let r = client
+            .post(server.url("/api/dir"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "path": invalid }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{invalid}");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(root.join("data"), root.join("dir_link")).unwrap();
+        let sym_child = client
+            .post(server.url("/api/dir"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "path": "dir_link/sub" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sym_child.status(), StatusCode::FORBIDDEN);
+        assert!(!root.join("data/sub").exists());
+    }
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn m4_16_patch_file_renames_safely_no_clobber_and_rejects_data_and_symlinks() {
+    let (tmp, root) = setup_workspace();
+    std::fs::create_dir_all(root.join("notebooks/nested")).unwrap();
+    std::fs::write(
+        root.join("notebooks/sales.dsnb"),
+        "# Sales\n\n```ds\nlet x = 1;\n```\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("notebooks/existing.dsnb"), "# Keep me\n").unwrap();
+    std::fs::write(root.join("notebooks/nested/adhoc.ds"), "let y = 2;\n").unwrap();
+    std::fs::write(root.join("notebooks/.DS_Store"), b"finder").unwrap();
+    std::fs::create_dir_all(root.join("existing_folder")).unwrap();
+    std::fs::write(root.join("existing_folder/keep.ds"), "let k = 1;\n").unwrap();
+
+    // Folder with a hidden data file and folder with a visible data file.
+    std::fs::create_dir_all(root.join("mixed_hidden/sub")).unwrap();
+    std::fs::write(root.join("mixed_hidden/a.dsnb"), "# A\n").unwrap();
+    std::fs::write(root.join("mixed_hidden/sub/.secret.csv"), "a\n1\n").unwrap();
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let client = server.signed_in_client().await;
+    let origin = server.origin();
+
+    // 1. Atomic no-clobber refuses overwriting an existing file (409), leaving both intact.
+    let clobber_file = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "from": "notebooks/sales.dsnb", "to": "notebooks/existing.dsnb" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clobber_file.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        std::fs::read_to_string(root.join("notebooks/existing.dsnb")).unwrap(),
+        "# Keep me\n"
+    );
+    assert!(root.join("notebooks/sales.dsnb").exists());
+
+    // 2. Rename a `.dsnb` file cleanly.
+    let renamed_nb = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "from": "notebooks/sales.dsnb", "to": "notebooks/revenue.dsnb" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(renamed_nb.status(), StatusCode::OK);
+    let nb_entry: FileEntry = renamed_nb.json().await.unwrap();
+    assert_eq!(nb_entry.path, "notebooks/revenue.dsnb");
+    assert_eq!(nb_entry.name, "revenue.dsnb");
+    assert_eq!(nb_entry.kind, FileEntryKind::Notebook);
+    assert!(nb_entry.version.is_some());
+    assert!(!root.join("notebooks/sales.dsnb").exists());
+    assert!(root.join("notebooks/revenue.dsnb").exists());
+
+    // 3. Reject renaming data files, non-`.dsnb`/`.ds` files, and non-`.dsnb`/`.ds` destinations.
+    for (from, to) in [
+        ("data/orders.csv", "data/orders2.csv"),
+        ("data/orders.csv", "notebooks/orders.ds"),
+        ("README.md", "notes.dsnb"),
+        ("notebooks/revenue.dsnb", "notebooks/revenue.csv"),
+        ("notebooks/revenue.dsnb", "notebooks/revenue.txt"),
+    ] {
+        let resp = client
+            .patch(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "from": from, "to": to }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{from} -> {to}");
+    }
+    assert!(root.join("data/orders.csv").exists());
+    assert!(root.join("README.md").exists());
+
+    // 4. Reject renaming folders containing data files (visible or hidden), naming the blocker.
+    let data_dir_resp = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "from": "data", "to": "data_moved" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(data_dir_resp.status(), StatusCode::FORBIDDEN);
+    let data_dir_err: ApiError = data_dir_resp.json().await.unwrap();
+    assert!(
+        data_dir_err.error.contains("data/"),
+        "{}",
+        data_dir_err.error
+    );
+    assert!(root.join("data").is_dir());
+
+    let hidden_dir_resp = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "from": "mixed_hidden", "to": "mixed_moved" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hidden_dir_resp.status(), StatusCode::FORBIDDEN);
+    let hidden_err: ApiError = hidden_dir_resp.json().await.unwrap();
+    assert!(
+        hidden_err.error.contains("mixed_hidden/sub/.secret.csv"),
+        "{}",
+        hidden_err.error
+    );
+
+    // 5. Reject moving a folder into itself (400) or overwriting an existing folder (409).
+    let into_self = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "from": "notebooks", "to": "notebooks/nested/moved" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(into_self.status(), StatusCode::BAD_REQUEST);
+
+    let clobber_dir = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "from": "notebooks", "to": "existing_folder" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clobber_dir.status(), StatusCode::CONFLICT);
+    assert!(root.join("existing_folder/keep.ds").exists());
+    assert!(root.join("notebooks/revenue.dsnb").exists());
+
+    // 6. In-root symlink rejections (file symlink `notes.ds -> data/orders.csv` & symlink inside folder).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(root.join("data/orders.csv"), root.join("notes.ds")).unwrap();
+        let sym_file = client
+            .patch(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "from": "notes.ds", "to": "renamed_link.ds" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sym_file.status(), StatusCode::FORBIDDEN);
+        assert!(root.join("data/orders.csv").exists());
+
+        std::fs::create_dir_all(root.join("sym_folder")).unwrap();
+        std::fs::write(root.join("sym_folder/ok.ds"), "let a = 1;\n").unwrap();
+        symlink(
+            root.join("data/orders.csv"),
+            root.join("sym_folder/sneaky.ds"),
+        )
+        .unwrap();
+        let sym_dir = client
+            .patch(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "from": "sym_folder", "to": "sym_folder_moved" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sym_dir.status(), StatusCode::FORBIDDEN);
+        let sym_err: ApiError = sym_dir.json().await.unwrap();
+        assert!(
+            sym_err.error.contains("sym_folder/sneaky.ds"),
+            "{}",
+            sym_err.error
+        );
+    }
+
+    // 7. Rename a safe folder containing nested subfolders, `.dsnb`, `.ds`, and `.DS_Store`.
+    let renamed_dir = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "from": "notebooks", "to": "analyses" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(renamed_dir.status(), StatusCode::OK);
+    let dir_entry: FileEntry = renamed_dir.json().await.unwrap();
+    assert_eq!(dir_entry.path, "analyses");
+    assert_eq!(dir_entry.kind, FileEntryKind::Directory);
+    assert!(!root.join("notebooks").exists());
+    assert!(root.join("analyses/revenue.dsnb").exists());
+    assert!(root.join("analyses/nested/adhoc.ds").exists());
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn m4_16_delete_file_enforces_verify_then_delete_os_clutter_and_symlink_safety() {
+    let (tmp, root) = setup_workspace();
+    std::fs::write(root.join("notebooks/solo.ds"), "let a = 1;\n").unwrap();
+
+    // Safe folder with nested subfolders, notebooks, scripts, and OS clutter.
+    std::fs::create_dir_all(root.join("clean_dir/level1/level2")).unwrap();
+    std::fs::write(root.join("clean_dir/root.dsnb"), "# Root\n").unwrap();
+    std::fs::write(root.join("clean_dir/.DS_Store"), b"finder").unwrap();
+    std::fs::write(root.join("clean_dir/._root.dsnb"), b"appledouble").unwrap();
+    std::fs::write(root.join("clean_dir/Thumbs.db"), b"thumbs").unwrap();
+    std::fs::write(root.join("clean_dir/level1/desktop.ini"), b"ini").unwrap();
+    std::fs::write(root.join("clean_dir/level1/level2/deep.ds"), "let d = 1;\n").unwrap();
+
+    // Folder with notebooks AND one hidden data file -> refused BEFORE deleting anything.
+    std::fs::create_dir_all(root.join("guarded/sub")).unwrap();
+    std::fs::write(root.join("guarded/01_first.dsnb"), "# First\n").unwrap();
+    std::fs::write(root.join("guarded/sub/02_second.ds"), "let s = 2;\n").unwrap();
+    std::fs::write(root.join("guarded/sub/.hidden.csv"), "k,v\n1,2\n").unwrap();
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let client = server.signed_in_client().await;
+    let origin = server.origin();
+
+    // 1. Delete a `.ds` file cleanly.
+    let del_file = client
+        .delete(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .query(&[("path", "notebooks/solo.ds")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_file.status(), StatusCode::OK);
+    let del_res: DeleteResult = del_file.json().await.unwrap();
+    assert_eq!(del_res.deleted, vec!["notebooks/solo.ds".to_owned()]);
+    assert!(!root.join("notebooks/solo.ds").exists());
+
+    // 2. Refuse deleting data files and non-`.dsnb`/`.ds` files.
+    for protected in ["data/orders.csv", "data/orders.parquet", "README.md"] {
+        let resp = client
+            .delete(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .query(&[("path", protected)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{protected}");
+        assert!(root.join(protected).exists());
+    }
+
+    // 3. Refuse deleting an in-root symlink (`notes.ds -> data/orders.csv`) and a folder with symlink.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(root.join("data/orders.csv"), root.join("notes.ds")).unwrap();
+        let sym_resp = client
+            .delete(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .query(&[("path", "notes.ds")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sym_resp.status(), StatusCode::FORBIDDEN);
+        assert!(std::fs::symlink_metadata(root.join("notes.ds")).is_ok());
+        assert!(root.join("data/orders.csv").exists());
+
+        std::fs::create_dir_all(root.join("sym_tree")).unwrap();
+        std::fs::write(root.join("sym_tree/a.dsnb"), "# A\n").unwrap();
+        symlink(root.join("data/orders.csv"), root.join("sym_tree/link.ds")).unwrap();
+        let sym_tree_resp = client
+            .delete(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .query(&[("path", "sym_tree")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sym_tree_resp.status(), StatusCode::FORBIDDEN);
+        let sym_tree_err: ApiError = sym_tree_resp.json().await.unwrap();
+        assert!(
+            sym_tree_err.error.contains("sym_tree/link.ds"),
+            "{}",
+            sym_tree_err.error
+        );
+        // Nothing deleted!
+        assert!(root.join("sym_tree/a.dsnb").exists());
+    }
+
+    // 4. Folder with one hidden data file refused BEFORE anything is deleted (error names file).
+    let guarded_resp = client
+        .delete(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .query(&[("path", "guarded")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(guarded_resp.status(), StatusCode::FORBIDDEN);
+    let guarded_err: ApiError = guarded_resp.json().await.unwrap();
+    assert!(
+        guarded_err.error.contains("guarded/sub/.hidden.csv"),
+        "expected error to name hidden data file, got: {}",
+        guarded_err.error
+    );
+    assert!(root.join("guarded/01_first.dsnb").exists());
+    assert!(root.join("guarded/sub/02_second.ds").exists());
+    assert!(root.join("guarded/sub/.hidden.csv").exists());
+
+    // 5. Folder containing only notebooks/scripts, nested subfolders, and OS clutter deletes cleanly.
+    let clean_resp = client
+        .delete(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .query(&[("path", "clean_dir")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clean_resp.status(), StatusCode::OK);
+    let clean_res: DeleteResult = clean_resp.json().await.unwrap();
+    assert!(!root.join("clean_dir").exists());
+    assert!(
+        clean_res
+            .deleted
+            .contains(&"clean_dir/root.dsnb".to_owned())
+    );
+    assert!(
+        clean_res
+            .deleted
+            .contains(&"clean_dir/.DS_Store".to_owned())
+    );
+    assert!(
+        clean_res
+            .deleted
+            .contains(&"clean_dir/level1/level2/deep.ds".to_owned())
+    );
+    assert_eq!(
+        clean_res.deleted.last().map(String::as_str),
+        Some("clean_dir")
+    );
+
+    // 6. Missing path -> 404 Not Found.
+    let missing = client
+        .delete(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .query(&[("path", "clean_dir")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
     server.stop().await;
 }

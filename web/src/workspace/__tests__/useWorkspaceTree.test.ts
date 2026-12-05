@@ -236,4 +236,68 @@ describe("runPickerFolderScan", () => {
 
     expect(discovered).toBeNull();
   });
+
+  it("parallelizes runWorkspaceTreeScan and runPickerFolderScan up to the concurrency cap without overshooting budgets (M4-02 carry-over)", async () => {
+    const topDirs = Array.from({ length: 10 }, (_, i) => `dir_${i}`);
+    let active = 0;
+    let maxActive = 0;
+    const listed: string[] = [];
+
+    const listFiles = vi.fn(async (dir: string): Promise<FileEntry[]> => {
+      listed.push(dir);
+      if (dir === "") {
+        return topDirs.map((d) => dirEntry(d));
+      }
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 15));
+      active -= 1;
+      return [dirEntry(`${dir}/child`)];
+    });
+
+    // 1. Workspace tree scan with concurrency = 3 and maxScanDirs = 7 (1 root + 6 subdirs).
+    const scanned = await runWorkspaceTreeScan({
+      listFiles,
+      includeHidden: false,
+      isStale: () => false,
+      getExpandedDirs: () => [],
+      maxScanDirs: 7,
+      maxScanDepth: 2,
+      concurrency: 3,
+    });
+
+    expect(scanned).not.toBeNull();
+    expect(Object.keys(scanned!)).toHaveLength(7);
+    expect(listed).toHaveLength(7);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(maxActive).toBeLessThanOrEqual(3);
+
+    // 2. Picker folder scan picks up remaining unloaded directories concurrently with cap = 2.
+    active = 0;
+    maxActive = 0;
+    const pickerListed: string[] = [];
+    const pickerListFiles = vi.fn(async (dir: string): Promise<FileEntry[]> => {
+      pickerListed.push(dir);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 15));
+      active -= 1;
+      return [];
+    });
+
+    const discovered = await runPickerFolderScan({
+      listFiles: pickerListFiles,
+      includeHidden: false,
+      knownEntriesByDir: scanned!,
+      isStale: () => false,
+      maxPickerDirs: 5,
+      maxPickerDepth: 4,
+      concurrency: 2,
+    });
+
+    expect(discovered).not.toBeNull();
+    expect(Object.keys(discovered!)).toHaveLength(5);
+    expect(pickerListed).toHaveLength(5);
+    expect(maxActive).toBe(2);
+  });
 });

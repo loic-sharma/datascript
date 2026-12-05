@@ -30,6 +30,10 @@ tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 async-trait.workspace = true
@@ -40,5 +44,16 @@ tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", 
 tokio-tungstenite.workspace = true
 tower-lsp-server.workspace = true
 
-[lints]
-workspace = true
+# Keep workspace lints verbatim except `unsafe_code = "deny"` (instead of workspace `"forbid"`) so
+# the single `#[cfg(windows)]` `MoveFileExW` FFI call in `path_guard.rs` can opt in with a SAFETY
+# comment (WEB_UI.md §4.1, AGENTS.md). Non-Windows targets still enforce `forbid(unsafe_code)` via
+# `#![cfg_attr(not(windows), forbid(unsafe_code))]` in `src/lib.rs`.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+linker_messages = "allow"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+result_large_err = "allow"

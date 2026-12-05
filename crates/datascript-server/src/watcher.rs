@@ -543,6 +543,10 @@ async fn evaluate_path_change(
         match verify_parent_dirs_exist(&state_clone.root, &resolved) {
             Ok(()) => {}
             Err(PathError::NotFound(_)) => {
+                if state_clone.files.is_recently_removed(&rel) {
+                    return EvaluatedChange::Suppress;
+                }
+                state_clone.files.clear_created_paths([rel.as_str()]);
                 state_clone.files.remove_written(&rel);
                 return EvaluatedChange::Emit {
                     change: WorkspaceFileChange {
@@ -559,6 +563,10 @@ async fn evaluate_path_change(
         let meta = match std::fs::symlink_metadata(&resolved.full_path) {
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if state_clone.files.is_recently_removed(&rel) {
+                    return EvaluatedChange::Suppress;
+                }
+                state_clone.files.clear_created_paths([rel.as_str()]);
                 state_clone.files.remove_written(&rel);
                 return EvaluatedChange::Emit {
                     change: WorkspaceFileChange {
@@ -586,21 +594,28 @@ async fn evaluate_path_change(
             };
         }
         if meta.is_dir() {
+            state_clone.files.clear_removed_paths([rel.as_str()]);
             return match hint {
-                PendingHint::Created | PendingHint::Renamed => EvaluatedChange::Emit {
-                    change: WorkspaceFileChange {
-                        path: rel,
-                        kind: FileChangeKind::Created,
-                        version: None,
-                    },
-                    invalidate_schemas: true,
-                },
+                PendingHint::Created | PendingHint::Renamed => {
+                    if state_clone.files.is_recently_created(&rel) {
+                        return EvaluatedChange::Suppress;
+                    }
+                    EvaluatedChange::Emit {
+                        change: WorkspaceFileChange {
+                            path: rel,
+                            kind: FileChangeKind::Created,
+                            version: None,
+                        },
+                        invalidate_schemas: true,
+                    }
+                }
                 PendingHint::Modified | PendingHint::Removed => EvaluatedChange::Suppress,
             };
         }
         if !meta.is_file() {
             return EvaluatedChange::Suppress;
         }
+        state_clone.files.clear_removed_paths([rel.as_str()]);
 
         let has_last_written = state_clone.files.has_last_written(&rel);
         let version =
@@ -613,6 +628,9 @@ async fn evaluate_path_change(
         if let Some(ref v) = version
             && state_clone.files.is_last_written(&rel, v)
         {
+            return EvaluatedChange::Suppress;
+        }
+        if version.is_none() && state_clone.files.is_recently_created(&rel) {
             return EvaluatedChange::Suppress;
         }
 
@@ -649,6 +667,7 @@ async fn evaluate_metadata_only_change(
     rel_posix: &str,
     hint: PendingHint,
 ) -> EvaluatedChange {
+    let state_clone = Arc::clone(state);
     let root = state.root.clone();
     let rel = rel_posix.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -658,6 +677,10 @@ async fn evaluate_metadata_only_change(
         match verify_parent_dirs_exist(&root, &resolved) {
             Ok(()) => {}
             Err(PathError::NotFound(_)) => {
+                if state_clone.files.is_recently_removed(&rel) {
+                    return EvaluatedChange::Suppress;
+                }
+                state_clone.files.clear_created_paths([rel.as_str()]);
                 return EvaluatedChange::Emit {
                     change: WorkspaceFileChange {
                         path: rel,
@@ -673,6 +696,10 @@ async fn evaluate_metadata_only_change(
         let meta = match std::fs::symlink_metadata(&resolved.full_path) {
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if state_clone.files.is_recently_removed(&rel) {
+                    return EvaluatedChange::Suppress;
+                }
+                state_clone.files.clear_created_paths([rel.as_str()]);
                 return EvaluatedChange::Emit {
                     change: WorkspaceFileChange {
                         path: rel,
@@ -689,22 +716,32 @@ async fn evaluate_metadata_only_change(
             return EvaluatedChange::InvalidateOnly;
         }
         if meta.is_dir() {
+            state_clone.files.clear_removed_paths([rel.as_str()]);
             // Ignore plain directory mtime updates (e.g. caused by server `.ds-tmp-*` renames
             // inside the directory); report newly created or renamed-in directories and invalidate
             // schemas since files inside a moved directory do not emit individual child events.
             return match hint {
-                PendingHint::Created | PendingHint::Renamed => EvaluatedChange::Emit {
-                    change: WorkspaceFileChange {
-                        path: rel,
-                        kind: FileChangeKind::Created,
-                        version: None,
-                    },
-                    invalidate_schemas: true,
-                },
+                PendingHint::Created | PendingHint::Renamed => {
+                    if state_clone.files.is_recently_created(&rel) {
+                        return EvaluatedChange::Suppress;
+                    }
+                    EvaluatedChange::Emit {
+                        change: WorkspaceFileChange {
+                            path: rel,
+                            kind: FileChangeKind::Created,
+                            version: None,
+                        },
+                        invalidate_schemas: true,
+                    }
+                }
                 PendingHint::Modified | PendingHint::Removed => EvaluatedChange::Suppress,
             };
         }
         if !meta.is_file() {
+            return EvaluatedChange::Suppress;
+        }
+        state_clone.files.clear_removed_paths([rel.as_str()]);
+        if state_clone.files.is_recently_created(&rel) {
             return EvaluatedChange::Suppress;
         }
 
