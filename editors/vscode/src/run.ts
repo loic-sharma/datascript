@@ -532,7 +532,7 @@ export class Runner implements vscode.Disposable {
       }
       active.source.dispose();
     }
-    this.last = record;
+    this.recordLast(record);
     return record;
   }
 
@@ -617,8 +617,15 @@ export class Runner implements vscode.Disposable {
       active.source.dispose();
     }
     record.terminalText = text;
-    this.last = record;
+    this.recordLast(record);
     return record;
+  }
+
+  /** Keeps `this.last` monotonic so an earlier cancelled run settling late never overwrites a newer run. */
+  private recordLast(record: RunRecord): void {
+    if (!this.last || Number(record.runId) >= Number(this.last.runId)) {
+      this.last = record;
+    }
   }
 
   private ensureTerminal(): RunTerminal {

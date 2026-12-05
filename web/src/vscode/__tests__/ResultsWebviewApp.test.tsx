@@ -375,4 +375,99 @@ describe("ResultsWebviewApp", () => {
       endColumn: 6,
     });
   });
+
+  it("preserves mid-run rowLimitChanged across runCompleted and focuses failing multi-statement sub-tabs", () => {
+    const { api } = makeMockVsCodeApi();
+    render(<ResultsWebviewApp vscodeApi={api} />);
+
+    // 1. User starts a run with 2 rows, then updates panelMaxRows to 5000 while it is running.
+    sendHostMessage({
+      type: "runStarted",
+      runId: "8",
+      title: "multi.ds (whole file)",
+      documentText: "from 'a.csv';\nfrom 'b.csv' | extend y = 1 / 0\n",
+      rowLimit: 2,
+    });
+    sendHostMessage({
+      type: "rowLimitChanged",
+      rowLimit: 5_000,
+    });
+
+    const ipc1 = tableToIPC(tableFromArrays({ a: Int32Array.from([1, 2]) }), "stream");
+    const ipc2 = tableToIPC(tableFromArrays({ b: Int32Array.from([]) }), "stream");
+
+    // 2. Statement 1 succeeds (truncated at 2), statement 2 fails mid-stream with DS4003.
+    sendHostMessage({
+      type: "runCompleted",
+      runId: "8",
+      title: "multi.ds (whole file)",
+      documentText: "from 'a.csv';\nfrom 'b.csv' | extend y = 1 / 0\n",
+      result: {
+        output: "",
+        failed: true,
+        rowLimit: 2,
+        durationMs: 18,
+        diagnosticsVersion: 1,
+        diagnostics: [],
+        results: [
+          {
+            statementIndex: 0,
+            sourceCount: 1,
+            columns: [{ name: "a", type: "long" }],
+            arrowIpc: bytesToBase64(ipc1),
+            rows: 2,
+            truncated: true,
+            durationMs: 6,
+            diagnostics: [],
+          },
+          {
+            statementIndex: 1,
+            sourceCount: 1,
+            columns: [{ name: "b", type: "long" }],
+            arrowIpc: bytesToBase64(ipc2),
+            rows: 0,
+            truncated: false,
+            durationMs: 8,
+            diagnostics: [
+              {
+                code: "DS4003",
+                severity: "error",
+                message: "integer division by zero",
+                file: "multi.ds",
+                primary: {
+                  span: {
+                    file: "multi.ds",
+                    start: 40,
+                    end: 45,
+                    line: 2,
+                    column: 27,
+                    endLine: 2,
+                    endColumn: 32,
+                  },
+                  message: "divisor is zero",
+                },
+                secondary: [],
+                help: [],
+                notes: [],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    // Failing sub-tab (Result 2) is auto-selected and marked with data-has-error="true".
+    const tabs = screen.getAllByTestId("result-subtab");
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]!.getAttribute("aria-selected")).toBe("false");
+    expect(tabs[0]!.getAttribute("data-has-error")).toBeNull();
+    expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+    expect(tabs[1]!.getAttribute("data-has-error")).toBe("true");
+    expect(screen.getByTestId("diagnostic-card").dataset.diagnosticCode).toBe("DS4003");
+
+    // Switching back to Result 1 shows the truncated result with the updated rowLimit (5,000)
+    // in the row-limit picker rather than reverting to 2.
+    fireEvent.click(tabs[0]!);
+    expect(screen.getByTestId("row-limit-select").textContent).toContain("5,000");
+  });
 });

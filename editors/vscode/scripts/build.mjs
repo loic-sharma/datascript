@@ -63,8 +63,14 @@ if (watch) {
       shell: process.platform === 'win32',
     },
   );
-  process.on('exit', () => webviewWatcher.kill());
   const context = await esbuild.context(options);
+  const shutdown = () => {
+    webviewWatcher.kill();
+    void context.dispose().finally(() => process.exit(0));
+  };
+  process.on('exit', () => webviewWatcher.kill());
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
   await context.watch();
 } else {
   buildWebview();

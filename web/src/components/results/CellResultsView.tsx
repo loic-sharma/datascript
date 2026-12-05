@@ -189,6 +189,7 @@ export function CellResultsView({
 }: CellResultsViewProps) {
   const [selectedSubTab, setSelectedSubTab] = useState(initialSubTabIndex);
   const prevRunIdRef = useRef(output.runId);
+  const autoFocusedErrorRunRef = useRef<string | null>(null);
   // Per-statement Chart/Table view override within the current run; clears when `runId` changes.
   const [viewModeByStmt, setViewModeByStmt] = useState<
     Record<number, OutputViewMode>
@@ -253,6 +254,7 @@ export function CellResultsView({
       return;
     }
     prevRunIdRef.current = output.runId;
+    autoFocusedErrorRunRef.current = null;
     setSelectedSubTab(0);
     onActiveSubTabChangeRef.current?.(0);
     setViewModeByStmt({});
@@ -260,6 +262,26 @@ export function CellResultsView({
     setChartCaps(INITIAL_CHART_CAPS);
     setChartFullscreenState(false);
   }, [output.runId]);
+
+  // If a multi-statement run ends with a mid-stream error on a non-first sub-tab, switch to the
+  // failing sub-tab once per run so the error card is immediately visible.
+  useEffect(() => {
+    if (
+      output.status !== "error" ||
+      output.results.length <= 1 ||
+      autoFocusedErrorRunRef.current === output.runId
+    ) {
+      return;
+    }
+    const failingIdx = output.results.findIndex((res) =>
+      res.diagnostics.some((d) => d.severity === "error"),
+    );
+    if (failingIdx >= 0) {
+      autoFocusedErrorRunRef.current = output.runId;
+      setSelectedSubTab(failingIdx);
+      onActiveSubTabChangeRef.current?.(failingIdx);
+    }
+  }, [output.runId, output.status, output.results]);
 
   // Clear global fullscreen state on unmount only when this instance owned it.
   useEffect(() => {
@@ -550,6 +572,7 @@ export function CellResultsView({
           {output.results.map((res, idx) => {
             const isSelected = idx === clampedSubTab;
             const label = getSubTabTitle(res, idx);
+            const hasError = res.diagnostics.some((d) => d.severity === "error");
             return (
               <button
                 key={res.statementIndex}
@@ -558,6 +581,7 @@ export function CellResultsView({
                 aria-selected={isSelected}
                 data-testid="result-subtab"
                 data-statement-index={res.statementIndex}
+                data-has-error={hasError ? "true" : undefined}
                 onClick={() => {
                   snapshotActiveChartViewState();
                   setSelectedSubTab(idx);
@@ -570,6 +594,13 @@ export function CellResultsView({
                     : "text-text-tertiary hover:text-text-secondary hover:bg-fill-hover",
                 )}
               >
+                {hasError && (
+                  <Icon
+                    icon={CircleAlert}
+                    size={12}
+                    className="shrink-0 text-error"
+                  />
+                )}
                 <span>{label}</span>
                 <span className="font-mono text-[11px] tabular-nums text-text-tertiary">
                   {res.rows.toLocaleString("en-US")}

@@ -337,6 +337,11 @@ export class ResultsPanelManager implements vscode.Disposable {
         this.ready = false;
         this.pendingRunMessage = undefined;
         this.pendingRowLimit = undefined;
+        this.latestRendered = undefined;
+        for (const waiter of this.renderWaiters.splice(0)) {
+          clearTimeout(waiter.timer);
+          waiter.reject(new Error('results panel closed'));
+        }
       }
       this.callbacks.onClosed();
     });
@@ -377,7 +382,7 @@ export class ResultsPanelManager implements vscode.Disposable {
     mimeType: string,
     base64: string,
   ): Promise<void> {
-    const rawBase = path.basename(filename);
+    const rawBase = path.win32.basename(path.posix.basename(filename));
     const safeName = rawBase && rawBase !== '.' && rawBase !== '..' ? rawBase : 'chart';
     const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
     const defaultUri = folder ? vscode.Uri.joinPath(folder, safeName) : undefined;

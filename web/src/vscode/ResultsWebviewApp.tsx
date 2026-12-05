@@ -73,7 +73,9 @@ function collectRenderSummary(
   const activeResult = output.results[clampedTab] ?? null;
 
   const subTabTitles = Array.from(
-    root.querySelectorAll<HTMLElement>('[data-testid="result-subtab"] > span:first-child'),
+    root.querySelectorAll<HTMLElement>(
+      '[data-testid="result-subtab"] > span:first-of-type',
+    ),
   ).map((el) => el.textContent?.trim() ?? "");
 
   const chartCanvasContainer = root.querySelector<HTMLElement>(
@@ -161,6 +163,7 @@ export function ResultsWebviewApp({
   );
   const [activeSubTab, setActiveSubTab] = useState(0);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const hasConfiguredRowLimitRef = useRef(initialState !== undefined);
 
   // Keep `<html data-theme>` and chart palettes synced with VS Code's active theme class.
   useEffect(() => {
@@ -190,6 +193,7 @@ export function ResultsWebviewApp({
       }
       switch (msg.type) {
         case "runStarted":
+          hasConfiguredRowLimitRef.current = true;
           setActiveSubTab(0);
           setState({
             runId: msg.runId,
@@ -208,7 +212,9 @@ export function ResultsWebviewApp({
           setState((prev) => ({
             runId: msg.runId,
             title: msg.title,
-            rowLimit: msg.result.rowLimit ?? prev.rowLimit,
+            rowLimit: hasConfiguredRowLimitRef.current
+              ? prev.rowLimit
+              : (msg.result.rowLimit ?? prev.rowLimit),
             output: arrowRunResultToCellRunOutput(
               msg.runId,
               msg.statement,
@@ -245,6 +251,7 @@ export function ResultsWebviewApp({
           }));
           break;
         case "rowLimitChanged":
+          hasConfiguredRowLimitRef.current = true;
           setState((prev) => ({ ...prev, rowLimit: msg.rowLimit }));
           break;
       }
@@ -286,6 +293,7 @@ export function ResultsWebviewApp({
 
   const handleChangeRowLimit = useCallback(
     (nextLimit: number) => {
+      hasConfiguredRowLimitRef.current = true;
       setState((prev) => ({ ...prev, rowLimit: nextLimit }));
       vscodeApi?.postMessage({ type: "changeRowLimit", rowLimit: nextLimit });
     },
