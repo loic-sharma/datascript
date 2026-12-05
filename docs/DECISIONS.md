@@ -1814,6 +1814,8 @@ each writes new code in its final form.
   packages, installed in CI and listed in AGENTS.md.
 - **Platforms:** macOS and Windows first; Linux (AppImage, `.deb`) lower priority; code signing,
   notarization and auto-update last.
+- **No command-line tool:** the desktop app does not install `ds`. People who want the CLI install
+  it separately (M6-02).
 
 **Why.** IPC first would mean rebuilding file operations, sandbox checks, watcher events and Arrow
 streaming as Tauri commands before the app could show anything; the server already does all of

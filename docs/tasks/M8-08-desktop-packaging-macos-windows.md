@@ -13,7 +13,9 @@ M8-10), so the app can be tried outside a dev checkout.
 - CI workflow (`tauri-apps/tauri-action` or `cargo tauri build`) that runs `npm run build` in
   `web/`, then builds:
   - macOS: universal (or separate arm64 and x86_64) `.app` in a `.dmg`.
-  - Windows: NSIS `.exe` installer and/or `.msi` (pick one primary and say why).
+  - Windows: NSIS `.exe` installer and/or `.msi` (pick one primary and say why). Keep Tauri's
+    default WebView2 install mode (download it during install if missing); choosing the final mode
+    is M8-13.
 - Run on manual dispatch and on release tags; upload artifacts to the workflow run. Nothing is
   published (same maintainer-approval rule as M6-02).
 - App metadata: version from the workspace, identifier, product name, placeholder icon set.

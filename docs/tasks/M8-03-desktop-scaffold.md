@@ -17,6 +17,10 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
 - On start: build a `Session` and `BoundServer` the way `ds ui` does (`crates/datascript-cli/src/main.rs`,
   `ui`), on a tokio runtime the app owns, then open a window at `launch_url()`. For now the folder
   comes from the first command-line argument, or the current directory; the folder picker is M8-05.
+- **No white flash:** set the window's background colour before the page loads, from the
+  workspace's saved theme (`WorkspacePrefs.theme`; `system` follows the OS setting). The prefs
+  module is private today, so add a small public getter to `datascript-server` rather than reading
+  the prefs file directly. The welcome window (M8-05) follows the OS setting.
 - On window close: `serve_with_shutdown` finishes, the runtime stops, the process exits. No orphan
   server.
 - **Startup errors** (folder missing, not a folder, cannot bind) show a native dialog in plain

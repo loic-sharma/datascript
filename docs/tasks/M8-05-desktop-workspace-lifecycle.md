@@ -26,7 +26,12 @@ workspaces open at once, each in its own window with its own server.
   handle `RunEvent::Reopen` (clicking the Dock icon) by showing the welcome window, so the user is
   never left with no window and, before M8-06, no menu to open one.
 - Reopen the last workspaces on launch (on by default; a setting to turn it off can come later).
+- **The welcome window closes** once a workspace window has opened from it. It comes back when the
+  last workspace window closes (Windows/Linux), from the Dock (macOS, above), and later from
+  File → Open Folder… (M8-06).
 - Window title shows the workspace name.
+- Out of scope for now: a sample workspace or "New notebook…" on the welcome window (decided in
+  planning, 2026-12-05; add a task if first-time users need it).
 
 ## Constraints
 - M8-07 also routes files to workspace windows; run M8-05 first and keep the window registry in

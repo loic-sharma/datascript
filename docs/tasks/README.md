@@ -223,6 +223,7 @@ Two shared files are touched by many tasks:
 | [M8-10](M8-10-desktop-signing-updates.md) | Desktop: code signing, notarization and auto-update | M8-06, M8-07, M8-08, M8-09, M6-02 | todo |
 | [M8-11](M8-11-desktop-tests.md) | Desktop tests | M8-05 | todo |
 | [M8-12](M8-12-desktop-ipc-runtime.md) | Desktop: `TauriRuntime` over IPC *(optional)* | M8-02, M8-11 | todo |
+| [M8-13](M8-13-desktop-webview2-install.md) | Desktop: WebView2 install mode on Windows | M8-08 | todo |
 
 The desktop app (D-078) is a Tauri 2 shell that runs `datascript-server` in-process and loads the
 existing `web/` UI through `ServerRuntime` (Phase 1). A full IPC `TauriRuntime` (M8-12) is optional
