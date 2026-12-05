@@ -14,6 +14,7 @@ export {
   buildChartExportFilename,
   renderChartOptionToSvgString,
   type ChartExportCapabilities,
+  type ChartExportFile,
   type ChartResultsHandle,
   type ChartResultsViewProps,
   type ChartViewState,

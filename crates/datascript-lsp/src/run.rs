@@ -1,13 +1,21 @@
-//! Running a document: the `datascript/run` request and the Run CodeLens (M3-05, D-054).
+//! Running a document: the `datascript/run` request and the Run CodeLens (M3-05, M3-06, D-054).
 //!
-//! `datascript/run` runs the server's current text of an open document, unsaved edits included,
-//! and returns the text `ds run --format table` prints for it: the check's warnings, the `DS5001`
-//! line for a chart, the tables, and the runtime error that stopped the program, rendered as the
-//! CLI renders them on a terminal. The printing is [`datascript_engine::printer`], the CLI's own.
+//! `datascript/run` runs the server's current text of an open document, unsaved edits included:
+//! - With `format: "text"` (default, M3-05): returns the text `ds run --format table` prints for
+//!   it, produced through [`datascript_engine::printer`].
+//! - With `format: "arrow"` (M3-06): streams each query result directly into an Arrow IPC Stream
+//!   capped at `maxRows` (default 10,000 per D-066), returning per-result columns, base64-encoded
+//!   Arrow IPC bytes, resolved [`RenderSpec`], and UTF-16 JSON diagnostics (without `DS5001`,
+//!   because the results panel draws charts).
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
+use arrow_schema::SchemaRef;
+use datascript_compiler::ir::RenderSpec;
+use datascript_diagnostics::codes::DS9001;
+use datascript_diagnostics::json::{JSON_VERSION, JsonDiagnostic, JsonReport};
 use datascript_diagnostics::{Diagnostic, Renderer, SourceMap, Span};
 use datascript_engine::printer::{self, Format, Frontend, Layout, Sink};
 use datascript_engine::{ExecContext, Session};
@@ -28,8 +36,24 @@ pub const RUN_STATEMENT_COMMAND: &str = "datascript.runStatement";
 /// The client command a "▶ Run file" CodeLens invokes, with the document URI as argument.
 pub const RUN_FILE_COMMAND: &str = "datascript.runFile";
 
-/// Rows per table when the client does not say, as `ds run --max-rows` defaults to.
+/// Rows per table when the client does not say for `format: "text"`, as `ds run --max-rows`
+/// defaults to.
 const DEFAULT_MAX_ROWS: usize = 100;
+
+/// Rows per result when the client does not say for `format: "arrow"` (UI display cap, D-066).
+pub const DEFAULT_PANEL_MAX_ROWS: usize = 10_000;
+
+/// Output format requested from `datascript/run`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunFormat {
+    /// Terminal text output, matching `ds run --format table` (M3-05, D-054).
+    #[default]
+    Text,
+    /// Structured per-result Arrow IPC streams, `RenderSpec`s, and JSON diagnostics for the
+    /// VS Code results panel (M3-06, D-065, D-066).
+    Arrow,
+}
 
 /// The params of `datascript/run`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -41,12 +65,58 @@ pub struct RunParams {
     /// it needs, like `ds run --statement`. Without it the whole document runs.
     #[serde(default)]
     pub statement: Option<usize>,
-    /// Rows per table, like `ds run --max-rows`; 0 shows every row. Default 100.
+    /// Rows per table/result:
+    /// - For `format: "text"`: like `ds run --max-rows`; 0 shows every row. Default 100.
+    /// - For `format: "arrow"`: UI display cap (must be at least 1). Default 10,000 (D-066).
     #[serde(default)]
     pub max_rows: Option<usize>,
-    /// Whether to color diagnostics with ANSI escapes, as `ds run` does on a color terminal.
+    /// Whether to color diagnostics with ANSI escapes, as `ds run` does on a color terminal
+    /// (used only for `format: "text"`).
     #[serde(default)]
     pub color: bool,
+    /// Output format: `"text"` (default, M3-05) or `"arrow"` (M3-06).
+    #[serde(default)]
+    pub format: RunFormat,
+}
+
+/// Column metadata in an Arrow run result, matching `web/src/runtime/types.ts`'s `SchemaColumn`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrowColumn {
+    /// Column name.
+    pub name: String,
+    /// DataScript type name, or the raw Arrow type name for projection-only columns.
+    #[serde(rename = "type")]
+    pub ty: String,
+    /// Raw Arrow type name when the column has no DataScript equivalent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow_type: Option<String>,
+}
+
+/// One query statement's result when `format` is `"arrow"` (M3-06).
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArrowQueryResult {
+    /// 0-based index of this query among the document's query statements.
+    pub statement_index: usize,
+    /// Number of distinct `SourceRef`s scanned by this query's logical plan.
+    pub source_count: usize,
+    /// Output columns in schema order (present even for 0-row results).
+    pub columns: Vec<ArrowColumn>,
+    /// Base64-encoded Arrow IPC Stream bytes holding the schema and up to `rowLimit` rows.
+    pub arrow_ipc: String,
+    /// Number of rows encoded in `arrowIpc` (at most `rowLimit`).
+    pub rows: usize,
+    /// Whether more rows were available past `rowLimit` (D-066).
+    pub truncated: bool,
+    /// Wall-clock execution duration for this statement in milliseconds.
+    pub duration_ms: u64,
+    /// Resolved `RenderSpec`, present when the query ends with `| render`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<RenderSpec>,
+    /// Per-result UTF-16 JSON diagnostics (`DS4060` when truncated, or a mid-stream runtime error).
+    #[serde(default)]
+    pub diagnostics: Vec<JsonDiagnostic>,
 }
 
 /// The result of `datascript/run`.
@@ -54,11 +124,32 @@ pub struct RunParams {
 #[serde(rename_all = "camelCase")]
 pub struct RunResult {
     /// What `ds run --format table` prints for this run on a terminal, standard error and
-    /// standard output in the order they are written. Lines end in `\n`.
+    /// standard output in the order they are written. Lines end in `\n`. Empty for
+    /// `format: "arrow"`.
+    #[serde(default)]
     pub output: String,
     /// Whether the program failed: errors from checking, or a runtime error. `ds run` exits
     /// with 1 then.
     pub failed: bool,
+    /// Effective row cap enforced on every result (present for `format: "arrow"`, D-066).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_limit: Option<usize>,
+    /// Total wall-clock run duration in milliseconds (present for `format: "arrow"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Effective `now()` clock in microseconds since Unix epoch UTC (present for `format: "arrow"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now_micros: Option<i64>,
+    /// Diagnostics JSON schema version (`JSON_VERSION`, present for `format: "arrow"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics_version: Option<u32>,
+    /// Check-phase diagnostics (compile errors, warnings, infos) plus any query-start runtime
+    /// error (present for `format: "arrow"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<JsonDiagnostic>,
+    /// Per-query Arrow IPC results (present for `format: "arrow"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub results: Vec<ArrowQueryResult>,
 }
 
 /// What a run produced, for the server to reply with and to publish.
@@ -74,6 +165,8 @@ pub(crate) struct Ran {
 pub(crate) enum RunRefused {
     /// `statement` is 0 or past the last query statement.
     StatementOutOfRange { asked: usize, queries: usize },
+    /// `maxRows: 0` was requested for `format: "arrow"`, which always caps UI display rows.
+    InvalidRowLimit,
 }
 
 impl RunRefused {
@@ -83,12 +176,28 @@ impl RunRefused {
                 "statement {asked} is out of range: the document has {}",
                 printer::count(*queries, "query statement", "query statements")
             ),
+            RunRefused::InvalidRowLimit => {
+                "`maxRows` must be at least 1 when `format` is `\"arrow\"`".into()
+            }
         }
     }
 }
 
-/// Runs `doc` as `ds run --format table` would and returns what it prints.
+/// Runs `doc` in the requested [`RunFormat`] and returns the response plus any runtime error.
 pub(crate) async fn run(
+    session: &Session,
+    doc: &PreparedDoc,
+    ctx: &ExecContext,
+    params: &RunParams,
+) -> Result<Ran, RunRefused> {
+    match params.format {
+        RunFormat::Text => run_text(session, doc, ctx, params).await,
+        RunFormat::Arrow => run_arrow(session, doc, ctx, params).await,
+    }
+}
+
+/// Runs `doc` as `ds run --format table` would and returns what it prints.
+async fn run_text(
     session: &Session,
     doc: &PreparedDoc,
     ctx: &ExecContext,
@@ -144,6 +253,183 @@ pub(crate) async fn run(
     }
     ran.result.output = output;
     Ok(ran)
+}
+
+/// Runs `doc` and returns per-result Arrow IPC streams, resolved `RenderSpec`s, and UTF-16 JSON
+/// diagnostics capped at `row_limit` (default 10,000, D-066).
+async fn run_arrow(
+    session: &Session,
+    doc: &PreparedDoc,
+    ctx: &ExecContext,
+    params: &RunParams,
+) -> Result<Ran, RunRefused> {
+    if params.max_rows == Some(0) {
+        return Err(RunRefused::InvalidRowLimit);
+    }
+    let row_limit = params.max_rows.unwrap_or(DEFAULT_PANEL_MAX_ROWS);
+
+    let raw = doc.raw();
+    let mut sources = SourceMap::new();
+    let mapped = sources.add(raw.name(), raw.text());
+    debug_assert_eq!(mapped, FILE, "the document is the only file of its run");
+
+    let run_start = Instant::now();
+    let mut ran = Ran {
+        result: RunResult {
+            row_limit: Some(row_limit),
+            now_micros: Some(ctx.now_micros),
+            diagnostics_version: Some(JSON_VERSION),
+            ..RunResult::default()
+        },
+        runtime_error: None,
+    };
+
+    let (program_src, program_file) = doc.program_source();
+    let mut run = session.start(program_src, program_file, ctx).await;
+    if run.has_errors() {
+        let mapped = doc.map_diagnostics(run.diagnostics);
+        ran.result.diagnostics = JsonReport::new(&mapped, &sources).diagnostics;
+        ran.result.failed = true;
+        ran.result.duration_ms = Some(elapsed_ms(run_start));
+        return Ok(ran);
+    }
+    if let Some(asked) = params.statement {
+        let queries = run.queries().len();
+        if asked == 0 || asked > queries {
+            return Err(RunRefused::StatementOutOfRange { asked, queries });
+        }
+        run.select(asked - 1);
+    }
+
+    // Do not emit DS5001 ("charts are not drawn on the command line"): the VS Code results panel
+    // draws charts from each result's `RenderSpec`.
+    let check_diags = doc.map_diagnostics(std::mem::take(&mut run.diagnostics));
+    let mut run_diags = JsonReport::new(&check_diags, &sources).diagnostics;
+    let mut results = Vec::new();
+    let mut query_ordinal = 0usize;
+
+    while let Some(started) = run.next_query().await {
+        let statement_index = match params.statement {
+            Some(asked) => asked - 1,
+            None => query_ordinal,
+        };
+        query_ordinal += 1;
+
+        let query = match started {
+            Ok(query) => query,
+            Err(diag) => {
+                let mapped = doc.map_diagnostic(diag);
+                run_diags
+                    .extend(JsonReport::new(std::slice::from_ref(&mapped), &sources).diagnostics);
+                ran.result.failed = true;
+                ran.runtime_error = Some(mapped);
+                break;
+            }
+        };
+
+        let stmt_start = Instant::now();
+        let limited = query.limit(Some(row_limit));
+        let collected = match limited.collect_arrow_ipc().await {
+            Ok(collected) => collected,
+            Err(io_err) => {
+                let err = Diagnostic::error(
+                    DS9001,
+                    format!("internal error: failed to encode Arrow IPC result: {io_err}"),
+                )
+                .in_file(FILE);
+                run_diags.extend(JsonReport::new(std::slice::from_ref(&err), &sources).diagnostics);
+                ran.result.failed = true;
+                ran.runtime_error = Some(err);
+                break;
+            }
+        };
+
+        let columns = columns_from_arrow_schema(&collected.schema);
+        let mut stmt_diags = Vec::new();
+        let mut stmt_failed = false;
+
+        if let Some(err) = collected.error {
+            let mapped = doc.map_diagnostic(err);
+            stmt_diags.extend(JsonReport::new(std::slice::from_ref(&mapped), &sources).diagnostics);
+            ran.result.failed = true;
+            ran.runtime_error = Some(mapped);
+            stmt_failed = true;
+        } else if let Some(trunc) = collected.truncation_diagnostic {
+            let mapped = doc.map_diagnostic(trunc);
+            stmt_diags.extend(JsonReport::new(std::slice::from_ref(&mapped), &sources).diagnostics);
+        }
+
+        results.push(ArrowQueryResult {
+            statement_index,
+            source_count: collected.source_count,
+            columns,
+            arrow_ipc: base64_encode(&collected.ipc_bytes),
+            rows: collected.rows,
+            truncated: collected.truncated,
+            duration_ms: elapsed_ms(stmt_start),
+            render: collected.render,
+            diagnostics: stmt_diags,
+        });
+
+        if stmt_failed {
+            break;
+        }
+    }
+
+    ran.result.diagnostics = run_diags;
+    ran.result.results = results;
+    ran.result.duration_ms = Some(elapsed_ms(run_start));
+    Ok(ran)
+}
+
+fn elapsed_ms(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn columns_from_arrow_schema(schema: &SchemaRef) -> Vec<ArrowColumn> {
+    schema
+        .fields()
+        .iter()
+        .map(
+            |field| match datascript_compiler::arrow::from_arrow(field) {
+                Ok(ty) => ArrowColumn {
+                    name: field.name().clone(),
+                    ty: ty.name().to_owned(),
+                    arrow_type: None,
+                },
+                Err(_) => ArrowColumn {
+                    name: field.name().clone(),
+                    ty: field.data_type().to_string(),
+                    arrow_type: Some(field.data_type().to_string()),
+                },
+            },
+        )
+        .collect()
+}
+
+/// Standard RFC 4648 base64 encoder with `=` padding.
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 /// A `Write` over shared memory, so the text can be read back after the sink is done.
@@ -210,4 +496,31 @@ pub(crate) fn code_lenses(doc: &PreparedDoc, uri: &Uri) -> Vec<CodeLens> {
         }
     }
     lenses
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_rfc_4648_vectors() {
+        // RFC 4648 §10 test vectors.
+        let cases = [
+            (b"".as_slice(), ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"fooba", "Zm9vYmE="),
+            (b"foobar", "Zm9vYmFy"),
+            (
+                &[0x00, 0x10, 0x83, 0x10, 0x51, 0x87, 0x20, 0x92, 0x8b],
+                "ABCDEFGHIJKL",
+            ),
+            (&[0xff, 0xef, 0xfe], "/+/+"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(base64_encode(input), expected, "input: {input:?}");
+        }
+    }
 }

@@ -10,11 +10,12 @@
 //! behavior cannot drift.
 
 use std::fmt;
+use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use arrow_array::RecordBatch;
-use arrow_schema::SchemaRef;
+use arrow_schema::{ArrowError, SchemaRef};
 use datascript_compiler::ir::RenderSpec;
 use datascript_diagnostics::codes::DS4060;
 use datascript_diagnostics::{Diagnostic, Span};
@@ -225,6 +226,83 @@ impl LimitedQueryStream {
             diagnostics: Vec::new(),
             truncated: self.batches.is_truncated(),
         })
+    }
+
+    /// Streams batches directly into an Arrow IPC Stream buffer up to `row_limit` without
+    /// buffering all [`RecordBatch`]es in memory first (D-066, M3-06).
+    ///
+    /// Drops the underlying [`BatchStream`] as soon as `row_limit` is exceeded (cancelling the
+    /// engine). If a batch fails mid-stream, finishes the IPC stream with the rows yielded so far
+    /// and returns the error in [`ArrowIpcResult::error`].
+    pub async fn collect_arrow_ipc(mut self) -> io::Result<ArrowIpcResult> {
+        let mut ipc_bytes = Vec::new();
+        let mut error = None;
+        {
+            let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut ipc_bytes, &self.schema)
+                .map_err(arrow_to_io)?;
+            while let Some(batch_res) = self.batches.next().await {
+                match batch_res {
+                    Ok(batch) => {
+                        if batch.num_rows() > 0 {
+                            writer.write(&batch).map_err(arrow_to_io)?;
+                        }
+                    }
+                    Err(diag) => {
+                        error = Some(diag);
+                        break;
+                    }
+                }
+            }
+            writer.finish().map_err(arrow_to_io)?;
+        }
+        let truncation_diagnostic = if error.is_none() {
+            self.truncation_diagnostic()
+        } else {
+            None
+        };
+        Ok(ArrowIpcResult {
+            schema: self.schema,
+            ipc_bytes,
+            rows: self.batches.rows(),
+            truncated: self.batches.is_truncated(),
+            render: self.render,
+            statement: self.statement,
+            source_count: self.source_count,
+            truncation_diagnostic,
+            error,
+        })
+    }
+}
+
+/// Output of [`LimitedQueryStream::collect_arrow_ipc`]: one query result serialized as an Arrow
+/// IPC Stream up to its configured `row_limit` (D-066, M3-06).
+#[derive(Debug)]
+pub struct ArrowIpcResult {
+    /// The result schema, in canonical Arrow types.
+    pub schema: SchemaRef,
+    /// Arrow IPC Stream bytes containing the schema and every batch yielded before stopping.
+    pub ipc_bytes: Vec<u8>,
+    /// Total rows written into `ipc_bytes` (at most `row_limit`).
+    pub rows: usize,
+    /// Whether the underlying stream had more rows past `row_limit` and was cancelled.
+    pub truncated: bool,
+    /// What a final `render` asks frontends to draw; `None` without one.
+    pub render: Option<RenderSpec>,
+    /// The query statement this is the result of.
+    pub statement: Span,
+    /// Number of distinct [`SourceRef`](datascript_compiler::SourceRef)s scanned by this query.
+    pub source_count: usize,
+    /// `DS4060` truncation info diagnostic when `truncated` is `true` and no runtime error occurred.
+    pub truncation_diagnostic: Option<Diagnostic>,
+    /// Mid-stream runtime error that stopped this query, if any. Rows yielded before the error
+    /// remain in `ipc_bytes`.
+    pub error: Option<Diagnostic>,
+}
+
+fn arrow_to_io(error: ArrowError) -> io::Error {
+    match error {
+        ArrowError::IoError(_, error) => error,
+        other => io::Error::other(other),
     }
 }
 
@@ -566,5 +644,117 @@ mod tests {
         let diag = q.truncation_diagnostic().expect("DS4060");
         assert_eq!(diag.code, DS4060);
         assert_eq!(diag.message, "result truncated to the first 2 rows");
+    }
+
+    fn decode_ipc_rows(ipc_bytes: &[u8]) -> (SchemaRef, Vec<i64>) {
+        let reader =
+            arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(ipc_bytes), None)
+                .expect("valid Arrow IPC stream");
+        let schema = reader.schema();
+        let mut values = Vec::new();
+        for batch in reader {
+            let batch = batch.expect("valid batch");
+            let arr = batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap();
+            values.extend(arr.values());
+        }
+        (schema, values)
+    }
+
+    #[test]
+    fn collect_arrow_ipc_truncates_and_cancels_without_reading_further_batches() {
+        let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
+        let span = Span::new(datascript_diagnostics::FileId(0), 0, 10);
+        let (batches, polled, dropped) = tracked_stream(vec![
+            Ok(int_batch(&[1, 2])),
+            Ok(int_batch(&[3, 4, 5])),
+            Ok(int_batch(&[6, 7])),
+        ]);
+        let q = QueryStream {
+            schema: schema.clone(),
+            batches,
+            render: None,
+            render_span: None,
+            statement: span,
+            source_count: 2,
+        }
+        .limit(Some(3));
+
+        let res = block_on(q.collect_arrow_ipc()).expect("arrow ipc");
+        assert_eq!(res.rows, 3);
+        assert!(res.truncated);
+        assert_eq!(res.source_count, 2);
+        assert!(res.error.is_none());
+        let diag = res.truncation_diagnostic.expect("DS4060");
+        assert_eq!(diag.code, DS4060);
+        assert_eq!(diag.message, "result truncated to the first 3 rows");
+        // Third batch was never polled because the inner stream dropped as soon as batch 2
+        // exceeded the limit.
+        assert_eq!(polled.load(Ordering::SeqCst), 2);
+        assert!(dropped.load(Ordering::SeqCst));
+
+        let (decoded_schema, values) = decode_ipc_rows(&res.ipc_bytes);
+        assert_eq!(decoded_schema, schema);
+        assert_eq!(values, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn collect_arrow_ipc_handles_zero_rows_and_mid_stream_error() {
+        let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
+        let span = Span::new(datascript_diagnostics::FileId(0), 0, 10);
+
+        // 0-row result writes a valid empty Arrow IPC stream with schema preserved.
+        let (batches, _, dropped) = tracked_stream(vec![]);
+        let q = QueryStream {
+            schema: schema.clone(),
+            batches,
+            render: None,
+            render_span: None,
+            statement: span,
+            source_count: 1,
+        }
+        .limit(Some(10));
+        let empty = block_on(q.collect_arrow_ipc()).expect("empty ipc");
+        assert_eq!(empty.rows, 0);
+        assert!(!empty.truncated);
+        assert!(empty.truncation_diagnostic.is_none());
+        assert!(empty.error.is_none());
+        assert!(dropped.load(Ordering::SeqCst));
+        let (decoded_schema, values) = decode_ipc_rows(&empty.ipc_bytes);
+        assert_eq!(decoded_schema, schema);
+        assert!(values.is_empty());
+
+        // Mid-stream error keeps rows yielded before the error and drops the inner stream.
+        let boom = Diagnostic::error(datascript_diagnostics::codes::DS4003, "overflow");
+        let (batches, polled, dropped) = tracked_stream(vec![
+            Ok(int_batch(&[10, 20])),
+            Err(boom),
+            Ok(int_batch(&[30])),
+        ]);
+        let q = QueryStream {
+            schema: schema.clone(),
+            batches,
+            render: None,
+            render_span: None,
+            statement: span,
+            source_count: 1,
+        }
+        .limit(Some(10));
+        let failed = block_on(q.collect_arrow_ipc()).expect("partial ipc");
+        assert_eq!(failed.rows, 2);
+        assert!(!failed.truncated);
+        assert!(failed.truncation_diagnostic.is_none());
+        assert_eq!(
+            failed.error.as_ref().map(|d| d.code),
+            Some(datascript_diagnostics::codes::DS4003)
+        );
+        assert_eq!(polled.load(Ordering::SeqCst), 2);
+        assert!(dropped.load(Ordering::SeqCst));
+        let (decoded_schema, values) = decode_ipc_rows(&failed.ipc_bytes);
+        assert_eq!(decoded_schema, schema);
+        assert_eq!(values, vec![10, 20]);
     }
 }

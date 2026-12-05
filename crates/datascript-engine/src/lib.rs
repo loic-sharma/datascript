@@ -35,7 +35,7 @@ use futures::{Stream, StreamExt};
 
 pub(crate) use boundary::guard_panics;
 pub use boundary::{catch_panic, catch_panic_async};
-pub use limit::{LimitedBatchStream, LimitedQueryStream, truncation_diagnostic};
+pub use limit::{ArrowIpcResult, LimitedBatchStream, LimitedQueryStream, truncation_diagnostic};
 pub use session::{RunOutput, RunStream, Session};
 
 /// `Send + Sync` on native targets, nothing on wasm32 (D-011).

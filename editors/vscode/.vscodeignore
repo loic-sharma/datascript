@@ -7,5 +7,6 @@
 !language-configuration.json
 !notebook-language-configuration.json
 !dist/extension.js
+!dist/webview/**
 !syntaxes/**
 !snippets/**

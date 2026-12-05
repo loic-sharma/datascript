@@ -119,7 +119,7 @@ describe('in a trusted workspace', () => {
       [9, 5, 8],
     );
 
-    // Fix `amout` -> `amount` and verify diagnostics clear and Run executes the notebook.
+    // Fix `amout` -> `amount` and verify diagnostics clear and Run executes the notebook in the panel.
     await editor.edit((edit) => edit.replace(new vscode.Range(9, 19, 9, 24), 'amount'));
     await waitForCodes(nbDoc.uri, []);
     const lenses = await codeLenses(nbDoc.uri);
@@ -127,7 +127,13 @@ describe('in a trusted workspace', () => {
     assert.equal(lenses[0].range.start.line, 9);
     const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
     assert.equal(record.outcome, 'ok');
-    assert.match(record.output, /amount\nreal\n------\n  20/);
+    assert.equal(record.target, 'panel');
+    assert.equal(record.arrowResult?.results?.[0]?.rows, 1);
+    const rendered = await api.waitForPanelRender(record.runId, (s) => s.status === 'done');
+    assert.equal(rendered.activeView, 'grid');
+    assert.deepEqual(rendered.gridColumnNames, ['amount']);
+    assert.equal(rendered.decodedRows, 1);
+    assert.match(rendered.singleResultStatusText ?? '', /1 row.*1 source/);
   });
 
   it('shows diagnostics from the server, schema errors included', async () => {
@@ -280,235 +286,417 @@ describe('in a trusted workspace', () => {
       "from 'orders.csv' | count;\n" +
       'from big | project order_id\n';
 
-    it('shows a Run CodeLens over each query statement', async () => {
-      const document = await open('lenses.ds', program);
-      await waitForCodes(document.uri, []);
-      const lenses = await codeLenses(document.uri);
-      assert.deepEqual(
-        lenses.map((lens) => [lens.range.start.line, lens.command?.title, lens.command?.arguments]),
-        [
-          [1, '▶ Run', [document.uri.toString(), 1]],
-          [1, '▶ Run file', [document.uri.toString()]],
-          [2, '▶ Run', [document.uri.toString(), 2]],
-        ],
-      );
-    });
+    describe('results panel (default)', () => {
+      it('renders a virtualized grid with single-result status in the panel', async () => {
+        const document = await open('panel-grid.ds', "from 'orders.csv' | sort by order_id asc\n");
+        await waitForCodes(document.uri, []);
+        const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(record.target, 'panel');
+        assert.equal(record.outcome, 'ok');
+        assert.equal(api.isPanelOpen(), true);
+        const summary = await api.waitForPanelRender(record.runId, (s) => s.status === 'done');
+        assert.equal(summary.activeView, 'grid');
+        assert.equal(summary.resultCount, 1);
+        assert.equal(summary.decodedRows, 2);
+        assert.deepEqual(summary.gridColumnNames, ['order_id', 'customer_id', 'amount']);
+        assert.equal(summary.truncated, false);
+        assert.match(summary.singleResultStatusText ?? '', /2 rows.*1 source/);
+        assert.deepEqual(summary.diagnosticCodes, []);
+        assert.deepEqual(api.lastRun(), record);
+      });
 
-    it('runs a statement from its CodeLens, with the lets it needs', async () => {
-      const document = await open('statement.ds', program);
-      const [, , second] = await codeLenses(document.uri);
-      const command = second.command!;
-      const record = (await vscode.commands.executeCommand(
-        command.command,
-        ...(command.arguments ?? []),
-      )) as RunRecord;
-      assert.equal(record.outcome, 'ok');
-      assert.equal(record.output, 'order_id\nlong\n--------\n       2\n');
-      assert.match(record.terminalText, /^\x1b\[1m▶ statement\.ds \(statement 2\)/);
-      assert.match(record.terminalText, /Done in \d+\.\d\d s\./);
-      assert.deepEqual(api.lastRun(), record);
-    });
-
-    it('runs the whole file, and the statement at the cursor', async () => {
-      const document = await open('file.ds', program);
-      const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
-      assert.equal(record.outcome, 'ok');
-      assert.match(record.output, /^== query 1 \(line 2\) ==\n/);
-      assert.match(record.output, /== query 2 \(line 3\) ==\n/);
-
-      const editor = await vscode.window.showTextDocument(document);
-      editor.selection = new vscode.Selection(1, 5, 1, 5);
-      const atCursor = (await vscode.commands.executeCommand(
-        'datascript.runStatement',
-      )) as RunRecord;
-      assert.equal(atCursor.statement, 1);
-      assert.equal(atCursor.output, 'count\nlong\n-----\n    2\n');
-    });
-
-    it('runs nothing on a let or blank line, and runs a multi-line query from line 2 or later', async () => {
-      const multiline =
-        "let big = from 'orders.csv' | where amount > 15;\n" +
-        '\n' +
-        "from 'orders.csv' | count;\n" +
-        '\n' +
-        'from big\n' +
-        '| project order_id\n' +
-        '| sort by order_id asc\n';
-      const document = await open('cursor.ds', multiline);
-      await waitForCodes(document.uri, []);
-      const editor = await vscode.window.showTextDocument(document);
-      const previous = api.lastRun();
-      const expectedInfo =
-        'Put the cursor in a query statement to run it. `let` statements run with the queries that use them.';
-
-      await captureMessages('showInformationMessage', async (infos) => {
-        // Cursor on a `let` statement runs nothing and shows the info message.
-        editor.selection = new vscode.Selection(0, 4, 0, 4);
-        assert.equal(await vscode.commands.executeCommand('datascript.runStatement'), undefined);
-        assert.equal(api.lastRun(), previous);
-
-        // Cursor on a blank line (after `let` or between queries) runs nothing and shows the info message.
-        editor.selection = new vscode.Selection(1, 0, 1, 0);
-        assert.equal(await vscode.commands.executeCommand('datascript.runStatement'), undefined);
-        assert.equal(api.lastRun(), previous);
-
-        editor.selection = new vscode.Selection(3, 0, 3, 0);
-        assert.equal(await vscode.commands.executeCommand('datascript.runStatement'), undefined);
-        assert.equal(api.lastRun(), previous);
-
-        assert.deepEqual(
-          infos.map((m) => m.message),
-          [expectedInfo, expectedInfo, expectedInfo],
+      it('renders an ECharts canvas for `render` queries without emitting DS5001', async () => {
+        const document = await open(
+          'panel-chart.ds',
+          "from 'orders.csv' | project customer_id, amount | sort by customer_id asc | render barchart with (title = \"Sales\")\n",
         );
+        await waitForCodes(document.uri, []);
+        const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(record.target, 'panel');
+        assert.equal(record.outcome, 'ok');
+        const summary = await api.waitForPanelRender(
+          record.runId,
+          (s) => s.status === 'done' && s.hasChartCanvas,
+        );
+        assert.equal(summary.activeView, 'chart');
+        assert.equal(summary.renderKind, 'barchart');
+        assert.equal(summary.hasChartCanvas, true);
+        assert.deepEqual(summary.diagnosticCodes, []);
+      });
 
-        // Cursor on line 2 of the multi-line query runs that query with no info message.
-        infos.length = 0;
-        editor.selection = new vscode.Selection(5, 5, 5, 5);
-        const line2 = (await vscode.commands.executeCommand(
-          'datascript.runStatement',
-        )) as RunRecord;
-        assert.equal(line2.outcome, 'ok');
-        assert.equal(line2.statement, 2);
-        assert.equal(line2.output, 'order_id\nlong\n--------\n       2\n');
-        assert.deepEqual(infos, []);
+      it('shows compact sub-tabs for multi-statement runs and supports single-statement CodeLens', async () => {
+        const multi =
+          "from 'orders.csv' | count;\n" +
+          "from 'orders.csv' | project customer_id, amount | render barchart with (title = \"By Customer\")\n";
+        const document = await open('panel-multi.ds', multi);
+        await waitForCodes(document.uri, []);
+        const whole = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(whole.outcome, 'ok');
+        const wholeSummary = await api.waitForPanelRender(whole.runId, (s) => s.status === 'done');
+        assert.equal(wholeSummary.resultCount, 2);
+        assert.deepEqual(wholeSummary.subTabTitles, ['Result 1', 'By Customer']);
+        assert.equal(wholeSummary.activeView, 'grid');
 
-        // Cursor on line 3 of the multi-line query runs the same query.
-        editor.selection = new vscode.Selection(6, 5, 6, 5);
-        const line3 = (await vscode.commands.executeCommand(
-          'datascript.runStatement',
+        const [, , second] = await codeLenses(document.uri);
+        const cmd = second.command!;
+        const single = (await vscode.commands.executeCommand(
+          cmd.command,
+          ...(cmd.arguments ?? []),
         )) as RunRecord;
-        assert.equal(line3.outcome, 'ok');
-        assert.equal(line3.statement, 2);
-        assert.equal(line3.output, 'order_id\nlong\n--------\n       2\n');
-        assert.deepEqual(infos, []);
+        assert.equal(single.outcome, 'ok');
+        assert.equal(single.statement, 2);
+        const singleSummary = await api.waitForPanelRender(
+          single.runId,
+          (s) => s.status === 'done' && s.hasChartCanvas,
+        );
+        assert.equal(singleSummary.resultCount, 1);
+        assert.equal(singleSummary.activeView, 'chart');
+        assert.equal(singleSummary.renderKind, 'barchart');
+      });
+
+      it('truncates large results according to datascript.run.panelMaxRows with DS4060', async () => {
+        write('panel-many.csv', 'n\n1\n2\n3\n4\n5\n');
+        const document = await open('panel-trunc.ds', "from 'panel-many.csv' | sort by n asc\n");
+        await waitForCodes(document.uri, []);
+        const config = vscode.workspace.getConfiguration('datascript.run');
+        await config.update('panelMaxRows', 2, vscode.ConfigurationTarget.Workspace);
+        try {
+          const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+          assert.equal(record.outcome, 'ok');
+          const summary = await api.waitForPanelRender(record.runId, (s) => s.status === 'done');
+          assert.equal(summary.decodedRows, 2);
+          assert.equal(summary.truncated, true);
+          assert.match(summary.truncationText ?? '', /Showing first 2 rows/);
+          assert.deepEqual(summary.diagnosticCodes, ['DS4060']);
+        } finally {
+          await config.update('panelMaxRows', undefined, vscode.ConfigurationTarget.Workspace);
+        }
+      });
+
+      it('shows compile errors and runtime errors as diagnostic cards and publishes runtime diagnostics', async () => {
+        const bad = await open('panel-compile-err.ds', "from 'orders.csv' | project amout\n");
+        await waitForCodes(bad.uri, ['DS1001']);
+        const failed = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(failed.outcome, 'failed');
+        const badSummary = await api.waitForPanelRender(failed.runId, (s) => s.status === 'error');
+        assert.deepEqual(badSummary.diagnosticCodes, ['DS1001']);
+
+        write('panel-big.csv', 'x\n1\n10000\n');
+        const rt = await open(
+          'panel-overflow.ds',
+          "from 'panel-big.csv' | extend y = x * 1000000000000000\n",
+        );
+        await waitForCodes(rt.uri, []);
+        const rtRecord = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(rtRecord.outcome, 'failed');
+        const rtSummary = await api.waitForPanelRender(rtRecord.runId, (s) => s.status === 'error');
+        assert.deepEqual(rtSummary.diagnosticCodes, ['DS4003']);
+        await waitForCodes(rt.uri, ['DS4003']);
+
+        const editor = await vscode.window.showTextDocument(rt);
+        await editor.edit((edit) => edit.replace(new vscode.Range(0, 38, 0, 54), '2'));
+        await waitForCodes(rt.uri, []);
+      });
+
+      describe('cancellation', () => {
+        const slow = "from 'panel-huge.csv' | summarize n = count() by k = x % 1000 | sort by k\n";
+
+        before(() => {
+          const rows = Array.from({ length: 3_000_000 }, (_, i) => i).join('\n');
+          write('panel-huge.csv', `x\n${rows}\n`);
+        });
+
+        it('cancels a panel run via datascript.cancelRun', async () => {
+          const document = await open('panel-cancel.ds', slow);
+          const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          await sleep(200);
+          await vscode.commands.executeCommand('datascript.cancelRun');
+          const record = (await running) as RunRecord;
+          assert.equal(record.outcome, 'cancelled');
+          const summary = await api.waitForPanelRender(record.runId, (s) => s.status === 'cancelled');
+          assert.equal(summary.status, 'cancelled');
+        });
+
+        it('cancels a panel run when the results panel is closed and reopens cleanly later', async () => {
+          const document = await open('panel-close.ds', slow);
+          const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          await sleep(200);
+          api.closePanel();
+          const record = (await running) as RunRecord;
+          assert.equal(record.outcome, 'cancelled');
+          assert.equal(api.isPanelOpen(), false);
+
+          const followUp = await open('panel-reopen.ds', "from 'orders.csv' | count\n");
+          const ok = (await vscode.commands.executeCommand(
+            'datascript.runFile',
+            followUp.uri.toString(),
+          )) as RunRecord;
+          assert.equal(ok.outcome, 'ok');
+          assert.equal(api.isPanelOpen(), true);
+          const summary = await api.waitForPanelRender(ok.runId, (s) => s.status === 'done');
+          assert.equal(summary.decodedRows, 1);
+        });
+
+        it('cancels the previous panel run of a document when it runs again', async () => {
+          const document = await open('panel-again.ds', slow);
+          const first = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          await sleep(200);
+          const second = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          assert.equal(((await first) as RunRecord).outcome, 'cancelled');
+          const secondRecord = (await second) as RunRecord;
+          assert.equal(secondRecord.outcome, 'ok');
+          const summary = await api.waitForPanelRender(
+            secondRecord.runId,
+            (s) => s.status === 'done',
+          );
+          assert.equal(summary.decodedRows, 1000);
+        });
       });
     });
 
-    it('cuts terminal output according to datascript.run.maxRows', async () => {
-      write('many.csv', 'n\n1\n2\n3\n4\n5\n');
-      const document = await open('max-rows.ds', "from 'many.csv' | sort by n asc\n");
-      await waitForCodes(document.uri, []);
-      const config = vscode.workspace.getConfiguration('datascript.run');
-      await config.update('maxRows', 2, vscode.ConfigurationTarget.Workspace);
-      try {
+    describe('terminal output (datascript.run.output = "terminal")', () => {
+      before(async () => {
+        await vscode.workspace
+          .getConfiguration('datascript.run')
+          .update('output', 'terminal', vscode.ConfigurationTarget.Workspace);
+      });
+
+      after(async () => {
+        await vscode.workspace
+          .getConfiguration('datascript.run')
+          .update('output', undefined, vscode.ConfigurationTarget.Workspace);
+      });
+
+      it('shows a Run CodeLens over each query statement', async () => {
+        const document = await open('lenses.ds', program);
+        await waitForCodes(document.uri, []);
+        const lenses = await codeLenses(document.uri);
+        assert.deepEqual(
+          lenses.map((lens) => [lens.range.start.line, lens.command?.title, lens.command?.arguments]),
+          [
+            [1, '▶ Run', [document.uri.toString(), 1]],
+            [1, '▶ Run file', [document.uri.toString()]],
+            [2, '▶ Run', [document.uri.toString(), 2]],
+          ],
+        );
+      });
+
+      it('runs a statement from its CodeLens, with the lets it needs', async () => {
+        const document = await open('statement.ds', program);
+        const [, , second] = await codeLenses(document.uri);
+        const command = second.command!;
+        const record = (await vscode.commands.executeCommand(
+          command.command,
+          ...(command.arguments ?? []),
+        )) as RunRecord;
+        assert.equal(record.outcome, 'ok');
+        assert.equal(record.output, 'order_id\nlong\n--------\n       2\n');
+        assert.match(record.terminalText, /^\x1b\[1m▶ statement\.ds \(statement 2\)/);
+        assert.match(record.terminalText, /Done in \d+\.\d\d s\./);
+        assert.deepEqual(api.lastRun(), record);
+      });
+
+      it('runs the whole file, and the statement at the cursor', async () => {
+        const document = await open('file.ds', program);
         const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
         assert.equal(record.outcome, 'ok');
-        assert.equal(
-          record.output,
-          'n\nlong\n----\n   1\n   2\n… 3 more rows (show them with --max-rows 5)\n',
-        );
-        assert.match(record.terminalText, /… 3 more rows \(show them with --max-rows 5\)/);
-      } finally {
-        await config.update('maxRows', undefined, vscode.ConfigurationTarget.Workspace);
-      }
-      const full = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
-      assert.equal(full.outcome, 'ok');
-      assert.doesNotMatch(full.output, /more rows/);
-      assert.match(full.output, /   5\n$/);
-    });
+        assert.match(record.output, /^== query 1 \(line 2\) ==\n/);
+        assert.match(record.output, /== query 2 \(line 3\) ==\n/);
 
-    it('shows a compile error (DS1001) and chart info (DS5001) in the terminal', async () => {
-      const bad = await open('compile-error.ds', "from 'orders.csv' | project amout\n");
-      await waitForCodes(bad.uri, ['DS1001']);
-      const failed = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
-      assert.equal(failed.outcome, 'failed');
-      assert.match(failed.output, /error\[DS1001\]/);
-      assert.match(failed.terminalText, /error\[DS1001\]/);
-      assert.match(failed.terminalText, /Failed after \d+\.\d\d s\./);
-
-      const chart = await open(
-        'chart.ds',
-        "from 'orders.csv' | project customer_id, amount | sort by customer_id asc | render barchart\n",
-      );
-      await waitForCodes(chart.uri, []);
-      const rendered = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
-      assert.equal(rendered.outcome, 'ok');
-      assert.match(rendered.output, /info\[DS5001\]/);
-      assert.match(rendered.terminalText, /info\[DS5001\]/);
-      assert.match(rendered.output, /c-1\s+\|\s+10\.5/);
-      assert.match(rendered.terminalText, /Done in \d+\.\d\d s\./);
-    });
-
-    it('runs unsaved edits', async () => {
-      const document = await open('unsaved.ds', "from 'orders.csv' | count\n");
-      const editor = await vscode.window.showTextDocument(document);
-      await editor.edit((edit) =>
-        edit.replace(new vscode.Range(0, 20, 0, 25), 'summarize total = sum(amount)'),
-      );
-      assert.equal(document.isDirty, true);
-      const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
-      assert.equal(record.output, 'total\nreal\n-----\n 30.5\n');
-    });
-
-    it('shows a runtime error in the terminal and as a diagnostic', async () => {
-      write('big.csv', 'x\n1\n10000\n');
-      const document = await open(
-        'overflow.ds',
-        "from 'big.csv' | extend y = x * 1000000000000000\n",
-      );
-      await waitForCodes(document.uri, []);
-      const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
-      assert.equal(record.outcome, 'failed');
-      assert.match(record.output, /error\[DS4003\]/);
-      assert.match(record.terminalText, /Failed after/);
-      await waitForCodes(document.uri, ['DS4003']);
-
-      // The next check after an edit clears it.
-      const editor = await vscode.window.showTextDocument(document);
-      await editor.edit((edit) => edit.replace(new vscode.Range(0, 32, 0, 48), '2'));
-      await waitForCodes(document.uri, []);
-    });
-
-    describe('cancellation', () => {
-      // A query slow enough to cancel: a few million rows, read in full.
-      const slow = "from 'huge.csv' | summarize n = count() by k = x % 1000 | sort by k\n";
-
-      before(() => {
-        const rows = Array.from({ length: 3_000_000 }, (_, i) => i).join('\n');
-        write('huge.csv', `x\n${rows}\n`);
-      });
-
-      it('stops a run when the user presses Ctrl+C in the terminal', async () => {
-        const document = await open('cancel.ds', slow);
-        const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
-        const terminal = await terminalNamed('DataScript');
-        await sleep(200);
-        terminal.sendText('\x03', false);
-        const record = (await running) as RunRecord;
-        assert.equal(record.outcome, 'cancelled', record.terminalText);
-        assert.match(record.terminalText, /Cancelled after/);
-      });
-
-      it('cancels the previous run of a document when it runs again', async () => {
-        const document = await open('again.ds', slow);
-        const first = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
-        await sleep(200);
-        const second = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
-        const firstRecord = (await first) as RunRecord;
-        assert.equal(firstRecord.outcome, 'cancelled', firstRecord.terminalText);
-        assert.equal(((await second) as RunRecord).outcome, 'ok');
-      });
-
-      it('cancels a run when the user closes the DataScript terminal', async () => {
-        const document = await open('close-terminal.ds', slow);
-        const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
-        const terminal = await terminalNamed('DataScript');
-        await sleep(200);
-        terminal.show(false);
-        await vscode.commands.executeCommand('workbench.action.terminal.kill');
-        const record = (await running) as RunRecord;
-        assert.equal(record.outcome, 'cancelled', record.terminalText);
-        assert.match(record.terminalText, /Cancelled after/);
-
-        // A later run opens a fresh DataScript terminal and succeeds.
-        const followUp = await open('after-close.ds', "from 'orders.csv' | count\n");
-        const ok = (await vscode.commands.executeCommand(
-          'datascript.runFile',
-          followUp.uri.toString(),
+        const editor = await vscode.window.showTextDocument(document);
+        editor.selection = new vscode.Selection(1, 5, 1, 5);
+        const atCursor = (await vscode.commands.executeCommand(
+          'datascript.runStatement',
         )) as RunRecord;
-        assert.equal(ok.outcome, 'ok');
-        const reopened = await terminalNamed('DataScript');
-        assert.notEqual(reopened, terminal);
+        assert.equal(atCursor.statement, 1);
+        assert.equal(atCursor.output, 'count\nlong\n-----\n    2\n');
+      });
+
+      it('runs nothing on a let or blank line, and runs a multi-line query from line 2 or later', async () => {
+        const multiline =
+          "let big = from 'orders.csv' | where amount > 15;\n" +
+          '\n' +
+          "from 'orders.csv' | count;\n" +
+          '\n' +
+          'from big\n' +
+          '| project order_id\n' +
+          '| sort by order_id asc\n';
+        const document = await open('cursor.ds', multiline);
+        await waitForCodes(document.uri, []);
+        const editor = await vscode.window.showTextDocument(document);
+        const previous = api.lastRun();
+        const expectedInfo =
+          'Put the cursor in a query statement to run it. `let` statements run with the queries that use them.';
+
+        await captureMessages('showInformationMessage', async (infos) => {
+          // Cursor on a `let` statement runs nothing and shows the info message.
+          editor.selection = new vscode.Selection(0, 4, 0, 4);
+          assert.equal(await vscode.commands.executeCommand('datascript.runStatement'), undefined);
+          assert.equal(api.lastRun(), previous);
+
+          // Cursor on a blank line (after `let` or between queries) runs nothing and shows the info message.
+          editor.selection = new vscode.Selection(1, 0, 1, 0);
+          assert.equal(await vscode.commands.executeCommand('datascript.runStatement'), undefined);
+          assert.equal(api.lastRun(), previous);
+
+          editor.selection = new vscode.Selection(3, 0, 3, 0);
+          assert.equal(await vscode.commands.executeCommand('datascript.runStatement'), undefined);
+          assert.equal(api.lastRun(), previous);
+
+          assert.deepEqual(
+            infos.map((m) => m.message),
+            [expectedInfo, expectedInfo, expectedInfo],
+          );
+
+          // Cursor on line 2 of the multi-line query runs that query with no info message.
+          infos.length = 0;
+          editor.selection = new vscode.Selection(5, 5, 5, 5);
+          const line2 = (await vscode.commands.executeCommand(
+            'datascript.runStatement',
+          )) as RunRecord;
+          assert.equal(line2.outcome, 'ok');
+          assert.equal(line2.statement, 2);
+          assert.equal(line2.output, 'order_id\nlong\n--------\n       2\n');
+          assert.deepEqual(infos, []);
+
+          // Cursor on line 3 of the multi-line query runs the same query.
+          editor.selection = new vscode.Selection(6, 5, 6, 5);
+          const line3 = (await vscode.commands.executeCommand(
+            'datascript.runStatement',
+          )) as RunRecord;
+          assert.equal(line3.outcome, 'ok');
+          assert.equal(line3.statement, 2);
+          assert.equal(line3.output, 'order_id\nlong\n--------\n       2\n');
+          assert.deepEqual(infos, []);
+        });
+      });
+
+      it('cuts terminal output according to datascript.run.maxRows', async () => {
+        write('many.csv', 'n\n1\n2\n3\n4\n5\n');
+        const document = await open('max-rows.ds', "from 'many.csv' | sort by n asc\n");
+        await waitForCodes(document.uri, []);
+        const config = vscode.workspace.getConfiguration('datascript.run');
+        await config.update('maxRows', 2, vscode.ConfigurationTarget.Workspace);
+        try {
+          const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+          assert.equal(record.outcome, 'ok');
+          assert.equal(
+            record.output,
+            'n\nlong\n----\n   1\n   2\n… 3 more rows (show them with --max-rows 5)\n',
+          );
+          assert.match(record.terminalText, /… 3 more rows \(show them with --max-rows 5\)/);
+        } finally {
+          await config.update('maxRows', undefined, vscode.ConfigurationTarget.Workspace);
+        }
+        const full = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(full.outcome, 'ok');
+        assert.doesNotMatch(full.output, /more rows/);
+        assert.match(full.output, /   5\n$/);
+      });
+
+      it('shows a compile error (DS1001) and chart info (DS5001) in the terminal', async () => {
+        const bad = await open('compile-error.ds', "from 'orders.csv' | project amout\n");
+        await waitForCodes(bad.uri, ['DS1001']);
+        const failed = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(failed.outcome, 'failed');
+        assert.match(failed.output, /error\[DS1001\]/);
+        assert.match(failed.terminalText, /error\[DS1001\]/);
+        assert.match(failed.terminalText, /Failed after \d+\.\d\d s\./);
+
+        const chart = await open(
+          'chart.ds',
+          "from 'orders.csv' | project customer_id, amount | sort by customer_id asc | render barchart\n",
+        );
+        await waitForCodes(chart.uri, []);
+        const rendered = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(rendered.outcome, 'ok');
+        assert.match(rendered.output, /info\[DS5001\]/);
+        assert.match(rendered.terminalText, /info\[DS5001\]/);
+        assert.match(rendered.output, /c-1\s+\|\s+10\.5/);
+        assert.match(rendered.terminalText, /Done in \d+\.\d\d s\./);
+      });
+
+      it('runs unsaved edits', async () => {
+        const document = await open('unsaved.ds', "from 'orders.csv' | count\n");
+        const editor = await vscode.window.showTextDocument(document);
+        await editor.edit((edit) =>
+          edit.replace(new vscode.Range(0, 20, 0, 25), 'summarize total = sum(amount)'),
+        );
+        assert.equal(document.isDirty, true);
+        const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(record.output, 'total\nreal\n-----\n 30.5\n');
+      });
+
+      it('shows a runtime error in the terminal and as a diagnostic', async () => {
+        write('big.csv', 'x\n1\n10000\n');
+        const document = await open(
+          'overflow.ds',
+          "from 'big.csv' | extend y = x * 1000000000000000\n",
+        );
+        await waitForCodes(document.uri, []);
+        const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(record.outcome, 'failed');
+        assert.match(record.output, /error\[DS4003\]/);
+        assert.match(record.terminalText, /Failed after/);
+        await waitForCodes(document.uri, ['DS4003']);
+
+        // The next check after an edit clears it.
+        const editor = await vscode.window.showTextDocument(document);
+        await editor.edit((edit) => edit.replace(new vscode.Range(0, 32, 0, 48), '2'));
+        await waitForCodes(document.uri, []);
+      });
+
+      describe('cancellation', () => {
+        // A query slow enough to cancel: a few million rows, read in full.
+        const slow = "from 'huge.csv' | summarize n = count() by k = x % 1000 | sort by k\n";
+
+        before(() => {
+          const rows = Array.from({ length: 3_000_000 }, (_, i) => i).join('\n');
+          write('huge.csv', `x\n${rows}\n`);
+        });
+
+        it('stops a run when the user presses Ctrl+C in the terminal', async () => {
+          const document = await open('cancel.ds', slow);
+          const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          const terminal = await terminalNamed('DataScript');
+          await sleep(200);
+          terminal.sendText('\x03', false);
+          const record = (await running) as RunRecord;
+          assert.equal(record.outcome, 'cancelled', record.terminalText);
+          assert.match(record.terminalText, /Cancelled after/);
+        });
+
+        it('cancels the previous run of a document when it runs again', async () => {
+          const document = await open('again.ds', slow);
+          const first = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          await sleep(200);
+          const second = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          const firstRecord = (await first) as RunRecord;
+          assert.equal(firstRecord.outcome, 'cancelled', firstRecord.terminalText);
+          assert.equal(((await second) as RunRecord).outcome, 'ok');
+        });
+
+        it('cancels a run when the user closes the DataScript terminal', async () => {
+          const document = await open('close-terminal.ds', slow);
+          const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          const terminal = await terminalNamed('DataScript');
+          await sleep(200);
+          terminal.show(false);
+          await vscode.commands.executeCommand('workbench.action.terminal.kill');
+          const record = (await running) as RunRecord;
+          assert.equal(record.outcome, 'cancelled', record.terminalText);
+          assert.match(record.terminalText, /Cancelled after/);
+
+          // A later run opens a fresh DataScript terminal and succeeds.
+          const followUp = await open('after-close.ds', "from 'orders.csv' | count\n");
+          const ok = (await vscode.commands.executeCommand(
+            'datascript.runFile',
+            followUp.uri.toString(),
+          )) as RunRecord;
+          assert.equal(ok.outcome, 'ok');
+          const reopened = await terminalNamed('DataScript');
+          assert.notEqual(reopened, terminal);
+        });
       });
     });
   });
