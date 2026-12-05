@@ -15,6 +15,11 @@ import type {
   SaveQueueState,
 } from "../runtime/index.ts";
 import type { CodeMirrorHandle } from "./CodeMirrorEditor.tsx";
+import {
+  applyCellStructureUndo,
+  pushCellUndoEntry,
+  type CellStructureUndoEntry,
+} from "./cellStructureUndo.ts";
 import { basenamePosix } from "./paths.ts";
 import {
   applyAddCell,
@@ -223,6 +228,23 @@ export interface SaveActiveTabOptions {
   readonly onOpenSaveScratchpad: () => void;
 }
 
+export interface CellClipboardItem {
+  readonly kind: CellKind;
+  readonly text: string;
+}
+
+export interface AddCellOptions {
+  /** Whether to focus the new cell's editor (`"editor"`, default) or keep Command Mode frame focus (`"frame"`). */
+  readonly focusMode?: "editor" | "frame";
+}
+
+export interface ConvertCellKindOptions {
+  /** Whether to focus the converted cell's editor (`"editor"`, default) or keep Command Mode frame focus (`"frame"`). */
+  readonly focusMode?: "editor" | "frame";
+  /** For conversions to Markdown: whether to open directly in edit mode (defaults to `true` for editor mode, `false` for frame mode). */
+  readonly editing?: boolean;
+}
+
 export interface OpenTabsState {
   readonly tabs: readonly OpenTab[];
   readonly tabsRef: RefObject<OpenTab[]>;
@@ -230,6 +252,8 @@ export interface OpenTabsState {
   readonly activeTabIdRef: RefObject<string>;
   readonly activeTab: OpenTab;
   readonly pendingDiscardTab: PendingDiscardTab | null;
+  readonly cellClipboard: CellClipboardItem | null;
+  readonly canUndoCellStructure: (tabId: string) => boolean;
   readonly saveQueues: SaveQueuesHandle;
   readonly editorStateCacheRef: RefObject<Map<string, EditorState>>;
   readonly editorDiagnosticsCacheRef: RefObject<
@@ -241,6 +265,7 @@ export interface OpenTabsState {
   readonly updateTabs: (updater: (prev: OpenTab[]) => OpenTab[]) => void;
   readonly activateTab: (tabId: string) => void;
   readonly disposeTabResources: (tab: OpenTab) => void;
+  readonly clearCellUndoHistory: (tabId: string) => void;
   readonly fetchIntoTab: (tabId: string, filePath: string) => Promise<void>;
   readonly requestEditorFocus: (editorId: string) => void;
   readonly scrollTabToTop: (tabId: string) => void;
@@ -271,8 +296,9 @@ export interface OpenTabsState {
     tabId: string,
     kind: CellKind,
     afterIndex?: number,
-  ) => void;
-  readonly handleDeleteCell: (tabId: string, cellId: string) => void;
+    options?: AddCellOptions,
+  ) => string | null;
+  readonly handleDeleteCell: (tabId: string, cellId: string) => string | null;
   readonly handleMoveCell: (
     tabId: string,
     fromIndex: number,
@@ -282,7 +308,18 @@ export interface OpenTabsState {
     tabId: string,
     cellId: string,
     nextKind: CellKind,
+    options?: ConvertCellKindOptions,
   ) => void;
+  readonly handleCopyCell: (tabId: string, cellId: string) => CellKind | null;
+  readonly handleCutCell: (tabId: string, cellId: string) => string | null;
+  readonly handlePasteCell: (
+    tabId: string,
+    afterIndex?: number,
+    options?: AddCellOptions,
+  ) => string | null;
+  readonly handleUndoCellStructure: (
+    tabId: string,
+  ) => { readonly focusCellId: string | null; readonly announcement: string } | null;
   readonly handleSetCellEditing: (
     tabId: string,
     cellId: string,
@@ -331,6 +368,50 @@ export function useOpenTabs({
 
   // Track tabs currently flushing before close to ignore duplicate Close clicks.
   const closingTabIdsRef = useRef<Set<string>>(new Set());
+  // Per-tab cell structure undo stacks (Command Mode `z`, WEB_UI.md §5).
+  const cellUndoByTabRef = useRef<Map<string, CellStructureUndoEntry[]>>(
+    new Map(),
+  );
+  const [cellUndoCountsByTab, setCellUndoCountsByTab] = useState<
+    Readonly<Record<string, number>>
+  >({});
+  // In-memory cell clipboard shared across open notebook/scratchpad tabs (`x` / `c` / `v`).
+  const [cellClipboard, setCellClipboardState] =
+    useState<CellClipboardItem | null>(null);
+  const cellClipboardRef = useRef<CellClipboardItem | null>(null);
+  cellClipboardRef.current = cellClipboard;
+
+  const setCellClipboard = useCallback((next: CellClipboardItem | null) => {
+    cellClipboardRef.current = next;
+    setCellClipboardState(next);
+  }, []);
+
+  const pushCellUndo = useCallback(
+    (tabId: string, entry: CellStructureUndoEntry) => {
+      const prev = cellUndoByTabRef.current.get(tabId) ?? [];
+      const next = pushCellUndoEntry(prev, entry);
+      cellUndoByTabRef.current.set(tabId, next);
+      setCellUndoCountsByTab((counts) => ({ ...counts, [tabId]: next.length }));
+    },
+    [],
+  );
+
+  const clearCellUndoHistory = useCallback((tabId: string) => {
+    cellUndoByTabRef.current.delete(tabId);
+    setCellUndoCountsByTab((counts) => {
+      if (!(tabId in counts)) {
+        return counts;
+      }
+      const next = { ...counts };
+      delete next[tabId];
+      return next;
+    });
+  }, []);
+
+  const canUndoCellStructure = useCallback(
+    (tabId: string) => (cellUndoCountsByTab[tabId] ?? 0) > 0,
+    [cellUndoCountsByTab],
+  );
   // Per-tab load generation counter so superseded `fetchIntoTab` calls never overwrite or re-fetch.
   const loadGenByTabRef = useRef<Map<string, number>>(new Map());
   // Shared CodeMirror EditorState cache (preserves undo/redo history across tab switches)
@@ -410,6 +491,7 @@ export function useOpenTabs({
     (tab: OpenTab) => {
       saveQueues.dispose(tab.id);
       closingTabIdsRef.current.delete(tab.id);
+      clearCellUndoHistory(tab.id);
       loadGenByTabRef.current.set(
         tab.id,
         (loadGenByTabRef.current.get(tab.id) ?? 0) + 1,
@@ -422,7 +504,7 @@ export function useOpenTabs({
       editorDiagnosticsCacheRef.current.delete(tab.scriptEditorId);
       scrollTopCacheRef.current.delete(tab.id);
     },
-    [saveQueues],
+    [saveQueues, clearCellUndoHistory],
   );
 
   // ---------------------------------------------------------------------------
@@ -433,6 +515,7 @@ export function useOpenTabs({
     async (tabId: string, filePath: string) => {
       const loadGen = (loadGenByTabRef.current.get(tabId) ?? 0) + 1;
       loadGenByTabRef.current.set(tabId, loadGen);
+      clearCellUndoHistory(tabId);
 
       updateTabs((prev) =>
         prev.map((t) =>
@@ -520,7 +603,7 @@ export function useOpenTabs({
         );
       }
     },
-    [runtime, updateTabs, saveQueues],
+    [runtime, updateTabs, saveQueues, clearCellUndoHistory],
   );
 
   const handleSelectTab = useCallback(
@@ -833,13 +916,25 @@ export function useOpenTabs({
   );
 
   const handleAddCell = useCallback(
-    (tabId: string, kind: CellKind, afterIndex?: number) => {
+    (
+      tabId: string,
+      kind: CellKind,
+      afterIndex?: number,
+      options?: AddCellOptions,
+    ): string | null => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
       if (!tab) {
-        return;
+        return null;
       }
       const { nextCells, newCell } = applyAddCell(tab.cells, kind, afterIndex);
-      pendingFocusEditorIdRef.current = newCell.id;
+      pushCellUndo(tabId, {
+        kind: "insert",
+        cellId: newCell.id,
+        prevActiveCellId: tab.activeCellId,
+      });
+      if ((options?.focusMode ?? "editor") === "editor") {
+        pendingFocusEditorIdRef.current = newCell.id;
+      }
       updateTabs((prev) =>
         prev.map((t) =>
           t.id === tabId
@@ -848,20 +943,29 @@ export function useOpenTabs({
         ),
       );
       saveQueues.enqueueNotebook(tabId, nextCells);
+      return newCell.id;
     },
-    [updateTabs, saveQueues],
+    [pushCellUndo, updateTabs, saveQueues],
   );
 
   const handleDeleteCell = useCallback(
-    (tabId: string, cellId: string) => {
+    (tabId: string, cellId: string): string | null => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
       if (!tab) {
-        return;
+        return null;
       }
+      const idx = tab.cells.findIndex((c) => c.id === cellId);
+      const deletedCell = idx >= 0 ? tab.cells[idx] : undefined;
       const result = applyDeleteCell(tab.cells, tab.activeCellId, cellId);
-      if (!result) {
-        return;
+      if (!result || !deletedCell) {
+        return null;
       }
+      pushCellUndo(tabId, {
+        kind: "delete",
+        cell: deletedCell,
+        index: idx,
+        prevActiveCellId: tab.activeCellId,
+      });
       editorStateCacheRef.current.delete(cellId);
       editorDiagnosticsCacheRef.current.delete(cellId);
       updateTabs((prev) =>
@@ -876,8 +980,9 @@ export function useOpenTabs({
         ),
       );
       saveQueues.enqueueNotebook(tabId, result.nextCells);
+      return result.nextActiveCellId;
     },
-    [updateTabs, saveQueues],
+    [pushCellUndo, updateTabs, saveQueues],
   );
 
   const handleMoveCell = useCallback(
@@ -891,6 +996,14 @@ export function useOpenTabs({
         return;
       }
       const movedCell = nextCells[toIndex];
+      if (movedCell) {
+        pushCellUndo(tabId, {
+          kind: "move",
+          cellId: movedCell.id,
+          fromIndex,
+          toIndex,
+        });
+      }
       updateTabs((prev) =>
         prev.map((t) =>
           t.id === tabId
@@ -904,25 +1017,173 @@ export function useOpenTabs({
       );
       saveQueues.enqueueNotebook(tabId, nextCells);
     },
-    [updateTabs, saveQueues],
+    [pushCellUndo, updateTabs, saveQueues],
   );
 
   const handleConvertCellKind = useCallback(
-    (tabId: string, cellId: string, nextKind: CellKind) => {
+    (
+      tabId: string,
+      cellId: string,
+      nextKind: CellKind,
+      options?: ConvertCellKindOptions,
+    ) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
       if (!tab) {
         return;
       }
-      const nextCells = applyConvertCellKind(tab.cells, cellId, nextKind);
+      const existing = tab.cells.find((c) => c.id === cellId);
+      if (!existing || existing.kind === nextKind) {
+        return;
+      }
+      const focusMode = options?.focusMode ?? "editor";
+      const editing = options?.editing ?? focusMode === "editor";
+      const nextCells = applyConvertCellKind(tab.cells, cellId, nextKind, {
+        editing,
+      });
       if (!nextCells) {
         return;
       }
-      // Keep editor focus after converting between DataScript and Markdown.
-      pendingFocusEditorIdRef.current = cellId;
+      pushCellUndo(tabId, {
+        kind: "convert",
+        cellId,
+        prevKind: existing.kind,
+        prevEditing: existing.editing,
+      });
+      if (focusMode === "editor") {
+        // Keep editor focus after converting between DataScript and Markdown from buttons/menus.
+        pendingFocusEditorIdRef.current = cellId;
+      }
       updateTabs((prev) =>
         prev.map((t) => (t.id === tabId ? { ...t, cells: nextCells } : t)),
       );
       saveQueues.enqueueNotebook(tabId, nextCells);
+    },
+    [pushCellUndo, updateTabs, saveQueues],
+  );
+
+  const handleCopyCell = useCallback(
+    (tabId: string, cellId: string): CellKind | null => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      const cell = tab?.cells.find((c) => c.id === cellId);
+      if (!cell) {
+        return null;
+      }
+      setCellClipboard({ kind: cell.kind, text: cell.text });
+      return cell.kind;
+    },
+    [setCellClipboard],
+  );
+
+  const handleCutCell = useCallback(
+    (tabId: string, cellId: string): string | null => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      const cell = tab?.cells.find((c) => c.id === cellId);
+      if (!cell) {
+        return null;
+      }
+      setCellClipboard({ kind: cell.kind, text: cell.text });
+      return handleDeleteCell(tabId, cellId);
+    },
+    [setCellClipboard, handleDeleteCell],
+  );
+
+  const handlePasteCell = useCallback(
+    (
+      tabId: string,
+      afterIndex?: number,
+      options?: AddCellOptions,
+    ): string | null => {
+      const clip = cellClipboardRef.current;
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!clip || !tab || tab.kind === "script") {
+        return null;
+      }
+      const newCell: EditableCell = {
+        id: nextClientId("cell"),
+        kind: clip.kind,
+        text: clip.text,
+        ...(clip.kind === "markdown" ? { editing: false } : {}),
+      };
+      const insertAt =
+        afterIndex !== undefined
+          ? Math.max(0, Math.min(afterIndex + 1, tab.cells.length))
+          : tab.cells.length;
+      const nextCells = [
+        ...tab.cells.slice(0, insertAt),
+        newCell,
+        ...tab.cells.slice(insertAt),
+      ];
+      pushCellUndo(tabId, {
+        kind: "insert",
+        cellId: newCell.id,
+        prevActiveCellId: tab.activeCellId,
+      });
+      if ((options?.focusMode ?? "frame") === "editor") {
+        pendingFocusEditorIdRef.current = newCell.id;
+      }
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId
+            ? { ...t, cells: nextCells, activeCellId: newCell.id }
+            : t,
+        ),
+      );
+      saveQueues.enqueueNotebook(tabId, nextCells);
+      return newCell.id;
+    },
+    [pushCellUndo, updateTabs, saveQueues],
+  );
+
+  const handleUndoCellStructure = useCallback(
+    (
+      tabId: string,
+    ): {
+      readonly focusCellId: string | null;
+      readonly announcement: string;
+    } | null => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab || tab.kind === "script") {
+        return null;
+      }
+      const stack = cellUndoByTabRef.current.get(tabId);
+      if (!stack || stack.length === 0) {
+        return null;
+      }
+      const remaining = [...stack];
+      while (remaining.length > 0) {
+        const entry = remaining.pop()!;
+        const applied = applyCellStructureUndo(tab.cells, entry);
+        if (applied) {
+          cellUndoByTabRef.current.set(tabId, remaining);
+          setCellUndoCountsByTab((counts) => ({
+            ...counts,
+            [tabId]: remaining.length,
+          }));
+          if (entry.kind === "insert") {
+            editorStateCacheRef.current.delete(entry.cellId);
+            editorDiagnosticsCacheRef.current.delete(entry.cellId);
+          }
+          updateTabs((prev) =>
+            prev.map((t) =>
+              t.id === tabId
+                ? {
+                    ...t,
+                    cells: applied.nextCells,
+                    activeCellId: applied.nextActiveCellId,
+                  }
+                : t,
+            ),
+          );
+          saveQueues.enqueueNotebook(tabId, applied.nextCells);
+          return {
+            focusCellId: applied.focusCellId,
+            announcement: applied.announcement,
+          };
+        }
+      }
+      cellUndoByTabRef.current.set(tabId, []);
+      setCellUndoCountsByTab((counts) => ({ ...counts, [tabId]: 0 }));
+      return null;
     },
     [updateTabs, saveQueues],
   );
@@ -1017,6 +1278,8 @@ export function useOpenTabs({
     activeTabIdRef,
     activeTab,
     pendingDiscardTab,
+    cellClipboard,
+    canUndoCellStructure,
     saveQueues,
     editorStateCacheRef,
     editorDiagnosticsCacheRef,
@@ -1026,6 +1289,7 @@ export function useOpenTabs({
     updateTabs,
     activateTab,
     disposeTabResources,
+    clearCellUndoHistory,
     fetchIntoTab,
     requestEditorFocus,
     scrollTabToTop,
@@ -1047,6 +1311,10 @@ export function useOpenTabs({
     handleDeleteCell,
     handleMoveCell,
     handleConvertCellKind,
+    handleCopyCell,
+    handleCutCell,
+    handlePasteCell,
+    handleUndoCellStructure,
     handleSetCellEditing,
     handleDismissQuickPreview,
     handleRegisterEditorHandle,

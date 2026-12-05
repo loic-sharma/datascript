@@ -5,6 +5,8 @@ import {
   ArrowLeftRight,
   ArrowUp,
   Check,
+  ChevronDown,
+  ChevronRight,
   CircleAlert,
   Eye,
   FileCode,
@@ -50,6 +52,8 @@ import {
   FileIcon,
   Icon,
   IconButton,
+  Kbd,
+  KeyHint,
   Menu,
   MenuContent,
   MenuItem,
@@ -73,12 +77,21 @@ import {
   type CodeMirrorHandle,
   type EditorIdeProvider,
 } from "./CodeMirrorEditor.tsx";
+import {
+  DELETE_CHORD_TIMEOUT_MS,
+  resolveCommandModeKey,
+} from "./commandMode.ts";
 import { countDiagnosticsBySeverity } from "./diagnosticMapping.ts";
 import { formatBytes, formatDataFileSnippet } from "./paths.ts";
-import { formatShortcutKeys } from "./platform.ts";
+import {
+  escapeKeyDisplay,
+  formatShortcutKeys,
+  isMacPlatform,
+} from "./platform.ts";
 import { computeAllCellRunFingerprints } from "./statementAnalysis.ts";
 import { resolveDragMove } from "./tabHelpers.ts";
 import type { OpenTab } from "./types.ts";
+import type { AddCellOptions, ConvertCellKindOptions } from "./useOpenTabs.ts";
 import {
   EMPTY_TAB_CHECK_STATE,
   canApplySuggestionForTab,
@@ -108,6 +121,32 @@ function deduplicateRunOutput(
     return output;
   }
   return { ...output, diagnostics: filtered };
+}
+
+/**
+ * Returns true when `NotebookCanvas` renders a collapsible results panel for
+ * `output` (excluding `let`-only validated runs whose only diagnostic is `DS0004`,
+ * and excluding run diagnostics that are already deduplicated against live check).
+ */
+export function hasCollapsibleCellOutput(
+  output: CellRunOutput | null,
+  liveDiagnostics: readonly CellDiagnostic[],
+): boolean {
+  if (!output) {
+    return false;
+  }
+  const deduped = deduplicateRunOutput(output, liveDiagnostics);
+  const visibleRunDiagnostics =
+    deduped.bindingsCount > 0
+      ? deduped.diagnostics.filter((d) => d.code !== "DS0004")
+      : deduped.diagnostics;
+  return (
+    deduped.status === "running" ||
+    deduped.status === "cancelled" ||
+    deduped.results.length > 0 ||
+    visibleRunDiagnostics.length > 0 ||
+    deduped.transportError !== null
+  );
 }
 
 function RunStatusSummary({
@@ -256,19 +295,47 @@ export interface NotebookCanvasProps {
   scrollTopCache: Map<string, number>;
   /** Optional ref exposing the scrollable canvas container to the parent shell. */
   scrollContainerRef?: RefObject<HTMLDivElement | null>;
+  /** Set of cell IDs whose output panel is currently collapsed (Command Mode `o`, M4-05). */
+  collapsedOutputCellIds?: ReadonlySet<string>;
   /** True while a conflict resolution action (`Reload` / `Overwrite`) is in flight. */
   resolvingConflict: "reload" | "overwrite" | null;
   onRegisterEditorHandle: (
     editorId: string,
     handle: CodeMirrorHandle | null,
   ) => void;
+  /** Optional callback registering an imperative helper to focus a cell frame (or empty canvas when `null`) in Command Mode. */
+  onRegisterFocusCellFrame?: (
+    fn: ((cellId: string | null) => void) | null,
+  ) => void;
   onCellChange: (tabId: string, cellId: string, nextText: string) => void;
   onScriptChange: (tabId: string, nextText: string) => void;
   onFocusCell: (tabId: string, cellId: string) => void;
-  onAddCell: (tabId: string, kind: CellKind, afterIndex?: number) => void;
-  onDeleteCell: (tabId: string, cellId: string) => void;
+  onAddCell: (
+    tabId: string,
+    kind: CellKind,
+    afterIndex?: number,
+    options?: AddCellOptions,
+  ) => string | null | void;
+  onDeleteCell: (tabId: string, cellId: string) => string | null | void;
   onMoveCell: (tabId: string, fromIndex: number, toIndex: number) => void;
-  onConvertCellKind: (tabId: string, cellId: string, nextKind: CellKind) => void;
+  onConvertCellKind: (
+    tabId: string,
+    cellId: string,
+    nextKind: CellKind,
+    options?: ConvertCellKindOptions,
+  ) => void;
+  onCopyCell?: (tabId: string, cellId: string) => CellKind | null;
+  onCutCell?: (tabId: string, cellId: string) => string | null;
+  onPasteCell?: (
+    tabId: string,
+    afterIndex?: number,
+    options?: AddCellOptions,
+  ) => string | null;
+  onUndoCellStructure?: (
+    tabId: string,
+  ) => { readonly focusCellId: string | null; readonly announcement: string } | null;
+  onToggleCollapseOutput?: (tabId: string, cellId: string) => void;
+  onOpenShortcutsSheet?: () => void;
   onSetCellEditing: (tabId: string, cellId: string, editing: boolean) => void;
   onApplyFix: (
     tabId: string,
@@ -341,6 +408,10 @@ interface ActiveDragState {
 }
 
 const DRAG_THRESHOLD_PX = 4;
+/** Pointer distance from the scroll container top/bottom edges that triggers drag auto-scroll (M4-15 carry-over). */
+const DRAG_AUTO_SCROLL_EDGE_PX = 48;
+const DRAG_AUTO_SCROLL_MAX_PX_PER_FRAME = 18;
+const EMPTY_COLLAPSED_SET: ReadonlySet<string> = new Set();
 
 function InsertDivider({
   alwaysVisible = false,
@@ -470,8 +541,10 @@ export function NotebookCanvas({
   editorDiagnosticsCache,
   scrollTopCache,
   scrollContainerRef,
+  collapsedOutputCellIds = EMPTY_COLLAPSED_SET,
   resolvingConflict,
   onRegisterEditorHandle,
+  onRegisterFocusCellFrame,
   onCellChange,
   onScriptChange,
   onFocusCell,
@@ -479,6 +552,12 @@ export function NotebookCanvas({
   onDeleteCell,
   onMoveCell,
   onConvertCellKind,
+  onCopyCell,
+  onCutCell,
+  onPasteCell,
+  onUndoCellStructure,
+  onToggleCollapseOutput,
+  onOpenShortcutsSheet,
   onSetCellEditing,
   onApplyFix,
   onJumpToSpan,
@@ -505,10 +584,23 @@ export function NotebookCanvas({
   getIdeProvider,
 }: NotebookCanvasProps) {
   const runCellKeys = useMemo(() => formatShortcutKeys("↵", { mod: true }), []);
+  const shiftEnterKeys = useMemo(
+    () => formatShortcutKeys("↵", { shift: true }),
+    [],
+  );
   const runStmtKeys = useMemo(
     () => formatShortcutKeys("↵", { mod: true, alt: true }),
     [],
   );
+  const moveUpKeys = useMemo(
+    () => formatShortcutKeys("↑", { shift: true }),
+    [],
+  );
+  const moveDownKeys = useMemo(
+    () => formatShortcutKeys("↓", { shift: true }),
+    [],
+  );
+  const escKey = useMemo(() => escapeKeyDisplay(), []);
   const stopKeys = useMemo(() => formatShortcutKeys(".", { mod: true }), []);
 
   const wireCells = useMemo<readonly Cell[]>(
@@ -530,9 +622,21 @@ export function NotebookCanvas({
   const restoringScrollRef = useRef(false);
   const cellNodeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const dragHandleRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const emptyCanvasRef = useRef<HTMLDivElement | null>(null);
   const pendingFocusHandleCellIdRef = useRef<string | null>(null);
+  const pendingFocusFrameCellIdRef = useRef<string | null>(null);
+  const pendingFocusEmptyCanvasRef = useRef(false);
+  const deleteChordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
 
   const [dragState, setDragState] = useState<ActiveDragState | null>(null);
+  const [commandModeCellId, setCommandModeCellId] = useState<string | null>(
+    null,
+  );
+  const [pendingDeleteCellId, setPendingDeleteCellId] = useState<string | null>(
+    null,
+  );
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
 
   // Keep latest tab/callbacks in refs for window pointer listeners during cell dragging.
@@ -580,15 +684,90 @@ export function NotebookCanvas({
     };
   }, [tab.id, tab.loading, scrollTopCache]);
 
-  // Keep keyboard focus on the moved cell's drag handle after keyboard reordering.
+  const clearDeleteChord = useCallback(() => {
+    if (deleteChordTimerRef.current !== null) {
+      clearTimeout(deleteChordTimerRef.current);
+      deleteChordTimerRef.current = null;
+    }
+    setPendingDeleteCellId(null);
+  }, []);
+
+  // Clear pending `d d` delete chord on tab switch or unmount.
   useEffect(() => {
-    const targetId = pendingFocusHandleCellIdRef.current;
-    if (!targetId) {
+    clearDeleteChord();
+    setCommandModeCellId(null);
+    return () => {
+      clearDeleteChord();
+    };
+  }, [tab.id, clearDeleteChord]);
+
+  const focusCellFrameNow = useCallback((cellId: string) => {
+    const node = cellNodeRefs.current.get(cellId);
+    if (!node) {
+      return false;
+    }
+    node.focus();
+    node.scrollIntoView({ block: "nearest" });
+    return true;
+  }, []);
+
+  const focusCellFrame = useCallback(
+    (cellId: string) => {
+      // Focus synchronously when the cell frame is already mounted (closing any Esc -> j/d race),
+      // falling back to a post-commit effect + rAF if the cell is mounting in this render pass.
+      if (focusCellFrameNow(cellId)) {
+        return;
+      }
+      pendingFocusFrameCellIdRef.current = cellId;
+      requestAnimationFrame(() => {
+        if (
+          pendingFocusFrameCellIdRef.current === cellId &&
+          focusCellFrameNow(cellId)
+        ) {
+          pendingFocusFrameCellIdRef.current = null;
+        }
+      });
+    },
+    [focusCellFrameNow],
+  );
+
+  useEffect(() => {
+    if (!onRegisterFocusCellFrame) {
       return;
     }
-    pendingFocusHandleCellIdRef.current = null;
-    dragHandleRefs.current.get(targetId)?.focus();
-  }, [tab.cells]);
+    onRegisterFocusCellFrame((cellId: string | null) => {
+      if (cellId === null) {
+        if (emptyCanvasRef.current) {
+          emptyCanvasRef.current.focus();
+        } else {
+          pendingFocusEmptyCanvasRef.current = true;
+        }
+        return;
+      }
+      focusCellFrame(cellId);
+    });
+    return () => {
+      onRegisterFocusCellFrame(null);
+    };
+  }, [onRegisterFocusCellFrame, focusCellFrame]);
+
+  // Keep keyboard focus on the moved cell's drag handle or Command Mode cell frame after commits.
+  useEffect(() => {
+    const targetHandleId = pendingFocusHandleCellIdRef.current;
+    if (targetHandleId) {
+      pendingFocusHandleCellIdRef.current = null;
+      dragHandleRefs.current.get(targetHandleId)?.focus();
+    }
+    const targetFrameId = pendingFocusFrameCellIdRef.current;
+    if (targetFrameId) {
+      pendingFocusFrameCellIdRef.current = null;
+      focusCellFrameNow(targetFrameId);
+    }
+    if (pendingFocusEmptyCanvasRef.current && tab.cells.length === 0) {
+      pendingFocusEmptyCanvasRef.current = false;
+      emptyCanvasRef.current?.focus();
+    }
+  }, [tab.cells, focusCellFrameNow]);
 
   const handleScroll = () => {
     if (restoringScrollRef.current) {
@@ -599,13 +778,6 @@ export function NotebookCanvas({
       scrollTopCache.set(tab.id, el.scrollTop);
     }
   };
-
-  const focusCellFrame = useCallback((cellId: string) => {
-    // Wait one animation frame so transitioning from edit -> rendered mounts cleanly.
-    requestAnimationFrame(() => {
-      cellNodeRefs.current.get(cellId)?.focus();
-    });
-  }, []);
 
   const handleAdvanceFromCell = useCallback(
     (currentIndex: number) => {
@@ -677,19 +849,14 @@ export function NotebookCanvas({
       const startTabId = tabRef.current.id;
       const startY = e.clientY;
       let started = false;
+      let ended = false;
       let latestDropSlot = fromIndex;
+      let lastPointerY = startY;
+      let autoScrollRafId: number | null = null;
 
-      const onPointerMove = (moveEvent: PointerEvent) => {
-        if (tabRef.current.id !== startTabId) {
-          finish(false);
+      const updateDropSlotFromPointer = (pointerY: number) => {
+        if (ended) {
           return;
-        }
-        if (!started) {
-          if (Math.abs(moveEvent.clientY - startY) < DRAG_THRESHOLD_PX) {
-            return;
-          }
-          started = true;
-          document.body.style.userSelect = "none";
         }
         const liveFromIndex = tabRef.current.cells.findIndex(
           (c) => c.id === cellId,
@@ -698,21 +865,106 @@ export function NotebookCanvas({
           finish(false);
           return;
         }
-        const slot = computeDropSlot(moveEvent.clientY);
+        const slot = computeDropSlot(pointerY);
         latestDropSlot = slot;
         setDragState({ cellId, fromIndex: liveFromIndex, dropSlot: slot });
       };
 
+      const stepAutoScroll = () => {
+        autoScrollRafId = null;
+        if (ended || !started || tabRef.current.id !== startTabId) {
+          return;
+        }
+        const container = scrollRef.current;
+        if (container) {
+          const rect = container.getBoundingClientRect();
+          let delta = 0;
+          if (
+            lastPointerY < rect.top + DRAG_AUTO_SCROLL_EDGE_PX &&
+            container.scrollTop > 0
+          ) {
+            const ratio = Math.min(
+              1,
+              Math.max(
+                0,
+                (rect.top + DRAG_AUTO_SCROLL_EDGE_PX - lastPointerY) /
+                  DRAG_AUTO_SCROLL_EDGE_PX,
+              ),
+            );
+            delta = -Math.max(
+              4,
+              Math.round(ratio * DRAG_AUTO_SCROLL_MAX_PX_PER_FRAME),
+            );
+          } else if (
+            lastPointerY > rect.bottom - DRAG_AUTO_SCROLL_EDGE_PX &&
+            container.scrollTop + container.clientHeight <
+              container.scrollHeight
+          ) {
+            const ratio = Math.min(
+              1,
+              Math.max(
+                0,
+                (lastPointerY - (rect.bottom - DRAG_AUTO_SCROLL_EDGE_PX)) /
+                  DRAG_AUTO_SCROLL_EDGE_PX,
+              ),
+            );
+            delta = Math.max(
+              4,
+              Math.round(ratio * DRAG_AUTO_SCROLL_MAX_PX_PER_FRAME),
+            );
+          }
+
+          if (delta !== 0) {
+            const prevTop = container.scrollTop;
+            container.scrollTop = prevTop + delta;
+            if (container.scrollTop !== prevTop) {
+              updateDropSlotFromPointer(lastPointerY);
+            }
+          }
+        }
+        if (!ended && started && tabRef.current.id === startTabId) {
+          autoScrollRafId = requestAnimationFrame(stepAutoScroll);
+        }
+      };
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        if (ended || tabRef.current.id !== startTabId) {
+          finish(false);
+          return;
+        }
+        lastPointerY = moveEvent.clientY;
+        if (!started) {
+          if (Math.abs(moveEvent.clientY - startY) < DRAG_THRESHOLD_PX) {
+            return;
+          }
+          started = true;
+          document.body.style.userSelect = "none";
+          autoScrollRafId = requestAnimationFrame(stepAutoScroll);
+        }
+        updateDropSlotFromPointer(moveEvent.clientY);
+      };
+
       const finish = (commit: boolean) => {
+        if (ended) {
+          return;
+        }
+        const wasStarted = started;
+        ended = true;
+        started = false;
+        if (autoScrollRafId !== null) {
+          cancelAnimationFrame(autoScrollRafId);
+          autoScrollRafId = null;
+        }
         window.removeEventListener("pointermove", onPointerMove);
         window.removeEventListener("pointerup", onPointerUp);
         window.removeEventListener("pointercancel", onPointerCancel);
         window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("blur", onWindowBlur);
         document.body.style.userSelect = "";
         activeDragCleanupRef.current = null;
         setDragState(null);
 
-        if (commit && started) {
+        if (commit && wasStarted) {
           const currentTab = tabRef.current;
           if (currentTab.id !== startTabId) {
             return;
@@ -737,6 +989,7 @@ export function NotebookCanvas({
 
       const onPointerUp = () => finish(true);
       const onPointerCancel = () => finish(false);
+      const onWindowBlur = () => finish(false);
       const onKeyDown = (keyEvent: KeyboardEvent) => {
         if (keyEvent.key === "Escape") {
           finish(false);
@@ -747,6 +1000,7 @@ export function NotebookCanvas({
       window.addEventListener("pointerup", onPointerUp);
       window.addEventListener("pointercancel", onPointerCancel);
       window.addEventListener("keydown", onKeyDown);
+      window.addEventListener("blur", onWindowBlur);
 
       activeDragCleanupRef.current = () => finish(false);
     },
@@ -1196,7 +1450,50 @@ export function NotebookCanvas({
             /* `.dsnb` notebook or Scratchpad cell list */
             <div>
               {tab.cells.length === 0 ? (
-                <div className="ml-7 mb-4 rounded-md border border-border-subtle bg-surface-base">
+                <div
+                  ref={emptyCanvasRef}
+                  tabIndex={-1}
+                  data-testid="empty-notebook-state"
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget || e.repeat) {
+                      return;
+                    }
+                    if (e.metaKey || e.ctrlKey || e.altKey) {
+                      return;
+                    }
+                    if (e.key === "z" && !e.shiftKey && onUndoCellStructure) {
+                      e.preventDefault();
+                      const res = onUndoCellStructure(tab.id);
+                      if (res) {
+                        setLiveAnnouncement(res.announcement);
+                        if (res.focusCellId) {
+                          pendingFocusFrameCellIdRef.current = res.focusCellId;
+                        }
+                      }
+                    } else if ((e.key === "a" || e.key === "b") && !e.shiftKey) {
+                      e.preventDefault();
+                      const newId = onAddCell(tab.id, "datascript", -1, {
+                        focusMode: "frame",
+                      });
+                      if (typeof newId === "string") {
+                        pendingFocusFrameCellIdRef.current = newId;
+                      }
+                    } else if (e.key === "v" && !e.shiftKey && onPasteCell) {
+                      e.preventDefault();
+                      const pastedId = onPasteCell(tab.id, -1, {
+                        focusMode: "frame",
+                      });
+                      if (pastedId) {
+                        pendingFocusFrameCellIdRef.current = pastedId;
+                        setLiveAnnouncement("Pasted cell.");
+                      }
+                    } else if (e.key === "?" && onOpenShortcutsSheet) {
+                      e.preventDefault();
+                      onOpenShortcutsSheet();
+                    }
+                  }}
+                  className="ml-7 mb-4 rounded-md border border-border-subtle bg-surface-base focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-1"
+                >
                   <EmptyState
                     icon={FileCode}
                     title="Empty notebook"
@@ -1298,6 +1595,10 @@ export function NotebookCanvas({
                         dedupedOutput.documentSignature ===
                           currentDocumentSignature,
                     );
+                    const isOutputCollapsed =
+                      showResultsPanel && collapsedOutputCellIds.has(cell.id);
+                    const isCommandMode = commandModeCellId === cell.id;
+                    const isDeleteArmed = pendingDeleteCellId === cell.id;
 
                     const cellPlaceholder =
                       cell.kind === "datascript"
@@ -1328,14 +1629,14 @@ export function NotebookCanvas({
                             <>
                               <MenuItem
                                 icon={<Icon icon={Play} size={16} />}
-                                shortcut={runCellKeys.join("")}
+                                shortcut={runCellKeys}
                                 onSelect={() => onRunCell?.(tab.id, cell.id)}
                               >
                                 Run cell
                               </MenuItem>
                               <MenuItem
                                 icon={<Icon icon={StepForward} size={16} />}
-                                shortcut={runStmtKeys.join("")}
+                                shortcut={runStmtKeys}
                                 onSelect={() =>
                                   onRunStatementAtCursor?.(tab.id, cell.id)
                                 }
@@ -1350,6 +1651,30 @@ export function NotebookCanvas({
                               >
                                 Run cell &amp; below
                               </MenuItem>
+                              {onToggleCollapseOutput && (
+                                <MenuItem
+                                  disabled={!showResultsPanel}
+                                  icon={
+                                    <Icon
+                                      icon={
+                                        isOutputCollapsed
+                                          ? ChevronRight
+                                          : ChevronDown
+                                      }
+                                      size={16}
+                                    />
+                                  }
+                                  shortcut="o"
+                                  data-testid="cell-menu-toggle-collapse-output"
+                                  onSelect={() =>
+                                    onToggleCollapseOutput(tab.id, cell.id)
+                                  }
+                                >
+                                  {isOutputCollapsed
+                                    ? "Expand output"
+                                    : "Collapse output"}
+                                </MenuItem>
+                              )}
                               {onClearCellOutput && (
                                 <MenuItem
                                   disabled={!cellOutput}
@@ -1367,6 +1692,7 @@ export function NotebookCanvas({
                           <MenuItem
                             disabled={index === 0}
                             icon={<Icon icon={ArrowUp} size={16} />}
+                            shortcut={moveUpKeys}
                             onSelect={() =>
                               onMoveCell(tab.id, index, index - 1)
                             }
@@ -1376,6 +1702,7 @@ export function NotebookCanvas({
                           <MenuItem
                             disabled={index === tab.cells.length - 1}
                             icon={<Icon icon={ArrowDown} size={16} />}
+                            shortcut={moveDownKeys}
                             onSelect={() =>
                               onMoveCell(tab.id, index, index + 1)
                             }
@@ -1385,6 +1712,7 @@ export function NotebookCanvas({
                           <MenuSeparator />
                           <MenuItem
                             icon={<Icon icon={ArrowLeftRight} size={16} />}
+                            shortcut={isMarkdown ? "y" : "m"}
                             onSelect={() =>
                               onConvertCellKind(tab.id, cell.id, otherKind)
                             }
@@ -1393,6 +1721,7 @@ export function NotebookCanvas({
                           </MenuItem>
                           <MenuItem
                             icon={<Icon icon={Plus} size={16} />}
+                            shortcut="b"
                             onSelect={() =>
                               onAddCell(tab.id, "datascript", index)
                             }
@@ -1411,6 +1740,7 @@ export function NotebookCanvas({
                           <MenuItem
                             tone="danger"
                             icon={<Icon icon={Trash2} size={16} />}
+                            shortcut={["d", "d"]}
                             onSelect={() => onDeleteCell(tab.id, cell.id)}
                           >
                             Delete cell
@@ -1460,7 +1790,11 @@ export function NotebookCanvas({
                               cellNodeRefs.current.delete(cell.id);
                             }
                           }}
-                          tabIndex={isMarkdown && !isMarkdownEditing ? 0 : -1}
+                          tabIndex={
+                            isFocused || (isMarkdown && !isMarkdownEditing)
+                              ? 0
+                              : -1
+                          }
                           aria-label={`Cell ${index + 1}: ${kindLabel}`}
                           data-testid="notebook-cell"
                           data-cell-id={cell.id}
@@ -1473,6 +1807,8 @@ export function NotebookCanvas({
                                 : "false"
                               : "true"
                           }
+                          data-command-mode={isCommandMode ? "true" : undefined}
+                          data-delete-armed={isDeleteArmed ? "true" : undefined}
                           data-focused={isFocused ? "true" : undefined}
                           data-has-errors={hasErrors ? "true" : undefined}
                           data-dragging={isDragging ? "true" : undefined}
@@ -1485,25 +1821,265 @@ export function NotebookCanvas({
                               onFocusCell(tab.id, cell.id);
                             }
                           }}
-                          onFocus={() => {
+                          onFocus={(e) => {
                             if (!isFocused) {
                               onFocusCell(tab.id, cell.id);
+                            }
+                            if (e.target === e.currentTarget) {
+                              setCommandModeCellId(cell.id);
+                            } else {
+                              setCommandModeCellId((cur) =>
+                                cur === cell.id ? null : cur,
+                              );
+                              if (pendingDeleteCellId === cell.id) {
+                                clearDeleteChord();
+                              }
+                            }
+                          }}
+                          onBlur={(e) => {
+                            if (e.target === e.currentTarget) {
+                              setCommandModeCellId((cur) =>
+                                cur === cell.id ? null : cur,
+                              );
+                              if (pendingDeleteCellId === cell.id) {
+                                clearDeleteChord();
+                              }
                             }
                           }}
                           onKeyDown={(e) => {
                             if (e.target !== e.currentTarget) {
                               return;
                             }
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              if (isMarkdown && !isMarkdownEditing) {
-                                onSetCellEditing(tab.id, cell.id, true);
-                              } else {
-                                const cm =
-                                  e.currentTarget.querySelector<HTMLElement>(
-                                    ".cm-content",
+                            const action = resolveCommandModeKey(e, {
+                              deleteChordArmed: isDeleteArmed,
+                              isMac: isMacPlatform(),
+                            });
+                            if (!action) {
+                              return;
+                            }
+                            e.preventDefault();
+                            if (action.type !== "arm_delete_chord") {
+                              clearDeleteChord();
+                            }
+
+                            switch (action.type) {
+                              case "select_next": {
+                                const nextCell = tab.cells[index + 1];
+                                if (nextCell) {
+                                  onFocusCell(tab.id, nextCell.id);
+                                  focusCellFrameNow(nextCell.id);
+                                }
+                                break;
+                              }
+                              case "select_prev": {
+                                const prevCell = tab.cells[index - 1];
+                                if (prevCell) {
+                                  onFocusCell(tab.id, prevCell.id);
+                                  focusCellFrameNow(prevCell.id);
+                                }
+                                break;
+                              }
+                              case "move_up": {
+                                if (index > 0) {
+                                  pendingFocusFrameCellIdRef.current = cell.id;
+                                  onMoveCell(tab.id, index, index - 1);
+                                  setLiveAnnouncement(
+                                    `Moved cell to position ${index} of ${tab.cells.length}.`,
                                   );
-                                cm?.focus();
+                                }
+                                break;
+                              }
+                              case "move_down": {
+                                if (index < tab.cells.length - 1) {
+                                  pendingFocusFrameCellIdRef.current = cell.id;
+                                  onMoveCell(tab.id, index, index + 1);
+                                  setLiveAnnouncement(
+                                    `Moved cell to position ${index + 2} of ${tab.cells.length}.`,
+                                  );
+                                }
+                                break;
+                              }
+                              case "enter_edit": {
+                                if (isMarkdown && !isMarkdownEditing) {
+                                  onSetCellEditing(tab.id, cell.id, true);
+                                } else {
+                                  const cm =
+                                    e.currentTarget.querySelector<HTMLElement>(
+                                      ".cm-content",
+                                    );
+                                  cm?.focus();
+                                }
+                                break;
+                              }
+                              case "run_cell": {
+                                if (!isMarkdown) {
+                                  onRunCell?.(tab.id, cell.id);
+                                } else if (isMarkdownEditing) {
+                                  onSetCellEditing(tab.id, cell.id, false);
+                                }
+                                break;
+                              }
+                              case "run_cell_and_advance": {
+                                if (!isMarkdown) {
+                                  onRunCell?.(tab.id, cell.id);
+                                } else if (isMarkdownEditing) {
+                                  onSetCellEditing(tab.id, cell.id, false);
+                                }
+                                handleAdvanceFromCell(index);
+                                break;
+                              }
+                              case "run_statement_at_cursor": {
+                                if (!isMarkdown) {
+                                  onRunStatementAtCursor?.(tab.id, cell.id);
+                                }
+                                break;
+                              }
+                              case "insert_above": {
+                                const newId = onAddCell(
+                                  tab.id,
+                                  "datascript",
+                                  index - 1,
+                                  { focusMode: "frame" },
+                                );
+                                if (typeof newId === "string") {
+                                  pendingFocusFrameCellIdRef.current = newId;
+                                  setLiveAnnouncement(
+                                    "Inserted DataScript cell above.",
+                                  );
+                                }
+                                break;
+                              }
+                              case "insert_below": {
+                                const newId = onAddCell(
+                                  tab.id,
+                                  "datascript",
+                                  index,
+                                  { focusMode: "frame" },
+                                );
+                                if (typeof newId === "string") {
+                                  pendingFocusFrameCellIdRef.current = newId;
+                                  setLiveAnnouncement(
+                                    "Inserted DataScript cell below.",
+                                  );
+                                }
+                                break;
+                              }
+                              case "convert_to_markdown": {
+                                if (cell.kind !== "markdown") {
+                                  pendingFocusFrameCellIdRef.current = cell.id;
+                                  onConvertCellKind(
+                                    tab.id,
+                                    cell.id,
+                                    "markdown",
+                                    { focusMode: "frame", editing: false },
+                                  );
+                                  setLiveAnnouncement(
+                                    "Converted cell to Markdown.",
+                                  );
+                                }
+                                break;
+                              }
+                              case "convert_to_datascript": {
+                                if (cell.kind !== "datascript") {
+                                  pendingFocusFrameCellIdRef.current = cell.id;
+                                  onConvertCellKind(
+                                    tab.id,
+                                    cell.id,
+                                    "datascript",
+                                    { focusMode: "frame" },
+                                  );
+                                  setLiveAnnouncement(
+                                    "Converted cell to DataScript.",
+                                  );
+                                }
+                                break;
+                              }
+                              case "arm_delete_chord": {
+                                clearDeleteChord();
+                                setPendingDeleteCellId(cell.id);
+                                setLiveAnnouncement(
+                                  "Press d again to delete cell.",
+                                );
+                                deleteChordTimerRef.current = setTimeout(() => {
+                                  deleteChordTimerRef.current = null;
+                                  setPendingDeleteCellId(null);
+                                }, DELETE_CHORD_TIMEOUT_MS);
+                                break;
+                              }
+                              case "confirm_delete": {
+                                const nextId = onDeleteCell(tab.id, cell.id);
+                                setLiveAnnouncement("Deleted cell.");
+                                if (typeof nextId === "string") {
+                                  pendingFocusFrameCellIdRef.current = nextId;
+                                } else {
+                                  pendingFocusEmptyCanvasRef.current = true;
+                                }
+                                break;
+                              }
+                              case "cancel_delete_chord": {
+                                break;
+                              }
+                              case "undo_structure": {
+                                const res = onUndoCellStructure?.(tab.id);
+                                if (res) {
+                                  setLiveAnnouncement(res.announcement);
+                                  if (res.focusCellId) {
+                                    pendingFocusFrameCellIdRef.current =
+                                      res.focusCellId;
+                                  } else {
+                                    pendingFocusEmptyCanvasRef.current = true;
+                                  }
+                                }
+                                break;
+                              }
+                              case "cut_cell": {
+                                const nextId = onCutCell?.(tab.id, cell.id);
+                                setLiveAnnouncement("Cut cell.");
+                                if (typeof nextId === "string") {
+                                  pendingFocusFrameCellIdRef.current = nextId;
+                                } else if (tab.cells.length === 1) {
+                                  pendingFocusEmptyCanvasRef.current = true;
+                                }
+                                break;
+                              }
+                              case "copy_cell": {
+                                const copiedKind = onCopyCell?.(
+                                  tab.id,
+                                  cell.id,
+                                );
+                                if (copiedKind) {
+                                  setLiveAnnouncement(
+                                    copiedKind === "markdown"
+                                      ? "Copied Markdown cell."
+                                      : "Copied DataScript cell.",
+                                  );
+                                }
+                                break;
+                              }
+                              case "paste_cell": {
+                                const pastedId = onPasteCell?.(tab.id, index, {
+                                  focusMode: "frame",
+                                });
+                                if (pastedId) {
+                                  pendingFocusFrameCellIdRef.current = pastedId;
+                                  setLiveAnnouncement("Pasted cell below.");
+                                }
+                                break;
+                              }
+                              case "toggle_output_collapse": {
+                                if (!isMarkdown && showResultsPanel) {
+                                  onToggleCollapseOutput?.(tab.id, cell.id);
+                                  setLiveAnnouncement(
+                                    isOutputCollapsed
+                                      ? "Expanded cell output."
+                                      : "Collapsed cell output.",
+                                  );
+                                }
+                                break;
+                              }
+                              case "open_shortcuts": {
+                                onOpenShortcutsSheet?.();
+                                break;
                               }
                             }
                           }}
@@ -1591,18 +2167,31 @@ export function NotebookCanvas({
                                     )
                                   : cn(
                                       "bg-transparent",
-                                      isFocused
-                                        ? "border-border-subtle"
-                                        : "border-transparent group-hover/cell:border-border-subtle",
+                                      isCommandMode
+                                        ? "border-border-strong"
+                                        : isFocused
+                                          ? "border-border-subtle"
+                                          : "border-transparent group-hover/cell:border-border-subtle",
                                     ),
                               )}
                             >
-                              {/* 2px accent bar while editing a focused Markdown cell */}
-                              {isMarkdownEditing && isFocused && (
+                              {/* 2px accent bar while editing or in Command Mode on a focused Markdown cell */}
+                              {(isMarkdownEditing || isCommandMode) &&
+                                isFocused && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="absolute left-0 top-0 bottom-0 w-[2px] bg-accent pointer-events-none"
+                                  />
+                                )}
+                              {isDeleteArmed && !isMarkdownEditing && (
                                 <span
-                                  aria-hidden="true"
-                                  className="absolute left-0 top-0 bottom-0 w-[2px] bg-accent pointer-events-none"
-                                />
+                                  data-testid="delete-chord-badge"
+                                  className="absolute left-3 -top-3 z-10"
+                                >
+                                  <Badge variant="error">
+                                    Press d again to delete
+                                  </Badge>
+                                </span>
                               )}
 
                               <MarkdownEditable
@@ -1625,6 +2214,15 @@ export function NotebookCanvas({
                                   handleAdvanceFromCell(index)
                                 }
                                 registerHandle={onRegisterEditorHandle}
+                                editHeaderLeading={
+                                  isDeleteArmed ? (
+                                    <Badge variant="error">
+                                      <span data-testid="delete-chord-badge">
+                                        Press d again to delete
+                                      </span>
+                                    </Badge>
+                                  ) : undefined
+                                }
                                 editToolbarActions={
                                   <>
                                     {kindSwitchButton}
@@ -1738,7 +2336,16 @@ export function NotebookCanvas({
                                   />
                                 )}
 
+                                {isDeleteArmed && (
+                                  <Badge variant="error">
+                                    <span data-testid="delete-chord-badge">
+                                      Press d again to delete
+                                    </span>
+                                  </Badge>
+                                )}
+
                                 {!cellOutput &&
+                                  !isDeleteArmed &&
                                   diagCounts.errors === 0 &&
                                   diagCounts.warnings === 0 && (
                                     <span
@@ -1848,84 +2455,150 @@ export function NotebookCanvas({
                               )}
 
                               {/* Virtualized Arrow results grid, multi-statement sub-tabs & run diagnostics */}
-                              {showResultsPanel && dedupedOutput && (
-                                <CellResultsView
-                                  output={dedupedOutput}
-                                  cellIndex={index}
-                                  isNotebook
-                                  workspaceRowLimit={workspaceRowLimit}
-                                  canJumpFromRun={isRunDocumentFresh}
-                                  canApplyFix={canApplyFix && isRunDocumentFresh}
-                                  onApplyFix={(suggestion) =>
-                                    onApplyFix(tab.id, suggestion, index)
-                                  }
-                                  onJumpToSpan={(span) =>
-                                    onJumpToSpanFromRun
-                                      ? onJumpToSpanFromRun(
+                              {showResultsPanel &&
+                                dedupedOutput &&
+                                (isOutputCollapsed ? (
+                                  <div
+                                    data-testid="collapsed-output-bar"
+                                    className="h-8 px-3 border-t border-border-subtle bg-surface-sunken flex items-center gap-2 text-[12px] leading-4 text-text-tertiary"
+                                  >
+                                    <button
+                                      type="button"
+                                      data-testid="expand-output-button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onToggleCollapseOutput?.(
                                           tab.id,
-                                          span,
-                                          dedupedOutput.documentSignature,
-                                        )
-                                      : onJumpToSpan(tab.id, span)
-                                  }
-                                  onSortInQuery={
-                                    onSortInQuery && !isCellStale
-                                      ? (stmtIdx, colName, dir) =>
-                                          onSortInQuery(
+                                          cell.id,
+                                        );
+                                      }}
+                                      className="inline-flex items-center gap-1.5 text-text-secondary hover:text-text-primary cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-1"
+                                    >
+                                      <Icon icon={ChevronRight} size={12} />
+                                      <span>Output collapsed</span>
+                                    </button>
+                                    {dedupedOutput.results.length === 1 && (
+                                      <span className="font-mono tabular-nums text-text-tertiary">
+                                        ·{" "}
+                                        {formatRowCount(
+                                          dedupedOutput.results[0]!.rows,
+                                        )}
+                                      </span>
+                                    )}
+                                    {dedupedOutput.results.length > 1 && (
+                                      <span className="font-mono tabular-nums text-text-tertiary">
+                                        · {dedupedOutput.results.length} results
+                                      </span>
+                                    )}
+                                    <span className="ml-auto inline-flex items-center gap-1.5 font-sans text-[11px] text-text-tertiary">
+                                      <span>Press</span>
+                                      <Kbd>o</Kbd>
+                                      <span>to expand</span>
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <CellResultsView
+                                    output={dedupedOutput}
+                                    cellIndex={index}
+                                    isNotebook
+                                    workspaceRowLimit={workspaceRowLimit}
+                                    canJumpFromRun={isRunDocumentFresh}
+                                    canApplyFix={
+                                      canApplyFix && isRunDocumentFresh
+                                    }
+                                    onApplyFix={(suggestion) =>
+                                      onApplyFix(tab.id, suggestion, index)
+                                    }
+                                    onJumpToSpan={(span) =>
+                                      onJumpToSpanFromRun
+                                        ? onJumpToSpanFromRun(
                                             tab.id,
-                                            cell.id,
-                                            stmtIdx,
-                                            colName,
-                                            dir,
-                                            dedupedOutput.cellTextSnapshot,
-                                            dedupedOutput.mode,
-                                            dedupedOutput.statementIndex,
+                                            span,
+                                            dedupedOutput.documentSignature,
                                           )
-                                      : undefined
-                                  }
-                                  onVisualize={
-                                    onVisualizeQuery && !isCellStale
-                                      ? (stmtIdx, kind) =>
-                                          onVisualizeQuery(
-                                            tab.id,
-                                            cell.id,
-                                            stmtIdx,
-                                            kind,
-                                            dedupedOutput.cellTextSnapshot,
-                                            dedupedOutput.mode,
-                                            dedupedOutput.statementIndex,
-                                          )
-                                      : undefined
-                                  }
-                                  onInspectColumn={
-                                    onInspectColumn
-                                      ? (colName, stmtIdx, colIndex) =>
-                                          onInspectColumn(
-                                            tab.id,
-                                            cell.id,
-                                            stmtIdx,
-                                            colName,
-                                            colIndex,
-                                          )
-                                      : undefined
-                                  }
-                                  initialSubTabIndex={
-                                    activeSubTabByTarget?.[cell.id] ?? 0
-                                  }
-                                  onActiveSubTabChange={
-                                    onActiveSubTabChange
-                                      ? (subTabIdx) =>
-                                          onActiveSubTabChange(
-                                            tab.id,
-                                            cell.id,
-                                            subTabIdx,
-                                          )
-                                      : undefined
-                                  }
-                                  onChangeRowLimit={onChangeRowLimit}
-                                  onFullscreenChange={onGridFullscreenChange}
-                                />
-                              )}
+                                        : onJumpToSpan(tab.id, span)
+                                    }
+                                    onSortInQuery={
+                                      onSortInQuery && !isCellStale
+                                        ? (stmtIdx, colName, dir) =>
+                                            onSortInQuery(
+                                              tab.id,
+                                              cell.id,
+                                              stmtIdx,
+                                              colName,
+                                              dir,
+                                              dedupedOutput.cellTextSnapshot,
+                                              dedupedOutput.mode,
+                                              dedupedOutput.statementIndex,
+                                            )
+                                        : undefined
+                                    }
+                                    onVisualize={
+                                      onVisualizeQuery && !isCellStale
+                                        ? (stmtIdx, kind) =>
+                                            onVisualizeQuery(
+                                              tab.id,
+                                              cell.id,
+                                              stmtIdx,
+                                              kind,
+                                              dedupedOutput.cellTextSnapshot,
+                                              dedupedOutput.mode,
+                                              dedupedOutput.statementIndex,
+                                            )
+                                        : undefined
+                                    }
+                                    onInspectColumn={
+                                      onInspectColumn
+                                        ? (colName, stmtIdx, colIndex) =>
+                                            onInspectColumn(
+                                              tab.id,
+                                              cell.id,
+                                              stmtIdx,
+                                              colName,
+                                              colIndex,
+                                            )
+                                        : undefined
+                                    }
+                                    initialSubTabIndex={
+                                      activeSubTabByTarget?.[cell.id] ?? 0
+                                    }
+                                    onActiveSubTabChange={
+                                      onActiveSubTabChange
+                                        ? (subTabIdx) =>
+                                            onActiveSubTabChange(
+                                              tab.id,
+                                              cell.id,
+                                              subTabIdx,
+                                            )
+                                        : undefined
+                                    }
+                                    onChangeRowLimit={onChangeRowLimit}
+                                    onFullscreenChange={onGridFullscreenChange}
+                                  />
+                                ))}
+
+                              {/* Subtle empty Scratchpad cell keycap footer hints (DESIGN.md §6, mock screen d) */}
+                              {tab.kind === "scratchpad" &&
+                                tab.cells.length === 1 &&
+                                index === 0 &&
+                                cell.text.trim().length === 0 &&
+                                !showResultsPanel &&
+                                cellDiagnostics.length === 0 && (
+                                  <div
+                                    data-testid="scratchpad-cell-hints"
+                                    className="h-8 px-3 border-t border-border-subtle bg-surface-sunken flex items-center gap-4 select-none overflow-x-auto"
+                                  >
+                                    <KeyHint shortcut={runCellKeys} label="Run" />
+                                    <KeyHint
+                                      shortcut={shiftEnterKeys}
+                                      label="Run and add cell"
+                                    />
+                                    <KeyHint
+                                      shortcut={escKey}
+                                      label="Command mode"
+                                    />
+                                  </div>
+                                )}
                             </div>
                           )}
                         </article>
