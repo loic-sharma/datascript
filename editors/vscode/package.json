@@ -195,6 +195,12 @@
         "title": "Run File",
         "category": "DataScript",
         "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "datascript.cancelRun",
+        "title": "Cancel Running Query",
+        "category": "DataScript",
+        "enablement": "isWorkspaceTrusted"
       }
     ],
     "configuration": {
@@ -225,11 +231,30 @@
           "default": "off",
           "description": "Logs the messages between VS Code and the language server to the DataScript output channel."
         },
+        "datascript.run.output": {
+          "type": "string",
+          "enum": [
+            "panel",
+            "terminal"
+          ],
+          "enumDescriptions": [
+            "Show results in an interactive results panel with a virtualized grid and charts.",
+            "Print results as CLI-style text tables in a DataScript terminal (like `ds run`)."
+          ],
+          "default": "panel",
+          "markdownDescription": "Where to show results when running a query: in the interactive results panel (`panel`, grid and charts) or in a terminal (`terminal`, like `ds run`)."
+        },
+        "datascript.run.panelMaxRows": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 10000,
+          "markdownDescription": "Maximum rows displayed per result in the results panel before truncating (default 10,000)."
+        },
         "datascript.run.maxRows": {
           "type": "integer",
           "minimum": 0,
           "default": 100,
-          "markdownDescription": "Rows to show per table when running a query, like `ds run --max-rows`; the rest are counted below the table. 0 shows every row."
+          "markdownDescription": "Rows to show per table when running a query in the terminal (`datascript.run.output: \"terminal\"`), like `ds run --max-rows`; the rest are counted below the table. 0 shows every row."
         }
       }
     },

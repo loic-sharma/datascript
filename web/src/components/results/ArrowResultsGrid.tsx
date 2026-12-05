@@ -122,6 +122,8 @@ export interface ArrowResultsGridProps {
   onFullscreenChange?: (open: boolean) => void;
   /** When true, fills parent flex height without rendering its own fullscreen modal chrome. */
   embeddedFullscreen?: boolean;
+  /** When true, expands the grid body to fill available vertical flex space (standalone panels). */
+  fillHeight?: boolean;
   /** When true, hides the footer fullscreen button (e.g. when a parent bar owns fullscreen). */
   hideFullscreenButton?: boolean;
   className?: string;
@@ -629,6 +631,7 @@ export function ArrowResultsGrid({
   onChangeRowLimit,
   onFullscreenChange,
   embeddedFullscreen = false,
+  fillHeight = false,
   hideFullscreenButton = false,
   className,
 }: ArrowResultsGridProps) {
@@ -931,7 +934,7 @@ export function ArrowResultsGrid({
   const footerBar = (isFullscreenView: boolean) => (
     <div
       data-testid="results-grid-footer"
-      className="min-h-8 flex flex-wrap items-center gap-2 pl-3 pr-2 py-1 border-t border-border-subtle bg-surface-raised text-[12px] leading-4 text-text-tertiary"
+      className="min-h-8 shrink-0 flex flex-wrap items-center gap-2 pl-3 pr-2 py-1 border-t border-border-subtle bg-surface-raised text-[12px] leading-4 text-text-tertiary"
     >
       {truncated ? (
         <span
@@ -1104,12 +1107,15 @@ export function ArrowResultsGrid({
     onResetColWidth: handleResetColWidth,
   };
 
+  const expandBody = embeddedFullscreen || fillHeight;
+
   return (
     <div
       data-testid="arrow-results-grid"
       className={cn(
         "min-w-0",
-        embeddedFullscreen && "flex-1 min-h-0 flex flex-col",
+        expandBody && "flex-1 min-h-0 flex flex-col",
+        !embeddedFullscreen && fillHeight && "min-h-[160px]",
         className,
       )}
     >
@@ -1119,7 +1125,7 @@ export function ArrowResultsGrid({
         </div>
       ) : (
         <>
-          <VirtualizedGridBody {...bodyProps} fullscreen={embeddedFullscreen} />
+          <VirtualizedGridBody {...bodyProps} fullscreen={expandBody} />
           {footerBar(embeddedFullscreen)}
         </>
       )}

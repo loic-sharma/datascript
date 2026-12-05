@@ -42,6 +42,7 @@ import { isVisualRenderSpec } from "./chartOptions.ts";
 import {
   ChartResultsView,
   type ChartExportCapabilities,
+  type ChartExportFile,
   type ChartResultsHandle,
   type ChartViewState,
 } from "./ChartResultsView.tsx";
@@ -120,6 +121,16 @@ export interface CellResultsViewProps {
   initialSubTabIndex?: number;
   /** Notifies parent shells when the selected multi-statement result sub-tab changes. */
   onActiveSubTabChange?: (subTabIndex: number) => void;
+  /**
+   * When true, renders the per-result `rows · duration · N sources` status bar even for
+   * single-result runs (used by standalone viewers like the VS Code results panel; defaults to
+   * `false` so the web UI cell header keeps owning the single-result status).
+   */
+  showSingleResultStatus?: boolean;
+  /** When true, expands the grid/chart body to fill vertical flex height (standalone panels). */
+  fillHeight?: boolean;
+  /** Optional custom chart export handler (e.g. VS Code webview `postMessage` save dialog). */
+  onExportChartFile?: (file: ChartExportFile) => void;
   onChangeRowLimit?: (nextLimit: number) => void;
   onFullscreenChange?: (open: boolean) => void;
   className?: string;
@@ -169,6 +180,9 @@ export function CellResultsView({
   onInspectColumn,
   initialSubTabIndex = 0,
   onActiveSubTabChange,
+  showSingleResultStatus = false,
+  fillHeight = false,
+  onExportChartFile,
   onChangeRowLimit,
   onFullscreenChange,
   className,
@@ -491,7 +505,11 @@ export function CellResultsView({
   return (
     <div
       data-testid="cell-results-view"
-      className={cn("border-t border-border-subtle min-w-0", className)}
+      className={cn(
+        "border-t border-border-subtle min-w-0",
+        fillHeight && "flex-1 min-h-0 flex flex-col",
+        className,
+      )}
     >
       {/* Protocol / transport error */}
       {output.transportError && (
@@ -527,7 +545,7 @@ export function CellResultsView({
           role="tablist"
           aria-label="Query results"
           data-testid="result-subtabs"
-          className="h-8 flex items-stretch gap-0 px-2 bg-surface-sunken border-b border-border-subtle overflow-x-auto"
+          className="h-8 shrink-0 flex items-stretch gap-0 px-2 bg-surface-sunken border-b border-border-subtle overflow-x-auto"
         >
           {output.results.map((res, idx) => {
             const isSelected = idx === clampedSubTab;
@@ -568,11 +586,15 @@ export function CellResultsView({
         </div>
       )}
 
-      {/* Per-result status bar for multi-statement results */}
-      {activeResult && output.results.length > 1 && (
+      {/* Per-result status bar (always shown for multi-statement sub-tabs; opt-in for single-result views) */}
+      {activeResult && (output.results.length > 1 || showSingleResultStatus) && (
         <div
-          data-testid="result-subtab-status"
-          className="h-7 flex items-center gap-2 px-3 bg-surface-raised border-b border-border-subtle font-mono text-[12px] leading-4 tabular-nums text-text-tertiary"
+          data-testid={
+            output.results.length > 1
+              ? "result-subtab-status"
+              : "result-single-status"
+          }
+          className="h-7 shrink-0 flex items-center gap-2 px-3 bg-surface-raised border-b border-border-subtle font-mono text-[12px] leading-4 tabular-nums text-text-tertiary"
         >
           <span className="text-text-secondary">
             {formatRowCount(activeResult.rows)}
@@ -594,7 +616,7 @@ export function CellResultsView({
       {activeResult && hasVisualChart && activeRender && (
         <div
           data-testid="result-view-bar"
-          className="h-8 flex items-center gap-2 pl-3 pr-2 border-b border-border-subtle bg-surface-raised"
+          className="h-8 shrink-0 flex items-center gap-2 pl-3 pr-2 border-b border-border-subtle bg-surface-raised"
         >
           <span
             data-testid="chart-render-kind"
@@ -625,7 +647,7 @@ export function CellResultsView({
         output.results.length === 1 && (
           <div
             data-testid="table-render-title"
-            className="h-8 flex items-center gap-2 px-3 bg-surface-raised border-b border-border-subtle"
+            className="h-8 shrink-0 flex items-center gap-2 px-3 bg-surface-raised border-b border-border-subtle"
           >
             <span
               className="font-sans text-[13px] font-semibold leading-5 text-text-primary truncate"
@@ -652,9 +674,11 @@ export function CellResultsView({
           store={activeResult.store}
           theme={theme}
           streaming={!activeResult.done && output.status === "running"}
+          fillHeight={fillHeight}
           initialViewState={
             savedChartViewStateByStmtRef.current[activeResult.statementIndex]
           }
+          onExportFile={onExportChartFile}
           onSwitchToTable={() => setActiveViewMode("table")}
           onCapabilitiesChange={setChartCaps}
         />
@@ -668,6 +692,7 @@ export function CellResultsView({
             rowLimit={output.rowLimit}
             workspaceRowLimit={workspaceRowLimit}
             title={getSubTabTitle(activeResult, clampedSubTab)}
+            fillHeight={fillHeight}
             hideFullscreenButton={hasVisualChart}
             onSortInQuery={
               onSortInQuery
@@ -748,6 +773,7 @@ export function CellResultsView({
               initialViewState={
                 savedChartViewStateByStmtRef.current[activeResult.statementIndex]
               }
+              onExportFile={onExportChartFile}
               onSwitchToTable={() => setActiveViewMode("table")}
               onCapabilitiesChange={setChartCaps}
             />
@@ -789,7 +815,7 @@ export function CellResultsView({
       {activeResultDiags.length > 0 && (
         <div
           data-testid="result-diagnostics"
-          className="px-3 py-2 space-y-2 border-t border-border-subtle"
+          className="shrink-0 px-3 py-2 space-y-2 border-t border-border-subtle"
         >
           {activeResultDiags.map((diag, idx) => (
             <DiagnosticCard
@@ -812,7 +838,7 @@ export function CellResultsView({
       {runErrorAndWarningDiags.length > 0 && (
         <div
           data-testid="run-diagnostics"
-          className="px-3 py-2 space-y-2 border-t border-border-subtle"
+          className="shrink-0 px-3 py-2 space-y-2 border-t border-border-subtle"
         >
           {runErrorAndWarningDiags.map((diag, idx) => (
             <DiagnosticCard

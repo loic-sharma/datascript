@@ -119,7 +119,7 @@ describe('in a trusted workspace', () => {
       [9, 5, 8],
     );
 
-    // Fix `amout` -> `amount` and verify diagnostics clear and Run executes the notebook.
+    // Fix `amout` -> `amount` and verify diagnostics clear and Run executes the notebook in the panel.
     await editor.edit((edit) => edit.replace(new vscode.Range(9, 19, 9, 24), 'amount'));
     await waitForCodes(nbDoc.uri, []);
     const lenses = await codeLenses(nbDoc.uri);
@@ -127,7 +127,13 @@ describe('in a trusted workspace', () => {
     assert.equal(lenses[0].range.start.line, 9);
     const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
     assert.equal(record.outcome, 'ok');
-    assert.match(record.output, /amount\nreal\n------\n  20/);
+    assert.equal(record.target, 'panel');
+    assert.equal(record.arrowResult?.results?.[0]?.rows, 1);
+    const rendered = await api.waitForPanelRender(record.runId, (s) => s.status === 'done');
+    assert.equal(rendered.activeView, 'grid');
+    assert.deepEqual(rendered.gridColumnNames, ['amount']);
+    assert.equal(rendered.decodedRows, 1);
+    assert.match(rendered.singleResultStatusText ?? '', /1 row.*1 source/);
   });
 
   it('shows diagnostics from the server, schema errors included', async () => {
@@ -280,7 +286,183 @@ describe('in a trusted workspace', () => {
       "from 'orders.csv' | count;\n" +
       'from big | project order_id\n';
 
-    it('shows a Run CodeLens over each query statement', async () => {
+    describe('results panel (default)', () => {
+      it('renders a virtualized grid with single-result status in the panel', async () => {
+        const document = await open('panel-grid.ds', "from 'orders.csv' | sort by order_id asc\n");
+        await waitForCodes(document.uri, []);
+        const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(record.target, 'panel');
+        assert.equal(record.outcome, 'ok');
+        assert.equal(api.isPanelOpen(), true);
+        const summary = await api.waitForPanelRender(record.runId, (s) => s.status === 'done');
+        assert.equal(summary.activeView, 'grid');
+        assert.equal(summary.resultCount, 1);
+        assert.equal(summary.decodedRows, 2);
+        assert.deepEqual(summary.gridColumnNames, ['order_id', 'customer_id', 'amount']);
+        assert.equal(summary.truncated, false);
+        assert.match(summary.singleResultStatusText ?? '', /2 rows.*1 source/);
+        assert.deepEqual(summary.diagnosticCodes, []);
+        assert.deepEqual(api.lastRun(), record);
+      });
+
+      it('renders an ECharts canvas for `render` queries without emitting DS5001', async () => {
+        const document = await open(
+          'panel-chart.ds',
+          "from 'orders.csv' | project customer_id, amount | sort by customer_id asc | render barchart with (title = \"Sales\")\n",
+        );
+        await waitForCodes(document.uri, []);
+        const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(record.target, 'panel');
+        assert.equal(record.outcome, 'ok');
+        const summary = await api.waitForPanelRender(
+          record.runId,
+          (s) => s.status === 'done' && s.hasChartCanvas,
+        );
+        assert.equal(summary.activeView, 'chart');
+        assert.equal(summary.renderKind, 'barchart');
+        assert.equal(summary.hasChartCanvas, true);
+        assert.deepEqual(summary.diagnosticCodes, []);
+      });
+
+      it('shows compact sub-tabs for multi-statement runs and supports single-statement CodeLens', async () => {
+        const multi =
+          "from 'orders.csv' | count;\n" +
+          "from 'orders.csv' | project customer_id, amount | render barchart with (title = \"By Customer\")\n";
+        const document = await open('panel-multi.ds', multi);
+        await waitForCodes(document.uri, []);
+        const whole = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(whole.outcome, 'ok');
+        const wholeSummary = await api.waitForPanelRender(whole.runId, (s) => s.status === 'done');
+        assert.equal(wholeSummary.resultCount, 2);
+        assert.deepEqual(wholeSummary.subTabTitles, ['Result 1', 'By Customer']);
+        assert.equal(wholeSummary.activeView, 'grid');
+
+        const [, , second] = await codeLenses(document.uri);
+        const cmd = second.command!;
+        const single = (await vscode.commands.executeCommand(
+          cmd.command,
+          ...(cmd.arguments ?? []),
+        )) as RunRecord;
+        assert.equal(single.outcome, 'ok');
+        assert.equal(single.statement, 2);
+        const singleSummary = await api.waitForPanelRender(
+          single.runId,
+          (s) => s.status === 'done' && s.hasChartCanvas,
+        );
+        assert.equal(singleSummary.resultCount, 1);
+        assert.equal(singleSummary.activeView, 'chart');
+        assert.equal(singleSummary.renderKind, 'barchart');
+      });
+
+      it('truncates large results according to datascript.run.panelMaxRows with DS4060', async () => {
+        write('panel-many.csv', 'n\n1\n2\n3\n4\n5\n');
+        const document = await open('panel-trunc.ds', "from 'panel-many.csv' | sort by n asc\n");
+        await waitForCodes(document.uri, []);
+        const config = vscode.workspace.getConfiguration('datascript.run');
+        await config.update('panelMaxRows', 2, vscode.ConfigurationTarget.Workspace);
+        try {
+          const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+          assert.equal(record.outcome, 'ok');
+          const summary = await api.waitForPanelRender(record.runId, (s) => s.status === 'done');
+          assert.equal(summary.decodedRows, 2);
+          assert.equal(summary.truncated, true);
+          assert.match(summary.truncationText ?? '', /Showing first 2 rows/);
+          assert.deepEqual(summary.diagnosticCodes, ['DS4060']);
+        } finally {
+          await config.update('panelMaxRows', undefined, vscode.ConfigurationTarget.Workspace);
+        }
+      });
+
+      it('shows compile errors and runtime errors as diagnostic cards and publishes runtime diagnostics', async () => {
+        const bad = await open('panel-compile-err.ds', "from 'orders.csv' | project amout\n");
+        await waitForCodes(bad.uri, ['DS1001']);
+        const failed = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(failed.outcome, 'failed');
+        const badSummary = await api.waitForPanelRender(failed.runId, (s) => s.status === 'error');
+        assert.deepEqual(badSummary.diagnosticCodes, ['DS1001']);
+
+        write('panel-big.csv', 'x\n1\n10000\n');
+        const rt = await open(
+          'panel-overflow.ds',
+          "from 'panel-big.csv' | extend y = x * 1000000000000000\n",
+        );
+        await waitForCodes(rt.uri, []);
+        const rtRecord = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(rtRecord.outcome, 'failed');
+        const rtSummary = await api.waitForPanelRender(rtRecord.runId, (s) => s.status === 'error');
+        assert.deepEqual(rtSummary.diagnosticCodes, ['DS4003']);
+        await waitForCodes(rt.uri, ['DS4003']);
+
+        const editor = await vscode.window.showTextDocument(rt);
+        await editor.edit((edit) => edit.replace(new vscode.Range(0, 38, 0, 54), '2'));
+        await waitForCodes(rt.uri, []);
+      });
+
+      describe('cancellation', () => {
+        const slow = "from 'panel-huge.csv' | summarize n = count() by k = x % 1000 | sort by k\n";
+
+        before(() => {
+          const rows = Array.from({ length: 3_000_000 }, (_, i) => i).join('\n');
+          write('panel-huge.csv', `x\n${rows}\n`);
+        });
+
+        it('cancels a panel run via datascript.cancelRun', async () => {
+          const document = await open('panel-cancel.ds', slow);
+          const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          await sleep(200);
+          await vscode.commands.executeCommand('datascript.cancelRun');
+          const record = (await running) as RunRecord;
+          assert.equal(record.outcome, 'cancelled');
+          const summary = await api.waitForPanelRender(record.runId, (s) => s.status === 'cancelled');
+          assert.equal(summary.status, 'cancelled');
+        });
+
+        it('cancels a panel run when the results panel is closed and reopens cleanly later', async () => {
+          const document = await open('panel-close.ds', slow);
+          const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          await sleep(200);
+          api.closePanel();
+          const record = (await running) as RunRecord;
+          assert.equal(record.outcome, 'cancelled');
+          assert.equal(api.isPanelOpen(), false);
+
+          const followUp = await open('panel-reopen.ds', "from 'orders.csv' | count\n");
+          const ok = (await vscode.commands.executeCommand(
+            'datascript.runFile',
+            followUp.uri.toString(),
+          )) as RunRecord;
+          assert.equal(ok.outcome, 'ok');
+          assert.equal(api.isPanelOpen(), true);
+          const summary = await api.waitForPanelRender(ok.runId, (s) => s.status === 'done');
+          assert.equal(summary.decodedRows, 1);
+        });
+
+        it('cancels the previous panel run of a document when it runs again', async () => {
+          const document = await open('panel-again.ds', slow);
+          const first = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          await sleep(200);
+          const second = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          assert.equal(((await first) as RunRecord).outcome, 'cancelled');
+          const secondRecord = (await second) as RunRecord;
+          assert.equal(secondRecord.outcome, 'ok');
+        });
+      });
+    });
+
+    describe('terminal output (datascript.run.output = "terminal")', () => {
+      before(async () => {
+        await vscode.workspace
+          .getConfiguration('datascript.run')
+          .update('output', 'terminal', vscode.ConfigurationTarget.Workspace);
+      });
+
+      after(async () => {
+        await vscode.workspace
+          .getConfiguration('datascript.run')
+          .update('output', undefined, vscode.ConfigurationTarget.Workspace);
+      });
+
+      it('shows a Run CodeLens over each query statement', async () => {
       const document = await open('lenses.ds', program);
       await waitForCodes(document.uri, []);
       const lenses = await codeLenses(document.uri);
@@ -510,6 +692,7 @@ describe('in a trusted workspace', () => {
         const reopened = await terminalNamed('DataScript');
         assert.notEqual(reopened, terminal);
       });
+    });
     });
   });
 });

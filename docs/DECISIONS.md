@@ -1798,6 +1798,43 @@ help with a receiver). Every task that adds or changes functions or operators (M
 M2-05, M2-06, M2-10, M2-20, M2-35, M2-36) waits for M2-44, so none runs alongside a rewrite and
 each writes new code in its final form.
 
+### D-078 — VS Code results panel, Arrow `datascript/run` format, and keeping CLI wording in terminal mode (M3-06)
+**Accepted.**
+
+- **`datascript/run` adds `format: "arrow"` alongside `format: "text"` (default).** Asking for
+  `format: "arrow"` streams each query directly through `LimitedQueryStream::collect_arrow_ipc`
+  in `datascript-engine` (without buffering all `RecordBatch`es in memory) up to `maxRows`
+  (default `10_000` per D-066; `maxRows: 0` is refused with `RequestFailed`, matching D-056).
+  Each result carries its 0-based `statementIndex`, `sourceCount`, output `columns`, base64-encoded
+  Arrow IPC Stream bytes, row count, `truncated` flag, `durationMs`, resolved `RenderSpec`, and
+  per-result UTF-16 `JsonDiagnostic`s (`DS4060` when truncated, or a mid-stream runtime error).
+  `DS5001` ("charts are not drawn on the command line") is omitted because the panel draws charts.
+  Runtime errors are still published as LSP diagnostics on the document until the next edit, and
+  `$/cancelRequest` aborts the spawned query task identically to M3-05.
+- **Terminal mode keeps `Frontend::Run` / exact `ds run` parity.** Resolves the M3-05 carry-over
+  question: `datascript/run` with `format: "text"` keeps `Frontend::Run` (footer naming
+  `--max-rows` and `DS5001` naming "the command line") rather than adding a VS Code-specific
+  `Frontend` variant to `datascript_engine::printer`. `datascript-engine` and `datascript-lsp` are
+  editor-agnostic (used by Neovim, Helix, Emacs, and others, not only VS Code), so baking VS Code
+  setting names (`datascript.run.maxRows`) or "the results panel" into the core engine/LSP would
+  mislead other LSP clients and break the `ds run` parity contract (`lsp_run.rs`, D-056). In VS
+  Code, the results panel is now the default (`datascript.run.output: "panel"`, with
+  `datascript.run.panelMaxRows` defaulting to `10_000`), and `"terminal"` remains available for
+  users who want CLI-style `ds run` output.
+- **Component reuse without duplicating web dependencies.** The VS Code webview bundle
+  (`editors/vscode/dist/webview/{results.js,results.css}`) is built from `web/src/vscode/` via a
+  dedicated Vite IIFE config (`web/vite.vscode.config.ts`) invoked by `editors/vscode/scripts/build.mjs`,
+  reusing `CellResultsView`, `ArrowResultsGrid`, `ChartResultsView`, `KpiCardView`, and
+  `DiagnosticCard` directly from `web/src/components/`. `CellResultsView` gains opt-in
+  `showSingleResultStatus` (closing M4-09's carry-over without changing the web UI cell-header
+  layout), `fillHeight` (expanding grid/chart height to fill the panel), `focusFailingSubTab`
+  (auto-focusing the first failing sub-tab once a multi-statement run finishes with an error), and
+  `onExportChartFile` (routing PNG/SVG export through VS Code's native save dialog), plus a subtle
+  error icon (`data-has-error`) on failing sub-tabs in multi-statement runs. The webview syncs
+  dark/light theme from VS Code's `<body>` theme classes, inherits VS Code's UI and editor fonts
+  without shipping web font files, and runs under a strict nonce-based CSP (`default-src 'none'`).
+*(M3-06, 2026-12-04.)*
+
 ## Proposed (open questions)
 
 ### Q-005 — Quoted identifiers vs path strings

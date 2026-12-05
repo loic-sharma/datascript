@@ -65,9 +65,13 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: editors/vscode/package-lock.json
+          cache-dependency-path: |
+            editors/vscode/package-lock.json
+            web/package-lock.json
       - run: cargo build -p datascript-cli
         working-directory: .
+      - run: npm ci
+        working-directory: web
       - run: npm ci
       - run: npm run typecheck
       - run: npm run test:grammar
