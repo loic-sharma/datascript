@@ -61,8 +61,8 @@ This lands before M2-06, M2-10 and M2-35 so the functions they add start with th
       case; one golden case per row of D-077's table.
 - [ ] `countif(x = 1)` and `count_if(x = 1)` both get `DS0110`.
 - [ ] `trim(s)`, `trim(s, @"[-_]+")` work; `trim(@"\s+", name)` and
-      `let t = trim(@"\s+", to_string(now()))` give the new warning with a `MaybeIncorrect` swap fix; a bad constant regex in argument 1 is
-      still `DS4004` at check time.
+      `let t = trim(@"\s+", to_string(now()))` give the new warning with a `MaybeIncorrect` swap
+      fix; a bad constant regex in argument 1 is still `DS4004` at check time.
 - [ ] `summarize count_distinct(x)` names its column `count_distinct_x`.
 - [ ] A unit test pins the set of functions with the method flag to D-077's list.
 - [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
