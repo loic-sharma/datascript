@@ -36,7 +36,7 @@ incrementally. When the code and this document disagree, fix one of them in the 
                     │  datascript-datafusion   │  lowering IR → DataFusion LogicalPlan
                     └────────────▲─────────────┘
            ┌─────────────────┬───┴─────────────┬───────────────────┐
-   datascript-cli     datascript-lsp    datascript-server    datascript-wasm
+   datascript-cli     datascript-lsp    datascript-server    datascript-wasm-engine
    (ds binary, REPL)  (tower-lsp)       (axum, ds ui)        (wasm-bindgen)
                                                  │                   │
                                                  └──── web/ ─────────┘
@@ -333,7 +333,7 @@ The web UI renders JSON diagnostics in the editor and can show the same snippet 
 | LSP | `datascript-lsp` | `ds lsp`; tower-lsp-server, incremental sync, a debounced `Session::check` per document with syntax errors first when schemas are slow, schema cache cleared on watched file changes (D-052); completion, hover, signature help, quick-fix code actions, `let` definition/references/rename, document symbols and semantic tokens from `datascript_compiler::ide`, files listed by the server, working from the parse alone in syntax-only mode (M3-02, M3-03, D-057, D-060); Run CodeLens and a custom `datascript/run` request that runs the open document's current text and returns the text `ds run` prints, the query running on its own task so cancellation is immediate (M3-05, D-054, D-056) |
 | VS Code | `editors/vscode` | TS client, TextMate grammar, "▶ Run" CodeLens above each query statement, printing the result in a terminal as `ds run` does (M3-05); later a results webview reusing `web/` components (M3-06). Honors Workspace Trust: in an untrusted workspace the server runs syntax-only (no schema reads, no Run), started with `initializationOptions.syntaxOnly`, and the server path comes from user settings only (D-053) |
 | Local web UI | `datascript-server` + `web/` | `ds ui` starts axum on 127.0.0.1 with a random port and a session token, serves the embedded React/CodeMirror/ECharts notebook SPA ([WEB_UI.md](WEB_UI.md)), exposes a JSON/WebSocket API for `.dsnb`/`.ds` files, cross-cell checks, streaming runs, and exports. Query sources and file edits are confined to the root directory (D-016) |
-| WASM | `datascript-wasm` + `web/` | Same SPA with a client-side runtime adapter; files come from drag-drop, File System Access API, or URLs |
+| WASM | `datascript-wasm-compiler`, `datascript-wasm-engine` + `web/` | Same SPA with a client-side runtime adapter; files come from drag-drop, File System Access API, or URLs |
 
 The `web/` front end talks to a `Runtime` interface (TypeScript) with implementations for
 `ServerRuntime` (HTTP/WS to `ds ui`), `WasmRuntime` (in-process browser worker), and a potential
@@ -350,11 +350,12 @@ future `TauriRuntime` (desktop app wrapping `Session` natively), so the UI code 
 - Core crates must avoid `std::fs`, `std::time::SystemTime::now()` (use an injected clock, because
   `now()` and `ago()` need one), and threads.
 - The browser build ships as **two wasm modules** behind one JS API (`@datascript/wasm`): a small
-  compiler module (syntax, compiler, diagnostics: `check`, `complete`, `format`) that loads at
-  once, and the large engine module (DataFusion) that loads lazily on the first `run` or the first
-  schema lookup. Diagnostics and completion for syntax and names then work before the engine has
-  downloaded. Both run in a Web Worker; cancelling a run terminates or interrupts that worker,
-  because a CPU-bound query on a single thread cannot see a dropped stream.
+  compiler module (`datascript-wasm-compiler`: syntax, compiler, diagnostics: `check`, `complete`,
+  `format`) that loads at once, and the large engine module (`datascript-wasm-engine`: DataFusion)
+  that loads lazily on the first `run` or the first schema lookup. Diagnostics and completion for
+  syntax and names then work before the engine has downloaded. Both run in a Web Worker; cancelling
+  a run terminates or interrupts that worker, because a CPU-bound query on a single thread cannot
+  see a dropped stream.
 - `@datascript/wasm` exposes at least `registerFile(name, bytes)`, `check(text) -> Diagnostic[]`,
   `run(text)` and `complete(text, offset)`. `run` returns one result (Arrow IPC, `RenderSpec`,
   diagnostics) per query, not one per program. M5-02 owns the full API, including what `web/` and
