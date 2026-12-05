@@ -4083,14 +4083,16 @@ async fn run_arrow_truncates_and_cancels_without_buffering_whole_stream() {
     let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
     assert_eq!(total_rows, 7);
 
-    // `maxRows: 0` is refused for `format: "arrow"`.
-    let refused = client
-        .request_response(
-            "datascript/run",
-            json!({ "textDocument": { "uri": uri }, "format": "arrow", "maxRows": 0 }),
-        )
-        .await;
-    assert_eq!(refused["error"]["code"], -32803);
+    // `maxRows` outside `1..=1_000_000` is refused for `format: "arrow"`.
+    for bad_max_rows in [0usize, 1_000_001] {
+        let refused = client
+            .request_response(
+                "datascript/run",
+                json!({ "textDocument": { "uri": uri }, "format": "arrow", "maxRows": bad_max_rows }),
+            )
+            .await;
+        assert_eq!(refused["error"]["code"], -32803, "maxRows={bad_max_rows}");
+    }
 
     client.shutdown().await;
 }

@@ -18,9 +18,8 @@ local web UI streaming server.
   `wasm32-unknown-unknown`-clean per [ARCHITECTURE.md](../ARCHITECTURE.md)).
 - Update `crates/datascript-lsp/src/run.rs` and `crates/datascript-server/src/ws.rs` to call the
   shared helper instead of keeping duplicate copies.
-- If a `base64` crate has joined the workspace by the time this task runs, also replace the
-  hand-written `base64_encode` in `crates/datascript-lsp/src/run.rs` with it (do not add a new
-  dependency solely for this task unless already warranted).
+- Replace the hand-written `base64_encode` in `crates/datascript-lsp/src/run.rs` with the
+  `base64` crate (already present in `Cargo.lock` as a transitive dependency).
 - Add unit tests on the shared helper covering scalar types, timestamps/durations, decimals, and
   unmapped Arrow types falling back to `dynamic` with `arrow_type` preserved.
 

@@ -247,8 +247,9 @@
         "datascript.run.panelMaxRows": {
           "type": "integer",
           "minimum": 1,
+          "maximum": 1000000,
           "default": 10000,
-          "markdownDescription": "Maximum rows displayed per result in the results panel before truncating (default 10,000)."
+          "markdownDescription": "Maximum rows displayed per result in the results panel before truncating (1 to 1,000,000; default 10,000)."
         },
         "datascript.run.maxRows": {
           "type": "integer",

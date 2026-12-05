@@ -1804,7 +1804,8 @@ each writes new code in its final form.
 - **`datascript/run` adds `format: "arrow"` alongside `format: "text"` (default).** Asking for
   `format: "arrow"` streams each query directly through `LimitedQueryStream::collect_arrow_ipc`
   in `datascript-engine` (without buffering all `RecordBatch`es in memory) up to `maxRows`
-  (default `10_000` per D-066; `maxRows: 0` is refused with `RequestFailed`, matching D-056).
+  (default `10_000` per D-066; `maxRows` outside `1..=1_000_000` is refused with `RequestFailed`,
+  matching D-056).
   Each result carries its 0-based `statementIndex`, `sourceCount`, output `columns`, base64-encoded
   Arrow IPC Stream bytes, row count, `truncated` flag, `durationMs`, resolved `RenderSpec`, and
   per-result UTF-16 `JsonDiagnostic`s (`DS4060` when truncated, or a mid-stream runtime error).

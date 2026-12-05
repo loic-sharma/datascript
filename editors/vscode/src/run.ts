@@ -63,6 +63,7 @@ export interface RunRecord {
 const RUN_METHOD = 'datascript/run';
 const TERMINAL_NAME = 'DataScript';
 const DEFAULT_PANEL_MAX_ROWS = 10_000;
+const MAX_PANEL_MAX_ROWS = 1_000_000;
 
 /** The commands the server's CodeLenses invoke (crates/datascript-lsp/src/run.rs). */
 export const RUN_STATEMENT_COMMAND = 'datascript.runStatement';
@@ -281,19 +282,21 @@ export class Runner implements vscode.Disposable {
     const raw = vscode.workspace
       .getConfiguration('datascript.run')
       .get<number>('panelMaxRows', DEFAULT_PANEL_MAX_ROWS);
-    return Number.isInteger(raw) && raw >= 1 ? raw : DEFAULT_PANEL_MAX_ROWS;
+    if (!Number.isInteger(raw) || raw < 1) {
+      return DEFAULT_PANEL_MAX_ROWS;
+    }
+    return Math.min(raw, MAX_PANEL_MAX_ROWS);
   }
 
   private async updatePanelRowLimit(rowLimit: number): Promise<void> {
+    const clamped = Math.min(Math.max(1, Math.trunc(rowLimit)), MAX_PANEL_MAX_ROWS);
     const config = vscode.workspace.getConfiguration('datascript.run');
-    const target =
-      vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
-        ? vscode.ConfigurationTarget.Workspace
-        : vscode.ConfigurationTarget.Global;
     try {
-      await config.update('panelMaxRows', rowLimit, target);
+      // Store in User settings rather than Workspace settings so picking a row limit in the grid
+      // footer never creates or edits `.vscode/settings.json` inside the user's repo (D-066).
+      await config.update('panelMaxRows', clamped, vscode.ConfigurationTarget.Global);
       void vscode.window.showInformationMessage(
-        `DataScript: panel row limit updated to ${rowLimit.toLocaleString('en-US')} rows. Re-run to apply.`,
+        `DataScript: panel row limit updated to ${clamped.toLocaleString('en-US')} rows. Re-run to apply.`,
       );
     } catch (error) {
       this.syncRowLimitConfig();
@@ -419,7 +422,6 @@ export class Runner implements vscode.Disposable {
     const documentText = document.getText();
     const rowLimit = this.configuredPanelMaxRows();
 
-    this.activePanelRunId = runId;
     this.panel.showRunStarted({
       type: 'runStarted',
       runId,
@@ -444,47 +446,26 @@ export class Runner implements vscode.Disposable {
         params,
         active.source.token,
       )) as RunResult;
-      if (active.source.token.isCancellationRequested) {
-        if (this.activePanelRunId === runId) {
-          this.panel.showRunCancelled({
-            type: 'runCancelled',
-            runId,
-            title,
-            statement,
-            durationMs: Date.now() - started,
-          });
-        }
-        record = {
+      if (this.activePanelRunId === runId) {
+        this.panel.showRunCompleted(key, {
+          type: 'runCompleted',
           runId,
-          target: 'panel',
-          uri: key,
+          title,
           statement,
-          outcome: 'cancelled',
-          output: '',
-          terminalText: '',
-        };
-      } else {
-        if (this.activePanelRunId === runId) {
-          this.panel.showRunCompleted(key, {
-            type: 'runCompleted',
-            runId,
-            title,
-            statement,
-            documentText,
-            result,
-          });
-        }
-        record = {
-          runId,
-          target: 'panel',
-          uri: key,
-          statement,
-          outcome: result.failed ? 'failed' : 'ok',
-          output: '',
-          terminalText: '',
-          arrowResult: result,
-        };
+          documentText,
+          result,
+        });
       }
+      record = {
+        runId,
+        target: 'panel',
+        uri: key,
+        statement,
+        outcome: result.failed ? 'failed' : 'ok',
+        output: '',
+        terminalText: '',
+        arrowResult: result,
+      };
     } catch (error) {
       if (active.source.token.isCancellationRequested || isCancelled(error)) {
         if (this.activePanelRunId === runId) {

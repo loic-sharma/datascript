@@ -120,6 +120,7 @@ export interface ResultsPanelCallbacks {
 
 const VIEW_TYPE = 'datascript.results';
 const PANEL_TITLE = 'DataScript Results';
+const MAX_PANEL_MAX_ROWS = 1_000_000;
 
 interface RenderWaiter {
   runId: string;
@@ -311,7 +312,11 @@ export class ResultsPanelManager implements vscode.Disposable {
           }
           break;
         case 'changeRowLimit':
-          if (Number.isInteger(message.rowLimit) && message.rowLimit >= 1) {
+          if (
+            Number.isInteger(message.rowLimit) &&
+            message.rowLimit >= 1 &&
+            message.rowLimit <= MAX_PANEL_MAX_ROWS
+          ) {
             this.callbacks.onChangeRowLimit(message.rowLimit);
           }
           break;
@@ -429,10 +434,14 @@ export class ResultsPanelManager implements vscode.Disposable {
     const nonce = crypto.randomBytes(16).toString('hex');
     const jsUri = webview.asWebviewUri(vscode.Uri.joinPath(webviewRoot, 'results.js'));
     const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(webviewRoot, 'results.css'));
+    // `style-src-attr 'unsafe-inline'` is needed for ECharts HTML tooltip markup (`innerHTML` with
+    // inline `style="..."` attributes in `chartOptions.ts` and ECharts's `entry.marker`), while
+    // keeping `style-src` locked to the bundled stylesheet (`<style>` elements remain blocked).
     const csp = [
       "default-src 'none'",
       `img-src ${webview.cspSource} data: blob:`,
-      `style-src ${webview.cspSource} 'unsafe-inline'`,
+      `style-src ${webview.cspSource}`,
+      "style-src-attr 'unsafe-inline'",
       `script-src 'nonce-${nonce}'`,
     ].join('; ');
 

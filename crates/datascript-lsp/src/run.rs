@@ -43,6 +43,10 @@ const DEFAULT_MAX_ROWS: usize = 100;
 /// Rows per result when the client does not say for `format: "arrow"` (UI display cap, D-066).
 pub const DEFAULT_PANEL_MAX_ROWS: usize = 10_000;
 
+/// Maximum rows allowed per result for `format: "arrow"`, keeping stdio JSON/base64 payloads
+/// bounded even if a client configures a very large `maxRows`.
+pub const MAX_PANEL_MAX_ROWS: usize = 1_000_000;
+
 /// Output format requested from `datascript/run`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -165,7 +169,7 @@ pub(crate) struct Ran {
 pub(crate) enum RunRefused {
     /// `statement` is 0 or past the last query statement.
     StatementOutOfRange { asked: usize, queries: usize },
-    /// `maxRows: 0` was requested for `format: "arrow"`, which always caps UI display rows.
+    /// `maxRows` was outside `1..=MAX_PANEL_MAX_ROWS` for `format: "arrow"`.
     InvalidRowLimit,
 }
 
@@ -177,7 +181,7 @@ impl RunRefused {
                 printer::count(*queries, "query statement", "query statements")
             ),
             RunRefused::InvalidRowLimit => {
-                "`maxRows` must be at least 1 when `format` is `\"arrow\"`".into()
+                "`maxRows` must be between 1 and 1,000,000 when `format` is `\"arrow\"`".into()
             }
         }
     }
@@ -263,10 +267,10 @@ async fn run_arrow(
     ctx: &ExecContext,
     params: &RunParams,
 ) -> Result<Ran, RunRefused> {
-    if params.max_rows == Some(0) {
+    let row_limit = params.max_rows.unwrap_or(DEFAULT_PANEL_MAX_ROWS);
+    if row_limit == 0 || row_limit > MAX_PANEL_MAX_ROWS {
         return Err(RunRefused::InvalidRowLimit);
     }
-    let row_limit = params.max_rows.unwrap_or(DEFAULT_PANEL_MAX_ROWS);
 
     let raw = doc.raw();
     let mut sources = SourceMap::new();

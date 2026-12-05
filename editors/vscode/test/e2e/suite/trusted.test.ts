@@ -1,6 +1,7 @@
 // A trusted workspace: the server runs the full check, reading the data files.
 
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 import type { DataScriptApi } from '../../../src/extension';
 import type { RunRecord } from '../../../src/run';
@@ -396,6 +397,24 @@ describe('in a trusted workspace', () => {
         const editor = await vscode.window.showTextDocument(rt);
         await editor.edit((edit) => edit.replace(new vscode.Range(0, 38, 0, 54), '2'));
         await waitForCodes(rt.uri, []);
+      });
+
+      it('runs unsaved edits in the results panel without saving to disk', async () => {
+        const document = await open('panel-unsaved.ds', "from 'orders.csv' | take 1\n");
+        const editor = await vscode.window.showTextDocument(document);
+        await waitForCodes(document.uri, []);
+
+        await editor.edit((edit) => edit.replace(new vscode.Range(0, 25, 0, 26), '2'));
+        assert.equal(document.isDirty, true);
+
+        const record = (await vscode.commands.executeCommand('datascript.runFile')) as RunRecord;
+        assert.equal(record.outcome, 'ok');
+        const summary = await api.waitForPanelRender(record.runId, (s) => s.status === 'done');
+        assert.equal(summary.decodedRows, 2);
+        assert.equal(
+          fs.readFileSync(document.uri.fsPath, 'utf8'),
+          "from 'orders.csv' | take 1\n",
+        );
       });
 
       describe('cancellation', () => {

@@ -29,4 +29,5 @@ available (D-054).
 - [x] (from M4-09) In the web UI, single-result cells render their `rows · duration · N sources` status line in `NotebookCanvas`'s cell header while `CellResultsView` only renders a status bar for multi-statement sub-tabs. Expose the single-result status bar from `web/src/components/results/` (e.g. an opt-in `showSingleResultStatus` prop on `CellResultsView` or a shared exported status component) so the standalone VS Code results webview shows row count, duration, and source count for single-result runs without changing the web UI cell-header layout, with a Vitest test asserting `result-source-count` is rendered.
 
 ## Follow-ups
-- Shared Arrow schema column-mapping helper (`columns_from_arrow_schema` duplicated between `datascript-lsp` and `datascript-server`, plus optional `base64` consolidation): tracked in [M3-11](M3-11-shared-arrow-column-helper.md).
+- Shared Arrow schema column-mapping helper (`columns_from_arrow_schema` duplicated between `datascript-lsp` and `datascript-server`, plus `base64` crate consolidation): tracked in [M3-11](M3-11-shared-arrow-column-helper.md).
+- D-066 **Sort in query** and streaming **Export full result** for the VS Code results panel (plus `jumpToSpan` panel E2E test): tracked in [M3-12](M3-12-vscode-panel-sort-export.md).
