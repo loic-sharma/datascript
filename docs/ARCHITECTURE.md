@@ -336,8 +336,9 @@ The web UI renders JSON diagnostics in the editor and can show the same snippet 
 | WASM | `datascript-wasm-compiler`, `datascript-wasm-engine` + `web/` | Same SPA with a client-side runtime adapter; files come from drag-drop, File System Access API, or URLs |
 
 The `web/` front end talks to a `Runtime` interface (TypeScript) with implementations for
-`ServerRuntime` (HTTP/WS to `ds ui`), `WasmRuntime` (in-process browser worker), and a potential
-future `TauriRuntime` (desktop app wrapping `Session` natively), so the UI code is written once.
+`ServerRuntime` (HTTP/WS to `ds ui`, and to the same server running inside the desktop app, D-078)
+and `WasmRuntime` (in-process browser worker), so the UI code is written once. An IPC
+`TauriRuntime` for the desktop app is optional (M8-12).
 
 ## WASM constraints
 

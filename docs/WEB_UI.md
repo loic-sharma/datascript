@@ -698,7 +698,7 @@ How each target plugs in:
 | **Local Web UI (`ds ui`)** | `ServerRuntime` (M4) | HTTP + WebSocket to `datascript-server` (`axum`, 127.0.0.1, `HttpOnly` session cookie, Origin check, CSP, D-016 sandbox) |
 | **WASM Playground** | `WasmRuntime` (M5-03) | In-browser Web Worker (`@datascript/wasm`); dropped/sample files mapped as virtual workspace entries; parses/serializes `.dsnb` via the same compiled-to-WASM `datascript-compiler` module |
 | **VS Code Results Panel** | Direct component import (M3-06) | Imports `web/src/components/results/` (Arrow grid from M4-09, ECharts `RenderSpec` chart from M4-03, diagnostic cards) into a dedicated Vite webview bundle |
-| **Future Desktop App** | `TauriRuntime` (later) | Tauri 2 shell wrapping `web/` + Rust `Session` directly via Tauri IPC (no Node/Electron), adding native menus, folder picker, and OS `.dsnb` double-click file association |
+| **Desktop App** | `ServerRuntime` (M8, Phase 1); optional `TauriRuntime` (M8-12) | Tauri 2 shell (no Node/Electron) that runs `datascript-server` in-process on `127.0.0.1` and opens a window at its launch URL (D-078). Native extras (folder picker, menus, save dialog, reveal in file manager) go through an optional `runtime.host` bridge, never desktop-only HTTP endpoints. Phase 2 (M8-12) can replace HTTP with Tauri IPC over the same `Runtime` interface |
 
 ### Server auth, CSP & API contract (`datascript-server`, M4-01, M4-10, M4-14, M4-04 & M4-16)
 

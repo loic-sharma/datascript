@@ -207,6 +207,43 @@ Two shared files are touched by many tasks:
 | [M7-04](M7-04-c-api.md) | C API | M2-11, M2-13, M7-05 | blocked |
 | [M7-05](M7-05-in-memory-host-tables.md) | In-memory host tables on a live session | M2-13 | todo |
 
+## M8 — Desktop app
+
+| ID | Task | Depends on | Status |
+|---|---|---|---|
+| [M8-01](M8-01-desktop-spike.md) | Spike: Tauri 2 window over the in-process `ds ui` server | M4-09 | todo |
+| [M8-02](M8-02-server-service-layer.md) | Server: separate workspace logic from the HTTP layer *(optional for Phase 1)* | M4-16 | todo |
+| [M8-03](M8-03-desktop-scaffold.md) | `datascript-desktop` scaffold | M8-01 | todo |
+| [M8-04](M8-04-desktop-stable-browser-state.md) | Keep UI state across desktop launches | M8-01 | todo |
+| [M8-05](M8-05-desktop-workspace-lifecycle.md) | Desktop: welcome screen, folder picker and recent workspaces | M8-03 | todo |
+| [M8-06](M8-06-desktop-native-bridge-menus.md) | Desktop: native bridge, menus and dialogs | M8-05, M4-05, M4-14 | todo |
+| [M8-07](M8-07-desktop-file-associations.md) | Desktop: open `.dsnb` and `.ds` files from the OS | M8-05 | todo |
+| [M8-08](M8-08-desktop-packaging-macos-windows.md) | Desktop packaging: macOS and Windows (unsigned) | M8-05 | todo |
+| [M8-09](M8-09-desktop-packaging-linux.md) | Desktop packaging: Linux (AppImage and `.deb`) | M8-08 | todo |
+| [M8-10](M8-10-desktop-signing-updates.md) | Desktop: code signing, notarization and auto-update | M8-08, M8-09, M6-02 | todo |
+| [M8-11](M8-11-desktop-tests.md) | Desktop tests | M8-05 | todo |
+| [M8-12](M8-12-desktop-ipc-runtime.md) | Desktop: `TauriRuntime` over IPC *(optional)* | M8-02, M8-11 | todo |
+
+The desktop app (D-078) is a Tauri 2 shell that runs `datascript-server` in-process and loads the
+existing `web/` UI through `ServerRuntime` (Phase 1). A full IPC `TauriRuntime` (M8-12) is optional
+and comes later only if the loopback port is judged unacceptable. M8-01 (spike) and M8-02 (server
+refactor) can run in parallel; M8-02 must not run alongside other tasks that edit
+`datascript-server` handlers (M4-14, M4-35). M8-05 and M8-07 both route windows and files, so run
+them one after the other. M8-06 edits `web/` wiring (`WorkspaceShell.tsx`), so don't run it
+alongside M4 UI tasks that edit the same file. macOS and Windows come first; Linux packaging
+(M8-09) is lower priority, and signing (M8-10) is deliberately last.
+
+**Guardrails that keep a later switch to IPC cheap** (every M8 task, and any `web/` or
+`datascript-server` task, follows these):
+1. The UI talks to the engine only through `Runtime` (`web/src/runtime/`). No `fetch` or
+   `WebSocket` elsewhere.
+2. Native features go through the optional `runtime.host` bridge, never through desktop-only HTTP
+   endpoints.
+3. No important UI state in origin-keyed browser storage (`localStorage`, IndexedDB); keep it in
+   server prefs.
+4. New server features put their logic outside the axum handlers (in M8-02's service layer once it
+   exists), so handlers stay thin.
+
 The editor (M3) and the local web UI (M4) are being done before language breadth (M2). Where an M2
 task adds something the editor or web UI must show, its "Carried over" section says so.
 

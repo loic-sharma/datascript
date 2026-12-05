@@ -1,0 +1,24 @@
+# M8-11 — Desktop tests
+
+**Status:** todo
+**Depends on:** M8-05
+**Crates:** `datascript-desktop`, CI
+**Diagnostic codes:** none
+
+## Goal
+Cover the desktop app with automated tests beyond the unit tests each M8 task adds, so a change to
+the server, `web/` or Tauri does not break the app silently.
+
+## Scope
+- **Smoke E2E:** launch the built app against a fixture workspace, wait for the UI, run one cell,
+  check rows render, close, check the port is freed. `tauri-driver` (WebDriver) works on Linux and
+  Windows only; run it there in CI. On macOS, run a lifecycle test without the webview plus the
+  existing Playwright suite against the same embedded server setup.
+- Run the smoke test on every PR that touches `crates/datascript-desktop`, `crates/datascript-server`
+  or `web/`.
+- Document how to run the desktop tests in TESTING.md.
+
+## Acceptance criteria
+- [ ] Smoke E2E green in CI on Linux and Windows; macOS lifecycle test green.
+
+## Follow-ups
