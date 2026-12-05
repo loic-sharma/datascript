@@ -39,7 +39,8 @@ implementing, and record anything that differs from KQL in DECISIONS.md:
 ## Carried over
 - [ ] (from M1-02) `mv-expand` parses as a planned unknown operator (`LATER_OPERATORS` in `crates/datascript-syntax/src/parser/grammar.rs`). Replace that with real parsing and remove it from the list.
 - [ ] (from M2-19) Accept optional trailing commas in `mv-expand` column lists by parsing them with `list()` (or matching terminator logic).
-- [ ] (from D-077) The operator is `mv_expand` (D-077). M2-43 gives `mv-expand` the old-name error
-      with no fix while the operator is planned; add the machine-applicable fix to `mv_expand`.
+- [ ] (from D-077, amended by D-078) The operator stays `mv-expand` (D-078). M2-43 gives the
+      underscore spelling `mv_expand` an error with no fix while the operator is planned; add the
+      machine-applicable fix to `mv-expand`.
 
 ## Follow-ups

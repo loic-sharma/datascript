@@ -30,9 +30,9 @@ Add the simpler ○ operators and sources from LANGUAGE.md: `lookup`, `as`, `sam
       multi-path `ListingTable`), not just `Union`. Also cover `withsource` in completion
       (`ide/complete.rs`) and the TextMate grammar (`datascript.tmLanguage.json`, alongside
       `kind(?=\s*=)`). If this is too much for M2-01, move it to its own task.
-- [ ] (from D-077) Name new operators by D-077 (snake_case, no hyphens): `project_reorder`, and give
-      the old KQL spelling the old-name error M2-43 added. M2-43 gives `project-reorder` that error
-      with no fix while the operator is planned; add the machine-applicable fix to
-      `project_reorder` when it lands.
+- [ ] (from D-077, amended by D-078) Name new operators by D-078 (hyphens between words after
+      `|`): `project-reorder`. M2-43 gives the underscore spelling `project_reorder` an error with
+      no fix while the operator is planned; add the machine-applicable fix to `project-reorder`
+      when it lands.
 
 ## Follow-ups
