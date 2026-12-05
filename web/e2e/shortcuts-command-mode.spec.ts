@@ -382,6 +382,8 @@ test.describe("M4-05 Command Mode, Command Palette, Quick Open & shortcuts", () 
       await expect(page.getByTestId("quick-open-input")).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("quick-open-modal")).toBeHidden();
+      // Switching Palette -> Quick Open preserves pre-palette focus so Escape returns to the toolbar trigger.
+      await expect(page.getByTestId("command-palette-button")).toBeFocused();
 
       // 4c. Focus preservation for overlay-to-overlay switching, non-focusing, and DOM-reordering commands:
       //     (a) Direct `Cmd/Ctrl+P` -> `Cmd/Ctrl+K` -> `Escape` restores Command Mode focus to cell 1,

@@ -1246,9 +1246,10 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           : nextOrUpdater;
       if (prev === null && next !== null) {
         const active = document.activeElement;
-        if (active instanceof HTMLElement && active !== document.body) {
-          overlayReturnFocusRef.current = active;
-        }
+        overlayReturnFocusRef.current =
+          active instanceof HTMLElement && active !== document.body
+            ? active
+            : null;
       }
       activeOverlayRef.current = next;
       setActiveOverlay(next);

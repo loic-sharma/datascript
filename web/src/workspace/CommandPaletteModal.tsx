@@ -39,6 +39,12 @@ export interface PaletteCommand {
    */
   readonly opensEntryPicker?: "rename" | "delete";
   /**
+   * True when `run()` switches directly to another shortcut overlay (Quick Open or Keyboard
+   * Shortcuts). The palette hands off directly to `run()` without dipping `activeOverlay`
+   * through `null` so the pre-palette focused element is preserved across the switch.
+   */
+  readonly switchesOverlay?: boolean;
+  /**
    * True when `run()` intentionally transfers focus (e.g. opens another dialog/overlay, focuses
    * an editor, or focuses a Command Mode cell frame / empty canvas). When omitted or `false`,
    * Radix Dialog restores focus to the previously focused element so keyboard users are never
@@ -270,6 +276,12 @@ export function CommandPaletteModal({
       setQuery("");
       setSelectedIndex(0);
       requestAnimationFrame(() => inputRef.current?.focus());
+      return;
+    }
+    if (cmd.switchesOverlay) {
+      // Transition directly to the target overlay without dipping `activeOverlay` through `null`
+      // so `WorkspaceShell` preserves `overlayReturnFocusRef` for when the next overlay closes.
+      cmd.run();
       return;
     }
     // Only suppress Radix Dialog's default focus restoration when the invoked command
