@@ -1,8 +1,32 @@
 import {
   isModAltEnterShortcut,
-  matchesShortcutLetter,
   type ShortcutKeyEvent,
 } from "./useGlobalShortcuts.ts";
+
+/**
+ * Matches a single-letter Command Mode shortcut (no Cmd/Ctrl/Alt modifier):
+ * - Matches ASCII Latin letters case-insensitively (handles CapsLock and QWERTY/Dvorak/AZERTY).
+ * - Returns `false` for any other single printable ASCII/Latin character (e.g. AZERTY `,` on
+ *   physical `KeyM`, `;`, `é`, digits) so punctuation keys never fire letter commands.
+ * - Falls back to physical `event.code` only on non-Latin layouts (e.g. Cyrillic `м` on `KeyM`)
+ *   or `"Dead"` keys.
+ */
+export function matchesCommandModeLetter(
+  event: Pick<ShortcutKeyEvent, "key" | "code">,
+  letter: string,
+  fallbackCode: string,
+): boolean {
+  if (/^[a-z]$/i.test(event.key)) {
+    return event.key.toLowerCase() === letter;
+  }
+  if (
+    event.key.length === 1 &&
+    /^[\u0020-\u007E\u00A0-\u024F]$/.test(event.key)
+  ) {
+    return false;
+  }
+  return event.code === fallbackCode;
+}
 
 /** Window in milliseconds for completing the two-key `d d` delete chord in Command Mode. */
 export const DELETE_CHORD_TIMEOUT_MS = 800;
@@ -98,18 +122,18 @@ export function resolveCommandModeKey(
   }
 
   // Navigation allows key-repeat so holding `j`/`k`/`ArrowDown`/`ArrowUp` scrolls smoothly.
-  // Letter matching is case-insensitive (handles CapsLock) with physical `code` fallback on
-  // non-Latin keyboard layouts.
+  // Letter matching is case-insensitive (handles CapsLock) with physical `code` fallback only on
+  // non-Latin keyboard layouts (so AZERTY/QWERTZ punctuation never misfires).
   if (!event.shiftKey) {
     if (
       event.key === "ArrowDown" ||
-      matchesShortcutLetter(event, "j", "KeyJ")
+      matchesCommandModeLetter(event, "j", "KeyJ")
     ) {
       return { type: "select_next" };
     }
     if (
       event.key === "ArrowUp" ||
-      matchesShortcutLetter(event, "k", "KeyK")
+      matchesCommandModeLetter(event, "k", "KeyK")
     ) {
       return { type: "select_prev" };
     }
@@ -131,13 +155,13 @@ export function resolveCommandModeKey(
   if (event.shiftKey) {
     if (
       event.key === "ArrowUp" ||
-      matchesShortcutLetter(event, "k", "KeyK")
+      matchesCommandModeLetter(event, "k", "KeyK")
     ) {
       return { type: "move_up" };
     }
     if (
       event.key === "ArrowDown" ||
-      matchesShortcutLetter(event, "j", "KeyJ")
+      matchesCommandModeLetter(event, "j", "KeyJ")
     ) {
       return { type: "move_down" };
     }
@@ -145,7 +169,7 @@ export function resolveCommandModeKey(
   }
 
   // Two-key `d d` delete chord.
-  if (matchesShortcutLetter(event, "d", "KeyD")) {
+  if (matchesCommandModeLetter(event, "d", "KeyD")) {
     return ctx.deleteChordArmed
       ? { type: "confirm_delete" }
       : { type: "arm_delete_chord" };
@@ -155,31 +179,31 @@ export function resolveCommandModeKey(
   if (event.key === "Enter") {
     return { type: "enter_edit" };
   }
-  if (matchesShortcutLetter(event, "a", "KeyA")) {
+  if (matchesCommandModeLetter(event, "a", "KeyA")) {
     return { type: "insert_above" };
   }
-  if (matchesShortcutLetter(event, "b", "KeyB")) {
+  if (matchesCommandModeLetter(event, "b", "KeyB")) {
     return { type: "insert_below" };
   }
-  if (matchesShortcutLetter(event, "m", "KeyM")) {
+  if (matchesCommandModeLetter(event, "m", "KeyM")) {
     return { type: "convert_to_markdown" };
   }
-  if (matchesShortcutLetter(event, "y", "KeyY")) {
+  if (matchesCommandModeLetter(event, "y", "KeyY")) {
     return { type: "convert_to_datascript" };
   }
-  if (matchesShortcutLetter(event, "z", "KeyZ")) {
+  if (matchesCommandModeLetter(event, "z", "KeyZ")) {
     return { type: "undo_structure" };
   }
-  if (matchesShortcutLetter(event, "x", "KeyX")) {
+  if (matchesCommandModeLetter(event, "x", "KeyX")) {
     return { type: "cut_cell" };
   }
-  if (matchesShortcutLetter(event, "c", "KeyC")) {
+  if (matchesCommandModeLetter(event, "c", "KeyC")) {
     return { type: "copy_cell" };
   }
-  if (matchesShortcutLetter(event, "v", "KeyV")) {
+  if (matchesCommandModeLetter(event, "v", "KeyV")) {
     return { type: "paste_cell" };
   }
-  if (matchesShortcutLetter(event, "o", "KeyO")) {
+  if (matchesCommandModeLetter(event, "o", "KeyO")) {
     return { type: "toggle_output_collapse" };
   }
 

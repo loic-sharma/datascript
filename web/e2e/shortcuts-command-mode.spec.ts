@@ -686,6 +686,27 @@ test.describe("M4-05 Command Mode, Command Palette, Quick Open & shortcuts", () 
         "from 'data/orders.csv'",
       );
 
+      // On a fresh Scratchpad, Shift+Enter on the last cell adds a new cell; once text is typed
+      // into it, `Esc` -> `z` must NOT delete the edited cell and discard the typed query!
+      await page.keyboard.press("Alt+KeyN");
+      await expect(cells).toHaveCount(1);
+      await cells.nth(0).locator(".cm-content").click();
+      await page.keyboard.type("from 'data/orders.csv' | take 1");
+      await page.keyboard.press("Shift+Enter");
+      await expect(cells).toHaveCount(2);
+      await expect(cells.nth(1).locator(".cm-content")).toBeFocused();
+      await page.keyboard.type("from 'data/customers.csv' | take 1");
+      await page.keyboard.press("Escape");
+      if ((await cells.nth(1).getAttribute("data-command-mode")) !== "true") {
+        await page.keyboard.press("Escape");
+      }
+      await expect(cells.nth(1)).toHaveAttribute("data-command-mode", "true");
+      await page.keyboard.press("z");
+      await expect(cells).toHaveCount(2);
+      await expect(cells.nth(1).locator(".cm-content")).toContainText(
+        "from 'data/customers.csv' | take 1",
+      );
+
       expect(await monitor.getViolations()).toEqual([]);
       expect(monitor.pageErrors).toEqual([]);
     } finally {

@@ -409,7 +409,19 @@ export function useOpenTabs({
   }, []);
 
   const canUndoCellStructure = useCallback(
-    (tabId: string) => (cellUndoCountsByTab[tabId] ?? 0) > 0,
+    (tabId: string) => {
+      if ((cellUndoCountsByTab[tabId] ?? 0) === 0) {
+        return false;
+      }
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      const stack = cellUndoByTabRef.current.get(tabId);
+      if (!tab || tab.kind === "script" || !stack || stack.length === 0) {
+        return false;
+      }
+      return stack.some(
+        (entry) => applyCellStructureUndo(tab.cells, entry) !== null,
+      );
+    },
     [cellUndoCountsByTab],
   );
   // Per-tab load generation counter so superseded `fetchIntoTab` calls never overwrite or re-fetch.
@@ -931,6 +943,7 @@ export function useOpenTabs({
         kind: "insert",
         cellId: newCell.id,
         prevActiveCellId: tab.activeCellId,
+        initialText: newCell.text,
       });
       if ((options?.focusMode ?? "editor") === "editor") {
         pendingFocusEditorIdRef.current = newCell.id;
@@ -1116,6 +1129,7 @@ export function useOpenTabs({
         kind: "insert",
         cellId: newCell.id,
         prevActiveCellId: tab.activeCellId,
+        initialText: newCell.text,
       });
       if ((options?.focusMode ?? "frame") === "editor") {
         pendingFocusEditorIdRef.current = newCell.id;

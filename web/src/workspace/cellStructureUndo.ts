@@ -33,6 +33,8 @@ export type CellStructureUndoEntry =
       readonly kind: "insert";
       readonly cellId: string;
       readonly prevActiveCellId: string | null;
+      /** Cell text at insertion time (`""` for new cells, clipboard text for paste). */
+      readonly initialText: string;
     };
 
 export interface CellStructureUndoResult {
@@ -131,6 +133,11 @@ export function applyCellStructureUndo(
     case "insert": {
       const idx = cells.findIndex((c) => c.id === entry.cellId);
       if (idx === -1) {
+        return null;
+      }
+      // Never delete a newly inserted cell after the user has edited its text — otherwise
+      // `Shift+Enter` -> type -> `Esc` -> `z` would permanently discard typed work.
+      if (cells[idx]!.text !== entry.initialText) {
         return null;
       }
       const nextCells = cells.filter((c) => c.id !== entry.cellId);

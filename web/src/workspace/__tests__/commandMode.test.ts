@@ -282,13 +282,27 @@ describe("resolveCommandModeKey", () => {
       resolveCommandModeKey(makeKey({ key: "Z", code: "KeyZ" }), ctx),
     ).toEqual({ type: "undo_structure" });
 
-    // Non-Latin Cyrillic layout falls back to physical KeyJ / KeyD.
+    // Non-Latin Cyrillic layout falls back to physical KeyJ / KeyD / KeyM.
     expect(
       resolveCommandModeKey(makeKey({ key: "о", code: "KeyJ" }), ctx),
     ).toEqual({ type: "select_next" });
     expect(
       resolveCommandModeKey(makeKey({ key: "в", code: "KeyD" }), ctx),
     ).toEqual({ type: "arm_delete_chord" });
+    expect(
+      resolveCommandModeKey(makeKey({ key: "м", code: "KeyM" }), ctx),
+    ).toEqual({ type: "convert_to_markdown" });
+
+    // French AZERTY punctuation on physical letter keys (e.g. `,` on KeyM) must NOT fire letter actions.
+    expect(
+      resolveCommandModeKey(makeKey({ key: ",", code: "KeyM" }), ctx),
+    ).toBeNull();
+    expect(
+      resolveCommandModeKey(makeKey({ key: ";", code: "KeyM" }), ctx),
+    ).toBeNull();
+    expect(
+      resolveCommandModeKey(makeKey({ key: "é", code: "KeyA" }), ctx),
+    ).toBeNull();
 
     // IME composition is ignored completely.
     expect(

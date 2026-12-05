@@ -98,19 +98,30 @@ describe("cellStructureUndo", () => {
     });
   });
 
-  it("undoes cell insert and restores previous active cell", () => {
+  it("undoes an unedited cell insert and skips undoing an insert whose text was edited", () => {
     const inserted: EditableCell = { id: "cell-new", kind: "datascript", text: "" };
     const cells = [CELL_A, inserted, CELL_B];
     const entry: CellStructureUndoEntry = {
       kind: "insert",
       cellId: inserted.id,
       prevActiveCellId: CELL_A.id,
+      initialText: "",
     };
 
     const undone = applyCellStructureUndo(cells, entry);
     expect(undone).not.toBeNull();
     expect(undone!.nextCells.map((c) => c.id)).toEqual(["cell-a", "cell-b"]);
     expect(undone!.nextActiveCellId).toBe("cell-a");
+
+    // Once the user types into the newly inserted cell, undo must skip this entry
+    // rather than permanently discarding the typed text.
+    const editedInserted: EditableCell = {
+      ...inserted,
+      text: "from 'orders.csv' | take 10",
+    };
+    expect(
+      applyCellStructureUndo([CELL_A, editedInserted, CELL_B], entry),
+    ).toBeNull();
   });
 
   it("caps undo stack depth at MAX_CELL_UNDO_HISTORY", () => {
@@ -120,6 +131,7 @@ describe("cellStructureUndo", () => {
         kind: "insert",
         cellId: `cell-${i}`,
         prevActiveCellId: null,
+        initialText: "",
       });
     }
     expect(stack).toHaveLength(MAX_CELL_UNDO_HISTORY);
@@ -127,6 +139,7 @@ describe("cellStructureUndo", () => {
       kind: "insert",
       cellId: "cell-10",
       prevActiveCellId: null,
+      initialText: "",
     });
   });
 });

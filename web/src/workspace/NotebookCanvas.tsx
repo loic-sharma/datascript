@@ -79,9 +79,9 @@ import {
 } from "./CodeMirrorEditor.tsx";
 import {
   DELETE_CHORD_TIMEOUT_MS,
+  matchesCommandModeLetter,
   resolveCommandModeKey,
 } from "./commandMode.ts";
-import { matchesShortcutLetter } from "./useGlobalShortcuts.ts";
 import { countDiagnosticsBySeverity } from "./diagnosticMapping.ts";
 import { formatBytes, formatDataFileSnippet } from "./paths.ts";
 import {
@@ -1481,7 +1481,7 @@ export function NotebookCanvas({
                     }
                     if (
                       !e.shiftKey &&
-                      matchesShortcutLetter(e, "z", "KeyZ") &&
+                      matchesCommandModeLetter(e, "z", "KeyZ") &&
                       onUndoCellStructure
                     ) {
                       e.preventDefault();
@@ -1494,8 +1494,8 @@ export function NotebookCanvas({
                       }
                     } else if (
                       !e.shiftKey &&
-                      (matchesShortcutLetter(e, "a", "KeyA") ||
-                        matchesShortcutLetter(e, "b", "KeyB"))
+                      (matchesCommandModeLetter(e, "a", "KeyA") ||
+                        matchesCommandModeLetter(e, "b", "KeyB"))
                     ) {
                       e.preventDefault();
                       const newId = onAddCell(tab.id, "datascript", -1, {
@@ -1507,7 +1507,7 @@ export function NotebookCanvas({
                       }
                     } else if (
                       !e.shiftKey &&
-                      matchesShortcutLetter(e, "v", "KeyV") &&
+                      matchesCommandModeLetter(e, "v", "KeyV") &&
                       onPasteCell
                     ) {
                       e.preventDefault();
