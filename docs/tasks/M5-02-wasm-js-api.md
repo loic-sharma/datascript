@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M5-01, M3-02 (`complete` lives in the compiler), M4-08 (`StitchedProgram`), M4-13 (`.dsnb` parser), M2-13
-**Crates:** `datascript-wasm`
+**Crates:** `datascript-wasm-compiler`, `datascript-wasm-engine` (plus the `@datascript/wasm` TS package)
 
 ## Goal
 A typed JS API: `init()`, `registerFile(name, bytes | File | URL)`, `check(text)`, `run(text)`
@@ -32,7 +32,11 @@ also cover what `web/` (M4-21's `Runtime` interface, M5-03) and the parity tests
 - `registerTable` for host tables, and listing and removing registered files;
 - an injected `now` (core crates read no clock, ARCHITECTURE.md) so `now()`/`ago()` work and
   parity tests are stable;
-- an `AbortSignal` on `run`.
+- an `AbortSignal` on `run`;
+- **panic recovery (`DS9001`)**: install `set_panic_handler` on both WASM modules inside the Web
+  Worker; when a panic traps (`RuntimeError: unreachable`), surface the captured v1 `DS9001` JSON
+  diagnostic to the caller and discard/recreate the trapped Wasm instance (re-registering files
+  and host tables as needed) so subsequent calls work cleanly.
 Write the final API into ARCHITECTURE.md § WASM constraints and [WEB_UI.md §6](../WEB_UI.md#the-runtime-abstraction-web-wasm-desktop-vs-code) (M4-01/M4-10).
 
 ## Acceptance criteria

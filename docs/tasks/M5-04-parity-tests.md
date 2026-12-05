@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M5-02
-**Crates:** `datascript-tests`, `datascript-wasm`
+**Crates:** `datascript-tests`, `datascript-wasm-compiler`, `datascript-wasm-engine`
 
 ## Goal
 Run the golden corpus through the WASM build and assert identical output to the native run.
