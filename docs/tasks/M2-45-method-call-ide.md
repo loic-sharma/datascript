@@ -15,7 +15,10 @@ receiver apart from the arguments.
 - **Receiver type.** `Binder::field_access` binds the base of `x.` but then discards it: it
   returns `Expr::error` both when the base is not `dynamic` (`needs_dynamic`, `DS2012`) and when
   the member name is missing. So the HIR has no receiver type to look up. Keep the base's type for
-  the IDE (record it before returning the error), or type it separately in `ide/`.
+  the IDE (record it before returning the error), or type it separately in `ide/`. That covers
+  only an `x.` at the end of the input: anywhere else the parse error has a non-empty span, so
+  `broken_nodes` (`binder.rs`) puts the enclosing node in `self.broken` and the binder returns
+  before `field_access` runs. Completion must work in both places.
 - **Completion.** After `x.`, offer the functions with the method flag whose first parameter
   accepts `x`'s type. Insert `name($0)` when the method takes arguments beyond the receiver, and
   `name()` with the cursor after `)` when it takes none (`to_lower`, `length`, `abs`), as
@@ -37,7 +40,8 @@ receiver apart from the arguments.
 ## Acceptance criteria
 - [ ] `name.` with `name: string` completes `to_lower`, `length`, `substring`, … and not `abs`,
       `sum` or `iff`; `ts.` with `ts: datetime` completes `start_of_day`, `bin`, `format_datetime`.
-- [ ] Completion after a broken `x.` at the end of a line works.
+- [ ] Completion after a broken `x.` works at the end of the input and in the middle of a query
+      (`from t | where name.⏎| take 5`, `from t | project name., amount`).
 - [ ] Signature help on `s.substring(|` highlights `start` as the first parameter.
 - [ ] Hover on `to_lower` in `s.to_lower()` shows the method form.
 - [ ] `to_lower` in `s.to_lower()` is a function token with `DEFAULT_LIBRARY`; `d.to_lower` (a

@@ -28,8 +28,10 @@ machine-applicable fix. Runs after M2-42 because both rewrite the same golden fi
   spelling, but **no fix** while the operator is in `LATER_OPERATORS`: the fix would lead to
   "not available yet" (`DS0104`), which `verify_check_fixes` (`datascript-tests/src/pipeline.rs`)
   rejects and DIAGNOSTICS.md forbids. M2-01, M2-04 and M2-36 add the fix when each operator
-  lands. `DS0104` stays the general unknown-operator error and loses its `project - away` help;
-  `| project - away` with spaces now suggests `project_away`.
+  lands. Only the adjacent spelling (`project-away`) gets the old-name error. `DS0104` stays the
+  general unknown-operator error and loses its `project - away` case: drop the `spaced` flag from
+  `op_name` in `grammar.rs`, so `| project - away a` parses as `project` with the expression
+  `-away`, like any other expression (D-077).
 - **Editors.** `editors/vscode/syntaxes/datascript.tmLanguage.json` and its grammar test (checked
   against the lexer, D-053), and the web editor's grammar and tests. Hyphen joining leaves the
   grammars.

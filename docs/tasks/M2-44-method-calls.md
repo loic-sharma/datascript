@@ -58,6 +58,10 @@ machine-applicable fix. Every call in the repo moves to its one form.
   `@"\s+".trim(a + b)` → `(a + b).trim(@"\s+")`).
 - **`trim` warning in method form.** `trim(@"\s+", name)` first gets the wrong-form fix to
   `@"\s+".trim(name)`, then `DS2104`. Update M2-42's `DS2104` cases and help to method form.
+- **Only a plain name makes a method call.** `s.['to_lower']()` is not a method call (as
+  `['to_lower'](s)` is not a call): the postfix loop in `grammar.rs` accepts `QUOTED_IDENT` after
+  `.` (`NAME_START`), so restrict the method-call path to `IDENT`. A quoted name followed by `(`
+  is an error; it never reaches the catalog (D-077).
 - **Precedence.** `-x.abs()` is `-(x.abs())`; `2.abs()` lexes as `2` `.` `abs`. Add golden cases.
 - **Migration.** Move every call of a method to method form in `tests/cases/`, `examples/`,
   `docs/` (not DECISIONS.md), Rust tests, `web/` and `editors/vscode`, with a throwaway script
@@ -80,6 +84,7 @@ machine-applicable fix. Every call in the repo moves to its one form.
       `s.to_lower()`, and `x.not()` gives the fix to `not(x)`, not `DS0126`.
 - [ ] `to_lower()`, `x.count()`, `x.not(1)` and `s.starts_with()` give their errors with no fix;
       `s.starts_with('x') == false` gets the parenthesized fix.
+- [ ] `s.['to_lower']()` is an error, not a call, with a golden case.
 - [ ] No `DS0113` is produced anywhere; it is listed as retired.
 - [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
       crates, and the web and VS Code test suites pass.

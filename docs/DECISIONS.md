@@ -1693,7 +1693,8 @@ and let completion after `x.` list only the functions that take `x`'s type.
   `hassuffix` become `has_prefix` and `has_suffix` (M2-06). `has`, `contains`, `matches regex`,
   `has_any` and `has_all` are already words. With no hyphenated names left, D-026's joining rule
   leaves the grammar, LANGUAGE.md and the editor grammars. The parser still recognizes the adjacent
-  `project` `-` `away` after `|`, and the lexer still knows `!startswith`, but only to give the
+  `project` `-` `away` after `|` (with no spaces; `| project - away` is `project` followed by the
+  expression `-away`), and the lexer still knows `!startswith`, but only to give the
   old-name error (otherwise `| project-away a` would parse as `project -away`, and `!startswith`
   would fall into `DS0111`). An operator that is still planned (`make-series`, `mv-expand`,
   `project-reorder`) gets the error and names the new spelling, but no fix until the operator
@@ -1775,6 +1776,8 @@ and let completion after `x.` list only the functions that take `x`'s type.
   non-`dynamic` value the existing `DS2012` error suggests the `()`. Like every warning, this lint
   (`DS2105`) and the `trim` warning (`DS2104`) are rows of `lints::LINTS`, take their codes from
   the lint range DS2100–DS2149, and check scalar `let` values too.
+- **Only a plain name makes a method call.** `s.['to_lower']()` is an error, as `['to_lower'](s)`
+  is not a call: a quoted name always names a field or column, never a function.
 - **Precedence** is as in JS and Python: `-x.abs()` is `-(x.abs())`. `1.` is not a real (§1), so
   `2.abs()` lexes as `2` `.` `abs`.
 - **User-defined functions (M2-05) are not methods** for now; a receiver syntax can come later.

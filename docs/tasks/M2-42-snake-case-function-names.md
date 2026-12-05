@@ -42,7 +42,10 @@ This lands before M2-06, M2-10 and M2-35 so the functions they add start with th
   `lints_match_the_registry` keeps every lint in DS2100–DS2149). Make the lint pass visit scalar
   `let` values too: `lints.rs` skips `LetValue::Scalar` today, and `Lint::check` takes only a
   `&Stage`, so add a hook that sees expressions (M2-44's `dynamic` lint uses it too).
-- **`datetime_part`.** Document `day_of_year`; keep `dayofyear` accepted.
+- **`datetime_part` part names.** `arg_values.rs` accepts only `"dayofyear"` today, and
+  `datetime_diff` shares the table. Accept `"day_of_year"` as well, list it (not `dayofyear`) in
+  `DATETIME_PARTS`/`DATETIME_PART_NAMES` so `DS4004` notes and did-you-mean suggest it, and keep
+  `"dayofyear"` accepted. Update the catalog docs for both functions.
 - **Generated names.** Unnamed aggregates follow the new names (`count_distinct_x`, `count_if_`);
   the naming code reads the catalog name, so this should need no code change. Check it with a
   `.dstest` case.
@@ -66,6 +69,8 @@ This lands before M2-06, M2-10 and M2-35 so the functions they add start with th
       `let t = trim(@"\s+", to_string(now()))` give the new warning with a `MaybeIncorrect` swap
       fix; a bad constant regex in argument 1 is still `DS4004` at check time.
 - [ ] `summarize count_distinct(x)` names its column `count_distinct_x`.
+- [ ] `datetime_part("day_of_year", ts)` and `datetime_part("dayofyear", ts)` give the same value,
+      with golden cases; a misspelled part name's `DS4004` suggests `day_of_year`.
 - [ ] A unit test pins the set of functions with the method flag to D-077's list.
 - [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
       crates, and the web and VS Code test suites pass.
