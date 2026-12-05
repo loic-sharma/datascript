@@ -36,7 +36,7 @@ receiver apart from the arguments.
 - [ ] Signature help on `s.substring(|` highlights `start` as the first parameter.
 - [ ] Hover on `to_lower` in `s.to_lower()` shows the method form.
 - [ ] `to_lower` in `s.to_lower()` is a function token with `DEFAULT_LIBRARY`; `d.to_lower` (a
-      field) stays a field token.
+      field) stays a `Variable` token, not `Function`.
 - [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
       crates, and the web and VS Code test suites pass.
 
