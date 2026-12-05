@@ -420,7 +420,7 @@ export class Runner implements vscode.Disposable {
     const rowLimit = this.configuredPanelMaxRows();
 
     this.activePanelRunId = runId;
-    this.panel.showRunStarted(key, {
+    this.panel.showRunStarted({
       type: 'runStarted',
       runId,
       title,

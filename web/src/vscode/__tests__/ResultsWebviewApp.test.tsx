@@ -470,4 +470,61 @@ describe("ResultsWebviewApp", () => {
     fireEvent.click(tabs[0]!);
     expect(screen.getByTestId("row-limit-select").textContent).toContain("5,000");
   });
+
+  it("posts no rendered summaries by default and reports once setReportRender is enabled", async () => {
+    const { api, posted } = makeMockVsCodeApi();
+    render(<ResultsWebviewApp vscodeApi={api} />);
+
+    const ipc = tableToIPC(tableFromArrays({ x: Int32Array.from([1, 2]) }), "stream");
+    sendHostMessage({
+      type: "runStarted",
+      runId: "9",
+      title: "quiet.ds",
+      documentText: "from 'a.csv'",
+      rowLimit: 10_000,
+    });
+    sendHostMessage({
+      type: "runCompleted",
+      runId: "9",
+      title: "quiet.ds",
+      documentText: "from 'a.csv'",
+      result: {
+        output: "",
+        failed: false,
+        rowLimit: 10_000,
+        durationMs: 4,
+        diagnosticsVersion: 1,
+        diagnostics: [],
+        results: [
+          {
+            statementIndex: 0,
+            sourceCount: 1,
+            columns: [{ name: "x", type: "long" }],
+            arrowIpc: bytesToBase64(ipc),
+            rows: 2,
+            truncated: false,
+            durationMs: 3,
+            diagnostics: [],
+          },
+        ],
+      },
+    });
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(posted.filter((m) => m.type === "rendered")).toHaveLength(0);
+
+    sendHostMessage({ type: "setReportRender", enabled: true });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const renderedMsgs = posted.filter(
+      (m): m is Extract<WebviewToHostMessage, { type: "rendered" }> => m.type === "rendered",
+    );
+    expect(renderedMsgs).toHaveLength(1);
+    expect(renderedMsgs[0]!.summary.runId).toBe("9");
+    expect(renderedMsgs[0]!.summary.status).toBe("done");
+    expect(renderedMsgs[0]!.summary.decodedRows).toBe(2);
+  });
 });

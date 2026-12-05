@@ -3,7 +3,7 @@
 **Status:** done
 **Depends on:** M3-05, M4-09, M4-03, M2-13
 **Crates:** `datascript-lsp`, `datascript-engine` (Arrow output per result), `editors/vscode`, `web/`
-**Summary:** Added `LimitedQueryStream::collect_arrow_ipc` in `datascript-engine`, `format: "arrow"` on `datascript/run` in `datascript-lsp` (10,000-row cap, D-066, no `DS5001`), opt-in `showSingleResultStatus` + `fillHeight` + `onExportChartFile` on `CellResultsView`, a Vite-built VS Code webview panel reusing `web/src/components/results/` and `DiagnosticCard`, `datascript.run.output` (`panel`/`terminal`) and `datascript.run.panelMaxRows` settings, and full Rust, Vitest, and VS Code E2E test coverage (D-077).
+**Summary:** Added `LimitedQueryStream::collect_arrow_ipc` in `datascript-engine`, `format: "arrow"` on `datascript/run` in `datascript-lsp` (10,000-row cap, D-066, no `DS5001`), opt-in `showSingleResultStatus` + `fillHeight` + `focusFailingSubTab` + `onExportChartFile` on `CellResultsView`, a Vite-built VS Code webview panel reusing `web/src/components/results/` and `DiagnosticCard`, `datascript.run.output` (`panel`/`terminal`) and `datascript.run.panelMaxRows` settings, and full Rust, Vitest, and VS Code E2E test coverage (D-078).
 
 ## Goal
 Show Run results in a webview panel: a virtualized grid and, for `render`, the chart, reusing the
@@ -29,3 +29,4 @@ available (D-054).
 - [x] (from M4-09) In the web UI, single-result cells render their `rows · duration · N sources` status line in `NotebookCanvas`'s cell header while `CellResultsView` only renders a status bar for multi-statement sub-tabs. Expose the single-result status bar from `web/src/components/results/` (e.g. an opt-in `showSingleResultStatus` prop on `CellResultsView` or a shared exported status component) so the standalone VS Code results webview shows row count, duration, and source count for single-result runs without changing the web UI cell-header layout, with a Vitest test asserting `result-source-count` is rendered.
 
 ## Follow-ups
+- Shared Arrow schema column-mapping helper (`columns_from_arrow_schema` duplicated between `datascript-lsp` and `datascript-server`, plus optional `base64` consolidation): tracked in [M3-11](M3-11-shared-arrow-column-helper.md).

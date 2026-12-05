@@ -73,6 +73,10 @@ export type HostToWebviewMessage =
   | {
       type: 'rowLimitChanged';
       rowLimit: number;
+    }
+  | {
+      type: 'setReportRender';
+      enabled: boolean;
     };
 
 /** Rendered DOM summary posted back by the webview (used by E2E tests). */
@@ -129,8 +133,9 @@ interface RenderWaiter {
 export class ResultsPanelManager implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
   private ready = false;
+  private reportRender = false;
   private pendingRunMessage:
-    | Exclude<HostToWebviewMessage, { type: 'rowLimitChanged' }>
+    | Exclude<HostToWebviewMessage, { type: 'rowLimitChanged' | 'setReportRender' }>
     | undefined;
   private pendingRowLimit: number | undefined;
   private currentDocumentUri: string | undefined;
@@ -152,6 +157,14 @@ export class ResultsPanelManager implements vscode.Disposable {
     return this.latestRendered;
   }
 
+  /** Enables or disables webview DOM render-summary reporting (used by E2E tests). */
+  setReportRender(enabled: boolean): void {
+    this.reportRender = enabled;
+    if (this.panel && this.ready) {
+      void this.panel.webview.postMessage({ type: 'setReportRender', enabled });
+    }
+  }
+
   /** Waits until the webview reports a rendered summary matching `runId` (and optional `predicate`). */
   waitForRendered(
     runId: string,
@@ -164,6 +177,9 @@ export class ResultsPanelManager implements vscode.Disposable {
       (!predicate || predicate(this.latestRendered))
     ) {
       return Promise.resolve(this.latestRendered);
+    }
+    if (!this.reportRender) {
+      this.setReportRender(true);
     }
     return new Promise((resolve, reject) => {
       const waiter: RenderWaiter = {
@@ -187,11 +203,10 @@ export class ResultsPanelManager implements vscode.Disposable {
     });
   }
 
-  showRunStarted(
-    documentUri: string,
-    msg: Extract<HostToWebviewMessage, { type: 'runStarted' }>,
-  ): void {
-    this.currentDocumentUri = documentUri;
+  showRunStarted(msg: Extract<HostToWebviewMessage, { type: 'runStarted' }>): void {
+    // Keep `currentDocumentUri` pointing at the results still on screen until `showRunCompleted`
+    // replaces them, so clicking an earlier run's diagnostic while a new run is in flight opens
+    // the right file.
     this.ensurePanel();
     this.panel?.reveal(vscode.ViewColumn.Beside, true);
     this.postRunMessage(msg);
@@ -276,6 +291,9 @@ export class ResultsPanelManager implements vscode.Disposable {
       switch (message.type) {
         case 'ready':
           this.ready = true;
+          if (this.reportRender) {
+            void created.webview.postMessage({ type: 'setReportRender', enabled: true });
+          }
           if (this.pendingRunMessage) {
             const queued = this.pendingRunMessage;
             this.pendingRunMessage = undefined;
@@ -350,7 +368,7 @@ export class ResultsPanelManager implements vscode.Disposable {
   }
 
   private postRunMessage(
-    message: Exclude<HostToWebviewMessage, { type: 'rowLimitChanged' }>,
+    message: Exclude<HostToWebviewMessage, { type: 'rowLimitChanged' | 'setReportRender' }>,
   ): void {
     if (!this.panel) {
       return;
@@ -358,6 +376,8 @@ export class ResultsPanelManager implements vscode.Disposable {
     if (this.ready) {
       void this.panel.webview.postMessage(message);
     } else {
+      // Only the latest pre-`ready` run message is kept because every run message replaces the
+      // webview's displayed run state rather than appending to it.
       this.pendingRunMessage = message;
     }
   }

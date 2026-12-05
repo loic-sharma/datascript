@@ -162,6 +162,7 @@ export function ResultsWebviewApp({
       },
   );
   const [activeSubTab, setActiveSubTab] = useState(0);
+  const [reportRender, setReportRender] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const hasConfiguredRowLimitRef = useRef(initialState !== undefined);
 
@@ -254,6 +255,9 @@ export function ResultsWebviewApp({
           hasConfiguredRowLimitRef.current = true;
           setState((prev) => ({ ...prev, rowLimit: msg.rowLimit }));
           break;
+        case "setReportRender":
+          setReportRender(msg.enabled);
+          break;
       }
     };
 
@@ -262,11 +266,11 @@ export function ResultsWebviewApp({
     return () => window.removeEventListener("message", onMessage);
   }, [vscodeApi]);
 
-  // Report rendered DOM summary back to the extension host after React commits (for E2E
-  // verification). Use `setTimeout(..., 0)` rather than `requestAnimationFrame` so occluded or
-  // headless Electron/xvfb windows never throttle or suspend the notification.
+  // Report rendered DOM summary back to the extension host after React commits, only when opted in
+  // by the E2E test harness (`setReportRender`). Use `setTimeout(..., 0)` rather than
+  // `requestAnimationFrame` so occluded or headless Electron/xvfb windows never throttle it.
   useEffect(() => {
-    if (!vscodeApi || !state.runId) {
+    if (!vscodeApi || !reportRender || !state.runId) {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -283,7 +287,7 @@ export function ResultsWebviewApp({
     return () => {
       window.clearTimeout(timer);
     };
-  }, [vscodeApi, state, activeSubTab]);
+  }, [vscodeApi, reportRender, state, activeSubTab]);
 
   const handleCancel = useCallback(() => {
     if (state.runId) {
@@ -419,6 +423,7 @@ export function ResultsWebviewApp({
               workspaceRowLimit={state.rowLimit}
               showSingleResultStatus
               fillHeight
+              focusFailingSubTab
               onActiveSubTabChange={setActiveSubTab}
               onChangeRowLimit={handleChangeRowLimit}
               onExportChartFile={handleExportChartFile}

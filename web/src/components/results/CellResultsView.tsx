@@ -129,6 +129,12 @@ export interface CellResultsViewProps {
   showSingleResultStatus?: boolean;
   /** When true, expands the grid/chart body to fill vertical flex height (standalone panels). */
   fillHeight?: boolean;
+  /**
+   * When true, auto-selects the first sub-tab carrying an error diagnostic once a multi-statement
+   * run ends in `"error"` (opt-in for standalone viewers like the VS Code results panel; defaults
+   * to `false` so `ds ui` never overrides the user's sub-tab selection).
+   */
+  focusFailingSubTab?: boolean;
   /** Optional custom chart export handler (e.g. VS Code webview `postMessage` save dialog). */
   onExportChartFile?: (file: ChartExportFile) => void;
   onChangeRowLimit?: (nextLimit: number) => void;
@@ -182,6 +188,7 @@ export function CellResultsView({
   onActiveSubTabChange,
   showSingleResultStatus = false,
   fillHeight = false,
+  focusFailingSubTab = false,
   onExportChartFile,
   onChangeRowLimit,
   onFullscreenChange,
@@ -263,10 +270,11 @@ export function CellResultsView({
     setChartFullscreenState(false);
   }, [output.runId]);
 
-  // If a multi-statement run ends with a mid-stream error on a non-first sub-tab, switch to the
-  // failing sub-tab once per run so the error card is immediately visible.
+  // When opt-in `focusFailingSubTab` is enabled and a multi-statement run ends with a mid-stream
+  // error, switch once per run to the first failing sub-tab so the error card is immediately visible.
   useEffect(() => {
     if (
+      !focusFailingSubTab ||
       output.status !== "error" ||
       output.results.length <= 1 ||
       autoFocusedErrorRunRef.current === output.runId
@@ -281,7 +289,7 @@ export function CellResultsView({
       setSelectedSubTab(failingIdx);
       onActiveSubTabChangeRef.current?.(failingIdx);
     }
-  }, [output.runId, output.status, output.results]);
+  }, [focusFailingSubTab, output.runId, output.status, output.results]);
 
   // Clear global fullscreen state on unmount only when this instance owned it.
   useEffect(() => {

@@ -105,3 +105,59 @@ describe("CellResultsView single-result status bar (M4-09 carry-over)", () => {
     expect(screen.getByTestId("result-source-count").textContent).toBe("1 source");
   });
 });
+
+describe("CellResultsView failing sub-tab indicator and focusFailingSubTab", () => {
+  function makeFailingMultiOutput(): CellRunOutput {
+    const first = makeResult(0, 1, [10.5]);
+    const second: StatementResultState = {
+      ...makeResult(1, 1, []),
+      diagnostics: [
+        {
+          code: "DS4003",
+          severity: "error",
+          message: "division by zero",
+          cellIndex: 0,
+          primary: null,
+          secondary: [],
+          help: [],
+          notes: [],
+        },
+      ],
+    };
+    return {
+      ...makeOutput([first, second]),
+      status: "error",
+      ok: false,
+    };
+  }
+
+  it("marks the failing sub-tab with data-has-error but does not auto-select it by default", () => {
+    const output = makeFailingMultiOutput();
+    render(
+      <TooltipProvider>
+        <CellResultsView output={output} cellIndex={0} />
+      </TooltipProvider>,
+    );
+    const tabs = screen.getAllByTestId("result-subtab");
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(tabs[0]?.getAttribute("data-has-error")).toBeNull();
+    expect(tabs[1]?.getAttribute("aria-selected")).toBe("false");
+    expect(tabs[1]?.getAttribute("data-has-error")).toBe("true");
+  });
+
+  it("auto-selects the first failing sub-tab when focusFailingSubTab is true", () => {
+    const output = makeFailingMultiOutput();
+    render(
+      <TooltipProvider>
+        <CellResultsView output={output} cellIndex={0} focusFailingSubTab />
+      </TooltipProvider>,
+    );
+    const tabs = screen.getAllByTestId("result-subtab");
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]?.getAttribute("aria-selected")).toBe("false");
+    expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(tabs[1]?.getAttribute("data-has-error")).toBe("true");
+    expect(screen.getByText("division by zero")).toBeTruthy();
+  });
+});

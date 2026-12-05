@@ -65,6 +65,10 @@ export type HostToWebviewMessage =
   | {
       readonly type: "rowLimitChanged";
       readonly rowLimit: number;
+    }
+  | {
+      readonly type: "setReportRender";
+      readonly enabled: boolean;
     };
 
 /** Compact snapshot of the webview's rendered DOM state, reported back to the host for E2E tests. */
