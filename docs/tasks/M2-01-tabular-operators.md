@@ -1,7 +1,7 @@
 # M2-01 — Remaining tabular operators
 
 **Status:** todo
-**Depends on:** M1-13, M2-13
+**Depends on:** M1-13, M2-13, M2-44
 **Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-datafusion`
 **Diagnostic codes:** DS0200–DS0219 (syntax), DS1050–DS1059 (names), DS2200–DS2219 (types) (D-018)
 
@@ -30,5 +30,9 @@ Add the simpler ○ operators and sources from LANGUAGE.md: `lookup`, `as`, `sam
       multi-path `ListingTable`), not just `Union`. Also cover `withsource` in completion
       (`ide/complete.rs`) and the TextMate grammar (`datascript.tmLanguage.json`, alongside
       `kind(?=\s*=)`). If this is too much for M2-01, move it to its own task.
+- [ ] (from D-077) Name new operators by D-077 (snake_case, no hyphens): `project_reorder`, and give
+      the old KQL spelling the old-name error M2-43 added. M2-43 gives `project-reorder` that error
+      with no fix while the operator is planned; add the machine-applicable fix to
+      `project_reorder` when it lands.
 
 ## Follow-ups

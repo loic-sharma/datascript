@@ -208,8 +208,9 @@ The first design lexed `project-away` as one token by tracking the previous non-
 Now the lexer always emits `project` `-` `away`, and the parser joins them right after `|` when
 they are adjacent with no trivia. Incremental relexing then never depends on earlier tokens, and
 the TextMate grammar (M3-04) can follow the same rule. `| project - away` is `DS0104` with a
-suggestion. *(Design review 2, 2026-11-20.)* *(Q-010 parks a proposal to spell hyphenated
-operators with underscores, which would take this rule out of the grammar; deferred.)*
+suggestion. *(Design review 2, 2026-11-20.)* *(Superseded by D-077: operators
+are spelled with underscores, and the joining rule stays only to give the old-name error; lands
+with M2-43.)*
 
 ### D-027 — Diagnostic renderers are hand-written
 The terminal and plain formats in DIAGNOSTICS.md and TESTING.md are a contract: every golden test
@@ -278,7 +279,8 @@ parses (TESTING.md). *(M1-03, 2026-11-20.)*
 
 ### D-031 — Function catalog details settled by M1-04
 LANGUAGE.md §7 lists names, not signatures; where it is silent the catalog follows KQL (D-014).
-`trim` takes `(regex, source)` as in KQL, not a single string. `now`, `startof*`/`endof*` and
+`trim` takes `(regex, source)` as in KQL, not a single string *(superseded by D-077:
+`trim(source [, regex])`, lands with M2-42)*. `now`, `startof*`/`endof*` and
 `indexof` take KQL's optional trailing arguments. Arrow `Decimal32` and `Decimal64` (newer than
 the table was written against) read as `real` like the other decimals. A `T` parameter widens
 all its arguments to one type, so `iff(p, 1, 2.5)` is `real`; an untyped `null` operand takes the
@@ -311,8 +313,8 @@ and after a complete expression, so `f(a⏎U | take 1` keeps the second query wh
 `(a⏎- b)` stay continuations. The missing `;` there is not reported separately. *(M1-19,
 2026-11-21.)* *(D-037 adds a second stop: the keyword `from` after a complete expression, at any
 indentation.)*
-*(Q-010 parks a proposal to allow method calls as sugar for function calls, with snake_case
-function and operator names; deferred.)*
+*(The method-call part is superseded by D-077: `a.f(x)` is sugar for `f(a, x)` and `DS0113` is
+retired; lands with M2-44.)*
 
 ### D-034 — Lexical gaps closed by M1-20
 `5μs` with the Greek mu (U+03BC) is accepted like the micro sign (U+00B5): the two look the same,
@@ -454,7 +456,8 @@ name already taken: the input columns (for `extend`) and every name written in t
 **Unnamed `summarize` items**: an aggregate call over exactly one column is `f_col`, any other
 aggregate call `f_` (`countif(qty > 1)` → `countif_`, `percentile(x, 50)` → `percentile_`), and
 an expression that is not a bare aggregate call (`sum(a) * 2`) gets `Column1`, …. Derived names
-that collide get the first free `1`, `2`, … suffix, so explicit names always keep theirs.
+that collide get the first free `1`, `2`, … suffix, so explicit names always keep theirs *(D-077
+renames the functions, so `countif_` becomes `count_if_`)*.
 **Duplicate names** (`DS1005`) keep the first column, so later operators still see one column of
 that name and report nothing more. **`project-rename`** applies its items in order, and a new name
 another column has is `DS1005` (swapping two names needs `project-away` or `project`).
@@ -1636,6 +1639,165 @@ upstream `let` only when the target cell actually uses it, directly or through a
   live-check recovery after `DS0100` (`tests/cases/errors/syntax/ds0100_next_statement_recovery.dstest`).
 *(M4-11, 2026-12-02.)*
 
+### D-077 — snake_case function and operator names, and method calls `a.f(x)` (M2-42…M2-45)
+**Accepted.** Closes Q-010. Two deliberate breaks from KQL, landed as one plan in four tasks: every
+function and operator gets a snake_case name, and `a.f(x)` becomes sugar for `f(a, x)`. KQL's old
+spellings stay known, so `tolower(s)` is an error whose fix ends at `s.to_lower()`. DataScript has
+no release yet (M6), so nobody outside the repo sees the break. This supersedes the promise in
+LANGUAGE.md's introduction to keep KQL's operator and function names, the method-call part of
+D-033 (and LANGUAGE.md §4's "There are no methods"), D-026's joining rule (kept only for the
+old-name error), D-031's `trim(regex, source)` order, and D-040's `countif_` example.
+*(Proposed as Q-010, agreed in principle by the maintainer 2026-12-01; open points decided
+2026-12-04.)*
+
+**Why.** Snake_case gives one naming convention across functions, operators and generated
+columns (extending D-072), and the rename must land before M2-06, M2-10 and M2-35 add many more
+functions under the old style. Method calls give left-to-right chaining, which suits a pipe
+language (`s.to_lower().replace_string(' ', '_').substring(0, 10)` instead of three nested calls),
+and let completion after `x.` list only the functions that take `x`'s type.
+
+**Part 1: names.**
+- **The rule.** Underscores between whole English words (`to_lower`, `start_of_week`,
+  `is_not_null`, `count_if`, `index_of`); a type name counts as one word (`to_datetime`,
+  `to_timespan`). Real names replace abbreviated words (`strlen` → `length`, `strcat` → `concat`,
+  `dcount` → `count_distinct`). Standard math and statistics abbreviations stay (`abs`, `sqrt`,
+  `log`, `log10`, `exp`, `pow`, `avg`, `stdev`). The `_cs` suffix on string operators stays: it is
+  a short convention, not an abbreviated word. New functions and operators follow the rule.
+- **Functions renamed** (M2-42):
+
+  | KQL | DataScript |
+  |---|---|
+  | `countif`, `sumif`, `dcount` | `count_if`, `sum_if`, `count_distinct` |
+  | `isnull`, `isnotnull`, `isempty`, `isnotempty` | `is_null`, `is_not_null`, `is_empty`, `is_not_empty` |
+  | `strlen`, `strcat`, `tolower`, `toupper`, `indexof` | `length`, `concat`, `to_lower`, `to_upper`, `index_of` |
+  | `tostring`, `toint`, `tolong`, `toreal`, `tobool`, `todatetime`, `totimespan` | `to_string`, `to_int`, `to_long`, `to_real`, `to_bool`, `to_datetime`, `to_timespan` |
+  | `startofday`, `startofweek`, `startofmonth`, `startofyear` | `start_of_day`, `start_of_week`, `start_of_month`, `start_of_year` |
+  | `endofday`, `endofweek`, `endofmonth`, `endofyear` | `end_of_day`, `end_of_week`, `end_of_month`, `end_of_year` |
+  | `dayofweek` | `day_of_week` |
+
+  Planned functions take their new names when they are added: `todynamic` → `to_dynamic` (M2-35),
+  `todecimal` → `to_decimal` and `toguid` → `to_guid` (M2-10). Unchanged: `count`, `sum`, `avg`,
+  `min`, `max`, `stdev`, `variance`, `percentile`, `take_any`, `arg_max`, `arg_min`, `make_list`,
+  `make_set`, `iff`, `case`, `coalesce`, `trim`, `substring`, `replace_string`, `extract`, `split`,
+  `now`, `ago`, `bin`, `datetime_part`, `format_datetime`, `datetime_diff`, `abs`, `round`, `floor`,
+  `ceiling`, `sqrt`, `pow`, `log`, `log10`, `exp`, `parse_json`, `bag_keys`, `array_length`,
+  `new_guid`.
+- **Choices.** `avg` stays (as standard as `stdev`; SQL users type it). `iff` stays: it is the one
+  name every KQL user knows, `if` and `iif` already point to it, and renaming it buys nothing.
+  `ago` and `bin` stay: both are short real words. `mv-expand` becomes `mv_expand`, not `expand`:
+  `expand` is two edits from `extend`, both would be common, and `mv_` keeps KQL's family prefix.
+- **Operators renamed** (M2-43): `startswith` → `starts_with`, `endswith` → `ends_with`, with their
+  `!` and `_cs` forms; `getschema` → `get_schema`; `project-away`, `project-rename`,
+  `project-reorder`, `make-series`, `mv-expand` → `project_away`, `project_rename`,
+  `project_reorder`, `make_series`, `mv_expand`; and the planned string operators `hasprefix` and
+  `hassuffix` become `has_prefix` and `has_suffix` (M2-06). `has`, `contains`, `matches regex`,
+  `has_any` and `has_all` are already words. With no hyphenated names left, D-026's joining rule
+  leaves the grammar, LANGUAGE.md and the editor grammars. The parser still recognizes the adjacent
+  `project` `-` `away` after `|` (with no spaces; `| project - away` is `project` followed by the
+  expression `-away`), and the lexer still knows `!startswith`, but only to give the
+  old-name error (otherwise `| project-away a` would parse as `project -away`, and `!startswith`
+  would fall into `DS0111`). An operator that is still planned (`make-series`, `mv-expand`,
+  `project-reorder`) gets the error and names the new spelling, but no fix until the operator
+  exists, since the fix would only lead to "not available yet" (`DS0104`). `DS0104` stays as the
+  general unknown-operator error and loses its
+  `project - away` case.
+- **Not renamed.** Join kinds (`leftouter`, `leftanti`, …), render kinds and properties
+  (`timechart`, `xcolumn`, `ycolumns`) are values of a parameter, not function or operator names,
+  and stay as KQL spells them. Among `datetime_part`'s part names, `day_of_year` becomes the
+  documented spelling, matching `week_of_year`; `dayofyear` is still accepted, as part names are
+  already case-insensitive strings.
+- **Old KQL names stay known.** They join `FOREIGN_NAMES` in `catalog.rs`, and the entries that
+  point the other way today (`concat`, `count_distinct`, `length`) become catalog names. Using an
+  old name is `DS1004` with a machine-applicable fix to the new name, so pasted KQL and LLM output
+  are fixed in one pass. Once method calls land, every `DS1004` fix (old KQL names, the other
+  `FOREIGN_NAMES` such as `lower` and `len`, and a single similar name such as `to_lowr`) writes the
+  target's form directly (`tolower(s)` → `s.to_lower()`, `x.sm()` → `sum(x)`), so one fix leaves
+  no second error. The parser's
+  `PREDICATE_FUNCTIONS` keeps the old spellings (`countif`)
+  next to the new ones, so `countif(x = 1)` still gets `DS0110`. Old operator names get their own
+  error with a fix (M2-43's block).
+- **Generated column names follow** (D-040, D-072): `dcount(x)` → `dcount_x` becomes
+  `count_distinct(x)` → `count_distinct_x`, and `countif(qty > 1)` → `countif_` becomes
+  `count_if_`. Queries that read the old generated names need renaming when pasted from Kusto.
+- **`trim` takes the source first.** `trim(source [, regex])`, with the regex defaulting to
+  whitespace, and the same for `trim_start`/`trim_end` when M2-06 adds them. D-031 kept KQL's
+  `(regex, source)` order to match KQL; once the names break with KQL that reason is gone, and the
+  method form needs the source first (`s.trim()`, `s.trim(@"[-_]+")`). Both arguments are strings,
+  so the old order cannot be detected by type: when the first argument is a constant and the
+  second is not, `trim` gives a warning with a fix that swaps them. The fix is `MaybeIncorrect`,
+  not machine-applicable, because `trim("  x  ", chars)` is valid code that fits the same shape.
+
+**Part 2: method calls** (M2-44).
+- **Sugar only.** The binder rewrites `a.f(x)` to `f(a, x)` and takes the existing call path: one
+  lookup, the same overloads and type checks. No method-only functions, no overloads that depend
+  on the receiver.
+- **One rule, one flag.** A function is a method when its first parameter is the value being
+  transformed. A boolean in the catalog marks it, and completion, hover, docs and the binder read
+  it. Methods: `to_lower`, `to_upper`, `length`, `trim`, `substring`, `replace_string`, `index_of`,
+  the `to_*` conversions, `is_null`, `is_not_null`, `is_empty`, `is_not_empty`, `abs`, `round`,
+  `floor`, `ceiling`, `sqrt`, `pow`, `log`, `log10`, `exp`, `bin`, `start_of_*`, `end_of_*`,
+  `day_of_week`, `format_datetime`, and later `split`, `array_length`, `bag_keys`, `parse_json`,
+  `to_dynamic`, `trim_start` and `trim_end`. Top-level: aggregates; `iff`, `case`, `coalesce`,
+  `concat` and other functions over several equal arguments; `now` and `ago`; readers and writers;
+  and functions that take a regex or part name first (`extract`, `datetime_part`,
+  `datetime_diff`). `ago` follows the rule on paper but `1h.ago()` reads backwards, so it is not a
+  method. A new function sets the flag by the same rule.
+- **One form per function.** The other form is an error with a machine-applicable fix:
+  `to_lower(s)` → `s.to_lower()`, and `x.sum()` → `sum(x)` with "`sum` is an aggregate, not a
+  method". The fix parenthesizes a receiver that binds more loosely than a call
+  (`(a + b).to_lower()`, `(-1).to_string()`), as D-035 requires; so does every other fix that
+  moves an expression into receiver position (the argument swap, the `trim` warning). A fix is
+  only offered when it works (DIAGNOSTICS.md): `to_lower()` has no receiver to move and
+  `x.count()` cannot become `count(x)`, so those get the error without a fix. Nested calls give
+  overlapping fixes, applied innermost-first. Allowing both forms later (warning instead of error
+  for the function form of a method) breaks no program, so starting strict keeps that option open.
+- **Not catalog calls.** `not(x)` (D-029), the literal forms `datetime(...)`, `timespan(...)` and
+  `dynamic(...)`, and typed nulls (`long(null)`) never get the wrong-form fix; `x.not()` is an
+  error with a fix to `not(x)`, which the parser gives (`not` is reserved, so it would otherwise
+  be `DS0126`); with arguments (`x.not(1)`) it gets no fix.
+- **String operators called as methods** (`s.contains('x')`, `s.starts_with('x')`, the `_cs`
+  forms and the old names; the `!` forms are single tokens and cannot follow `.`) get a targeted
+  error with a fix to `s starts_with 'x'` when there is exactly one argument, parenthesized
+  inside another comparison (`(s starts_with 'x') == false`). This replaces
+  `DS0113`, which is retired. Rust writes `s.starts_with("x")`, so users will type it often.
+- **Errors count arguments without the receiver.** `s.to_lower(1)` "takes no arguments, found 1",
+  and `s.substring("a")` names the first argument. A type error on the receiver points at the
+  receiver and calls it the value. Signature help and hover show the receiver apart from the
+  arguments.
+- **Named arguments.** Scalar functions take none (`DS2011`); method form changes nothing.
+- **`$left` and `$right`.** `$left.a.to_lower()` keeps the existing join errors (`DS1030`,
+  `DS1031`).
+- **`dynamic` access.** `.name(` is always a call and `.name` is always a field, so a JSON key can
+  never shadow a function. A forgotten `()` on a `dynamic` receiver silently reads a field
+  (`d.to_string`), so a lint warns when the field name is a method name containing an underscore
+  (`to_string`, `start_of_day`) and suggests `d.to_string()` or `d['to_string']`, which never
+  warns. One-word method names (`length`, `log`, `exp`, `round`, `trim`, `split`, …) are common
+  JSON keys (`exp` is a JWT claim), so the lint skips them rather than warn on correct code. On a
+  non-`dynamic` value the existing `DS2012` error suggests the `()`. Like every warning, this lint
+  (`DS2105`) and the `trim` warning (`DS2104`) are rows of `lints::LINTS`, take their codes from
+  the lint range DS2100–DS2149, and check scalar `let` values too.
+- **Only a plain name makes a method call.** `s.['to_lower']()` is an error, as `['to_lower'](s)`
+  is not a call: a quoted name always names a field or column, never a function.
+- **Precedence** is as in JS and Python: `-x.abs()` is `-(x.abs())`. `1.` is not a real (§1), so
+  `2.abs()` lexes as `2` `.` `abs`.
+- **User-defined functions (M2-05) are not methods** for now; a receiver syntax can come later.
+  Old KQL names are not catalog names, so a UDF may take one (`strlen`), and calls then reach the
+  UDF instead of the old-name error.
+
+**Migration.** Roughly 450 calls of renamed functions in about 120 files under `tests/cases/`,
+`examples/` and `docs/`, about 100 more in Rust tests and 10 in `web/`, about 465 operator uses,
+and every call that moves to method form. Each task rewrites them with its own fixes, driven by a
+throwaway script that applies every machine-applicable fix and repeats until nothing changes; the
+script is not shipped. Expected sections are re-blessed and the diff is reviewed by hand. Prose
+that quotes KQL names on purpose (DECISIONS.md, ≠ KQL notes) is left alone.
+
+**Tasks**, one after another because each rewrites the same golden files: M2-42 function names,
+method flags and `trim`; M2-43 operator names; M2-44 method calls in the language and binder,
+with the migration to method form; M2-45 IDE support (completion after `x.`, hover and signature
+help with a receiver). Every task that adds or changes functions or operators (M2-01, M2-04,
+M2-05, M2-06, M2-10, M2-20, M2-35, M2-36) waits for M2-44, so none runs alongside a rewrite and
+each writes new code in its final form.
+
 ## Proposed (open questions)
 
 ### Q-005 — Quoted identifiers vs path strings
@@ -1667,122 +1829,3 @@ close this question.
 about scalar integer overflow or division by zero (only `series_divide` documents IEEE behaviour
 for its element-wise division). The rule stays, LANGUAGE.md §4.1 keeps its "not yet verified"
 note, and the check is carried over to M6-01, whose reference docs carry the ≠ KQL marks.
-
-### Q-010 — Method-call syntax `a.f(x)` and snake_case function and operator names
-Two related breaks from KQL, planned as one pass: allow method calls, and give every function and
-operator a snake_case name. They share one design, one table of old KQL names and one kind of
-machine-applicable fix, so the old spelling `tolower(s)` ends up as `s.to_lower()`. The code still
-gets rewritten in several mechanical passes, one per task. Breaking KQL compatibility is
-acceptable, and DataScript has no release yet (M6), so nobody outside the repo sees the break.
-
-**Part 1: method calls.** `a.f(x)` is pure sugar for `f(a, x)`. This reverses the method-call part
-of D-033 and LANGUAGE.md §4's "There are no methods". The main gain is left-to-right chaining
-(`s.to_lower().replace_string(' ', '_').substring(0, 10)` instead of three nested calls), which
-suits a pipe language. A bonus is completion after `x.` that lists only the functions taking `x`'s
-type.
-- **Sugar only.** The binder rewrites `a.f(x)` to `f(a, x)` and then takes the existing call path:
-  one lookup, the same overloads and type checks. No method-only functions, no overloads that
-  depend on the receiver.
-- **A curated set.** A function is a method when its first parameter is the value being
-  transformed: `to_lower`, `to_upper`, `substring`, `replace_string`, `round`, `abs`, `bin`,
-  `to_string`, `format_datetime`, `length`, and `split` and `array_length` once M2-35 adds them.
-  A plain per-function flag in the catalog marks methods, and completion, hover, docs and the
-  binder all read it. These stay top-level:
-  - aggregates, `iff`, `case`, `coalesce`, `now`, readers and writers, and other functions over
-    several equal arguments (`concat` is borderline);
-  - functions that take a regex or part name first: `trim(regex, source)` (D-031), `extract`,
-    `datetime_part`, `datetime_diff`, and the planned `trim_start`/`trim_end`. Under pure sugar,
-    `s.trim(@"\s+")` would pass `s` as the regex and still type-check. To decide: keep them
-    top-level, or flip them to source-first, which breaks D-031 and makes the migration swap
-    arguments;
-  - `ago` is to decide (`1h.ago()` follows the rule but reads oddly).
-- **Not catalog calls.** `not(x)` (D-029), the literal forms `datetime(...)`, `timespan(...)` and
-  `dynamic(...)`, and typed nulls (`long(null)`) never get the wrong-form fix. `x.not()` is an
-  error.
-- **One form per function.** The other form is an error with a fix: `to_lower(s)` →
-  `s.to_lower()`, and `x.sum()` → `sum(x)` with "`sum` is an aggregate, not a method". The fix
-  parenthesizes a receiver that binds more loosely than a call (`(a + b).to_lower()`,
-  `(-1).to_string()`), as D-035 requires. Nested calls (`to_string(abs(x))`) give overlapping
-  fixes, so a migration applies them innermost-first and repeats.
-- **String operators called as methods** (`s.contains('x')`, `s.starts_with('x')`, the `_cs`
-  forms and the old names) get a targeted error with a new code and a fix to `s starts_with 'x'`.
-  This replaces the help `DS0113` gives today. `s.starts_with('x')` is how Rust writes it, so
-  users will type it often.
-- **Errors count arguments without the receiver.** `s.to_lower(1)` "takes no arguments, found 1",
-  and `s.substring("a")` names the first argument. A type error on the receiver points at the
-  receiver and calls it the value. Signature help and hover show the receiver apart from the
-  arguments.
-- **Named arguments.** Scalar functions take none (`DS2011`); method form changes nothing.
-- **`$left` and `$right`.** `$left.a.to_lower()` keeps the existing join errors (`DS1030`,
-  `DS1031`) rather than an unknown-function or type error.
-- **`dynamic` access.** `.name(` is always a call and `.name` is always a field, so a JSON key
-  can never shadow a function. A forgotten `()` on a `dynamic` receiver silently reads a field
-  (`d.to_string`), so a lint warns when a field name matches a method and suggests `d.to_string()`
-  or `d['to_string']`, which never warns. To decide: `length` is both a method and a common JSON
-  key, so either the lint skips such names or users write `d['length']`. On a non-`dynamic` value
-  the existing `DS2012` error suggests the `()`.
-- **Precedence** is as in JS and Python: `-x.abs()` is `-(x.abs())`. Number literals do not get
-  in the way, since `1.` is not a real (§1), so `2.abs()` lexes as `2` `.` `abs`.
-- **User-defined functions (M2-05) are not methods** for now. A receiver syntax can come later.
-  To decide: whether a UDF named like an old KQL name (`strlen`) shadows the old-name error.
-
-**Part 2: snake_case names.** One convention for function and operator names, extending D-072
-(generated columns). This reverses the promise in LANGUAGE.md's introduction to keep KQL's
-operator and function names.
-- **Underscores between whole English words**: `to_lower`, `start_of_week`, `day_of_week`,
-  `end_of_month`, `is_not_null`, `is_not_empty`, `count_if`, `sum_if`, `index_of`. Type names count
-  as one word: `to_datetime`, `to_timespan`, `to_bool`, `to_dynamic`. Names that already follow it
-  (`format_datetime`, `datetime_diff`, `datetime_part`, `replace_string`, `take_any`) stay.
-- **Real names instead of abbreviations**: `strlen` → `length`, `strcat` → `concat`, `dcount` →
-  `count_distinct`. Standard math and statistics abbreviations stay (`abs`, `sqrt`, `log10`,
-  `exp`, `pow`, `stdev`). To decide: `avg`, `iff`/`iif`, `ago`, `bin`, `mv`. Every choice is listed
-  in the decision.
-- **Operators**: `startswith` → `starts_with` and `endswith` → `ends_with`, with their `!` and
-  `_cs` forms; `getschema` → `get_schema`; the planned `hasprefix`/`hassuffix` (M2-06) become
-  `has_prefix`/`has_suffix`. `has`, `contains` and `matches regex` are already words. The `_cs`
-  suffix stays: it is a short convention, not an abbreviated word.
-- **Hyphenated operators use underscores** (`project_away`, `project_rename`, `project_reorder`,
-  `make_series`; `mv-expand` → `mv_expand` or a real name such as `expand`, to decide). D-026's
-  joining rule leaves the grammar, LANGUAGE.md and the editor grammars. The parser still
-  recognizes the old adjacent `project` `-` `away` after `|`, and the lexer still knows
-  `!startswith`, but only to give the old-name error (otherwise `| project-away a` would parse
-  as `project -away`, and `!startswith` would fall into `DS0111`). `DS0104` stays as the general
-  unknown-operator error and loses only its `project - away` case.
-- **Out of scope unless the decision says otherwise**: join kinds (`leftouter`), render kinds and
-  properties (`timechart`, `xcolumn`) and `datetime_part` part names (`dayofyear`). The decision
-  lists each.
-- **Old KQL names stay known.** `catalog.rs`'s `FOREIGN_NAMES` already maps names from SQL, Python
-  and Excel to catalog names. The old KQL names join it, and the entries that point the other way
-  today (`concat`, `count_distinct`, `length`) become catalog names. Using an old name is an error
-  with a machine-applicable fix, so pasted KQL and LLM output are fixed in one pass. The
-  parser's `PREDICATE_FUNCTIONS` keeps the old spellings (`countif`) next to the new ones, so
-  `countif(x = 1)` still gets `DS0110`.
-- **Generated column names change.** Unnamed aggregates are named after the function (D-040,
-  D-072), so `dcount(x)` → `dcount_x` becomes `count_distinct(x)` → `count_distinct_x`.
-- **New functions follow the convention.** M2-06, M2-10 and M2-35 add many functions, so the
-  rename should land before them.
-
-**Cost.** Moderate and contained.
-- **Parser and binder.** The parser already builds a nameless `CALL_EXPR` for `a.f(x)`; the
-  binder's `call` takes the receiver as argument 0; the catalog gains one flag and new names.
-- **IDE, the largest part.** The binder does not bind the base of a broken `x.`, and it drops a
-  non-`dynamic` base when it reports `DS2012`, so the HIR has no receiver type to look up.
-  Completion after `x.` needs the binder to keep the base's type for the IDE, or its own typing.
-- **Docs.** LANGUAGE.md's introduction, §1, §1.1, §3.2, §4, §5.2, §7 and §8; ARCHITECTURE.md;
-  DIAGNOSTICS.md. Retire `DS0113` (listed with the retired codes) and take new codes from the
-  tasks' blocks, never reusing it.
-- **Migration.** Roughly 450 calls of renamed functions in about 120 files under `tests/cases/`,
-  `examples/` and `docs/`; about 100 more in Rust tests and 10 in `web/`; about 465 operator uses;
-  and every call that moves to method form. All of it is done with the new fixes.
-- **Four tasks, run one after another** because each rewrites the same golden files:
-  1. function catalog: method flags, function renames and the old-name table (all in the catalog);
-  2. operator renames;
-  3. method calls in the language and binder, with the migration to method form;
-  4. IDE support.
-- **Risk.** The main long-term risk is the method rule picking up exceptions; keep it one stated
-  rule and a boolean.
-
-*Deferred (maintainer, 2026-12-01):* agreed in principle, not scheduled. When it is picked up, a
-new D-entry closes Q-010. It supersedes the method-call part of D-033 and LANGUAGE.md §4's "There
-are no methods", D-026's joining rule (kept only for the old-name error), and the promise in
-LANGUAGE.md's introduction to keep KQL's operator and function names.

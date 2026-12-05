@@ -1,7 +1,7 @@
 # M2-06 — Complete the function library
 
 **Status:** todo
-**Depends on:** M1-13, M2-13
+**Depends on:** M1-13, M2-13, M2-44
 **Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-datafusion`, `editors/vscode` (TextMate grammar for new string operators)
 **Diagnostic codes:** DS0270–DS0279 (syntax), DS2280–DS2299 (types), DS4055–DS4059 (runtime) (D-018)
 
@@ -27,22 +27,26 @@ Not this task's: `split`, `make_list` and `make_set` belong to M2-35 (they need 
       so the "similar name" help may already offer the fix, and this only changes the wording.
       Update the comments on `FOREIGN_NAMES` and `UnknownFunction::equivalent`, which say KQL
       names need no entry (D-014); `todouble` already contradicts them.
-- [ ] (from KQL review, 2026-11) `floor(x, size)` with two arguments (KQL's alias for `bin`): give a
-      tailored `DS2002` help suggesting `bin(x, size)` in `ArityError::diagnostic`
-      (`crates/datascript-compiler/src/catalog.rs`, matching the existing `count(x)` pattern)
-      instead of a bare arity error.
-- [ ] (from KQL review, 2026-11) Add one-argument `trim(s)`, `trim_start(s)` and `trim_end(s)` that
-      trim whitespace, keeping/adding KQL's two-argument `trim(regex, s)`, `trim_start(regex, s)`
-      and `trim_end(regex, s)` (D-031). Record the extra overload in DECISIONS.md and mark the
-      1-argument forms `≠ KQL` in LANGUAGE.md §7. Guard `Binder::check_constant_args` (`binder.rs`)
-      so arg 0 is validated as a regex only for the 2-argument forms.
+- [ ] (from KQL review, 2026-11) `x.floor(size)` (KQL's `floor(x, size)`) with an extra argument
+      (KQL's alias for `bin`): give a tailored `DS2002` help suggesting `x.bin(size)` in
+      `ArityError::diagnostic` (`crates/datascript-compiler/src/catalog.rs`, matching the existing
+      `count(x)` pattern) instead of a bare arity error.
+- [ ] (from KQL review, 2026-11; changed by D-077) Add `trim_start(s [, regex])` and
+      `trim_end(s [, regex])`, source first like `trim`, with the regex defaulting to whitespace,
+      the method flag set (`s.trim_start()`), and the same argument-order warning as `trim`
+      (`DS2104`). Mark them
+      ≠ KQL in LANGUAGE.md §7.
 - [ ] (from KQL review, 2026-11) Prioritize the everyday log-filtering infix string operators:
-      `has_any`, `has_all`, `hasprefix`, `hassuffix` (and their `_cs` / `!` forms where KQL has
+      `has_any`, `has_all`, `has_prefix`, `has_suffix` (D-077; and their `_cs` / `!` forms where KQL has
       them). `has_any`/`has_all` take a `(...)` list like `in` (respecting M2-19 trailing commas).
       Update the lexer (`NEGATABLE`), `editors/vscode/syntaxes/datascript.tmLanguage.json` (checked
       against the lexer per D-053), and `INFIX` in `crates/datascript-compiler/src/ide/complete.rs`.
-- [ ] (from Q-010) If Q-010 (method calls and snake_case names, DECISIONS.md) has become a D-entry
-      by the time you start, name new functions by its rules, set the method flag, and add the KQL
-      name to the old-name table when it differs. If it is still an open question, nothing to do.
+- [ ] (from D-077) Name new functions by D-077 (snake_case; for example KQL's `countof` →
+      `count_of`, `isnan` → `is_nan`), set the method flag by its rule, and add each KQL name that
+      differs to the old-name table (`FOREIGN_NAMES`, functions only). Write calls in method form
+      where the flag is set. New string operators (`has_prefix`, `has_suffix`) are not functions:
+      give their old spellings (`hasprefix`, `!hasprefix`, `hassuffix_cs`, …) M2-43's old-operator
+      error with a fix, and add them to M2-44's list of string operators called as methods
+      (`s.has_prefix('x')` → `s has_prefix 'x'`).
 
 ## Follow-ups
