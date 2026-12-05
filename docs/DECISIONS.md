@@ -1694,7 +1694,10 @@ and let completion after `x.` list only the functions that take `x`'s type.
   grammar, LANGUAGE.md and the editor grammars. The parser still recognizes the adjacent
   `project` `-` `away` after `|`, and the lexer still knows `!startswith`, but only to give the
   old-name error (otherwise `| project-away a` would parse as `project -away`, and `!startswith`
-  would fall into `DS0111`). `DS0104` stays as the general unknown-operator error and loses its
+  would fall into `DS0111`). An operator that is still planned (`make-series`, `mv-expand`,
+  `project-reorder`) gets the error and names the new spelling, but no fix until the operator
+  exists, since the fix would only lead to "not available yet" (`DS0104`). `DS0104` stays as the
+  general unknown-operator error and loses its
   `project - away` case.
 - **Not renamed.** Join kinds (`leftouter`, `leftanti`, …), render kinds and properties
   (`timechart`, `xcolumn`, `ycolumns`) are values of a parameter, not function or operator names,
@@ -1704,7 +1707,9 @@ and let completion after `x.` list only the functions that take `x`'s type.
 - **Old KQL names stay known.** They join `FOREIGN_NAMES` in `catalog.rs`, and the entries that
   point the other way today (`concat`, `count_distinct`, `length`) become catalog names. Using an
   old name is `DS1004` with a machine-applicable fix to the new name, so pasted KQL and LLM output
-  are fixed in one pass. The parser's `PREDICATE_FUNCTIONS` keeps the old spellings (`countif`)
+  are fixed in one pass. Once method calls land, the fix for an old method name writes the method
+  form directly (`tolower(s)` → `s.to_lower()`), so one fix leaves no second error. The parser's
+  `PREDICATE_FUNCTIONS` keeps the old spellings (`countif`)
   next to the new ones, so `countif(x = 1)` still gets `DS0110`. Old operator names get their own
   error with a fix (M2-43's block).
 - **Generated column names follow** (D-040, D-072): `dcount(x)` → `dcount_x` becomes
@@ -1715,7 +1720,8 @@ and let completion after `x.` list only the functions that take `x`'s type.
   `(regex, source)` order to match KQL; once the names break with KQL that reason is gone, and the
   method form needs the source first (`s.trim()`, `s.trim(@"[-_]+")`). Both arguments are strings,
   so the old order cannot be detected by type: when the first argument is a constant and the
-  second is not, `trim` gives a warning with a fix that swaps them.
+  second is not, `trim` gives a warning with a fix that swaps them. The fix is `MaybeIncorrect`,
+  not machine-applicable, because `trim("  x  ", chars)` is valid code that fits the same shape.
 
 **Part 2: method calls** (M2-44).
 - **Sugar only.** The binder rewrites `a.f(x)` to `f(a, x)` and takes the existing call path: one
@@ -1740,9 +1746,11 @@ and let completion after `x.` list only the functions that take `x`'s type.
   function form of a method) breaks no program, so starting strict keeps that option open.
 - **Not catalog calls.** `not(x)` (D-029), the literal forms `datetime(...)`, `timespan(...)` and
   `dynamic(...)`, and typed nulls (`long(null)`) never get the wrong-form fix; `x.not()` is an
-  error.
+  error with a fix to `not(x)`, which the parser gives (`not` is reserved, so it would otherwise
+  be `DS0126`).
 - **String operators called as methods** (`s.contains('x')`, `s.starts_with('x')`, the `_cs`
-  forms and the old names) get a targeted error with a fix to `s starts_with 'x'`. This replaces
+  forms and the old names; the `!` forms are single tokens and cannot follow `.`) get a targeted
+  error with a fix to `s starts_with 'x'`. This replaces
   `DS0113`, which is retired. Rust writes `s.starts_with("x")`, so users will type it often.
 - **Errors count arguments without the receiver.** `s.to_lower(1)` "takes no arguments, found 1",
   and `s.substring("a")` names the first argument. A type error on the receiver points at the
@@ -1757,7 +1765,8 @@ and let completion after `x.` list only the functions that take `x`'s type.
   (`to_string`, `start_of_day`) and suggests `d.to_string()` or `d['to_string']`, which never
   warns. One-word method names (`length`, `log`, `exp`, `round`, `trim`, `split`, …) are common
   JSON keys (`exp` is a JWT claim), so the lint skips them rather than warn on correct code. On a
-  non-`dynamic` value the existing `DS2012` error suggests the `()`.
+  non-`dynamic` value the existing `DS2012` error suggests the `()`. Like every warning, this lint
+  and the `trim` warning are rows of `lints::LINTS`, and both check scalar `let` values too.
 - **Precedence** is as in JS and Python: `-x.abs()` is `-(x.abs())`. `1.` is not a real (§1), so
   `2.abs()` lexes as `2` `.` `abs`.
 - **User-defined functions (M2-05) are not methods** for now; a receiver syntax can come later.
@@ -1774,8 +1783,8 @@ that quotes KQL names on purpose (DECISIONS.md, ≠ KQL notes) is left alone.
 **Tasks**, one after another because each rewrites the same golden files: M2-42 function names,
 method flags and `trim`; M2-43 operator names; M2-44 method calls in the language and binder,
 with the migration to method form; M2-45 IDE support (completion after `x.`, hover and signature
-help with a receiver). M2-06, M2-10 and M2-35 wait for M2-42; M2-01, M2-04, M2-06 and M2-36 wait
-for M2-43, since they add or rename operators.
+help with a receiver). M2-05, M2-06, M2-10, M2-20 and M2-35 wait for M2-42; M2-01, M2-04, M2-06
+and M2-36 wait for M2-43, since they add or rename operators.
 
 ## Proposed (open questions)
 

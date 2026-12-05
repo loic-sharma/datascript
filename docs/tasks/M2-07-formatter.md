@@ -1316,5 +1316,9 @@ from 'orders.csv' | where amount = 100 | take 5,
 
 `ds fmt` reports the diagnostics, exits non-zero, and leaves the file untouched. Running
 `ds fmt --check` on the same file also reports the syntax diagnostics rather than a formatting diff.
+- [ ] (from D-077) Operators are snake_case after M2-43 (`project_away`, `starts_with`), so drop the
+      rule for hyphenated names and use the new string-operator names in the spacing rules. After
+      M2-44, decide how a long method chain (`s.to_lower().replace_string(...).substring(...)`)
+      wraps, and record it in this task's rules.
 
 ## Follow-ups

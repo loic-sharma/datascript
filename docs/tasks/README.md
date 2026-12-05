@@ -82,7 +82,7 @@ Two shared files are touched by many tasks:
 | [M2-02](M2-02-parse-operator.md) | `parse` operator | M1-13, M2-13 | todo |
 | [M2-03](M2-03-dynamic-type.md) | `dynamic` type: representation, literals, access, sources | M1-13, M2-13 | done |
 | [M2-04](M2-04-make-series.md) | `make-series` | M2-03, M2-35, M2-13, M2-43 | todo |
-| [M2-05](M2-05-user-defined-functions.md) | User-defined functions | M1-13, M2-13 | todo |
+| [M2-05](M2-05-user-defined-functions.md) | User-defined functions | M1-13, M2-13, M2-42 | todo |
 | [M2-06](M2-06-function-library.md) | Complete the function library | M1-13, M2-13, M2-42, M2-43 | todo |
 | [M2-07](M2-07-formatter.md) | Formatter (`ds fmt`) | M1-13 | todo |
 | [M2-08](M2-08-error-explanations.md) | Long-form error explanations | M1-13, M2-13 | todo |
@@ -97,7 +97,7 @@ Two shared files are touched by many tasks:
 | [M2-17](M2-17-sumif-overflow-message.md) | `sumif` overflow names `sum` instead of `sumif` | M2-15 | done |
 | [M2-18](M2-18-calendar-year-range-min.md) | `calendar::year_range` panics on `i64::MIN` year | M2-15 | done |
 | [M2-19](M2-19-trailing-commas.md) | Trailing commas in lists | M1-13 | done |
-| [M2-20](M2-20-conversion-diagnostics.md) | Conversions that can never succeed | M1-13 | todo |
+| [M2-20](M2-20-conversion-diagnostics.md) | Conversions that can never succeed | M1-13, M2-42 | todo |
 | [M2-21](M2-21-division-by-zero-guard-help.md) | `DS4003` help: guard the divisor per row | M1-13 | done |
 | [M2-22](M2-22-csv-sniffing.md) | CSV sniffing | M1-13, M2-13 | todo |
 | [M2-23](M2-23-describe-operator.md) | `describe` operator | M1-13, M2-13 | done |
@@ -276,8 +276,8 @@ M2-42…M2-45 carry out D-077 (closes Q-010): snake_case function names (M2-42),
 (M2-43), method calls (M2-44) and their IDE support (M2-45). They run one after another, because
 each rewrites most golden files, and nothing else that adds or edits many `.dstest` cases should
 run alongside them; an open branch that adds golden cases applies the same rewrite when it
-rebases. M2-06, M2-10 and M2-35 wait for M2-42 so new functions start with the new names; M2-01,
-M2-04, M2-06 and M2-36 wait for M2-43 because they add operators.
+rebases. M2-05, M2-06, M2-10, M2-20 and M2-35 wait for M2-42 so their functions use the new
+names; M2-01, M2-04, M2-06 and M2-36 wait for M2-43 because they add operators.
 
 M2-29, M2-31, M2-32 and M3-10 can run in parallel: they touch `datascript-datafusion`/
 `datascript-engine` tests; `datascript-cli`; `datascript-compiler`/`datascript-diagnostics` (and

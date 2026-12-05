@@ -22,6 +22,10 @@ receiver apart from the arguments.
   without the flag.
 - **Signature help and hover.** Show the receiver separately (`s.substring(start [, len])`, with
   the receiver's type), and number the active parameter without the receiver.
+- **Semantic tokens.** `ide/semantic_tokens.rs` marks a name as a function only when its parent
+  is the `CALL_EXPR`; in `s.to_lower()` the name sits under the `FIELD_EXPR`, so methods come out
+  as variables. Classify the member of a method call as a function (`DEFAULT_LIBRARY` for catalog
+  names), with tests.
 - **Surfaces.** The LSP, the web UI (M4-33's completion) and the REPL all use `ide/`; add tests in
   each where tests already cover completion.
 
@@ -31,6 +35,8 @@ receiver apart from the arguments.
 - [ ] Completion after a broken `x.` at the end of a line works.
 - [ ] Signature help on `s.substring(|` highlights `start` as the first parameter.
 - [ ] Hover on `to_lower` in `s.to_lower()` shows the method form.
+- [ ] `to_lower` in `s.to_lower()` is a function token with `DEFAULT_LIBRARY`; `d.to_lower` (a
+      field) stays a field token.
 - [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
       crates, and the web and VS Code test suites pass.
 

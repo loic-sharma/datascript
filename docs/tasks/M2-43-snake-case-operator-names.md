@@ -24,12 +24,17 @@ machine-applicable fix. Runs after M2-42 because both rewrite the same golden fi
   `!startswith` and the other old string-operator spellings give one new error each from this
   task's block, with a machine-applicable fix to the new name. The lexer keeps `!startswith` as a
   token only for this error (otherwise it falls into `DS0111`). The planned operators' old names
-  (`make-series`, `mv-expand`, `project-reorder`) give the same old-name error. `DS0104` stays the
-  general unknown-operator error and loses its `project - away` help; `| project - away` with
+  (`make-series`, `mv-expand`, `project-reorder`) give the same old-name error naming the new
+  spelling, but **no fix** while the operator is in `LATER_OPERATORS`: the fix would lead to
+  "not available yet" (`DS0104`), which `verify_check_fixes` (`datascript-tests/src/pipeline.rs`)
+  rejects and DIAGNOSTICS.md forbids. M2-01, M2-04 and M2-36 add the fix when each operator
+  lands. `DS0104` stays the general unknown-operator error and loses its `project - away` help; `| project - away` with
   spaces now suggests `project_away`.
 - **Editors.** `editors/vscode/syntaxes/datascript.tmLanguage.json` and its grammar test (checked
   against the lexer, D-053), and the web editor's grammar and tests. Hyphen joining leaves the
   grammars.
+- **IDE.** Remove the three-token merge for hyphenated operators in `ide/semantic_tokens.rs` and
+  the `hyphenated_operator` handling in `ide/complete.rs`, with their tests.
 - **Migration.** Rewrite every operator use in `tests/cases/`, `examples/`, `docs/` (not
   DECISIONS.md), Rust tests, `web/` and `editors/vscode` with a throwaway script that applies the
   new fixes (D-077). Re-bless and review the diff. About 465 uses at planning time.
@@ -40,12 +45,13 @@ machine-applicable fix. Runs after M2-42 because both rewrite the same golden fi
   `DS0104`.
 
 ## Acceptance criteria
-- [ ] `git grep -nwE 'startswith|endswith|getschema' -- ':!docs/DECISIONS.md' ':!docs/tasks'` and
+- [ ] `git grep -nwE 'startswith(_cs)?|endswith(_cs)?|getschema' -- ':!docs/DECISIONS.md' ':!docs/tasks'` and
       `git grep -nE 'project-(away|rename|reorder)|make-series|mv-expand' -- ':!docs/DECISIONS.md' ':!docs/tasks'`
       find only the old-name handling, its tests and ≠ KQL notes.
 - [ ] Each old spelling (`project-away`, `project-rename`, `getschema`, `startswith`,
       `!startswith`, `endswith_cs`, `make-series`, `mv-expand`, `project-reorder`) has a golden
-      case with the new error and its fix.
+      case with the new error; each has a machine-applicable fix except the three planned
+      operators, which have none.
 - [ ] `| project_away a`, `| get_schema`, `where s starts_with 'x'`, `where s !ends_with_cs 'x'`
       work, with golden cases.
 - [ ] The VS Code and web grammars highlight the new names, and their tests pass.

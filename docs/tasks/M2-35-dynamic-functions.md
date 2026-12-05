@@ -46,7 +46,7 @@ help pick it up.
       other runtime errors do, with a golden case.
 
 ## Carried over
-- [ ] (from M2-03 split) If M2-03 did not already do it, add `todynamic(x)` and `parse_json(x)` to the `DS2012` help (`needs_dynamic` in `crates/datascript-compiler/src/binder.rs`) and to its line in DIAGNOSTICS.md.
+- [ ] (from M2-03 split) If M2-03 did not already do it, add `to_dynamic(x)` and `parse_json(x)` (D-077 names) to the `DS2012` help (`needs_dynamic` in `crates/datascript-compiler/src/binder.rs`) and to its line in DIAGNOSTICS.md.
 - [ ] (from M2-03) Consider deduplicating the RFC 8259 JSON validator/compactor shared between `crates/datascript-engine/src/writers.rs` (`is_valid_json`, `write_compact_json`) and `crates/datascript-datafusion/src/dynamic.rs` into one shared helper in `datascript-engine` (which `datascript-datafusion` already depends on).
 - [ ] (from D-077) Name new functions by D-077: `parse_json`, `to_dynamic` (not `todynamic`),
       `bag_keys`, `array_length`, `split`, `make_list`, `make_set`. Set the method flag on

@@ -16,7 +16,8 @@
 - [ ] (from M1-02) `make-series` is in `LATER_OPERATORS` (`crates/datascript-syntax/src/parser/grammar.rs`), so it parses as an unknown-operator error with a "planned" note. Replace that with real parsing and remove it from the list.
 - [ ] (from M2-13) M4 runs before M2, so `web/` charts (M4-03) know only scalar columns. LANGUAGE.md §6.2 fills chart roles from typed scalar columns; make-series output is a `dynamic` array per series. Update §6.2 for it, and, if M4-03 is done, teach the web charts (and the VS Code panel, M3-06, which reuses them) to draw it, with a screenshot test.
 - [ ] (from M2-19) Accept optional trailing commas in `make-series` aggregate lists (before `on`, like `summarize` before `by`) and `by` grouping key lists by parsing them with `list()` (or matching terminator logic).
-- [ ] (from D-077) The operator is `make_series` (D-077); M2-43 already gives `make-series` the
-      old-name error. Name any new functions it needs by D-077 and set the method flag.
+- [ ] (from D-077) The operator is `make_series` (D-077). M2-43 gives `make-series` the old-name
+      error with no fix while the operator is planned; add the machine-applicable fix to
+      `make_series`. Name any new functions it needs by D-077 and set the method flag.
 
 ## Follow-ups

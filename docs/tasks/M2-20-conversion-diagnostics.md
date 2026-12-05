@@ -1,7 +1,7 @@
 # M2-20 — Conversions that can never succeed
 
 **Status:** todo
-**Depends on:** M1-13
+**Depends on:** M1-13, M2-42
 **Crates:** `datascript-diagnostics`, `datascript-compiler`, `datascript-tests`
 **Diagnostic codes:** DS2320–DS2329 (types) (D-018)
 
@@ -54,5 +54,9 @@ merge conflicts there; land one first and rebase the other.
   `cargo test --workspace`, and
   `cargo check -p datascript-diagnostics -p datascript-syntax -p datascript-compiler --target wasm32-unknown-unknown`
   pass.
+
+## Carried over
+- [ ] (from D-077) M2-42 renames the conversion functions (`tolong` → `to_long`, …) and their
+      golden files. Use the new names in code, messages and test file names.
 
 ## Follow-ups

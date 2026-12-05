@@ -24,7 +24,12 @@ This lands before M2-06, M2-10 and M2-35 so the functions they add start with th
   `countdistinct` → `count_distinct`, …). Update the comment on `FOREIGN_NAMES` and
   `UnknownFunction::equivalent`, which say KQL names need no entry (D-014). The `DS1004` help
   for an old KQL name may say so ("`tolower` is KQL's name; DataScript calls it `to_lower`"); the
-  fix stays machine-applicable. Add `PLANNED` names in their new spelling.
+  fix stays machine-applicable. (`PLANNED` already uses snake_case names; leave it.)
+- **Help text in Rust code.** Diagnostic help, notes and fix text that spell a function name as a
+  string literal (`catalog.rs`: the `count_if(is_not_null(...))` hint, conversion hints in
+  `ArgTypeError`; `binder.rs`; `operators.rs`, which suggests `toreal(x)`/`tostring(x)`) use the
+  new names. The migration script does not see Rust strings, so `git grep` for each old name in
+  `crates/*/src`. M2-44 later moves these to method form.
 - **`PREDICATE_FUNCTIONS`** (`crates/datascript-syntax/src/parser/targeted.rs`) gains `count_if`
   and `sum_if` and keeps `countif`, `sumif` and `iif`, so `countif(x = 1)` still gets `DS0110`.
 - **Method flag.** A boolean on `FunctionDef`, set for exactly the methods D-077 lists. Nothing
@@ -32,8 +37,10 @@ This lands before M2-06, M2-10 and M2-35 so the functions they add start with th
 - **`trim(source [, regex])`.** Flip the parameters, make the regex optional (default: whitespace,
   `@"\s+"` semantics), and move the constant-regex check in `Binder::check_constant_args` to
   argument 1. When argument 0 is a constant and argument 1 is not, give a warning from this
-  task's block with a machine-applicable fix that swaps them ("`trim` takes the text first").
-  Update the M2-06 carried-over item on `trim_start`/`trim_end` if it still says `(regex, s)`.
+  task's block with a `MaybeIncorrect` fix that swaps them ("`trim` takes the text first"); it is
+  a guess, since `trim("  x  ", chars)` is valid. Add it as a row of `lints::LINTS` (DIAGNOSTICS.md),
+  and make the lint pass visit scalar `let` values too (`lints.rs` skips `LetValue::Scalar`
+  today).
 - **`datetime_part`.** Document `day_of_year`; keep `dayofyear` accepted.
 - **Generated names.** Unnamed aggregates follow the new names (`count_distinct_x`, `count_if_`);
   the naming code reads the catalog name, so this should need no code change. Check it with a
@@ -53,8 +60,9 @@ This lands before M2-06, M2-10 and M2-35 so the functions they add start with th
 - [ ] `tolower(s)` gives `DS1004` with a machine-applicable fix to `to_lower(s)`, with a golden
       case; one golden case per row of D-077's table.
 - [ ] `countif(x = 1)` and `count_if(x = 1)` both get `DS0110`.
-- [ ] `trim(s)`, `trim(s, @"[-_]+")` work; `trim(@"\s+", name)` gives the new warning with a swap
-      fix; a bad constant regex in argument 1 is still `DS4004` at check time.
+- [ ] `trim(s)`, `trim(s, @"[-_]+")` work; `trim(@"\s+", name)` and `let t = trim(@"\s+", name)`
+      give the new warning with a `MaybeIncorrect` swap fix; a bad constant regex in argument 1 is
+      still `DS4004` at check time.
 - [ ] `summarize count_distinct(x)` names its column `count_distinct_x`.
 - [ ] A unit test pins the set of functions with the method flag to D-077's list.
 - [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
