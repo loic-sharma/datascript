@@ -123,14 +123,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: >-
           cargo check --target wasm32-unknown-unknown
-          -p datascript-diagnostics -p datascript-syntax -p datascript-compiler
+          -p datascript-diagnostics -p datascript-syntax -p datascript-compiler -p datascript-engine
 
   wasm-datafusion:
     name: wasm32 check (datascript-datafusion)
     runs-on: ubuntu-latest
     env:
-      # zstd-sys compiles C; Apple's clang has no wasm32 backend, but the runner's clang does
-      # (docs/spikes/datafusion-wasm.md).
+      # zstd-sys and liblzma-sys compile C; Apple's clang has no wasm32 backend, but the runner's
+      # clang does (docs/spikes/datafusion-wasm.md).
       CC_wasm32_unknown_unknown: clang
       AR_wasm32_unknown_unknown: llvm-ar
       # RUSTFLAGS replaces the target rustflags in .cargo/config.toml, so repeat the getrandom
@@ -147,3 +147,94 @@ jobs:
       - run: >-
           cargo check -p datascript-datafusion --no-default-features --features wasm
           --target wasm32-unknown-unknown
+
+  wasm-modules:
+    name: wasm32 build, size & browser tests
+    runs-on: ubuntu-latest
+    env:
+      CC_wasm32_unknown_unknown: clang
+      AR_wasm32_unknown_unknown: llvm-ar
+      RUSTFLAGS: -D warnings --cfg getrandom_backend="wasm_js"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: browser-actions/setup-chrome@v2
+        with:
+          install-chromedriver: true
+      - run: sudo apt-get update && sudo apt-get install -y clang llvm brotli
+      # Ubuntu 24.04's apt `binaryen` is 108 (2022), too old for Rust 1.94 / wasm-bindgen output.
+      - name: Install Binaryen (wasm-opt)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BINARYEN_VERSION="version_133"
+          BINARYEN_SHA256="2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489"
+          tarball="${RUNNER_TEMP}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz"
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
+            -o "$tarball"
+          echo "${BINARYEN_SHA256}  ${tarball}" | sha256sum -c -
+          tar -xzf "$tarball" -C "${RUNNER_TEMP}"
+          rm -f "$tarball"
+          echo "${RUNNER_TEMP}/binaryen-${BINARYEN_VERSION}/bin" >> "${GITHUB_PATH}"
+      - name: Run headless Chrome tests (datascript-wasm-compiler)
+        run: wasm-pack test --headless --chrome crates/datascript-wasm-compiler
+      - name: Run headless Chrome tests (datascript-wasm-engine)
+        run: wasm-pack test --headless --chrome crates/datascript-wasm-engine
+      - name: Build wasm-release bundles, report sizes, and enforce gzipped budgets
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Must be absolute: `wasm-pack build --out-dir` resolves relative paths against the crate dir.
+          out_base="$PWD/target/wasm-size"
+          rm -rf "$out_base"
+          failed=0
+
+          fmt_mb() {
+            awk -v bytes="$1" 'BEGIN { printf "%.2f MB", bytes / 1000000 }'
+          }
+
+          {
+            echo "## WASM Bundle Sizes (\`wasm-release\`)"
+            echo ""
+            echo "| Module | Raw | \`wasm-opt -Oz\` | \`gzip -9\` | \`brotli -q 11\` | Budget (\`gzip -9\`) |"
+            echo "|---|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          build_and_check() {
+            local crate=$1
+            local wasm_name=$2
+            local budget_bytes=$3
+            local budget_label=$4
+            local out="$out_base/$crate"
+
+            wasm-pack build --profile wasm-release --target web --no-opt --out-dir "$out" "crates/$crate"
+            local raw="$out/${wasm_name}_bg.wasm"
+            wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
+              --enable-mutable-globals --enable-reference-types --enable-multivalue \
+              "$raw" -o "$out/opt.wasm"
+            gzip -9 -k -c "$out/opt.wasm" > "$out/opt.wasm.gz"
+            brotli -q 11 -k -f "$out/opt.wasm" -o "$out/opt.wasm.br"
+
+            local raw_b opt_b gz_b br_b
+            raw_b=$(wc -c < "$raw" | tr -d ' ')
+            opt_b=$(wc -c < "$out/opt.wasm" | tr -d ' ')
+            gz_b=$(wc -c < "$out/opt.wasm.gz" | tr -d ' ')
+            br_b=$(wc -c < "$out/opt.wasm.br" | tr -d ' ')
+
+            echo "| \`$crate\` | $(fmt_mb "$raw_b") ($raw_b B) | $(fmt_mb "$opt_b") ($opt_b B) | $(fmt_mb "$gz_b") ($gz_b B) | $(fmt_mb "$br_b") ($br_b B) | ≤ $budget_label |" >> "$GITHUB_STEP_SUMMARY"
+
+            if (( gz_b > budget_bytes )); then
+              echo "::error::WASM bundle $crate gzipped size ($gz_b B) exceeds budget ($budget_bytes B / $budget_label)"
+              failed=1
+            fi
+          }
+
+          build_and_check datascript-wasm-compiler datascript_wasm_compiler 1000000 "1 MB"
+          build_and_check datascript-wasm-engine datascript_wasm_engine 10000000 "10 MB"
+          exit "$failed"

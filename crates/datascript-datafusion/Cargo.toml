@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 arrow-schema.workspace = true
 async-trait.workspace = true
+bytes = "1"
 datafusion.workspace = true
 datascript-compiler = { path = "../datascript-compiler" }
 datascript-diagnostics = { path = "../datascript-diagnostics" }
@@ -21,7 +22,6 @@ regex = "1"
 
 # Native handle-based sandboxed ObjectStore (M4-19, D-016).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tokio.workspace = true
 
@@ -43,13 +43,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "wasm
 
 [features]
 default = ["compression"]
-# Compressed CSV, TSV and JSON (.gz, .bz2, .xz, .zst). Native only for now: it builds for
-# wasm32, but decoding there is untested (M0-05).
+# Compressed CSV, TSV and JSON (.gz, .bz2, .xz, .zst). Verified on native and wasm32 (M5-01).
 compression = ["datafusion/compression"]
-# The feature set for wasm32-unknown-unknown; use with `--no-default-features`. It adds
-# nothing yet: the wasm-only packages above are target-gated, and leaving out `compression`
-# is what makes the set wasm-safe.
-wasm = []
+# The feature set for wasm32-unknown-unknown; use with `--no-default-features`.
+wasm = ["compression"]
 
 [dev-dependencies]
 arrow-array.workspace = true

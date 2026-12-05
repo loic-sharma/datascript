@@ -1,6 +1,6 @@
 # M5-01 — Build the engine for wasm32
 
-**Status:** todo
+**Status:** done — built `datascript-wasm-compiler` (0.39 MB gz) and `datascript-wasm-engine` (6.37 MB gz) with cross-platform in-memory `DataFusionEngine`, `DS9001` panic hook, all 4 compression codecs on `wasm32`, and CI headless Chrome tests + size budgets.
 **Depends on:** M1-13, M2-13
 **Crates:** `datascript-wasm-compiler`, `datascript-wasm-engine`, `datascript-datafusion`, `datascript-engine` (and `datascript-diagnostics` for the shared `DS9001` panic-diagnostic helper)
 **Diagnostic codes:** none new (uses `DS3007`, `DS3008`, `DS9001`)
@@ -131,11 +131,11 @@ disable the disk manager on wasm, keep `target_partitions = 1`).
      decision in `docs/DECISIONS.md`.
 
 ## Acceptance criteria
-- [ ] `wasm-pack build --profile wasm-release` succeeds in CI for both `datascript-wasm-compiler`
+- [x] `wasm-pack build --profile wasm-release` succeeds in CI for both `datascript-wasm-compiler`
       and `datascript-wasm-engine`. Sizes (raw, `wasm-opt -Oz`, `gzip -9`, `brotli`) are printed
       to `$GITHUB_STEP_SUMMARY`, stay within CI budgets (≤ 1 MB / ≤ 10 MB gzipped), and the
       baseline is recorded in `docs/ARCHITECTURE.md`.
-- [ ] `wasm-pack test --headless --chrome` runs in CI for both modules:
+- [x] `wasm-pack test --headless --chrome` runs in CI for both modules:
       - compiler crate: valid query, syntax error, and semantic error via `check()`, plus panic
         hook `DS9001` callback delivery (v1 JSON with `"file": null`).
       - engine crate: queries over in-memory CSV, Parquet, JSON, NDJSON, and globs (including
@@ -143,24 +143,25 @@ disable the disk manager on wasm, keep `target_partitions = 1`).
         `WasmEngine::remove_file` + `run`, and mid-run removed-file `DS3008` via `Session::start`
         + `engine.remove_file` without invalidating `Session`'s schema cache + `next_query()`),
         returning Arrow IPC Stream bytes + v1 JSON diagnostics.
-- [ ] Native `cargo test -p datascript-datafusion` unit tests cover `DataFusionEngine::new_in_memory`
+- [x] Native `cargo test -p datascript-datafusion` unit tests cover `DataFusionEngine::new_in_memory`
       virtual path normalization, `base_dir` + `../`, sandbox root & subdirectory escapes
       (`DS3007`, without host cwd leakage), globs with `require_literal_separator: true`,
       `register_file` (including invalid-path error) / `remove_file` / `registered_files`,
       `register_table` / `remove_table` / `tables`, cache invalidation, and `execute()`
       missing-file `DS3008`.
-- [ ] Compressed text files on `wasm32` are exercised in headless Chrome: either `compression` is
+- [x] Compressed text files on `wasm32` are exercised in headless Chrome: either `compression` is
       enabled on `wasm32` with passing `.gz`, `.bz2`, `.xz`, and `.zst` decode tests, or (if any
       codec fails on `wasm32`) kept off with a passing `DS3008` test and the reason recorded in
       `docs/DECISIONS.md`.
-- [ ] CI's `wasm` check job includes `datascript-engine`, and native
+- [x] CI's `wasm` check job includes `datascript-engine`, and native
       `cargo clippy --workspace --all-targets -- -D warnings` + `cargo test --workspace` pass
       with the new workspace crates.
 
 ## Carried over
-- [ ] (from M1-07) `catch_panic` / `catch_panic_async` in `datascript-engine` use `catch_unwind`, which catches nothing on wasm32 (panics abort). Install a panic hook that reports DS9001 to the JS side instead (ARCHITECTURE.md § Engine abstraction).
-- [ ] (from M1-08) `datascript-datafusion` builds for wasm32 (`--no-default-features --features wasm`, CI job `wasm-datafusion`), but source resolution uses `std::fs` and the `glob` crate: on wasm32, resolve paths and globs against the registered files (an `InMemory` object store at `memory://`, docs/spikes/datafusion-wasm.md) instead. Compressed files are off there (`compression` is a native default); decide whether to turn it on after testing decoding on wasm32.
-- [ ] (from M0-05) Set up headless Chrome in CI for `wasm-pack test --headless --chrome` (the spike ran its tests under Node only), disable DataFusion's disk manager on wasm32, and keep `target_partitions = 1` (docs/spikes/datafusion-wasm.md).
-- [ ] (from M2-13) Test JSON, NDJSON and globs on wasm32, not only CSV and Parquet (`is_json_array` was removed in M2-33; layout detection and sampling now read through `ObjectStore`).
+- [x] (from M1-07) `catch_panic` / `catch_panic_async` in `datascript-engine` use `catch_unwind`, which catches nothing on wasm32 (panics abort). Install a panic hook that reports DS9001 to the JS side instead (ARCHITECTURE.md § Engine abstraction).
+- [x] (from M1-08) `datascript-datafusion` builds for wasm32 (`--no-default-features --features wasm`, CI job `wasm-datafusion`), but source resolution uses `std::fs` and the `glob` crate: on wasm32, resolve paths and globs against the registered files (an `InMemory` object store at `memory://`, docs/spikes/datafusion-wasm.md) instead. Compressed files are off there (`compression` is a native default); decide whether to turn it on after testing decoding on wasm32.
+- [x] (from M0-05) Set up headless Chrome in CI for `wasm-pack test --headless --chrome` (the spike ran its tests under Node only), disable DataFusion's disk manager on wasm32, and keep `target_partitions = 1` (docs/spikes/datafusion-wasm.md).
+- [x] (from M2-13) Test JSON, NDJSON and globs on wasm32, not only CSV and Parquet (`is_json_array` was removed in M2-33; layout detection and sampling now read through `ObjectStore`).
 
 ## Follow-ups
+- All four compression codecs (`.gz`, `.bz2`, `.xz`, `.zst`) build and decode cleanly on `wasm32` in headless Chrome, so `datascript-datafusion`'s `wasm` feature enables `compression` (~6.37 MB gzipped / 4.14 MB brotli total for `datascript-wasm-engine`, well within the 10 MB CI budget). No follow-up owner needed.

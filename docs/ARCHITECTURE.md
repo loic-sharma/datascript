@@ -341,24 +341,37 @@ future `TauriRuntime` (desktop app wrapping `Session` natively), so the UI code 
 
 ## WASM constraints
 
-- DataFusion builds for `wasm32-unknown-unknown` with default features off plus `parquet`, and
-  runs with `target_partitions = 1` and no tokio runtime. File bytes are put into an in-memory
-  `ObjectStore` before queries run. Spike M0-05 confirmed this: CSV and Parquet queries ran in Node
-  and Chromium, and the engine module is about 5.8 MB gzipped. Its findings, including the
-  workarounds (a wasm-capable clang for zstd-sys, getrandom `wasm_js`, chrono `wasmbind`), are in
-  [spikes/datafusion-wasm.md](spikes/datafusion-wasm.md). CI keeps checking the build from M1-08.
-- Core crates must avoid `std::fs`, `std::time::SystemTime::now()` (use an injected clock, because
-  `now()` and `ago()` need one), and threads.
+- DataFusion builds for `wasm32-unknown-unknown` with default features off plus `parquet` and
+  `compression` (the `wasm` feature of `datascript-datafusion`, covering `.gz`, `.bz2`, `.xz`, and
+  `.zst`), and runs with `target_partitions = 1`, `DiskManagerMode::Disabled`, and no tokio
+  runtime. File bytes are put into an in-memory `ObjectStore` registered at `memory://` before
+  queries run, with virtual POSIX path normalization, globs, and sandbox enforcement. Spike M0-05
+  confirmed the approach and its build workarounds (a wasm-capable clang for `zstd-sys` and
+  `liblzma-sys`, getrandom `wasm_js`, chrono `wasmbind`; see
+  [spikes/datafusion-wasm.md](spikes/datafusion-wasm.md)).
+- Core crates (`datascript-diagnostics`, `datascript-syntax`, `datascript-compiler`,
+  `datascript-engine`) avoid `std::fs`, `std::time::SystemTime::now()` (use an injected clock,
+  because `now()` and `ago()` need one), and threads. CI checks all four plus
+  `datascript-datafusion` on `wasm32-unknown-unknown`, and builds and tests both WASM modules in
+  headless Chrome.
 - The browser build ships as **two wasm modules** behind one JS API (`@datascript/wasm`): a small
-  compiler module (`datascript-wasm-compiler`: syntax, compiler, diagnostics: `check`, `complete`,
+  compiler module (`datascript-wasm-compiler`: diagnostics, syntax, compiler: `check`, `complete`,
   `format`) that loads at once, and the large engine module (`datascript-wasm-engine`: DataFusion)
   that loads lazily on the first `run` or the first schema lookup. Diagnostics and completion for
   syntax and names then work before the engine has downloaded. Both run in a Web Worker; cancelling
   a run terminates or interrupts that worker, because a CPU-bound query on a single thread cannot
-  see a dropped stream.
+  see a dropped stream. Both modules install a `DS9001` panic hook (`set_panic_handler`) that
+  delivers v1 JSON diagnostics synchronously before the Wasm instance aborts.
 - `@datascript/wasm` exposes at least `registerFile(name, bytes)`, `check(text) -> Diagnostic[]`,
   `run(text)` and `complete(text, offset)`. `run` returns one result (Arrow IPC, `RenderSpec`,
   diagnostics) per query, not one per program. M5-02 owns the full API, including what `web/` and
   the parity tests need (statement index, row limit, `schema`, `hover`, `explain`, host tables,
   an injected `now`, cancellation), and writes it here.
-- Binary size matters. Track it in CI once M5 starts.
+- **Binary size baseline (M5-01)**, built with `wasm-pack build --profile wasm-release --target web --no-opt`
+  followed by `wasm-opt -Oz`, `gzip -9`, and `brotli -q 11` (MB = 10⁶ bytes). CI reports these
+  sizes on every run and enforces the gzipped budgets:
+
+  | Module | Raw | `wasm-opt -Oz` | `gzip -9` | `brotli -q 11` | CI budget (`gzip -9`) |
+  |---|---|---|---|---|---|
+  | `datascript-wasm-compiler` | 1.11 MB | 1.02 MB | 0.39 MB | 0.30 MB | ≤ 1 MB |
+  | `datascript-wasm-engine` | 25.46 MB | 21.97 MB | 6.37 MB | 4.14 MB | ≤ 10 MB |
