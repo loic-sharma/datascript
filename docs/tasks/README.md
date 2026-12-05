@@ -274,11 +274,11 @@ M2-38 can run alongside M4 web work (they touch no `web/` code); M2-39 edits
 
 M2-42…M2-45 carry out D-077 (closes Q-010), amended by D-078: snake_case function names (M2-42),
 operator names (M2-43; pipe operators keep hyphens), method calls (M2-44) and their IDE support
-(M2-45). They run one after another, because each rewrites most golden files, and nothing else
-that adds or edits many `.dstest` cases should run alongside them; an open branch that adds golden cases applies the same rewrite when it
-rebases. Every task that adds or changes functions or operators (M2-01, M2-04, M2-05, M2-06,
-M2-10, M2-20, M2-35, M2-36) waits for M2-44, so none runs alongside a rewrite and each writes its
-code in the final form (snake_case names, method calls).
+(M2-45). They run one after another, because each rewrites most golden files, and nothing else that
+adds or edits many `.dstest` cases should run alongside them; an open branch that adds golden cases
+applies the same rewrite when it rebases. Every task that adds or changes functions or operators
+(M2-01, M2-04, M2-05, M2-06, M2-10, M2-20, M2-35, M2-36) waits for M2-44, so none runs alongside a
+rewrite and each writes its code in the final form (snake_case names, method calls).
 
 M2-29, M2-31, M2-32 and M3-10 can run in parallel: they touch `datascript-datafusion`/
 `datascript-engine` tests; `datascript-cli`; `datascript-compiler`/`datascript-diagnostics` (and

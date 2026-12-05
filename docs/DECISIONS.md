@@ -208,7 +208,7 @@ The first design lexed `project-away` as one token by tracking the previous non-
 Now the lexer always emits `project` `-` `away`, and the parser joins them right after `|` when
 they are adjacent with no trivia. Incremental relexing then never depends on earlier tokens, and
 the TextMate grammar (M3-04) can follow the same rule. `| project - away` is `DS0104` with a
-suggestion. *(Design review 2, 2026-11-20.)* *(D-077 briefly superseded this by spelling
+suggestion. *(Design review 2, 2026-11-20.)* *(D-077 planned to supersede this by spelling
 operators with underscores; D-078 restores it: pipe operators keep their hyphens, and the joining
 rule stays the grammar's rule.)*
 
@@ -1666,6 +1666,8 @@ and let completion after `x.` list only the functions that take `x`'s type.
   `dcount` → `count_distinct`). Standard math and statistics abbreviations stay (`abs`, `sqrt`,
   `log`, `log10`, `exp`, `pow`, `avg`, `stdev`). The `_cs` suffix on string operators stays: it is
   a short convention, not an abbreviated word. New functions and operators follow the rule.
+  *(Amended by D-078: the rule covers functions, string operators and generated columns; pipe
+  operators join words with hyphens.)*
 - **Functions renamed** (M2-42):
 
   | KQL | DataScript |
@@ -1685,12 +1687,11 @@ and let completion after `x.` list only the functions that take `x`'s type.
   `now`, `ago`, `bin`, `datetime_part`, `format_datetime`, `datetime_diff`, `abs`, `round`, `floor`,
   `ceiling`, `sqrt`, `pow`, `log`, `log10`, `exp`, `parse_json`, `bag_keys`, `array_length`,
   `new_guid`.
-  *(Amended by D-078: the rule covers functions, string operators and generated columns; pipe
-  operators join words with hyphens.)*
 - **Choices.** `avg` stays (as standard as `stdev`; SQL users type it). `iff` stays: it is the one
   name every KQL user knows, `if` and `iif` already point to it, and renaming it buys nothing.
   `ago` and `bin` stay: both are short real words. `mv-expand` becomes `mv_expand`, not `expand`:
   `expand` is two edits from `extend`, both would be common, and `mv_` keeps KQL's family prefix.
+  *(Amended by D-078: it stays `mv-expand`.)*
 - **Operators renamed** (M2-43): `startswith` → `starts_with`, `endswith` → `ends_with`, with their
   `!` and `_cs` forms; `getschema` → `get_schema`; `project-away`, `project-rename`,
   `project-reorder`, `make-series`, `mv-expand` → `project_away`, `project_rename`,
@@ -1792,7 +1793,8 @@ and let completion after `x.` list only the functions that take `x`'s type.
   UDF instead of the old-name error.
 
 **Migration.** Roughly 450 calls of renamed functions in about 120 files under `tests/cases/`,
-`examples/` and `docs/`, about 100 more in Rust tests and 10 in `web/`, about 465 operator uses,
+`examples/` and `docs/`, about 100 more in Rust tests and 10 in `web/`, about 465 operator uses
+(about 115 after D-078),
 and every call that moves to method form. Each task rewrites them with its own fixes, driven by a
 throwaway script that applies every machine-applicable fix and repeats until nothing changes; the
 script is not shipped. Expected sections are re-blessed and the diff is reviewed by hand. Prose
