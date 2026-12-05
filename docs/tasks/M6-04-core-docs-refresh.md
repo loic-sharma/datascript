@@ -31,8 +31,8 @@ split it by document into new tasks.
   the direction of `dt1 - dt2`; `bin(timespan, timespan)`; `abs(timespan)`; the optional offset on
   `now`/`startof*`/`endof*`; `≠ KQL` on `extract` returning `null` instead of `""`.
   `builtins.rs`'s doc for part names omits `"week"` and `"nanosecond"`.
-- [ ] §8 grammar: define `agg_item`; add `project-away`, `project-rename`, `getschema` and the other
-  missing operator rules; `$right.k == $left.k` in `join_cond`; no trivia inside `typed_null`;
+- [ ] §8 grammar: define `agg_item`; add `project-away`, `project-rename`, `get-schema` (D-078) and
+  the other missing operator rules; `$right.k == $left.k` in `join_cond`; no trivia inside `typed_null`;
   `render … with ()` may be empty.
 - [ ] References to "ARCHITECTURE.md § Source resolution" (no such heading) and other plain-text
   doc references: make them links.

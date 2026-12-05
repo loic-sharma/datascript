@@ -208,9 +208,9 @@ The first design lexed `project-away` as one token by tracking the previous non-
 Now the lexer always emits `project` `-` `away`, and the parser joins them right after `|` when
 they are adjacent with no trivia. Incremental relexing then never depends on earlier tokens, and
 the TextMate grammar (M3-04) can follow the same rule. `| project - away` is `DS0104` with a
-suggestion. *(Design review 2, 2026-11-20.)* *(Superseded by D-077: operators
-are spelled with underscores, and the joining rule stays only to give the old-name error; lands
-with M2-43.)*
+suggestion. *(Design review 2, 2026-11-20.)* *(D-077 planned to supersede this by spelling
+operators with underscores; D-078 restores it: pipe operators keep their hyphens, and the joining
+rule stays the grammar's rule.)*
 
 ### D-027 — Diagnostic renderers are hand-written
 The terminal and plain formats in DIAGNOSTICS.md and TESTING.md are a contract: every golden test
@@ -1648,7 +1648,10 @@ LANGUAGE.md's introduction to keep KQL's operator and function names, the method
 D-033 (and LANGUAGE.md §4's "There are no methods"), D-026's joining rule (kept only for the
 old-name error), D-031's `trim(regex, source)` order, and D-040's `countif_` example.
 *(Proposed as Q-010, agreed in principle by the maintainer 2026-12-01; open points decided
-2026-12-04.)*
+2026-12-04.)* *(Amended by D-078: multi-word pipe operators are spelled with hyphens, not
+underscores, so `project-away`, `project-rename`, `project-reorder`, `make-series` and `mv-expand`
+keep their names, `getschema` becomes `get-schema`, and D-026's joining rule is not superseded.
+String operators such as `starts_with` keep D-077's underscores.)*
 
 **Why.** Snake_case gives one naming convention across functions, operators and generated
 columns (extending D-072), and the rename must land before M2-06, M2-10 and M2-35 add many more
@@ -1663,6 +1666,8 @@ and let completion after `x.` list only the functions that take `x`'s type.
   `dcount` → `count_distinct`). Standard math and statistics abbreviations stay (`abs`, `sqrt`,
   `log`, `log10`, `exp`, `pow`, `avg`, `stdev`). The `_cs` suffix on string operators stays: it is
   a short convention, not an abbreviated word. New functions and operators follow the rule.
+  *(Amended by D-078: the rule covers functions, string operators and generated columns; pipe
+  operators join words with hyphens.)*
 - **Functions renamed** (M2-42):
 
   | KQL | DataScript |
@@ -1686,12 +1691,15 @@ and let completion after `x.` list only the functions that take `x`'s type.
   name every KQL user knows, `if` and `iif` already point to it, and renaming it buys nothing.
   `ago` and `bin` stay: both are short real words. `mv-expand` becomes `mv_expand`, not `expand`:
   `expand` is two edits from `extend`, both would be common, and `mv_` keeps KQL's family prefix.
+  *(Amended by D-078: it stays `mv-expand`.)*
 - **Operators renamed** (M2-43): `startswith` → `starts_with`, `endswith` → `ends_with`, with their
   `!` and `_cs` forms; `getschema` → `get_schema`; `project-away`, `project-rename`,
   `project-reorder`, `make-series`, `mv-expand` → `project_away`, `project_rename`,
   `project_reorder`, `make_series`, `mv_expand`; and the planned string operators `hasprefix` and
   `hassuffix` become `has_prefix` and `has_suffix` (M2-06). `has`, `contains`, `matches regex`,
-  `has_any` and `has_all` are already words. With no hyphenated names left, D-026's joining rule
+  `has_any` and `has_all` are already words. *(Amended by D-078: pipe operators keep hyphens and
+  `getschema` becomes `get-schema`; the rest of this bullet about hyphenated names no longer
+  applies. The string-operator renames stand.)* With no hyphenated names left, D-026's joining rule
   leaves the grammar, LANGUAGE.md and the editor grammars. The parser still recognizes the adjacent
   `project` `-` `away` after `|` (with no spaces; `| project - away` is `project` followed by the
   expression `-away`), and the lexer still knows `!startswith`, but only to give the
@@ -1785,7 +1793,8 @@ and let completion after `x.` list only the functions that take `x`'s type.
   UDF instead of the old-name error.
 
 **Migration.** Roughly 450 calls of renamed functions in about 120 files under `tests/cases/`,
-`examples/` and `docs/`, about 100 more in Rust tests and 10 in `web/`, about 465 operator uses,
+`examples/` and `docs/`, about 100 more in Rust tests and 10 in `web/`, about 465 operator uses
+(about 115 after D-078),
 and every call that moves to method form. Each task rewrites them with its own fixes, driven by a
 throwaway script that applies every machine-applicable fix and repeats until nothing changes; the
 script is not shipped. Expected sections are re-blessed and the diff is reviewed by hand. Prose
@@ -1797,6 +1806,43 @@ with the migration to method form; M2-45 IDE support (completion after `x.`, hov
 help with a receiver). Every task that adds or changes functions or operators (M2-01, M2-04,
 M2-05, M2-06, M2-10, M2-20, M2-35, M2-36) waits for M2-44, so none runs alongside a rewrite and
 each writes new code in its final form.
+
+### D-078 — Pipe operators keep hyphens; amends D-077 (M2-43)
+**Accepted.** D-077 applies to functions, string operators and generated columns, but not to the
+names of pipe operators (the name right after `|`). A pipe operator made of several words joins
+them with hyphens, as KQL does. *(Maintainer, 2026-12-05, before M2-43 started.)*
+
+- **Names.** `project-away`, `project-rename`, `project-reorder`, `make-series` and `mv-expand`
+  keep their KQL spelling. `getschema` becomes `get-schema` under the same rule. One-word
+  operators (`where`, `extend`, `summarize`, `distinct`, …) are unchanged. New multi-word pipe
+  operators use hyphens too.
+- **String operators keep underscores.** `starts_with`, `ends_with`, `has_prefix`, `has_suffix`
+  and their `!` and `_cs` forms stay as D-077 renamed them. They sit inside expressions, where `-`
+  is minus, so they cannot be hyphenated.
+- **The rule a user learns.** After `|`, words are joined with hyphens; everywhere else, with
+  underscores.
+- **Why.** An operator name is syntax, not an identifier you can refer to. A hyphen sets it apart
+  from the function calls and column names around it (`| extend b = to_lower(a)` then
+  `| project-away a`), and it reads as one word, while an underscore on the baseline makes
+  `project_away` look like two words. Since a hyphen is only possible right after `|`, it also tells
+  the reader what kind of name this is. The KQL spelling of the most common multi-word operators
+  stays familiar. D-026's joining already exists in the parser, the TextMate and web grammars,
+  semantic tokens and completion, so this costs less than the rename would have.
+- **Cost, accepted.** Two conventions instead of one, and the trivia-sensitive joining stays in
+  the grammar and the editors (D-026, D-053).
+- **D-026 stands.** The parser joins adjacent `ident` `-` `ident` after `|`, and
+  `| project - away` keeps its `DS0104` suggestion.
+- **Underscore spellings get a fix.** Functions use underscores, so users will write
+  `| project_away`, `| get_schema` or `| mv_expand`. Each gets an error from M2-43's block with a
+  machine-applicable fix to the hyphenated name, except while that operator is still planned
+  (`make-series`, `mv-expand`, `project-reorder`), where the error names the right spelling with
+  no fix, since the fix would only lead to "not available yet" (`DS0104`). Whether there is a fix
+  follows the list of planned operators, so it appears on its own when an operator lands.
+  `| getschema` gets the same error with a fix to `get-schema`. A planned operator could instead
+  give `DS0104` with a spelling note, which saves the user a round trip; that was rejected as
+  more code for a small, temporary gain.
+- **Unchanged from D-077.** The `startswith`/`endswith` old-name errors, function renames, method
+  calls, and every name that is not a pipe operator.
 
 ## Proposed (open questions)
 

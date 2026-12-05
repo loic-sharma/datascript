@@ -20,10 +20,12 @@ comments verbatim.
 - [ ] (from M1-24) When a pipeline is multi-line, `from <source>` stays on the first line, with operators on the following lines: `from orders⏎| where …`, never `from⏎orders`.
 - [ ] (from M2-19) Never add or remove a trailing `,` in comma-separated lists (preserve an existing trailing `,` verbatim, since D-059 makes trailing commas optional and the formatter is whitespace-only); treat a trailing `,` as a magic trailing comma that formats its list multi-line (never collapsing it onto one line) and keeps the `,` attached to the last item's line before `)`, `;`, `by`, or the next `|`.
 - [ ] (from planning, 2026-11-24) If M2-23 (`describe`), M2-25 (`output`) or M2-26 (writer calls such as `write_csv('x.csv', delimiter = ';')`) is done, format them, with formatter golden cases. (Whichever lands after this task formats its own syntax.)
-- [ ] (from D-077) Operators are snake_case after M2-43 (`project_away`, `starts_with`), so drop the
-      rule for hyphenated names and use the new string-operator names in the spacing rules. After
-      M2-44, decide how a long method chain (`s.to_lower().replace_string(...).substring(...)`)
-      wraps, and record it in this task's rules.
+- [ ] (from D-077, amended by D-078) After M2-43, string operators are snake_case (`starts_with`)
+      and `getschema` is `get-schema`; pipe operators keep hyphens, so keep the rule for
+      hyphenated names, add `get-schema` to it, and use the new string-operator names in the
+      spacing rules. After M2-44, decide how a long method chain
+      (`s.to_lower().replace_string(...).substring(...)`) wraps, and record it in this task's
+      rules.
 
 ## Formatting rules
 
