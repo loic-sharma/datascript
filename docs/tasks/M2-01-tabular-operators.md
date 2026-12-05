@@ -31,8 +31,8 @@ Add the simpler ○ operators and sources from LANGUAGE.md: `lookup`, `as`, `sam
       (`ide/complete.rs`) and the TextMate grammar (`datascript.tmLanguage.json`, alongside
       `kind(?=\s*=)`). If this is too much for M2-01, move it to its own task.
 - [ ] (from D-077, amended by D-078) Name new operators by D-078 (hyphens between words after
-      `|`): `project-reorder`. M2-43 gives the underscore spelling `project_reorder` an error with
-      no fix while the operator is planned; add the machine-applicable fix to `project-reorder`
-      when it lands.
+      `|`): `project-reorder`. M2-43 gives the underscore spelling `project_reorder` an error whose
+      fix follows `LATER_OPERATORS`, so removing `project-reorder` from that list adds the fix on
+      its own; re-bless the `project_reorder` golden case and check that it now has the fix.
 
 ## Follow-ups

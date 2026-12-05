@@ -1836,8 +1836,11 @@ them with hyphens, as KQL does. *(Maintainer, 2026-12-05, before M2-43 started.)
   `| project_away`, `| get_schema` or `| mv_expand`. Each gets an error from M2-43's block with a
   machine-applicable fix to the hyphenated name, except while that operator is still planned
   (`make-series`, `mv-expand`, `project-reorder`), where the error names the right spelling with
-  no fix, as D-077 required for the old names. `| getschema` gets the same error with a fix to
-  `get-schema`.
+  no fix, since the fix would only lead to "not available yet" (`DS0104`). Whether there is a fix
+  follows the list of planned operators, so it appears on its own when an operator lands.
+  `| getschema` gets the same error with a fix to `get-schema`. A planned operator could instead
+  give `DS0104` with a spelling note, which saves the user a round trip; that was rejected as
+  more code for a small, temporary gain.
 - **Unchanged from D-077.** The `startswith`/`endswith` old-name errors, function renames, method
   calls, and every name that is not a pipe operator.
 

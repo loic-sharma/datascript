@@ -40,10 +40,12 @@ because both rewrite the same golden files.
   `| get_schema` share this one code; the old string-operator spellings get a second code. Today
   `unknown_operator_diagnostic` (`targeted.rs`) already reaches `project-away` through
   `did_you_mean` as `DS0104` with a fix; check for the new error before `did_you_mean`, so each
-  spelling gets one diagnostic, and re-bless the `DS0104` goldens that change. The three planned
-  operators (still in `LATER_OPERATORS`) get the error with **no fix**: the fix would lead to
-  "not available yet" (`DS0104`), which `verify_check_fixes` (`datascript-tests/src/pipeline.rs`)
-  rejects and DIAGNOSTICS.md forbids. M2-01, M2-04 and M2-36 add the fix when each operator lands.
+  spelling gets one diagnostic, and re-bless the `DS0104` goldens that change. An operator still
+  in `LATER_OPERATORS` (today `project-reorder`, `make-series`, `mv-expand`) gets the error with
+  **no fix**: the fix would lead to "not available yet" (`DS0104`), which `verify_check_fixes`
+  (`datascript-tests/src/pipeline.rs`) rejects and DIAGNOSTICS.md forbids. Decide fix or no fix
+  by looking the hyphenated name up in `LATER_OPERATORS`, never by naming the three operators, so
+  the fix appears on its own when M2-01, M2-04 or M2-36 removes an operator from that list.
 - **Editors.** `editors/vscode/syntaxes/datascript.tmLanguage.json` and its grammar test (checked
   against the lexer, D-053), and the web editor's grammar and tests: add `get-schema` to the
   joined names and the new string-operator names. Hyphen joining stays.
