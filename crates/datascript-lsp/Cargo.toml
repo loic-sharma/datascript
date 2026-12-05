@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+arrow-schema.workspace = true
 datascript-compiler = { path = "../datascript-compiler" }
 datascript-diagnostics = { path = "../datascript-diagnostics" }
 datascript-engine = { path = "../datascript-engine" }
@@ -19,6 +20,7 @@ tower-lsp-server.workspace = true
 
 [dev-dependencies]
 arrow-array.workspace = true
+arrow-ipc.workspace = true
 arrow-schema.workspace = true
 async-trait.workspace = true
 datascript-datafusion = { path = "../datascript-datafusion" }

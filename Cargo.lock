@@ -1622,6 +1622,7 @@ name = "datascript-lsp"
 version = "0.0.0"
 dependencies = [
  "arrow-array",
+ "arrow-ipc",
  "arrow-schema",
  "async-trait",
  "datascript-compiler",
