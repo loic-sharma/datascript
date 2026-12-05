@@ -159,7 +159,7 @@ Two shared files are touched by many tasks:
 | [M4-03](M4-03-web-charts.md) | Charts from `RenderSpec` (Apache ECharts) | M4-09, M1-10 | done |
 | [M4-04](M4-04-web-schema-completion.md) | Web UI: Contextual Inspector — Result Profiler & Source Schema | M4-09 | done |
 | [M4-33](M4-33-web-ide-completion.md) | Web UI & Server: IDE completion, hover & signature help | M4-32, M3-02, M2-13 | done |
-| [M4-05](M4-05-web-shortcuts-polish.md) | Web UI: Command Mode, Command Palette & Quick Open | M4-09, M4-03, M4-04, M4-33, M4-16, M4-17 | todo |
+| [M4-05](M4-05-web-shortcuts-polish.md) | Web UI: Command Mode, Command Palette & Quick Open | M4-09, M4-03, M4-04, M4-33, M4-16, M4-17 | done |
 | [M4-16](M4-16-web-file-management.md) | Web UI: safe file & folder management | M4-02, M4-10, M4-20 | done |
 | [M4-17](M4-17-web-tabs-outline.md) | Web UI: tab pinning, Outline & Scope | M4-09, M4-04 | done |
 | [M4-06](M4-06-notebook-cli-lsp.md) | `.dsnb` notebooks in CLI (`ds run`/`ds check`) and LSP / VS Code | M4-08, M4-13, M3-01, M3-02 | done |

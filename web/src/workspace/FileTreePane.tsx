@@ -18,6 +18,7 @@ import {
   EmptyState,
   Icon,
   IconButton,
+  KbdGroup,
   Menu,
   MenuContent,
   MenuItem,
@@ -30,6 +31,7 @@ import {
 import { cn } from "../components/ui/cn.ts";
 import type { FileEntry } from "../runtime/types.ts";
 import { formatDataFileSnippet } from "./paths.ts";
+import { formatShortcutKeys } from "./platform.ts";
 import type { SelectedSource } from "./types.ts";
 
 export interface FileTreePaneProps {
@@ -83,6 +85,8 @@ export interface FileTreePaneProps {
   onInsertHostTable: (tableName: string) => void;
   /** Optional callback registering a helper to focus a rendered `TreeRow` by path (returns true if focused). */
   onRegisterFocusRow?: (fn: ((path: string) => boolean) | null) => void;
+  /** Optional callback to open Quick Open (`Cmd/Ctrl+P`) from the filter box keycap hint. */
+  onOpenQuickOpen?: () => void;
 }
 
 interface FlatTreeItem {
@@ -186,7 +190,12 @@ export function FileTreePane({
   onInsertDataFile,
   onInsertHostTable,
   onRegisterFocusRow,
+  onOpenQuickOpen,
 }: FileTreePaneProps) {
+  const quickOpenKeys = useMemo(
+    () => formatShortcutKeys("P", { mod: true }),
+    [],
+  );
   const [filterQuery, setFilterQuery] = useState("");
   const [openMenuPath, setOpenMenuPath] = useState<string | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -323,6 +332,21 @@ export function FileTreePane({
           onClear={() => handleFilterChange("")}
           clearLabel="Clear file filter"
           leadingIcon={<Icon icon={Search} size={16} />}
+          trailing={
+            !isFiltering && onOpenQuickOpen ? (
+              <Tooltip content="Quick Open" side="bottom" align="end">
+                <button
+                  type="button"
+                  aria-label="Open Quick Open"
+                  data-testid="file-filter-quick-open-hint"
+                  onClick={onOpenQuickOpen}
+                  className="inline-flex items-center rounded-sm cursor-pointer focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-1"
+                >
+                  <KbdGroup keys={quickOpenKeys} />
+                </button>
+              </Tooltip>
+            ) : undefined
+          }
         />
       </div>
 

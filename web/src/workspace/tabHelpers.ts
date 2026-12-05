@@ -199,18 +199,20 @@ export function applyConvertCellKind(
   cells: readonly EditableCell[],
   cellId: string,
   nextKind: CellKind,
+  options?: { readonly editing?: boolean },
 ): EditableCell[] | null {
   const existing = cells.find((c) => c.id === cellId);
   if (!existing || existing.kind === nextKind) {
     return null;
   }
+  const markdownEditing = options?.editing ?? true;
   return cells.map((c) =>
     c.id === cellId
       ? {
           id: c.id,
           kind: nextKind,
           text: c.text,
-          ...(nextKind === "markdown" ? { editing: true } : {}),
+          ...(nextKind === "markdown" ? { editing: markdownEditing } : {}),
         }
       : c,
   );

@@ -30,7 +30,7 @@ import {
 } from "../editor/datascriptLanguage.ts";
 import type { CellDiagnostic, CellSuggestion } from "../runtime/types.ts";
 
-import { isMacPlatform } from "./platform.ts";
+import { isModAltEnterShortcut } from "./useGlobalShortcuts.ts";
 
 export type { EditorIdeProvider };
 export type EditorLanguage = "datascript" | "markdown" | "plain";
@@ -422,21 +422,7 @@ export function CodeMirrorEditor({
           return false;
         },
         keydown: (event) => {
-          if (event.key !== "Enter" || event.shiftKey || !event.altKey) {
-            return false;
-          }
-          // Ignore AltGraph on Windows European keyboard layouts (WEB_UI.md §5).
-          if (
-            typeof event.getModifierState === "function" &&
-            event.getModifierState("AltGraph")
-          ) {
-            return false;
-          }
-          const mac = isMacPlatform();
-          const mod = mac
-            ? event.metaKey && !event.ctrlKey
-            : event.ctrlKey && !event.metaKey;
-          if (!mod) {
+          if (!isModAltEnterShortcut(event)) {
             return false;
           }
           if (onModAltEnterRef.current?.()) {
