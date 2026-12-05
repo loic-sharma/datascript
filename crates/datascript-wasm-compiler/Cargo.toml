@@ -23,7 +23,8 @@ serde_json.workspace = true
 wasm-bindgen-test.workspace = true
 
 # Run `wasm-opt -Oz` explicitly with feature flags so raw and optimized sizes are measured
-# separately (matching `spikes/datafusion-wasm/scripts/size.sh`).
+# separately (matching `spikes/datafusion-wasm/scripts/size.sh`). Note: `wasm-pack` only reads
+# `profile.release` here, so `--profile wasm-release` builds also pass `--no-opt`.
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = false
 

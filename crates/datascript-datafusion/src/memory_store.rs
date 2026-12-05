@@ -481,7 +481,7 @@ pub(crate) fn glob_files_in_memory(
         });
     }
     let normalized = pattern.replace('\\', "/");
-    if normalized.ends_with('/') {
+    if normalized.ends_with('/') || matches!(normalized.split('/').next_back(), Some("." | "..")) {
         return Err(SourceError::NoMatches);
     }
     let (is_abs, prefix, rest) = split_virtual_glob(&normalized);
@@ -762,22 +762,25 @@ mod tests {
     }
 
     #[test]
-    fn trailing_slash_virtual_glob_returns_no_matches() {
+    fn trailing_slash_and_dot_virtual_globs_return_no_matches() {
         let engine = DataFusionEngine::new_in_memory(DataFusionConfig::default());
         engine.register_file("data/orders.csv", "a\n1\n").unwrap();
 
         let ctx = vctx("", None);
-        assert_eq!(
-            block_on(engine.schema_of(
-                &SourceRef::Reader(datascript_compiler::ReaderCall {
-                    function: "read_csv".into(),
-                    path: "data/*/".into(),
-                    options: Vec::new(),
-                }),
-                &ctx
-            )),
-            Err(SourceError::NoMatches)
-        );
+        for pattern in ["data/*/", "data/*/.", "data/*/.."] {
+            assert_eq!(
+                block_on(engine.schema_of(
+                    &SourceRef::Reader(datascript_compiler::ReaderCall {
+                        function: "read_csv".into(),
+                        path: pattern.into(),
+                        options: Vec::new(),
+                    }),
+                    &ctx
+                )),
+                Err(SourceError::NoMatches),
+                "pattern={pattern}"
+            );
+        }
     }
 
     #[test]

@@ -17,6 +17,7 @@ thread_local! {
 
 /// Scope guard returned by [`enter_panic_context`]. Pops the recorded operation description on
 /// drop.
+#[must_use = "dropping the guard immediately clears the panic context"]
 #[derive(Debug)]
 pub struct PanicContextGuard {
     pushed: bool,
