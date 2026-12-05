@@ -998,6 +998,18 @@ fn sandbox_symlinks_pointing_outside_existing_and_missing_targets() {
 
     // Symlink loop inside root finishes cleanly with DS3008 (not a hang, not DS3007).
     assert_fails_with(&run(&session, "from 'loop_a.csv'", &ctx), DS3008);
+
+    // A root containing ONLY a dangling escaping symlink (no existing outside dir symlink) still
+    // fails closed with DS3007 on `**/nope*.csv`.
+    let dangling_only = dir.path().join("dangling_only");
+    std::fs::create_dir(&dangling_only).unwrap();
+    symlink(
+        dir.path().join("outside_missing_dir"),
+        dangling_only.join("escape_missing_dir"),
+    )
+    .unwrap();
+    let dangling_ctx = sandboxed(&dangling_only, &dangling_only);
+    assert_fails_with(&run(&session, "from '**/nope*.csv'", &dangling_ctx), DS3007);
 }
 
 #[cfg(unix)]
@@ -1518,6 +1530,18 @@ fn sandbox_windows_junctions_escaping_and_inside() {
             );
         }
     }
+
+    // A root containing ONLY a dangling escaping junction (no existing outside junction) still
+    // fails closed with DS3007 on `**/nope*.csv`.
+    let dangling_only = dir.path().join("dangling_only");
+    std::fs::create_dir(&dangling_only).unwrap();
+    create_junction(
+        &dangling_only.join("escape_missing_junc"),
+        &dir.path().join("outside_missing_dir"),
+    )
+    .unwrap();
+    let dangling_ctx = sandboxed(&dangling_only, &dangling_only);
+    assert_fails_with(&run(&session, "from '**/nope*.csv'", &dangling_ctx), DS3007);
 }
 
 #[cfg(windows)]
@@ -1613,6 +1637,9 @@ fn sandbox_windows_wof_compressed_reparse_point_reads_cleanly() {
     }
     std::fs::write(&file, &body).unwrap();
 
+    // Attach a real NTFS WOF (`IO_REPARSE_TAG_WOF`) reparse point when supported by the test
+    // volume; reading cleanly through `Session` verifies that opening without
+    // `FILE_FLAG_OPEN_REPARSE_POINT` decompresses WOF files instead of failing or reading 0 bytes.
     let _ = std::process::Command::new("compact")
         .args(["/c", "/exe:xpress4k", "/f"])
         .arg(&file)

@@ -856,10 +856,10 @@ impl SandboxedGlob<'_> {
                     if is_dir {
                         self.check_path(&next)?;
                         self.walk(&next, idx)?;
-                    } else if is_last {
-                        let is_file = next.is_file();
+                    } else {
                         let is_symlink =
                             std::fs::symlink_metadata(&next).is_ok_and(|m| is_link(&next, &m));
+                        let is_file = is_last && next.is_file();
                         if is_file || is_symlink {
                             let canon = self.check_path(&next)?;
                             if is_file {
@@ -1065,8 +1065,9 @@ fn push_components_front(queue: &mut VecDeque<Step>, path: &Path) {
 ///    left-to-right following symlinks (including dangling ones via `read_link`) before applying
 ///    `..`, then canonicalizes the deepest existing ancestor and appends the remaining tail.
 ///
-/// Returns `Err(())` if symlink expansion hits [`MAX_SYMLINK_HOPS`] with further path components
-/// still pending (so `..` can never pop an unfollowed symlink).
+/// Returns `Err(())` if symlink/junction expansion hits [`MAX_SYMLINK_HOPS`] with further path
+/// components still pending (so `..` can never pop an unfollowed link) or if reading the target
+/// of a verified symlink/junction fails.
 pub(crate) fn resolve_real(path: &Path) -> Result<PathBuf, ()> {
     let abs = if path.is_absolute() {
         path.to_path_buf()

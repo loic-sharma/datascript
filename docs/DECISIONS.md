@@ -111,15 +111,17 @@ want it. The CLI and REPL are not sandboxed (the user runs them on their own fil
     non-symlink storage reparse points such as OneDrive Files On-Demand placeholders, NTFS
     deduplication, and WOF compression hydrate and read normally), and verifies the opened kernel
     handle directly via `GetFileType` (`FILE_TYPE_DISK`) and `GetFinalPathNameByHandleW` against
-    `root_handle`'s live final path before inspecting metadata or reading bytes. Pre-open path
-    resolution and glob walks inspect reparse tags via `GetFileInformationByHandleEx`
-    (`FileAttributeTagInfo`) so symlinks and directory junctions (`IO_REPARSE_TAG_SYMLINK`,
-    `IO_REPARSE_TAG_MOUNT_POINT`) are followed and checked while non-link reparse points are not
-    falsely rejected. The three Win32 FFI calls live in a minimal isolated `unsafe` helper in
-    `sandbox_store.rs` (`datascript-datafusion` keeps `forbid(unsafe_code)` on non-Windows targets
-    and `deny(unsafe_code)` on Windows). Because verification queries the already-opened handle
-    directly rather than re-resolving a path string, intermediate-directory junction double-swap
-    races cannot escape the sandbox.
+    `root_handle`'s live final path before inspecting metadata or reading bytes. Directory
+    listings and `DS3001` nearby-file checks enumerate directly from verified directory handles
+    via `GetFileInformationByHandleEx` (`FileFullDirectoryInfo`) and verify child entries with
+    metadata-only (`FILE_READ_ATTRIBUTES`) opens. Pre-open path resolution and glob walks inspect
+    reparse tags via `GetFileInformationByHandleEx` (`FileAttributeTagInfo`) so symlinks and
+    directory junctions (`IO_REPARSE_TAG_SYMLINK`, `IO_REPARSE_TAG_MOUNT_POINT`) are followed and
+    checked while non-link reparse points are not falsely rejected. The Win32 FFI calls live in a
+    minimal isolated `unsafe` helper in `sandbox_store.rs` (`datascript-datafusion` keeps
+    `forbid(unsafe_code)` on non-Windows targets and `deny(unsafe_code)` on Windows). Because
+    verification queries the already-opened handle directly rather than re-resolving a path
+    string, intermediate-directory junction double-swap races cannot escape the sandbox.
   - *Glob discovery:* `SandboxedGlob` validates each directory and entry against the canonical root
     before descending; every subsequent schema read and query execution read of matched files goes
     through `SandboxedObjectStore`, so a directory swap during glob discovery still cannot read
