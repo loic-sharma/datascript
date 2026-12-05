@@ -25,21 +25,21 @@ incrementally. When the code and this document disagree, fix one of them in the 
                     └────────────▲─────────────┘
                                  │
                     ┌────────────┴─────────────┐
-                    │   datascript-compiler    │  binder, types, functions, logical plan IR
-                    └────────────▲─────────────┘
-                                 │
-                    ┌────────────┴─────────────┐
-                    │    datascript-engine     │  Engine + Catalog traits, QueryResult,
-                    └────────────▲─────────────┘  RenderSpec, session facade
-                                 │
-                    ┌────────────┴─────────────┐
-                    │  datascript-datafusion   │  lowering IR → DataFusion LogicalPlan
-                    └────────────▲─────────────┘
-           ┌─────────────────┬───┴─────────────┬───────────────────┐
-   datascript-cli     datascript-lsp    datascript-server    datascript-wasm-engine
-   (ds binary, REPL)  (tower-lsp)       (axum, ds ui)        (wasm-bindgen)
-                                                 │                   │
-                                                 └──── web/ ─────────┘
+                    │   datascript-compiler    │◄───────────────────────────────────┐
+                    └────────────▲─────────────┘  binder, types, functions,         │
+                                 │                logical plan IR                   │
+                    ┌────────────┴─────────────┐                       datascript-wasm-compiler
+                    │    datascript-engine     │                       (small wasm-bindgen module)
+                    └────────────▲─────────────┘                                    │
+                                 │                                                  │
+                    ┌────────────┴─────────────┐                                    │
+                    │  datascript-datafusion   │  lowering IR → DataFusion          │
+                    └────────────▲─────────────┘                                    │
+           ┌─────────────────┬───┴─────────────┬───────────────────┐                │
+   datascript-cli     datascript-lsp    datascript-server    datascript-wasm-engine │
+   (ds binary, REPL)  (tower-lsp)       (axum, ds ui)        (wasm-bindgen)         │
+                                                 │                   │              │
+                                                 └──── web/ ─────────┴──────────────┘
                                                 (shared TS front end)
 ```
 
@@ -50,7 +50,7 @@ Rules:
 - `compiler` may depend on `arrow-schema` (type definitions only, for the DataScript ↔ Arrow
   mapping and source schemas). It must not depend on `arrow-array` or any compute crate.
 - `engine` may depend on `arrow-schema` / `arrow-array` (Arrow is the interchange format between
-  engines and frontends), but not on DataFusion.
+  engines and frontends), but not on DataFusion. It must `cargo check` for `wasm32-unknown-unknown`.
 - Only `datascript-datafusion` depends on DataFusion. From M1-08 on, CI also runs
   `cargo check -p datascript-datafusion --no-default-features --features wasm --target wasm32-unknown-unknown`
   so the browser build cannot rot before M5.
