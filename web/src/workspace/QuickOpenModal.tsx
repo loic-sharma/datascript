@@ -222,6 +222,7 @@ export function QuickOpenModal({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const skipCloseAutoFocusRef = useRef(false);
+  const returnFocusElRef = useRef<HTMLElement | null>(null);
   const shiftEnterKeys = useMemo(
     () => formatShortcutKeys("↵", { shift: true }),
     [],
@@ -438,13 +439,25 @@ export function QuickOpenModal({
           aria-label="Quick Open"
           data-testid="quick-open-modal"
           onOpenAutoFocus={(e) => {
+            const active = document.activeElement;
+            returnFocusElRef.current =
+              active instanceof HTMLElement && active !== document.body
+                ? active
+                : null;
             e.preventDefault();
             inputRef.current?.focus();
           }}
           onCloseAutoFocus={(e) => {
+            const prevEl = returnFocusElRef.current;
+            returnFocusElRef.current = null;
             if (skipCloseAutoFocusRef.current) {
               skipCloseAutoFocusRef.current = false;
               e.preventDefault();
+              return;
+            }
+            if (prevEl && prevEl.isConnected) {
+              e.preventDefault();
+              prevEl.focus();
             }
           }}
           className={cn(

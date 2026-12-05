@@ -149,6 +149,7 @@ export function buildWorkspaceCommands(
       keywords: ["open", "find", "search", "goto", "file", "table"],
       icon: Search,
       shortcut: mod("P"),
+      managesFocus: true,
       run: input.onOpenQuickOpen,
     },
     {
@@ -158,6 +159,7 @@ export function buildWorkspaceCommands(
       keywords: ["create", "dsnb", "file"],
       icon: FilePlus,
       disabled: !input.workspaceFilesEnabled,
+      managesFocus: true,
       run: input.onNewNotebook,
     },
     {
@@ -167,6 +169,7 @@ export function buildWorkspaceCommands(
       keywords: ["create", "unsaved", "tab", "notebook"],
       icon: Plus,
       shortcut: alt("N"),
+      managesFocus: true,
       run: input.onNewScratchpad,
     },
     {
@@ -176,6 +179,7 @@ export function buildWorkspaceCommands(
       keywords: ["create", "directory", "mkdir"],
       icon: FolderPlus,
       disabled: !input.workspaceFilesEnabled || !input.fileManagementEnabled,
+      managesFocus: true,
       run: input.onNewFolder,
     },
     {
@@ -185,6 +189,7 @@ export function buildWorkspaceCommands(
       keywords: ["rename", "move", "file"],
       icon: Pencil,
       disabled: !canManageActiveFile,
+      managesFocus: true,
       run: input.onRenameActiveFile,
     },
     {
@@ -205,6 +210,7 @@ export function buildWorkspaceCommands(
       icon: Trash2,
       tone: "danger",
       disabled: !canManageActiveFile,
+      managesFocus: true,
       run: input.onDeleteActiveFile,
     },
     {
@@ -228,6 +234,7 @@ export function buildWorkspaceCommands(
       disabled:
         !docReady ||
         (activeTab.path === null && !input.workspaceFilesEnabled),
+      managesFocus: activeTab.path === null,
       run: input.onSave,
     },
     {
@@ -329,6 +336,7 @@ export function buildWorkspaceCommands(
       icon: Play,
       shortcut: shift("↵"),
       disabled: !hasActiveCell,
+      managesFocus: true,
       run: input.onRunCellAndAdvance,
     },
     {
@@ -403,6 +411,7 @@ export function buildWorkspaceCommands(
       icon: Plus,
       shortcut: ["a"],
       disabled: !isNotebookLike || !docReady,
+      managesFocus: true,
       run: input.onInsertDataScriptAbove,
     },
     {
@@ -413,6 +422,7 @@ export function buildWorkspaceCommands(
       icon: Plus,
       shortcut: ["b"],
       disabled: !isNotebookLike || !docReady,
+      managesFocus: true,
       run: input.onInsertDataScriptBelow,
     },
     {
@@ -422,6 +432,7 @@ export function buildWorkspaceCommands(
       keywords: ["add", "new", "cell", "above", "prose", "notes"],
       icon: Plus,
       disabled: !isNotebookLike || !docReady,
+      managesFocus: true,
       run: input.onInsertMarkdownAbove,
     },
     {
@@ -431,6 +442,7 @@ export function buildWorkspaceCommands(
       keywords: ["add", "new", "cell", "below", "prose", "notes"],
       icon: Plus,
       disabled: !isNotebookLike || !docReady,
+      managesFocus: true,
       run: input.onInsertMarkdownBelow,
     },
     {
@@ -441,6 +453,7 @@ export function buildWorkspaceCommands(
       icon: ArrowUp,
       shortcut: shift("↑"),
       disabled: !hasActiveCell || activeCellIndex <= 0,
+      managesFocus: true,
       run: input.onMoveCellUp,
     },
     {
@@ -452,6 +465,7 @@ export function buildWorkspaceCommands(
       shortcut: shift("↓"),
       disabled:
         !hasActiveCell || activeCellIndex >= activeTab.cells.length - 1,
+      managesFocus: true,
       run: input.onMoveCellDown,
     },
     {
@@ -462,6 +476,7 @@ export function buildWorkspaceCommands(
       icon: ArrowLeftRight,
       shortcut: ["m"],
       disabled: !hasActiveCell || activeCell.kind === "markdown",
+      managesFocus: true,
       run: input.onConvertToMarkdown,
     },
     {
@@ -472,6 +487,7 @@ export function buildWorkspaceCommands(
       icon: FileCode,
       shortcut: ["y"],
       disabled: !hasActiveCell || activeCell.kind === "datascript",
+      managesFocus: true,
       run: input.onConvertToDataScript,
     },
     {
@@ -482,6 +498,7 @@ export function buildWorkspaceCommands(
       icon: Scissors,
       shortcut: ["x"],
       disabled: !hasActiveCell,
+      managesFocus: true,
       run: input.onCutCell,
     },
     {
@@ -502,6 +519,7 @@ export function buildWorkspaceCommands(
       icon: Clipboard,
       shortcut: ["v"],
       disabled: !isNotebookLike || !docReady || !input.hasCellClipboard,
+      managesFocus: true,
       run: input.onPasteCell,
     },
     {
@@ -513,6 +531,7 @@ export function buildWorkspaceCommands(
       tone: "danger",
       shortcut: ["d", "d"],
       disabled: !hasActiveCell,
+      managesFocus: true,
       run: input.onDeleteCell,
     },
     {
@@ -523,6 +542,7 @@ export function buildWorkspaceCommands(
       icon: Undo2,
       shortcut: ["z"],
       disabled: !isNotebookLike || !input.canUndoCellStructure,
+      managesFocus: true,
       run: input.onUndoCellStructure,
     },
     {
@@ -533,6 +553,7 @@ export function buildWorkspaceCommands(
       icon: Terminal,
       shortcut: [escapeKeyDisplay()],
       disabled: !hasActiveCell,
+      managesFocus: true,
       run: input.onEnterCommandMode,
     },
     {
@@ -543,6 +564,7 @@ export function buildWorkspaceCommands(
       icon: Pencil,
       shortcut: ["↵"],
       disabled: !hasActiveCell,
+      managesFocus: true,
       run: input.onEnterEditMode,
     },
 
@@ -611,6 +633,7 @@ export function buildWorkspaceCommands(
       keywords: ["cheatsheet", "cheat", "keys", "keybindings", "help"],
       icon: Keyboard,
       shortcut: ["?"],
+      managesFocus: true,
       run: input.onOpenShortcutsSheet,
     },
   ];

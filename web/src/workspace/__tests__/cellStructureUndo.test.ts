@@ -61,7 +61,7 @@ describe("cellStructureUndo", () => {
     expect(undone!.focusCellId).toBe("cell-b");
   });
 
-  it("undoes cell kind conversion preserving text", () => {
+  it("undoes cell kind conversion preserving text and restores Markdown in view mode", () => {
     const converted: EditableCell[] = [
       CELL_A,
       { id: CELL_B.id, kind: "markdown", text: CELL_B.text, editing: false },
@@ -78,6 +78,24 @@ describe("cellStructureUndo", () => {
       id: CELL_B.id,
       kind: "datascript",
       text: CELL_B.text,
+    });
+
+    // Undoing Markdown -> DataScript always restores Markdown with `editing: false`
+    // so Command Mode focus lands cleanly on the frame without a hybrid edit+command state.
+    const undoneMd = applyCellStructureUndo(
+      [{ id: CELL_A.id, kind: "datascript", text: CELL_A.text }],
+      {
+        kind: "convert",
+        cellId: CELL_A.id,
+        prevKind: "markdown",
+        prevEditing: true,
+      },
+    );
+    expect(undoneMd?.nextCells[0]).toEqual({
+      id: CELL_A.id,
+      kind: "markdown",
+      text: CELL_A.text,
+      editing: false,
     });
   });
 

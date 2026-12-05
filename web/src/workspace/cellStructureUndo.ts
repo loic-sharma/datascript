@@ -108,15 +108,15 @@ export function applyCellStructureUndo(
       if (idx === -1) {
         return null;
       }
+      // Restore Markdown in rendered view mode (`editing: false`, matching `delete` undo)
+      // so Command Mode focus lands cleanly on the cell frame without a hybrid edit+command state.
       const nextCells = cells.map((c) =>
         c.id === entry.cellId
           ? {
               id: c.id,
               kind: entry.prevKind,
               text: c.text,
-              ...(entry.prevKind === "markdown"
-                ? { editing: Boolean(entry.prevEditing) }
-                : {}),
+              ...(entry.prevKind === "markdown" ? { editing: false } : {}),
             }
           : c,
       );

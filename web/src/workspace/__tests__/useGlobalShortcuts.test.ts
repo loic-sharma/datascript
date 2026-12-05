@@ -9,8 +9,13 @@ import {
 } from "../useGlobalShortcuts.ts";
 
 function makeEvent(
-  overrides: Partial<Omit<ShortcutKeyEvent, "preventDefault">> = {},
-): ShortcutKeyEvent & { preventDefault: ReturnType<typeof vi.fn<() => void>> } {
+  overrides: Partial<
+    Omit<ShortcutKeyEvent, "preventDefault" | "stopPropagation">
+  > = {},
+): ShortcutKeyEvent & {
+  preventDefault: ReturnType<typeof vi.fn<() => void>>;
+  stopPropagation: ReturnType<typeof vi.fn<() => void>>;
+} {
   return {
     key: "",
     code: "",
@@ -18,7 +23,10 @@ function makeEvent(
     ctrlKey: false,
     shiftKey: false,
     altKey: false,
+    repeat: false,
+    isComposing: false,
     preventDefault: vi.fn<() => void>(),
+    stopPropagation: vi.fn<() => void>(),
     ...overrides,
   };
 }
@@ -404,6 +412,139 @@ describe("createGlobalShortcutHandler", () => {
       handler(evt);
       expect(evt.preventDefault).not.toHaveBeenCalled();
     }
+  });
+
+  it("ignores key-repeat and IME composition while still preventing browser Save/Print defaults, and stops propagation on ?", () => {
+    const onSave = vi.fn();
+    const onOpenQuickOpen = vi.fn();
+    const onOpenCommandPalette = vi.fn();
+    const onToggleLeftPane = vi.fn();
+    const onToggleRightPane = vi.fn();
+    const onCloseActiveTab = vi.fn();
+    const onNewScratchpad = vi.fn();
+    const onRunAll = vi.fn();
+    const onOpenShortcutsSheet = vi.fn();
+    const { handler } = setup(
+      {
+        onSave,
+        onOpenQuickOpen,
+        onOpenCommandPalette,
+        onToggleLeftPane,
+        onToggleRightPane,
+        onCloseActiveTab,
+        onNewScratchpad,
+        onRunAll,
+        onOpenShortcutsSheet,
+      },
+      true,
+    );
+
+    const nonInput = { tagName: "DIV" } as unknown as EventTarget;
+
+    // Repeated Cmd+S and Cmd+P suppress native browser Save/Print dialogs without firing actions.
+    const repeatSave = makeEvent({
+      key: "s",
+      code: "KeyS",
+      metaKey: true,
+      repeat: true,
+    });
+    handler(repeatSave);
+    expect(repeatSave.preventDefault).toHaveBeenCalledTimes(1);
+    expect(onSave).not.toHaveBeenCalled();
+
+    const repeatPrint = makeEvent({
+      key: "p",
+      code: "KeyP",
+      metaKey: true,
+      repeat: true,
+    });
+    handler(repeatPrint);
+    expect(repeatPrint.preventDefault).toHaveBeenCalledTimes(1);
+    expect(onOpenQuickOpen).not.toHaveBeenCalled();
+
+    // Repeated toggles/tab chords/run-all never re-fire.
+    for (const ev of [
+      makeEvent({ key: "k", code: "KeyK", metaKey: true, repeat: true }),
+      makeEvent({ key: "b", code: "KeyB", metaKey: true, repeat: true }),
+      makeEvent({
+        key: "B",
+        code: "KeyB",
+        metaKey: true,
+        shiftKey: true,
+        repeat: true,
+      }),
+      makeEvent({
+        key: "Enter",
+        code: "Enter",
+        metaKey: true,
+        shiftKey: true,
+        repeat: true,
+      }),
+      makeEvent({
+        key: "w",
+        code: "KeyW",
+        altKey: true,
+        repeat: true,
+        target: nonInput,
+      }),
+      makeEvent({
+        key: "n",
+        code: "KeyN",
+        altKey: true,
+        repeat: true,
+        target: nonInput,
+      }),
+      makeEvent({
+        key: "?",
+        code: "Slash",
+        shiftKey: true,
+        repeat: true,
+        target: nonInput,
+      }),
+    ]) {
+      handler(ev);
+      expect(ev.preventDefault).toHaveBeenCalledTimes(1);
+    }
+    expect(onOpenCommandPalette).not.toHaveBeenCalled();
+    expect(onToggleLeftPane).not.toHaveBeenCalled();
+    expect(onToggleRightPane).not.toHaveBeenCalled();
+    expect(onRunAll).not.toHaveBeenCalled();
+    expect(onCloseActiveTab).not.toHaveBeenCalled();
+    expect(onNewScratchpad).not.toHaveBeenCalled();
+    expect(onOpenShortcutsSheet).not.toHaveBeenCalled();
+
+    // IME composition suppresses global shortcuts (including ? and Alt+N).
+    const composingQ = makeEvent({
+      key: "?",
+      code: "Slash",
+      shiftKey: true,
+      isComposing: true,
+      target: nonInput,
+    });
+    handler(composingQ);
+    expect(composingQ.preventDefault).not.toHaveBeenCalled();
+    expect(onOpenShortcutsSheet).not.toHaveBeenCalled();
+
+    const ime229 = makeEvent({
+      key: "k",
+      code: "KeyK",
+      metaKey: true,
+      keyCode: 229,
+    });
+    handler(ime229);
+    expect(onOpenCommandPalette).not.toHaveBeenCalled();
+
+    // Capture-phase `?` calls stopPropagation so cell-level `?` handlers do not double-fire.
+    const questionEv = makeEvent({
+      key: "?",
+      code: "Slash",
+      shiftKey: true,
+      target: { tagName: "ARTICLE" } as unknown as EventTarget,
+    });
+    handler(questionEv);
+    expect(questionEv.preventDefault).toHaveBeenCalledTimes(1);
+    expect(questionEv.stopPropagation).toHaveBeenCalledTimes(1);
+    expect(onOpenShortcutsSheet).toHaveBeenCalledTimes(1);
   });
 });
 

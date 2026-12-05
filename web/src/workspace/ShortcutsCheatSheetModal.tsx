@@ -1,6 +1,6 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { cn } from "../components/ui/cn.ts";
 import { Icon, IconButton, Kbd, KbdGroup } from "../components/ui/index.ts";
 import {
@@ -36,6 +36,7 @@ export function ShortcutsCheatSheetModal({
 }: ShortcutsCheatSheetModalProps) {
   const mac = isMacPlatform();
   const escKey = useMemo(() => escapeKeyDisplay(), []);
+  const returnFocusElRef = useRef<HTMLElement | null>(null);
 
   const sections = useMemo<readonly ShortcutSection[]>(() => {
     const mod = (key: string, opts?: { shift?: boolean; alt?: boolean }) =>
@@ -124,6 +125,21 @@ export function ShortcutsCheatSheetModal({
         <DialogPrimitive.Content
           aria-label="Keyboard shortcuts"
           data-testid="shortcuts-cheat-sheet-modal"
+          onOpenAutoFocus={() => {
+            const active = document.activeElement;
+            returnFocusElRef.current =
+              active instanceof HTMLElement && active !== document.body
+                ? active
+                : null;
+          }}
+          onCloseAutoFocus={(e) => {
+            const prevEl = returnFocusElRef.current;
+            returnFocusElRef.current = null;
+            if (prevEl && prevEl.isConnected) {
+              e.preventDefault();
+              prevEl.focus();
+            }
+          }}
           className={cn(
             "fixed left-1/2 top-1/2 z-50 -translate-x-1/2 -translate-y-1/2",
             "w-[720px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-80px)] flex flex-col",

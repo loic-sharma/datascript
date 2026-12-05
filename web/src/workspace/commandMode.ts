@@ -51,10 +51,17 @@ export function resolveCommandModeKey(
     | "ctrlKey"
     | "shiftKey"
     | "altKey"
+    | "repeat"
+    | "isComposing"
+    | "keyCode"
     | "getModifierState"
-  > & { readonly repeat?: boolean },
+  >,
   ctx: CommandModeKeyContext,
 ): CommandModeAction | null {
+  if (event.isComposing || event.keyCode === 229) {
+    return null;
+  }
+
   const isRepeat = Boolean(event.repeat);
   const mod = ctx.isMac
     ? event.metaKey && !event.ctrlKey
@@ -91,11 +98,19 @@ export function resolveCommandModeKey(
   }
 
   // Navigation allows key-repeat so holding `j`/`k`/`ArrowDown`/`ArrowUp` scrolls smoothly.
+  // Letter matching is case-insensitive (handles CapsLock) with physical `code` fallback on
+  // non-Latin keyboard layouts.
   if (!event.shiftKey) {
-    if (event.key === "j" || event.key === "ArrowDown") {
+    if (
+      event.key === "ArrowDown" ||
+      matchesShortcutLetter(event, "j", "KeyJ")
+    ) {
       return { type: "select_next" };
     }
-    if (event.key === "k" || event.key === "ArrowUp") {
+    if (
+      event.key === "ArrowUp" ||
+      matchesShortcutLetter(event, "k", "KeyK")
+    ) {
       return { type: "select_prev" };
     }
   }
@@ -130,35 +145,43 @@ export function resolveCommandModeKey(
   }
 
   // Two-key `d d` delete chord.
-  if (event.key === "d") {
+  if (matchesShortcutLetter(event, "d", "KeyD")) {
     return ctx.deleteChordArmed
       ? { type: "confirm_delete" }
       : { type: "arm_delete_chord" };
   }
 
   // Edit, structure, clipboard, and output collapse.
-  switch (event.key) {
-    case "Enter":
-      return { type: "enter_edit" };
-    case "a":
-      return { type: "insert_above" };
-    case "b":
-      return { type: "insert_below" };
-    case "m":
-      return { type: "convert_to_markdown" };
-    case "y":
-      return { type: "convert_to_datascript" };
-    case "z":
-      return { type: "undo_structure" };
-    case "x":
-      return { type: "cut_cell" };
-    case "c":
-      return { type: "copy_cell" };
-    case "v":
-      return { type: "paste_cell" };
-    case "o":
-      return { type: "toggle_output_collapse" };
-    default:
-      return ctx.deleteChordArmed ? { type: "cancel_delete_chord" } : null;
+  if (event.key === "Enter") {
+    return { type: "enter_edit" };
   }
+  if (matchesShortcutLetter(event, "a", "KeyA")) {
+    return { type: "insert_above" };
+  }
+  if (matchesShortcutLetter(event, "b", "KeyB")) {
+    return { type: "insert_below" };
+  }
+  if (matchesShortcutLetter(event, "m", "KeyM")) {
+    return { type: "convert_to_markdown" };
+  }
+  if (matchesShortcutLetter(event, "y", "KeyY")) {
+    return { type: "convert_to_datascript" };
+  }
+  if (matchesShortcutLetter(event, "z", "KeyZ")) {
+    return { type: "undo_structure" };
+  }
+  if (matchesShortcutLetter(event, "x", "KeyX")) {
+    return { type: "cut_cell" };
+  }
+  if (matchesShortcutLetter(event, "c", "KeyC")) {
+    return { type: "copy_cell" };
+  }
+  if (matchesShortcutLetter(event, "v", "KeyV")) {
+    return { type: "paste_cell" };
+  }
+  if (matchesShortcutLetter(event, "o", "KeyO")) {
+    return { type: "toggle_output_collapse" };
+  }
+
+  return ctx.deleteChordArmed ? { type: "cancel_delete_chord" } : null;
 }

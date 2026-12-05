@@ -53,6 +53,7 @@ import { InspectorPane } from "./InspectorPane.tsx";
 import {
   NotebookCanvas,
   hasCollapsibleCellOutput,
+  type FocusCellFrameOptions,
 } from "./NotebookCanvas.tsx";
 import { QuickOpenModal } from "./QuickOpenModal.tsx";
 import { ShortcutsCheatSheetModal } from "./ShortcutsCheatSheetModal.tsx";
@@ -152,9 +153,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     Readonly<Record<string, ReadonlySet<string>>>
   >({});
   const fileTreeFocusRowRef = useRef<((path: string) => boolean) | null>(null);
-  const focusCellFrameRef = useRef<((cellId: string | null) => void) | null>(
-    null,
-  );
+  const focusCellFrameRef = useRef<
+    ((cellId: string | null, options?: FocusCellFrameOptions) => void) | null
+  >(null);
   const dialogReturnFocusPathRef = useRef<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -1077,7 +1078,11 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   );
 
   const handleRegisterFocusCellFrame = useCallback(
-    (fn: ((cellId: string | null) => void) | null) => {
+    (
+      fn:
+        | ((cellId: string | null, options?: FocusCellFrameOptions) => void)
+        | null,
+    ) => {
       focusCellFrameRef.current = fn;
     },
     [],
@@ -1275,8 +1280,14 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     onOpenQuickOpen: toggleQuickOpen,
     onOpenShortcutsSheet: openShortcutsSheet,
     onCloseActiveTab: () => {
+      const active = tabsRef.current.find(
+        (t) => t.id === tabsState.activeTabIdRef.current,
+      );
+      if (!active || active.pinned) {
+        return;
+      }
       inspector.clearFocusedColumn();
-      void tabsState.handleCloseTab(tabsState.activeTabIdRef.current);
+      void tabsState.handleCloseTab(active.id);
     },
     onNewScratchpad: () => {
       inspector.clearFocusedColumn();
@@ -1547,6 +1558,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         onToggleHidden: tree.handleToggleHidden,
         onCollapseAllFolders: tree.handleCollapseAll,
         onCloseActiveTab: () => {
+          if (activeTabForInspector.pinned) {
+            return;
+          }
           inspector.clearFocusedColumn();
           void tabsState.handleCloseTab(activeTabForInspector.id);
         },
@@ -1695,16 +1709,18 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           );
         },
         onMoveCellUp: () => {
-          if (activeCellIndex > 0) {
+          if (activeCell && activeCellIndex > 0) {
             tabsState.handleMoveCell(
               activeTabForInspector.id,
               activeCellIndex,
               activeCellIndex - 1,
             );
+            focusCellFrameRef.current?.(activeCell.id, { defer: true });
           }
         },
         onMoveCellDown: () => {
           if (
+            activeCell &&
             activeCellIndex >= 0 &&
             activeCellIndex < activeTabForInspector.cells.length - 1
           ) {
@@ -1713,6 +1729,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
               activeCellIndex,
               activeCellIndex + 1,
             );
+            focusCellFrameRef.current?.(activeCell.id, { defer: true });
           }
         },
         onConvertToMarkdown: () => {
@@ -1739,7 +1756,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
               activeTabForInspector.id,
               activeCell.id,
             );
-            focusCellFrameRef.current?.(nextId);
+            focusCellFrameRef.current?.(nextId, { defer: true });
           }
         },
         onCopyCell: () => {
@@ -1764,7 +1781,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             { focusMode: "frame" },
           );
           if (pastedId) {
-            focusCellFrameRef.current?.(pastedId);
+            focusCellFrameRef.current?.(pastedId, { defer: true });
           }
         },
         onDeleteCell: () => {
@@ -1773,7 +1790,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
               activeTabForInspector.id,
               activeCell.id,
             );
-            focusCellFrameRef.current?.(nextId);
+            focusCellFrameRef.current?.(nextId, { defer: true });
           }
         },
         onUndoCellStructure: () => {
@@ -1781,7 +1798,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             activeTabForInspector.id,
           );
           if (res) {
-            focusCellFrameRef.current?.(res.focusCellId);
+            focusCellFrameRef.current?.(res.focusCellId, { defer: true });
           }
         },
         onEnterCommandMode: () => {

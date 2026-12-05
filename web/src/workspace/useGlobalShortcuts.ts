@@ -8,9 +8,13 @@ export interface ShortcutKeyEvent {
   readonly ctrlKey: boolean;
   readonly shiftKey: boolean;
   readonly altKey: boolean;
+  readonly repeat?: boolean;
+  readonly isComposing?: boolean;
+  readonly keyCode?: number;
   readonly target?: EventTarget | null;
   getModifierState?(keyArg: string): boolean;
   preventDefault(): void;
+  stopPropagation?(): void;
 }
 
 const NON_TEXT_INPUT_TYPES = new Set([
@@ -183,8 +187,13 @@ export function createGlobalShortcutHandler(
       !event.shiftKey &&
       matchesShortcutLetter(event, "s", "KeyS");
     if (isSaveShortcut) {
-      // Always suppress the browser's native "Save Page As" dialog, even while connecting.
+      // Always suppress the browser's native "Save Page As" dialog, even while connecting or repeating.
       event.preventDefault();
+    }
+
+    // Never fire global workspace shortcuts during IME composition.
+    if (event.isComposing || event.keyCode === 229) {
+      return;
     }
 
     const options = getOptions();
@@ -192,8 +201,11 @@ export function createGlobalShortcutHandler(
       return;
     }
 
+    const isRepeat = Boolean(event.repeat);
+
     // Command Palette (`Cmd/Ctrl+K` primary, `Cmd/Ctrl+Shift+P` alias) and Quick Open
     // (`Cmd/Ctrl+P`) work even while another shortcut overlay is open (toggling or switching).
+    // Still suppress browser defaults (Print / browser search) on key-repeat without re-firing.
     if (mod && !event.altKey) {
       if (
         !event.shiftKey &&
@@ -201,7 +213,9 @@ export function createGlobalShortcutHandler(
         options.onOpenCommandPalette
       ) {
         event.preventDefault();
-        options.onOpenCommandPalette();
+        if (!isRepeat) {
+          options.onOpenCommandPalette();
+        }
         return;
       }
 
@@ -211,7 +225,9 @@ export function createGlobalShortcutHandler(
         options.onOpenCommandPalette
       ) {
         event.preventDefault();
-        options.onOpenCommandPalette();
+        if (!isRepeat) {
+          options.onOpenCommandPalette();
+        }
         return;
       }
 
@@ -221,7 +237,9 @@ export function createGlobalShortcutHandler(
         options.onOpenQuickOpen
       ) {
         event.preventDefault();
-        options.onOpenQuickOpen();
+        if (!isRepeat) {
+          options.onOpenQuickOpen();
+        }
         return;
       }
     }
@@ -245,18 +263,23 @@ export function createGlobalShortcutHandler(
       }
       if (event.code === "KeyW" && options.onCloseActiveTab) {
         event.preventDefault();
-        options.onCloseActiveTab();
+        if (!isRepeat) {
+          options.onCloseActiveTab();
+        }
         return;
       }
       if (event.code === "KeyN" && options.onNewScratchpad) {
         event.preventDefault();
-        options.onNewScratchpad();
+        if (!isRepeat) {
+          options.onNewScratchpad();
+        }
         return;
       }
       return;
     }
 
     // Keyboard shortcuts cheat sheet (`?`, outside text inputs).
+    // Stop propagation so capture-phase handling does not double-fire cell-level `?` handlers.
     if (
       !event.metaKey &&
       !event.ctrlKey &&
@@ -266,7 +289,10 @@ export function createGlobalShortcutHandler(
       !isTextInputTarget(event.target)
     ) {
       event.preventDefault();
-      options.onOpenShortcutsSheet();
+      event.stopPropagation?.();
+      if (!isRepeat) {
+        options.onOpenShortcutsSheet();
+      }
       return;
     }
 
@@ -277,13 +303,17 @@ export function createGlobalShortcutHandler(
 
     if (matchesShortcutLetter(event, "b", "KeyB") && !event.shiftKey) {
       event.preventDefault();
-      options.onToggleLeftPane();
+      if (!isRepeat) {
+        options.onToggleLeftPane();
+      }
       return;
     }
 
     if (matchesShortcutLetter(event, "b", "KeyB") && event.shiftKey) {
       event.preventDefault();
-      options.onToggleRightPane();
+      if (!isRepeat) {
+        options.onToggleRightPane();
+      }
       return;
     }
 
@@ -293,7 +323,9 @@ export function createGlobalShortcutHandler(
       options.onRunAll
     ) {
       event.preventDefault();
-      options.onRunAll();
+      if (!isRepeat) {
+        options.onRunAll();
+      }
       return;
     }
 
@@ -303,11 +335,13 @@ export function createGlobalShortcutHandler(
       options.onCancelRun
     ) {
       event.preventDefault();
-      options.onCancelRun();
+      if (!isRepeat) {
+        options.onCancelRun();
+      }
       return;
     }
 
-    if (isSaveShortcut) {
+    if (isSaveShortcut && !isRepeat) {
       options.onSave();
     }
   };

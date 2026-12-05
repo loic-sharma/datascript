@@ -11,6 +11,8 @@ function makeKey(
     altKey: boolean;
     altGraph: boolean;
     repeat: boolean;
+    isComposing: boolean;
+    keyCode: number;
   }> = {},
 ) {
   return {
@@ -21,6 +23,7 @@ function makeKey(
     shiftKey: false,
     altKey: false,
     repeat: false,
+    isComposing: false,
     getModifierState: (mod: string) =>
       mod === "AltGraph" ? Boolean(overrides.altGraph) : false,
     ...overrides,
@@ -257,5 +260,48 @@ describe("resolveCommandModeKey", () => {
         ctx,
       ),
     ).toEqual({ type: "move_up" });
+  });
+
+  it("handles CapsLock, non-Latin layouts, and IME composition for single-key Command Mode actions", () => {
+    const ctx = { deleteChordArmed: false, isMac: true };
+
+    // CapsLock ON (`shiftKey: false` with uppercase Latin `key`) still works.
+    expect(
+      resolveCommandModeKey(makeKey({ key: "J", code: "KeyJ" }), ctx),
+    ).toEqual({ type: "select_next" });
+    expect(
+      resolveCommandModeKey(makeKey({ key: "K", code: "KeyK" }), ctx),
+    ).toEqual({ type: "select_prev" });
+    expect(
+      resolveCommandModeKey(makeKey({ key: "D", code: "KeyD" }), ctx),
+    ).toEqual({ type: "arm_delete_chord" });
+    expect(
+      resolveCommandModeKey(makeKey({ key: "A", code: "KeyA" }), ctx),
+    ).toEqual({ type: "insert_above" });
+    expect(
+      resolveCommandModeKey(makeKey({ key: "Z", code: "KeyZ" }), ctx),
+    ).toEqual({ type: "undo_structure" });
+
+    // Non-Latin Cyrillic layout falls back to physical KeyJ / KeyD.
+    expect(
+      resolveCommandModeKey(makeKey({ key: "о", code: "KeyJ" }), ctx),
+    ).toEqual({ type: "select_next" });
+    expect(
+      resolveCommandModeKey(makeKey({ key: "в", code: "KeyD" }), ctx),
+    ).toEqual({ type: "arm_delete_chord" });
+
+    // IME composition is ignored completely.
+    expect(
+      resolveCommandModeKey(
+        makeKey({ key: "j", code: "KeyJ", isComposing: true }),
+        ctx,
+      ),
+    ).toBeNull();
+    expect(
+      resolveCommandModeKey(
+        makeKey({ key: "d", code: "KeyD", keyCode: 229 }),
+        ctx,
+      ),
+    ).toBeNull();
   });
 });

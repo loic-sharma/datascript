@@ -81,6 +81,7 @@ import {
   DELETE_CHORD_TIMEOUT_MS,
   resolveCommandModeKey,
 } from "./commandMode.ts";
+import { matchesShortcutLetter } from "./useGlobalShortcuts.ts";
 import { countDiagnosticsBySeverity } from "./diagnosticMapping.ts";
 import { formatBytes, formatDataFileSnippet } from "./paths.ts";
 import {
@@ -272,6 +273,15 @@ function RunStatusSummary({
   return null;
 }
 
+export interface FocusCellFrameOptions {
+  /**
+   * When true, defers focusing until after the next React commit (`useEffect([tab.cells])`)
+   * so DOM reorders (`move`, `undo` of move, `delete`, `cut`, `paste`) do not blur the target
+   * cell frame after focus is applied.
+   */
+  readonly defer?: boolean;
+}
+
 export interface NotebookCanvasProps {
   tab: OpenTab;
   rootName: string;
@@ -305,7 +315,7 @@ export interface NotebookCanvasProps {
   ) => void;
   /** Optional callback registering an imperative helper to focus a cell frame (or empty canvas when `null`) in Command Mode. */
   onRegisterFocusCellFrame?: (
-    fn: ((cellId: string | null) => void) | null,
+    fn: ((cellId: string | null, options?: FocusCellFrameOptions) => void) | null,
   ) => void;
   onCellChange: (tabId: string, cellId: string, nextText: string) => void;
   onScriptChange: (tabId: string, nextText: string) => void;
@@ -712,10 +722,11 @@ export function NotebookCanvas({
   }, []);
 
   const focusCellFrame = useCallback(
-    (cellId: string) => {
+    (cellId: string, options?: FocusCellFrameOptions) => {
       // Focus synchronously when the cell frame is already mounted (closing any Esc -> j/d race),
-      // falling back to a post-commit effect + rAF if the cell is mounting in this render pass.
-      if (focusCellFrameNow(cellId)) {
+      // unless `defer` is requested (for structural mutations like move/undo where a DOM reorder
+      // is about to commit and would blur a synchronously focused `<article>`).
+      if (!options?.defer && focusCellFrameNow(cellId)) {
         return;
       }
       pendingFocusFrameCellIdRef.current = cellId;
@@ -735,17 +746,19 @@ export function NotebookCanvas({
     if (!onRegisterFocusCellFrame) {
       return;
     }
-    onRegisterFocusCellFrame((cellId: string | null) => {
-      if (cellId === null) {
-        if (emptyCanvasRef.current) {
-          emptyCanvasRef.current.focus();
-        } else {
-          pendingFocusEmptyCanvasRef.current = true;
+    onRegisterFocusCellFrame(
+      (cellId: string | null, options?: FocusCellFrameOptions) => {
+        if (cellId === null) {
+          if (!options?.defer && emptyCanvasRef.current) {
+            emptyCanvasRef.current.focus();
+          } else {
+            pendingFocusEmptyCanvasRef.current = true;
+          }
+          return;
         }
-        return;
-      }
-      focusCellFrame(cellId);
-    });
+        focusCellFrame(cellId, options);
+      },
+    );
     return () => {
       onRegisterFocusCellFrame(null);
     };
@@ -1455,13 +1468,22 @@ export function NotebookCanvas({
                   tabIndex={-1}
                   data-testid="empty-notebook-state"
                   onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget || e.repeat) {
+                    if (
+                      e.target !== e.currentTarget ||
+                      e.repeat ||
+                      e.nativeEvent.isComposing ||
+                      e.keyCode === 229
+                    ) {
                       return;
                     }
                     if (e.metaKey || e.ctrlKey || e.altKey) {
                       return;
                     }
-                    if (e.key === "z" && !e.shiftKey && onUndoCellStructure) {
+                    if (
+                      !e.shiftKey &&
+                      matchesShortcutLetter(e, "z", "KeyZ") &&
+                      onUndoCellStructure
+                    ) {
                       e.preventDefault();
                       const res = onUndoCellStructure(tab.id);
                       if (res) {
@@ -1470,7 +1492,11 @@ export function NotebookCanvas({
                           pendingFocusFrameCellIdRef.current = res.focusCellId;
                         }
                       }
-                    } else if ((e.key === "a" || e.key === "b") && !e.shiftKey) {
+                    } else if (
+                      !e.shiftKey &&
+                      (matchesShortcutLetter(e, "a", "KeyA") ||
+                        matchesShortcutLetter(e, "b", "KeyB"))
+                    ) {
                       e.preventDefault();
                       const newId = onAddCell(tab.id, "datascript", -1, {
                         focusMode: "frame",
@@ -1478,7 +1504,11 @@ export function NotebookCanvas({
                       if (typeof newId === "string") {
                         pendingFocusFrameCellIdRef.current = newId;
                       }
-                    } else if (e.key === "v" && !e.shiftKey && onPasteCell) {
+                    } else if (
+                      !e.shiftKey &&
+                      matchesShortcutLetter(e, "v", "KeyV") &&
+                      onPasteCell
+                    ) {
                       e.preventDefault();
                       const pastedId = onPasteCell(tab.id, -1, {
                         focusMode: "frame",
@@ -1847,7 +1877,11 @@ export function NotebookCanvas({
                             }
                           }}
                           onKeyDown={(e) => {
-                            if (e.target !== e.currentTarget) {
+                            if (
+                              e.target !== e.currentTarget ||
+                              e.nativeEvent.isComposing ||
+                              e.keyCode === 229
+                            ) {
                               return;
                             }
                             const action = resolveCommandModeKey(e, {

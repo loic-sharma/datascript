@@ -38,6 +38,13 @@ export interface PaletteCommand {
    * (for M4-16 Rename / Delete of any `.dsnb`, `.ds`, or folder) instead of closing immediately.
    */
   readonly opensEntryPicker?: "rename" | "delete";
+  /**
+   * True when `run()` intentionally transfers focus (e.g. opens another dialog/overlay, focuses
+   * an editor, or focuses a Command Mode cell frame / empty canvas). When omitted or `false`,
+   * Radix Dialog restores focus to the previously focused element so keyboard users are never
+   * stranded on `document.body`.
+   */
+  readonly managesFocus?: boolean;
   readonly run: () => void;
 }
 
@@ -116,6 +123,7 @@ export function CommandPaletteModal({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const skipCloseAutoFocusRef = useRef(false);
+  const returnFocusElRef = useRef<HTMLElement | null>(null);
   const escKey = useMemo(() => escapeKeyDisplay(), []);
 
   useEffect(() => {
@@ -261,9 +269,12 @@ export function CommandPaletteModal({
       requestAnimationFrame(() => inputRef.current?.focus());
       return;
     }
-    // Suppress Radix Dialog's default focus return to the trigger so the invoked command's
-    // target (dialog, Quick Open, editor, or Command Mode cell frame) keeps focus.
-    skipCloseAutoFocusRef.current = true;
+    // Only suppress Radix Dialog's default focus restoration when the invoked command
+    // explicitly moves focus to another target (dialog, overlay, editor, or cell frame);
+    // non-focusing commands (toggles, pin, copy, collapse) restore the caller's prior focus.
+    if (cmd.managesFocus) {
+      skipCloseAutoFocusRef.current = true;
+    }
     onOpenChange(false);
     // Defer execution by one microtask so Radix Dialog finishes closing before any secondary
     // modal (e.g. New Notebook, Rename, Delete, Save Scratchpad) mounts or focuses.
@@ -365,13 +376,25 @@ export function CommandPaletteModal({
           aria-label="Command Palette"
           data-testid="command-palette-modal"
           onOpenAutoFocus={(e) => {
+            const active = document.activeElement;
+            returnFocusElRef.current =
+              active instanceof HTMLElement && active !== document.body
+                ? active
+                : null;
             e.preventDefault();
             inputRef.current?.focus();
           }}
           onCloseAutoFocus={(e) => {
+            const prevEl = returnFocusElRef.current;
+            returnFocusElRef.current = null;
             if (skipCloseAutoFocusRef.current) {
               skipCloseAutoFocusRef.current = false;
               e.preventDefault();
+              return;
+            }
+            if (prevEl && prevEl.isConnected) {
+              e.preventDefault();
+              prevEl.focus();
             }
           }}
           className={cn(
