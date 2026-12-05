@@ -10,14 +10,13 @@
 //!   `root_fd`; any `..` above `root_fd` or symlink targeting outside the root fails at open time
 //!   with [`OutsideSandboxError`] (mapped to `DS3007`). Leaf files are opened with `O_NONBLOCK`
 //!   and verified via `fstat` to be regular files so FIFOs/devices cannot hang or escape.
-//! - **Windows**: verifies the resolved path stays inside the canonical sandbox root, opens the
-//!   resolved target with `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS` (rejecting
-//!   leaf symlink/reparse-point swaps while cleanly identifying directories), and re-verifies
-//!   post-open that the re-canonicalized path remains under the root and matches the opened
-//!   handle's file identity (`same-file`). Safe Rust without `unsafe` does not expose
-//!   `NtCreateFile` relative-to-handle or `GetFinalPathNameByHandleW`, so a double-swap race on an
-//!   intermediate directory between open and re-canonicalization remains a documented platform
-//!   limitation on Windows.
+//! - **Windows**: keeps an open directory handle (`root_handle`) to the sandbox root, opens
+//!   targets without `FILE_FLAG_OPEN_REPARSE_POINT` (so non-symlink reparse points such as
+//!   OneDrive Files On-Demand placeholders, NTFS deduplication, and WOF compression hydrate and
+//!   read normally), and verifies the opened kernel handle directly via `GetFileType`
+//!   (`FILE_TYPE_DISK`) and `GetFinalPathNameByHandleW` against `root_handle`'s live final path.
+//!   Because verification queries the already-opened handle rather than re-resolving a path string,
+//!   intermediate-directory junction double-swap races cannot escape the sandbox.
 //! - **All platforms**: hard links to files outside the root cannot be detected by path or open
 //!   handle alone, because a hard link shares the same underlying inode with no link back to a
 //!   single "original" directory.
@@ -65,7 +64,7 @@ mod native {
     use std::fs::{File, Metadata};
     use std::io::{self, ErrorKind};
     use std::ops::Range;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     use std::path::Component;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -108,10 +107,323 @@ mod native {
         Io(io::Error),
     }
 
+    /// Windows reparse tag for directory junctions and volume mount points.
+    #[cfg(any(windows, test))]
+    const REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    /// Windows reparse tag for file and directory symbolic links.
+    #[cfg(any(windows, test))]
+    const REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+
+    /// Returns `true` only for Windows reparse tags that redirect path resolution (symlinks and
+    /// directory junctions / mount points), returning `false` for transparent storage reparse
+    /// points such as OneDrive Files On-Demand (`IO_REPARSE_TAG_CLOUD*`), NTFS deduplication
+    /// (`IO_REPARSE_TAG_DEDUP`), and WOF compression (`IO_REPARSE_TAG_WOF`).
+    #[cfg(any(windows, test))]
+    pub(super) fn is_link_reparse_tag(tag: u32) -> bool {
+        #[cfg(windows)]
+        {
+            const _: () = assert!(
+                REPARSE_TAG_MOUNT_POINT
+                    == windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT
+            );
+            const _: () = assert!(
+                REPARSE_TAG_SYMLINK
+                    == windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_SYMLINK
+            );
+        }
+        matches!(tag, REPARSE_TAG_MOUNT_POINT | REPARSE_TAG_SYMLINK)
+    }
+
+    /// Minimal, isolated Win32 FFI helpers for verifying already-opened handles inside the sandbox.
+    ///
+    /// Safe Rust std does not expose querying the final path or file type of an already-opened
+    /// `File` handle, enumerating entries directly from an open directory handle, nor inspecting a
+    /// reparse point's tag without following or hydrating it.
+    #[cfg(windows)]
+    mod win_handle {
+        use std::ffi::{OsString, c_void};
+        use std::fs::{File, OpenOptions};
+        use std::io;
+        use std::mem::{offset_of, size_of};
+        use std::os::windows::ffi::OsStringExt;
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use std::path::{Path, PathBuf};
+
+        use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_NAME_NORMALIZED,
+            FILE_READ_ATTRIBUTES, FILE_TYPE_DISK, FileAttributeTagInfo, FileFullDirectoryInfo,
+            FileFullDirectoryRestartInfo, GetFileInformationByHandleEx, GetFileType,
+            GetFinalPathNameByHandleW,
+        };
+
+        /// Upper bound on UTF-16 code units returned by `GetFinalPathNameByHandleW` (NT paths are
+        /// at most 32,767 code units; 65,536 leaves ample headroom while bounding allocation).
+        const MAX_FINAL_PATH_UTF16: usize = 65_536;
+
+        /// Queries the kernel's normalized final path for an already-opened `File` handle.
+        #[expect(
+            unsafe_code,
+            reason = "Win32 GetFinalPathNameByHandleW has no safe std wrapper"
+        )]
+        pub(super) fn final_path_by_handle(file: &File, volume_flag: u32) -> io::Result<PathBuf> {
+            let handle = file.as_raw_handle();
+            let flags = FILE_NAME_NORMALIZED | volume_flag;
+            let mut buf = vec![0u16; 260];
+            loop {
+                let cap = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+                // SAFETY: `handle` is borrowed from the live `File` for the duration of this call,
+                // and `buf` provides `cap` writable `u16` elements for Win32 to populate.
+                let len =
+                    unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), cap, flags) };
+                if len == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let len_usize = len as usize;
+                if len_usize < buf.len() {
+                    // Success: `len` is the UTF-16 length excluding the terminating NUL.
+                    return Ok(PathBuf::from(OsString::from_wide(&buf[..len_usize])));
+                }
+                // Buffer too small: `len` is the required size including the terminating NUL.
+                // Ensure strict growth so even a misbehaving driver returning `len == buf.len()`
+                // cannot cause an infinite loop.
+                let next_len = if len_usize == buf.len() {
+                    len_usize + 1
+                } else {
+                    len_usize
+                };
+                if next_len > MAX_FINAL_PATH_UTF16 {
+                    return Err(io::Error::other(
+                        "final path exceeds maximum Windows path length",
+                    ));
+                }
+                buf.resize(next_len, 0);
+            }
+        }
+
+        /// Returns `true` only when `file` refers to a disk file or directory (rejecting character
+        /// devices such as `CON`/`NUL`, named pipes, and unknown handles).
+        #[expect(unsafe_code, reason = "Win32 GetFileType has no safe std wrapper")]
+        pub(super) fn is_disk_handle(file: &File) -> bool {
+            // SAFETY: `as_raw_handle()` returns a valid open handle owned by `file` for this call.
+            unsafe { GetFileType(file.as_raw_handle()) == FILE_TYPE_DISK }
+        }
+
+        /// Queries the reparse tag of `path` without following the reparse point or hydrating
+        /// cloud-synced files, returning `Ok(Some(tag))` if `path` is a reparse point.
+        #[expect(
+            unsafe_code,
+            reason = "Win32 GetFileInformationByHandleEx(FileAttributeTagInfo) has no safe std wrapper"
+        )]
+        pub(super) fn reparse_tag_of_path(path: &Path) -> io::Result<Option<u32>> {
+            let file = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)?;
+            let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+            let size = u32::try_from(size_of::<FILE_ATTRIBUTE_TAG_INFO>())
+                .expect("FILE_ATTRIBUTE_TAG_INFO fits in u32");
+            // SAFETY: `file.as_raw_handle()` is a valid open handle owned by `file`, and `info`
+            // is a properly aligned `FILE_ATTRIBUTE_TAG_INFO` buffer of `size` bytes matching
+            // `FileAttributeTagInfo`.
+            let ok = unsafe {
+                GetFileInformationByHandleEx(
+                    file.as_raw_handle(),
+                    FileAttributeTagInfo,
+                    (&raw mut info).cast::<c_void>(),
+                    size,
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                Ok(Some(info.ReparseTag))
+            } else {
+                Ok(None)
+            }
+        }
+
+        /// Enumerates entry names directly from an already-opened, verified directory `File`
+        /// handle via `GetFileInformationByHandleEx(FileFullDirectoryInfo)`, avoiding any
+        /// path-based reopen (`std::fs::read_dir`) after handle verification.
+        #[expect(
+            unsafe_code,
+            reason = "Win32 GetFileInformationByHandleEx(FileFullDirectoryInfo) has no safe std wrapper"
+        )]
+        pub(super) fn read_dir_names_by_handle(dir: &File) -> io::Result<Vec<OsString>> {
+            // 64 KiB, 8-byte aligned (satisfies `align_of::<FILE_FULL_DIR_INFO>() == 8`) and far
+            // larger than the maximum single Windows directory entry (~580 bytes).
+            let mut buf = vec![0u64; 8192];
+            let buf_bytes = buf.len() * size_of::<u64>();
+            let buf_bytes_u32 = u32::try_from(buf_bytes).expect("directory buffer fits in u32");
+            let next_offset_off = offset_of!(FILE_FULL_DIR_INFO, NextEntryOffset);
+            let name_len_off = offset_of!(FILE_FULL_DIR_INFO, FileNameLength);
+            let name_off = offset_of!(FILE_FULL_DIR_INFO, FileName);
+
+            let mut names = Vec::new();
+            let mut first = true;
+
+            loop {
+                let class = if first {
+                    FileFullDirectoryRestartInfo
+                } else {
+                    FileFullDirectoryInfo
+                };
+                first = false;
+
+                // SAFETY: `dir.as_raw_handle()` is a valid open directory handle owned by `dir`,
+                // and `buf` is a writable, 8-byte-aligned buffer of `buf_bytes_u32` bytes.
+                let ok = unsafe {
+                    GetFileInformationByHandleEx(
+                        dir.as_raw_handle(),
+                        class,
+                        buf.as_mut_ptr().cast::<c_void>(),
+                        buf_bytes_u32,
+                    )
+                };
+                if ok == 0 {
+                    let err = io::Error::last_os_error();
+                    if err.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                        break;
+                    }
+                    return Err(err);
+                }
+
+                let base = buf.as_ptr().cast::<u8>();
+                let mut offset = 0usize;
+                loop {
+                    let header_end = offset
+                        .checked_add(name_off)
+                        .ok_or_else(|| io::Error::other("directory entry offset overflow"))?;
+                    if header_end > buf_bytes {
+                        return Err(io::Error::other("corrupt FILE_FULL_DIR_INFO entry offset"));
+                    }
+                    // SAFETY: `offset + name_off <= buf_bytes`, and both `NextEntryOffset` and
+                    // `FileNameLength` precede `FileName` inside `FILE_FULL_DIR_INFO` (populated
+                    // by Win32 above). Using `read_unaligned` avoids assuming driver-provided
+                    // entry offsets maintain struct alignment.
+                    let (next_entry_offset, name_bytes_u32) = unsafe {
+                        let next = base
+                            .add(offset + next_offset_off)
+                            .cast::<u32>()
+                            .read_unaligned();
+                        let len = base
+                            .add(offset + name_len_off)
+                            .cast::<u32>()
+                            .read_unaligned();
+                        (next, len)
+                    };
+                    let name_bytes = name_bytes_u32 as usize;
+                    let name_end = header_end
+                        .checked_add(name_bytes)
+                        .ok_or_else(|| io::Error::other("directory entry length overflow"))?;
+                    if name_end > buf_bytes || !name_bytes.is_multiple_of(2) {
+                        return Err(io::Error::other(
+                            "corrupt FILE_FULL_DIR_INFO filename length",
+                        ));
+                    }
+                    let code_units = name_bytes / 2;
+                    let mut wide = Vec::with_capacity(code_units);
+                    for i in 0..code_units {
+                        // SAFETY: `header_end + (i + 1) * 2 <= name_end <= buf_bytes` within `buf`.
+                        let unit =
+                            unsafe { base.add(header_end + i * 2).cast::<u16>().read_unaligned() };
+                        wide.push(unit);
+                    }
+                    if wide != [u16::from(b'.')] && wide != [u16::from(b'.'), u16::from(b'.')] {
+                        names.push(OsString::from_wide(&wide));
+                    }
+                    let next = next_entry_offset as usize;
+                    if next == 0 {
+                        break;
+                    }
+                    offset = offset
+                        .checked_add(next)
+                        .ok_or_else(|| io::Error::other("directory NextEntryOffset overflow"))?;
+                    if offset >= buf_bytes {
+                        return Err(io::Error::other("corrupt FILE_FULL_DIR_INFO offset"));
+                    }
+                }
+            }
+
+            Ok(names)
+        }
+    }
+
+    /// Returns `true` if `path` is a symbolic link or (on Windows) a directory junction / mount
+    /// point, while returning `false` for non-link Windows reparse points such as OneDrive Files
+    /// On-Demand placeholders, NTFS deduplication, or WOF compression.
+    pub(crate) fn is_symlink_or_junction(path: &Path, meta: &Metadata) -> bool {
+        if meta.file_type().is_symlink() {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return match win_handle::reparse_tag_of_path(path) {
+                    Ok(Some(tag)) => is_link_reparse_tag(tag),
+                    Ok(None) => false,
+                    // Ignore concurrent deletion or filesystems that do not support the query;
+                    // fail closed on all other errors (such as `PermissionDenied` or sharing/IO
+                    // errors) so an unreadable reparse point is never silently skipped or popped
+                    // by `..`.
+                    Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::Unsupported) => {
+                        false
+                    }
+                    Err(_) => true,
+                };
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = path;
+        false
+    }
+
+    /// Returns `true` when `target` (a normalized final path from `GetFinalPathNameByHandleW`)
+    /// lies within `root` (likewise from `GetFinalPathNameByHandleW` with the same volume flags).
+    #[cfg(windows)]
+    fn is_within_final_path(target: &Path, root: &Path) -> bool {
+        target.starts_with(root)
+            && !target
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+    }
+
+    /// Case-insensitive component prefix check used only for the Windows `VOLUME_NAME_GUID`
+    /// pre-check (where `std::fs::canonicalize` cannot normalize casing because it uses
+    /// `VOLUME_NAME_DOS`). Post-open `verify_handle` still enforces exact kernel-normalized paths.
+    #[cfg(windows)]
+    fn starts_with_ignore_case(target: &Path, root: &Path) -> bool {
+        let mut target_comps = target.components();
+        for root_comp in root.components() {
+            let Some(target_comp) = target_comps.next() else {
+                return false;
+            };
+            let eq = match (
+                target_comp.as_os_str().to_str(),
+                root_comp.as_os_str().to_str(),
+            ) {
+                (Some(t), Some(r)) => t.to_lowercase() == r.to_lowercase(),
+                _ => target_comp.as_os_str() == root_comp.as_os_str(),
+            };
+            if !eq {
+                return false;
+            }
+        }
+        true
+    }
+
     /// A verified, opened sandbox root directory.
     #[derive(Debug)]
     struct OpenedRoot {
         /// Canonicalized sandbox root (with any Windows verbatim prefix stripped).
+        #[cfg(not(windows))]
         root_real: PathBuf,
         /// Absolute form of the configured root before symlink expansion, if it differs from
         /// `root_real` (for example `/var/...` vs `/private/var/...` on macOS).
@@ -119,16 +431,22 @@ mod native {
         root_alias: Option<PathBuf>,
         #[cfg(unix)]
         root_fd: rustix::fd::OwnedFd,
+        /// Open directory handle pinning the verified sandbox root on Windows.
+        #[cfg(windows)]
+        root_handle: File,
+        /// Volume naming flag (`VOLUME_NAME_DOS`, or `VOLUME_NAME_GUID` on volumeless mounts)
+        /// used consistently for both `root_handle` and every opened target handle.
+        #[cfg(windows)]
+        volume_flag: u32,
     }
 
     impl OpenedRoot {
         fn open(root: &Path) -> Option<Self> {
-            let canon = std::fs::canonicalize(root).ok()?;
-            let root_real = strip_verbatim(&canon);
-
             #[cfg(unix)]
             {
                 use rustix::fs::{Mode, OFlags};
+                let canon = std::fs::canonicalize(root).ok()?;
+                let root_real = strip_verbatim(&canon);
                 let abs_root = if root.is_absolute() {
                     strip_verbatim(root)
                 } else {
@@ -151,8 +469,46 @@ mod native {
                 })
             }
 
-            #[cfg(not(unix))]
+            #[cfg(windows)]
             {
+                use std::fs::OpenOptions;
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::{
+                    FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, VOLUME_NAME_DOS,
+                    VOLUME_NAME_GUID,
+                };
+
+                let root_handle = OpenOptions::new()
+                    .access_mode(FILE_READ_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                    .open(root)
+                    .ok()?;
+                if !win_handle::is_disk_handle(&root_handle) {
+                    return None;
+                }
+                let meta = root_handle.metadata().ok()?;
+                if !meta.is_dir() {
+                    return None;
+                }
+                let volume_flag = if win_handle::final_path_by_handle(&root_handle, VOLUME_NAME_DOS)
+                    .is_ok()
+                {
+                    VOLUME_NAME_DOS
+                } else if win_handle::final_path_by_handle(&root_handle, VOLUME_NAME_GUID).is_ok() {
+                    VOLUME_NAME_GUID
+                } else {
+                    return None;
+                };
+                Some(Self {
+                    root_handle,
+                    volume_flag,
+                })
+            }
+
+            #[cfg(all(not(unix), not(windows)))]
+            {
+                let canon = std::fs::canonicalize(root).ok()?;
+                let root_real = strip_verbatim(&canon);
                 let meta = std::fs::metadata(&root_real).ok()?;
                 if !meta.is_dir() {
                     return None;
@@ -521,48 +877,118 @@ mod native {
         }
 
         #[cfg(windows)]
+        fn current_root_final(&self) -> Result<PathBuf, OpenError> {
+            win_handle::final_path_by_handle(&self.root_handle, self.volume_flag)
+                .map_err(|_| OpenError::OutsideSandbox)
+        }
+
+        #[cfg(windows)]
+        fn verify_handle(&self, file: &File) -> Result<PathBuf, OpenError> {
+            if !win_handle::is_disk_handle(file) {
+                return Err(OpenError::NotRegularFile);
+            }
+            let root_final = self.current_root_final()?;
+            let file_final = win_handle::final_path_by_handle(file, self.volume_flag)
+                .map_err(|_| OpenError::OutsideSandbox)?;
+            if !is_within_final_path(&file_final, &root_final) {
+                return Err(OpenError::OutsideSandbox);
+            }
+            Ok(strip_verbatim(&file_final))
+        }
+
+        #[cfg(windows)]
+        fn precheck_within_root(&self, resolved: &Path, root_real: &Path) -> bool {
+            if resolved.starts_with(root_real) {
+                return true;
+            }
+            if self.volume_flag == windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_GUID {
+                return starts_with_ignore_case(resolved, root_real);
+            }
+            false
+        }
+
+        #[cfg(windows)]
+        fn classify_open_error(&self, abs: &Path, err: io::Error) -> OpenError {
+            // Re-query `root_handle` live and re-resolve `abs`: if a concurrent swap replaced the
+            // root or turned `abs` into a dangling or unreadable escaping symlink/junction between
+            // the pre-check and `open`, fail closed with `OutsideSandbox` rather than leaking
+            // `NotFound` or `PermissionDenied` for an outside target.
+            let Ok(root_final) = self.current_root_final() else {
+                return OpenError::OutsideSandbox;
+            };
+            let root_real = strip_verbatim(&root_final);
+            match crate::sources::resolve_real(abs) {
+                Ok(rechecked) if self.precheck_within_root(&rechecked, &root_real) => {}
+                _ => return OpenError::OutsideSandbox,
+            }
+            match err.kind() {
+                ErrorKind::NotFound => OpenError::NotFound,
+                _ => OpenError::Io(err),
+            }
+        }
+
+        #[cfg(windows)]
         fn open_file_abs(&self, abs: &Path) -> Result<OpenedFile, OpenError> {
+            self.open_file_abs_with_mode(abs, None)
+        }
+
+        /// Opens `abs` with metadata-only (`FILE_READ_ATTRIBUTES`) access on Windows, verifying
+        /// handle confinement without requesting read data access (so directory listings and
+        /// `DS3001` nearby-file checks neither hydrate OneDrive placeholders nor fail on sibling
+        /// `ERROR_SHARING_VIOLATION` locks).
+        #[cfg(windows)]
+        fn stat_file_abs(&self, abs: &Path) -> Result<OpenedFile, OpenError> {
+            use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+            self.open_file_abs_with_mode(abs, Some(FILE_READ_ATTRIBUTES))
+        }
+
+        #[cfg(windows)]
+        fn open_file_abs_with_mode(
+            &self,
+            abs: &Path,
+            access_mode: Option<u32>,
+        ) -> Result<OpenedFile, OpenError> {
             use std::fs::OpenOptions;
-            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 
-            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-
-            // Check symlink-resolved path first so dangling or existing escaping symlinks fail
-            // with `OutsideSandbox` (`DS3007`) before opening anything.
+            let root_real = strip_verbatim(&self.current_root_final()?);
+            // Pre-check symlink/junction-resolved path so obvious escapes (including dangling or
+            // missing targets under an escaping junction/symlink) fail with `OutsideSandbox`
+            // (`DS3007`) without touching paths outside the root.
             let resolved =
                 crate::sources::resolve_real(abs).map_err(|()| OpenError::OutsideSandbox)?;
-            if !resolved.starts_with(&self.root_real) {
+            if !self.precheck_within_root(&resolved, &root_real) {
                 return Err(OpenError::OutsideSandbox);
             }
 
-            let target_real = match std::fs::canonicalize(abs) {
-                Ok(canon) => strip_verbatim(&canon),
-                Err(e) if e.kind() == ErrorKind::NotFound => return Err(OpenError::NotFound),
-                Err(e) => return Err(OpenError::Io(e)),
-            };
-            if !target_real.starts_with(&self.root_real) {
-                return Err(OpenError::OutsideSandbox);
-            }
-
+            // Open WITHOUT `FILE_FLAG_OPEN_REPARSE_POINT` so non-symlink reparse points (OneDrive
+            // Files On-Demand placeholders, NTFS deduplication, WOF compression) hydrate and read
+            // normally, while symlinks/junctions resolve to their target handle whose final path
+            // is verified immediately below via `GetFinalPathNameByHandleW`.
             // `FILE_FLAG_BACKUP_SEMANTICS` allows opening a directory handle so `metadata.is_dir()`
             // returns `OpenError::IsDirectory` instead of `PermissionDenied`.
-            let file = OpenOptions::new()
-                .read(true)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-                .open(&target_real)
-                .map_err(|e| match e.kind() {
-                    ErrorKind::NotFound => OpenError::NotFound,
-                    _ => OpenError::Io(e),
-                })?;
+            let mut opts = OpenOptions::new();
+            match access_mode {
+                Some(mode) => {
+                    opts.access_mode(mode);
+                }
+                None => {
+                    opts.read(true);
+                }
+            }
+            let file = opts
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(abs)
+                .map_err(|e| self.classify_open_error(abs, e))?;
+
+            // Authoritative handle-level check: verify the opened kernel handle itself resides
+            // inside `root_handle` BEFORE inspecting metadata or reading any bytes. Even if an
+            // intermediate directory was swapped to a junction and swapped back around `open`, the
+            // handle's final path still points to the outside target and fails closed with `DS3007`.
+            let canonical_path = self.verify_handle(&file)?;
 
             let metadata = file.metadata().map_err(OpenError::Io)?;
-            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                // `target_real` was canonicalized above; seeing a reparse point now means a
-                // concurrent swap replaced the leaf with a symlink or junction.
-                return Err(OpenError::OutsideSandbox);
-            }
             if metadata.is_dir() {
                 return Err(OpenError::IsDirectory);
             }
@@ -570,28 +996,44 @@ mod native {
                 return Err(OpenError::NotRegularFile);
             }
 
-            // Re-verify post-open that the target still canonicalizes inside the sandbox root and
-            // refers to the same underlying file identity as the opened handle.
-            let recheck = std::fs::canonicalize(&target_real)
-                .map(|c| strip_verbatim(&c))
-                .map_err(|_| OpenError::OutsideSandbox)?;
-            if !recheck.starts_with(&self.root_real) {
-                return Err(OpenError::OutsideSandbox);
-            }
-            let opened_handle =
-                same_file::Handle::from_file(file.try_clone().map_err(OpenError::Io)?)
-                    .map_err(|_| OpenError::OutsideSandbox)?;
-            let path_handle =
-                same_file::Handle::from_path(&recheck).map_err(|_| OpenError::OutsideSandbox)?;
-            if opened_handle != path_handle {
-                return Err(OpenError::OutsideSandbox);
-            }
-
             Ok(OpenedFile {
                 file,
                 metadata,
-                canonical_path: recheck,
+                canonical_path,
             })
+        }
+
+        #[cfg(windows)]
+        fn open_dir_abs(&self, abs: &Path) -> Result<(File, PathBuf), OpenError> {
+            use std::fs::OpenOptions;
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+            };
+
+            let root_real = strip_verbatim(&self.current_root_final()?);
+            let resolved =
+                crate::sources::resolve_real(abs).map_err(|()| OpenError::OutsideSandbox)?;
+            if !self.precheck_within_root(&resolved, &root_real) {
+                return Err(OpenError::OutsideSandbox);
+            }
+
+            // Request `FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES` with default full sharing so we
+            // enumerate entries directly from this verified handle via
+            // `GetFileInformationByHandleEx(FileFullDirectoryInfo)` without reopening by path or
+            // risking `ERROR_SHARING_VIOLATION` against concurrent readers/renamers.
+            let dir = OpenOptions::new()
+                .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(abs)
+                .map_err(|e| self.classify_open_error(abs, e))?;
+
+            let canonical_path = self.verify_handle(&dir)?;
+            let metadata = dir.metadata().map_err(OpenError::Io)?;
+            if !metadata.is_dir() {
+                return Err(OpenError::NotRegularFile);
+            }
+            Ok((dir, canonical_path))
         }
 
         #[cfg(all(not(unix), not(windows)))]
@@ -798,7 +1240,27 @@ mod native {
             names
         }
 
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let Ok((dir_handle, dir_canon)) = opened_root.open_dir_abs(&abs_parent) else {
+                return Vec::new();
+            };
+            let Ok(entries) = win_handle::read_dir_names_by_handle(&dir_handle) else {
+                return Vec::new();
+            };
+            let mut names = Vec::new();
+            for entry_name in entries {
+                if let Ok(name) = entry_name.into_string()
+                    && opened_root.stat_file_abs(&dir_canon.join(&name)).is_ok()
+                {
+                    names.push(name);
+                }
+            }
+            names.sort();
+            names
+        }
+
+        #[cfg(all(not(unix), not(windows)))]
         {
             let Ok(resolved) = crate::sources::resolve_real(&abs_parent) else {
                 return Vec::new();
@@ -962,7 +1424,12 @@ mod native {
                 Ok(out)
             }
 
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            {
+                self.collect_windows_dir(root, &fs_path, prefix)
+            }
+
+            #[cfg(all(not(unix), not(windows)))]
             {
                 self.collect_non_unix_dir(root, &fs_path, prefix)
             }
@@ -1075,7 +1542,12 @@ mod native {
                 })
             }
 
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            {
+                self.list_with_delimiter_windows(root, &fs_path, prefix)
+            }
+
+            #[cfg(all(not(unix), not(windows)))]
             {
                 self.list_with_delimiter_non_unix(root, &fs_path, prefix)
             }
@@ -1192,7 +1664,199 @@ mod native {
             Ok(())
         }
 
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        fn collect_windows_dir(
+            &self,
+            root: &OpenedRoot,
+            dir_path: &Path,
+            prefix: &ObjectPath,
+        ) -> object_store::Result<Vec<ObjectMeta>> {
+            let (top_handle, top_canon) = match root.open_dir_abs(dir_path) {
+                Ok(pair) => pair,
+                Err(OpenError::OutsideSandbox) => return Err(self.outside_error(Some(prefix))),
+                Err(OpenError::NotFound | OpenError::IsDirectory | OpenError::NotRegularFile) => {
+                    return Ok(Vec::new());
+                }
+                Err(OpenError::Io(e)) => {
+                    return Err(object_store::Error::Generic {
+                        store: STORE_NAME,
+                        source: Box::new(e),
+                    });
+                }
+            };
+
+            let mut out = Vec::new();
+            let mut visited = HashSet::new();
+            let mut queue: VecDeque<(Option<File>, PathBuf, ObjectPath)> = VecDeque::new();
+            let mut first_io_err: Option<io::Error> = None;
+            queue.push_back((Some(top_handle), top_canon, prefix.clone()));
+
+            while let Some((existing_handle, dir, cur_prefix)) = queue.pop_front() {
+                let is_top = existing_handle.is_some();
+                let (dir_handle, canon) = match existing_handle {
+                    Some(handle) => (handle, dir),
+                    None => match root.open_dir_abs(&dir) {
+                        Ok(pair) => pair,
+                        Err(OpenError::OutsideSandbox) => {
+                            return Err(self.outside_error(Some(prefix)));
+                        }
+                        Err(
+                            OpenError::NotFound
+                            | OpenError::IsDirectory
+                            | OpenError::NotRegularFile,
+                        ) => continue,
+                        Err(OpenError::Io(e)) if e.kind() == ErrorKind::PermissionDenied => {
+                            continue;
+                        }
+                        Err(OpenError::Io(e)) => {
+                            if first_io_err.is_none() {
+                                first_io_err = Some(e);
+                            }
+                            continue;
+                        }
+                    },
+                };
+                if !visited.insert(canon.clone()) {
+                    continue;
+                }
+                let mut names = match win_handle::read_dir_names_by_handle(&dir_handle) {
+                    Ok(names) => names,
+                    Err(e) if is_top => {
+                        return Err(object_store::Error::Generic {
+                            store: STORE_NAME,
+                            source: Box::new(e),
+                        });
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::NotFound | ErrorKind::PermissionDenied
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => {
+                        if first_io_err.is_none() {
+                            first_io_err = Some(e);
+                        }
+                        continue;
+                    }
+                };
+                drop(dir_handle);
+                names.sort();
+
+                for name in names {
+                    let Some(name_str) = name.to_str() else {
+                        continue;
+                    };
+                    let Some(child_loc) = join_segment(&cur_prefix, name_str) else {
+                        continue;
+                    };
+                    let child = canon.join(&name);
+                    match root.stat_file_abs(&child) {
+                        Ok(opened) => {
+                            out.push(convert_metadata(&opened.metadata, child_loc));
+                        }
+                        Err(OpenError::IsDirectory) => queue.push_back((None, child, child_loc)),
+                        Err(OpenError::OutsideSandbox) => {
+                            return Err(self.outside_error(Some(prefix)));
+                        }
+                        Err(OpenError::NotFound | OpenError::NotRegularFile) => continue,
+                        Err(OpenError::Io(e)) if e.kind() == ErrorKind::PermissionDenied => {
+                            continue;
+                        }
+                        Err(OpenError::Io(e)) => {
+                            if first_io_err.is_none() {
+                                first_io_err = Some(e);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(e) = first_io_err {
+                return Err(object_store::Error::Generic {
+                    store: STORE_NAME,
+                    source: Box::new(e),
+                });
+            }
+            Ok(out)
+        }
+
+        #[cfg(windows)]
+        fn list_with_delimiter_windows(
+            &self,
+            root: &OpenedRoot,
+            dir_path: &Path,
+            prefix: &ObjectPath,
+        ) -> object_store::Result<ListResult> {
+            let (dir_handle, canon) = match root.open_dir_abs(dir_path) {
+                Ok(pair) => pair,
+                Err(OpenError::OutsideSandbox) => return Err(self.outside_error(Some(prefix))),
+                Err(OpenError::NotFound | OpenError::IsDirectory | OpenError::NotRegularFile) => {
+                    return Ok(ListResult {
+                        common_prefixes: Vec::new(),
+                        objects: Vec::new(),
+                    });
+                }
+                Err(OpenError::Io(e)) => {
+                    return Err(object_store::Error::Generic {
+                        store: STORE_NAME,
+                        source: Box::new(e),
+                    });
+                }
+            };
+            let mut common_prefixes = BTreeSet::new();
+            let mut objects = Vec::new();
+            let mut names = win_handle::read_dir_names_by_handle(&dir_handle).map_err(|e| {
+                object_store::Error::Generic {
+                    store: STORE_NAME,
+                    source: Box::new(e),
+                }
+            })?;
+            drop(dir_handle);
+            names.sort();
+
+            let mut first_io_err: Option<io::Error> = None;
+            for name in names {
+                let Some(name_str) = name.to_str() else {
+                    continue;
+                };
+                let Some(child_loc) = join_segment(prefix, name_str) else {
+                    continue;
+                };
+                let child = canon.join(&name);
+                match root.stat_file_abs(&child) {
+                    Ok(opened) => {
+                        objects.push(convert_metadata(&opened.metadata, child_loc));
+                    }
+                    Err(OpenError::IsDirectory) => {
+                        common_prefixes.insert(child_loc);
+                    }
+                    Err(OpenError::OutsideSandbox) => {
+                        return Err(self.outside_error(Some(prefix)));
+                    }
+                    Err(OpenError::NotFound | OpenError::NotRegularFile) => continue,
+                    Err(OpenError::Io(e)) if e.kind() == ErrorKind::PermissionDenied => continue,
+                    Err(OpenError::Io(e)) => {
+                        if first_io_err.is_none() {
+                            first_io_err = Some(e);
+                        }
+                    }
+                }
+            }
+            if let Some(e) = first_io_err {
+                return Err(object_store::Error::Generic {
+                    store: STORE_NAME,
+                    source: Box::new(e),
+                });
+            }
+            Ok(ListResult {
+                common_prefixes: common_prefixes.into_iter().collect(),
+                objects,
+            })
+        }
+
+        #[cfg(all(not(unix), not(windows)))]
         fn collect_non_unix_dir(
             &self,
             root: &OpenedRoot,
@@ -1304,7 +1968,7 @@ mod native {
             Ok(out)
         }
 
-        #[cfg(not(unix))]
+        #[cfg(all(not(unix), not(windows)))]
         fn list_with_delimiter_non_unix(
             &self,
             root: &OpenedRoot,
@@ -1749,7 +2413,8 @@ mod native {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::{
-    OpenError, SandboxedObjectStore, list_nearby_files_in_sandbox, open_in_sandbox,
+    OpenError, SandboxedObjectStore, is_symlink_or_junction, list_nearby_files_in_sandbox,
+    open_in_sandbox,
 };
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -2188,5 +2853,333 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         swapper.join().unwrap();
+    }
+
+    #[test]
+    fn reparse_tag_classification_distinguishes_links_from_storage_reparse_points() {
+        use super::native::is_link_reparse_tag;
+
+        // Symlinks and directory junctions / mount points are path-redirecting links.
+        assert!(is_link_reparse_tag(0xA000_0003)); // IO_REPARSE_TAG_MOUNT_POINT
+        assert!(is_link_reparse_tag(0xA000_000C)); // IO_REPARSE_TAG_SYMLINK
+
+        // Transparent storage reparse points must NOT be treated as symlinks/junctions.
+        assert!(!is_link_reparse_tag(0));
+        assert!(!is_link_reparse_tag(0x9000_001A)); // IO_REPARSE_TAG_CLOUD
+        assert!(!is_link_reparse_tag(0x9000_101A)); // IO_REPARSE_TAG_CLOUD_1
+        assert!(!is_link_reparse_tag(0x9000_F01A)); // IO_REPARSE_TAG_CLOUD_F
+        assert!(!is_link_reparse_tag(0x9000_001C)); // IO_REPARSE_TAG_PROJFS
+        assert!(!is_link_reparse_tag(0x8000_0013)); // IO_REPARSE_TAG_DEDUP
+        assert!(!is_link_reparse_tag(0x8000_0017)); // IO_REPARSE_TAG_WOF
+        assert!(!is_link_reparse_tag(0x8000_001B)); // IO_REPARSE_TAG_APPEXECLINK
+    }
+
+    #[cfg(windows)]
+    fn create_junction(link: &Path, target: &Path) -> std::io::Result<()> {
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "mklink /J {} -> {} failed: stdout={} stderr={}",
+                link.display(),
+                target.display(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            )))
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sandboxed_store_windows_rejects_escaping_junctions_and_allows_inside_junctions() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let sub = root.join("sub");
+        let loop_dir = root.join("loop_dir");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&loop_dir).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+
+        let inside_file = sub.join("inside.csv");
+        let loop_file = loop_dir.join("ok.csv");
+        let secret_file = outside.join("secret.csv");
+        std::fs::write(&inside_file, b"inside-data").unwrap();
+        std::fs::write(&loop_file, b"loop-ok").unwrap();
+        std::fs::write(&secret_file, b"outside-secret").unwrap();
+
+        // Inside directory junction, inside junction loop, and dangling inside junction.
+        create_junction(&root.join("ok_junc"), &sub).unwrap();
+        create_junction(&loop_dir.join("self_loop"), &loop_dir).unwrap();
+        create_junction(&root.join("dangling_in_junc"), &root.join("missing_sub")).unwrap();
+
+        // Escaping directory junctions (existing and dangling targets).
+        create_junction(&root.join("escape_junc"), &outside).unwrap();
+        create_junction(
+            &root.join("escape_missing_junc"),
+            &dir.path().join("outside_missing_dir"),
+        )
+        .unwrap();
+
+        let store = SandboxedObjectStore::new(&root);
+
+        // Inside junction reads cleanly via `get`, `head`, `get_ranges`, and `open_path`.
+        let ok_path = root.join("ok_junc").join("inside.csv");
+        let ok_loc = obj_path(&ok_path);
+        assert_eq!(block_on(store.head(&ok_loc)).unwrap().size, 11);
+        let bytes = block_on(async { store.get(&ok_loc).await.unwrap().bytes().await.unwrap() });
+        assert_eq!(&bytes[..], b"inside-data");
+        let chunks = block_on(store.get_ranges(&ok_loc, &[0..6, 7..11])).unwrap();
+        assert_eq!(&chunks[0][..], b"inside");
+        assert_eq!(&chunks[1][..], b"data");
+        assert!(store.open_path(&ok_path).is_ok());
+
+        // Opening an inside directory junction directly reports `IsDirectory`, while opening an
+        // escaping directory junction reports `OutsideSandbox` (not `IsDirectory`).
+        assert!(matches!(
+            store.open_path(&root.join("ok_junc")),
+            Err(OpenError::IsDirectory)
+        ));
+        assert!(matches!(
+            store.open_path(&root.join("escape_junc")),
+            Err(OpenError::OutsideSandbox)
+        ));
+
+        // Dangling junction pointing inside root reports `NotFound`, not `OutsideSandboxError`.
+        let dangling_in = obj_path(&root.join("dangling_in_junc").join("a.csv"));
+        assert!(matches!(
+            block_on(store.head(&dangling_in)),
+            Err(datafusion::object_store::Error::NotFound { .. })
+        ));
+        assert!(matches!(
+            block_on(store.get(&dangling_in)),
+            Err(datafusion::object_store::Error::NotFound { .. })
+        ));
+
+        // Nearby-file lookup under an escaping junction returns empty (no outside filename leak).
+        assert!(
+            list_nearby_files_in_sandbox(&root, &root.join("escape_junc").join("missing.csv"))
+                .is_empty()
+        );
+
+        // Escaping junctions (existing file, missing file, dangling junction) fail with
+        // `OutsideSandboxError`.
+        for bad in [
+            root.join("escape_junc").join("secret.csv"),
+            root.join("escape_junc").join("missing.csv"),
+            root.join("escape_missing_junc").join("a.csv"),
+        ] {
+            let loc = obj_path(&bad);
+            assert!(
+                is_outside_sandbox(&block_on(store.head(&loc)).unwrap_err()),
+                "head did not reject {}",
+                bad.display()
+            );
+            assert!(
+                is_outside_sandbox(&block_on(store.get(&loc)).unwrap_err()),
+                "get did not reject {}",
+                bad.display()
+            );
+            assert!(
+                is_outside_sandbox(&block_on(store.get_ranges(&loc, &[0..2, 2..4])).unwrap_err()),
+                "get_ranges did not reject {}",
+                bad.display()
+            );
+        }
+
+        // Listing a directory with an inside junction cycle terminates without infinite recursion.
+        let loop_loc = obj_path(&loop_dir);
+        let listed_loop: Vec<_> = block_on(store.list(Some(&loop_loc)).try_collect()).unwrap();
+        assert_eq!(listed_loop.len(), 1);
+        assert_eq!(listed_loop[0].location, obj_path(&loop_file));
+
+        // Listing `root` (which contains escaping junctions) fails closed with
+        // `OutsideSandboxError`.
+        let root_loc = obj_path(&root);
+        let list_res: Result<Vec<_>, _> = block_on(store.list(Some(&root_loc)).try_collect());
+        assert!(is_outside_sandbox(&list_res.unwrap_err()));
+        assert!(is_outside_sandbox(
+            &block_on(store.list_with_delimiter(Some(&root_loc))).unwrap_err()
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sandboxed_store_windows_allows_non_symlink_wof_reparse_point() {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("wof_compressed.csv");
+
+        // Write ~20 KiB of compressible data so NTFS WOF (`compact /c /exe:xpress4k /f`) attaches
+        // a real non-symlink `IO_REPARSE_TAG_WOF` reparse point without needing admin privileges.
+        // Reading the resulting file verifies that opening without `FILE_FLAG_OPEN_REPARSE_POINT`
+        // transparently decompresses WOF data (the old `FILE_FLAG_OPEN_REPARSE_POINT` open failed
+        // or returned empty raw `$DATA`). On Windows 10/11, `wof.sys` typically masks
+        // `FILE_ATTRIBUTE_REPARSE_POINT` from `symlink_metadata`, so the attribute check below
+        // runs opportunistically when the attribute is exposed.
+        let mut body = String::from("id,payload\n");
+        for i in 0..800 {
+            body.push_str(&format!("{i},aaaaaaaaaaaaaaaaaaaaaaaa\n"));
+        }
+        std::fs::write(&file, &body).unwrap();
+
+        let compact = std::process::Command::new("compact")
+            .args(["/c", "/exe:xpress4k", "/f"])
+            .arg(&file)
+            .output();
+
+        if let Ok(out) = compact
+            && out.status.success()
+        {
+            let meta = std::fs::symlink_metadata(&file).unwrap();
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                assert!(
+                    !super::is_symlink_or_junction(&file, &meta),
+                    "WOF reparse point must not be classified as a symlink or junction"
+                );
+            }
+        }
+
+        let store = SandboxedObjectStore::new(&root);
+        let loc = obj_path(&file);
+        let bytes = block_on(async { store.get(&loc).await.unwrap().bytes().await.unwrap() });
+        assert_eq!(&bytes[..], body.as_bytes());
+        let head = block_on(store.head(&loc)).unwrap();
+        assert_eq!(head.size, body.len() as u64);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sandboxed_store_windows_rejects_non_disk_device_handle() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+
+        let store = SandboxedObjectStore::new(&root);
+        // Reserved DOS device name inside the sandbox directory must never open as a regular file.
+        let err = store.open_path(&root.join("NUL")).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                OpenError::NotRegularFile | OpenError::OutsideSandbox | OpenError::NotFound
+            ),
+            "unexpected error opening NUL: {err:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sandboxed_store_windows_junction_double_swap_race_never_reads_outside_file() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let sub = root.join("sub");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+
+        let target = sub.join("race.csv");
+        let secret = outside.join("race.csv");
+        std::fs::write(&target, b"INSIDE").unwrap();
+        std::fs::write(&secret, b"SECRET").unwrap();
+
+        let store = SandboxedObjectStore::new(&root);
+        let loc = obj_path(&target);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let swaps = Arc::new(AtomicUsize::new(0));
+        let stop_bg = Arc::clone(&stop);
+        let swaps_bg = Arc::clone(&swaps);
+        let sub_bg = sub.clone();
+        let backup = root.join("sub_real_bak");
+        let outside_bg = outside.clone();
+        let swapper = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                if backup.exists() {
+                    let _ = std::fs::remove_dir(&sub_bg);
+                    let _ = std::fs::rename(&backup, &sub_bg);
+                }
+                if std::fs::rename(&sub_bg, &backup).is_ok() {
+                    if create_junction(&sub_bg, &outside_bg).is_ok() {
+                        swaps_bg.fetch_add(1, Ordering::Relaxed);
+                        std::thread::yield_now();
+                        let _ = std::fs::remove_dir(&sub_bg);
+                    }
+                    let _ = std::fs::rename(&backup, &sub_bg);
+                } else {
+                    std::thread::yield_now();
+                }
+            }
+            if backup.exists() {
+                let _ = std::fs::remove_dir(&sub_bg);
+                let _ = std::fs::rename(&backup, &sub_bg);
+            }
+        });
+
+        // Keep reading until both a minimum read count and multiple real junction swaps have
+        // overlapped (with a wall-clock safety cap so slow CI machines stay bounded).
+        let start = Instant::now();
+        let mut reads = 0usize;
+        while (reads < 80 || swaps.load(Ordering::Relaxed) < 6)
+            && start.elapsed() < Duration::from_secs(5)
+        {
+            if let Ok(bytes) = block_on(async {
+                let res = store.get(&loc).await?;
+                res.bytes().await
+            }) {
+                assert_eq!(&bytes[..], b"INSIDE", "leaked outside bytes!");
+            }
+            if let Ok(chunks) = block_on(store.get_ranges(&loc, &[0..3, 3..6])) {
+                assert_eq!(&chunks[0][..], b"INS", "leaked outside bytes!");
+                assert_eq!(&chunks[1][..], b"IDE", "leaked outside bytes!");
+            }
+            reads += 1;
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        swapper.join().unwrap();
+        assert!(
+            swaps.load(Ordering::Relaxed) > 0,
+            "swapper never completed a junction swap during the race test"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sandboxed_store_windows_rejects_root_rename_and_replace() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let moved = dir.path().join("root_moved");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("a.csv");
+        std::fs::write(&file, b"INSIDE").unwrap();
+
+        let store = SandboxedObjectStore::new(&root);
+        let loc = obj_path(&file);
+
+        // If Windows allows renaming `root` while `root_handle` is open, replacing `root` with a
+        // new directory must still fail with `OutsideSandboxError` because `root_handle` pins the
+        // original directory.
+        if std::fs::rename(&root, &moved).is_ok() {
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(&file, b"EVIL").unwrap();
+            let err = block_on(store.get(&loc)).unwrap_err();
+            assert!(
+                is_outside_sandbox(&err),
+                "expected OutsideSandboxError after root replacement, got {err:?}"
+            );
+        }
     }
 }

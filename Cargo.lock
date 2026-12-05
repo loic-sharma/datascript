@@ -1570,9 +1570,9 @@ dependencies = [
  "parquet",
  "regex",
  "rustix",
- "same-file",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
