@@ -998,6 +998,18 @@ fn sandbox_symlinks_pointing_outside_existing_and_missing_targets() {
 
     // Symlink loop inside root finishes cleanly with DS3008 (not a hang, not DS3007).
     assert_fails_with(&run(&session, "from 'loop_a.csv'", &ctx), DS3008);
+
+    // A root containing ONLY a dangling escaping symlink (no existing outside dir symlink) still
+    // fails closed with DS3007 on `**/nope*.csv`.
+    let dangling_only = dir.path().join("dangling_only");
+    std::fs::create_dir(&dangling_only).unwrap();
+    symlink(
+        dir.path().join("outside_missing_dir"),
+        dangling_only.join("escape_missing_dir"),
+    )
+    .unwrap();
+    let dangling_ctx = sandboxed(&dangling_only, &dangling_only);
+    assert_fails_with(&run(&session, "from '**/nope*.csv'", &dangling_ctx), DS3007);
 }
 
 #[cfg(unix)]
@@ -1435,4 +1447,212 @@ fn object_store_read_failure_after_execute_is_ds3008() {
             "sandboxed={is_sandboxed}: {err:#?}"
         );
     }
+}
+
+// ---- Windows handle-verified sandboxed opens (M4-34) ----
+
+#[cfg(windows)]
+fn create_junction(link: &Path, target: &Path) -> std::io::Result<()> {
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "mklink /J {} -> {} failed: stdout={} stderr={}",
+            link.display(),
+            target.display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        )))
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn sandbox_windows_junctions_escaping_and_inside() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    let sub = root.join("sub");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(sub.join("inside.csv"), "a\n1\n").unwrap();
+    std::fs::write(outside.join("secret.csv"), "a\n9\n").unwrap();
+
+    create_junction(&root.join("ok_junc"), &sub).unwrap();
+    create_junction(&root.join("dangling_in_junc"), &root.join("missing_sub")).unwrap();
+    create_junction(&root.join("escape_junc"), &outside).unwrap();
+    create_junction(
+        &root.join("escape_missing_junc"),
+        &dir.path().join("outside_missing_dir"),
+    )
+    .unwrap();
+
+    let session = session();
+    let ctx = sandboxed(&root, &root);
+
+    // Valid inside junction reads cleanly; dangling inside junction is DS3001.
+    assert_eq!(
+        run_ok(&session, "from 'ok_junc/inside.csv'", &ctx),
+        ["a\nlong\n----\n   1\n"]
+    );
+    assert_fails_with(
+        &run(&session, "from 'dangling_in_junc/a.csv'", &ctx),
+        DS3001,
+    );
+
+    // Every escaping junction path (existing, missing, glob, parent traversal, dangling, wildcard
+    // before junction) fails with DS3007 without leaking outside filenames.
+    for query in [
+        "from 'escape_junc/secret.csv'",
+        "from 'escape_junc/missing.csv'",
+        "from 'escape_junc/deep/missing.csv'",
+        "from 'escape_junc/nope*.csv'",
+        "from 'escape_junc/*.nope'",
+        "from 'escape_junc/../outside/secret.csv'",
+        "from 'escape_junc/../outside/missing.csv'",
+        "from 'escape_missing_junc/a.csv'",
+        "from 'escape_missing_junc/*.csv'",
+        "from '*/nope*.csv'",
+        "from '**/nope*.csv'",
+    ] {
+        let output = run(&session, query, &ctx);
+        assert_fails_with(&output, DS3007);
+        if !query.contains("secret.csv") {
+            assert!(
+                !said(&output.diagnostics[0]).contains("secret.csv"),
+                "leaked outside filename for {query}: {:#?}",
+                output.diagnostics[0]
+            );
+        }
+    }
+
+    // A root containing ONLY a dangling escaping junction (no existing outside junction) still
+    // fails closed with DS3007 on `**/nope*.csv`.
+    let dangling_only = dir.path().join("dangling_only");
+    std::fs::create_dir(&dangling_only).unwrap();
+    create_junction(
+        &dangling_only.join("escape_missing_junc"),
+        &dir.path().join("outside_missing_dir"),
+    )
+    .unwrap();
+    let dangling_ctx = sandboxed(&dangling_only, &dangling_only);
+    assert_fails_with(&run(&session, "from '**/nope*.csv'", &dangling_ctx), DS3007);
+}
+
+#[cfg(windows)]
+#[test]
+fn sandbox_windows_junction_swap_after_execute_precheck_fails_with_ds3007() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    let sub = root.join("sub");
+    let sub_bak = root.join("sub_bak");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+
+    std::fs::write(sub.join("data.csv"), "n\n1\n").unwrap();
+    std::fs::write(outside.join("data.csv"), "n\n999\n").unwrap();
+
+    write_i64_parquet(&sub.join("data.parquet"), &[1, 2]);
+    write_i64_parquet(&outside.join("data.parquet"), &[999, 1000]);
+
+    std::fs::write(sub.join("data.ndjson"), "{\"n\": 1}\n").unwrap();
+    std::fs::write(outside.join("data.ndjson"), "{\"n\": 999}\n").unwrap();
+
+    let ctx = sandboxed(&root, &root);
+
+    // Swap intermediate directory `sub` for a junction to `outside` AFTER `execute()` returns the
+    // lazy `ResultStream` (after check-time sandbox checks, execute pre-checks, and `head()`).
+    for name in ["data.csv", "data.parquet", "data.ndjson"] {
+        let engine: Arc<dyn Engine> = Arc::new(DataFusionEngine::new(small_batches()));
+        let session = Session::new(Arc::clone(&engine), Arc::new(FixedClock(0)));
+        let rel = format!("sub/{name}");
+        let query = format!("from '{rel}'");
+        let program = block_on(session.compile(&src(&query), FileId(0), &ctx)).unwrap();
+        let stream = block_on(engine.execute(&program.queries[0], &ctx)).unwrap();
+
+        std::fs::rename(&sub, &sub_bak).unwrap();
+        create_junction(&sub, &outside).unwrap();
+
+        let err = block_on(stream.collect(None)).expect_err(&format!(
+            "{rel}: junction swap after execute() must fail with DS3007"
+        ));
+
+        std::fs::remove_dir(&sub).unwrap();
+        std::fs::rename(&sub_bak, &sub).unwrap();
+
+        assert_eq!(err.code, DS3007, "{rel}: {err:#?}");
+        assert_eq!(
+            err.message,
+            format!("`{rel}` is outside the allowed root directory"),
+            "{rel}: {err:#?}"
+        );
+    }
+
+    // Multi-scan query (`join`): swapping only the right source's directory attributes DS3007 to
+    // the right source.
+    let right_dir = root.join("right_dir");
+    let right_bak = root.join("right_bak");
+    std::fs::create_dir(&right_dir).unwrap();
+    std::fs::write(root.join("left.csv"), "n\n1\n").unwrap();
+    std::fs::write(right_dir.join("data.csv"), "n\n1\n").unwrap();
+
+    let engine: Arc<dyn Engine> = Arc::new(DataFusionEngine::default());
+    let session = Session::new(Arc::clone(&engine), Arc::new(FixedClock(0)));
+    let query = "from 'left.csv' | join 'right_dir/data.csv' on n";
+    let program = block_on(session.compile(&src(query), FileId(0), &ctx)).unwrap();
+    let stream = block_on(engine.execute(&program.queries[0], &ctx)).unwrap();
+
+    std::fs::rename(&right_dir, &right_bak).unwrap();
+    create_junction(&right_dir, &outside).unwrap();
+
+    let err = block_on(stream.collect(None)).expect_err("join junction swap must fail with DS3007");
+
+    std::fs::remove_dir(&right_dir).unwrap();
+    std::fs::rename(&right_bak, &right_dir).unwrap();
+
+    assert_eq!(err.code, DS3007, "{err:#?}");
+    assert_eq!(
+        err.message, "`right_dir/data.csv` is outside the allowed root directory",
+        "{err:#?}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn sandbox_windows_wof_compressed_reparse_point_reads_cleanly() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("compressed.csv");
+
+    let mut body = String::from("n,label\n");
+    for i in 0..800 {
+        body.push_str(&format!("{i},aaaaaaaaaaaaaaaaaaaaaaaa\n"));
+    }
+    std::fs::write(&file, &body).unwrap();
+
+    // Attach a real NTFS WOF (`IO_REPARSE_TAG_WOF`) reparse point when supported by the test
+    // volume; reading cleanly through `Session` verifies that opening without
+    // `FILE_FLAG_OPEN_REPARSE_POINT` decompresses WOF files instead of failing or reading 0 bytes.
+    let _ = std::process::Command::new("compact")
+        .args(["/c", "/exe:xpress4k", "/f"])
+        .arg(&file)
+        .output();
+
+    let session = session();
+    let ctx = sandboxed(&root, &root);
+    assert_eq!(
+        run_ok(
+            &session,
+            "from 'compressed.csv' | summarize rows = count()",
+            &ctx
+        ),
+        ["rows\nlong\n----\n 800\n"]
+    );
 }

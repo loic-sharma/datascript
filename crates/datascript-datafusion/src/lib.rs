@@ -9,6 +9,8 @@
 //! files. `wasm` is the set that builds for `wasm32-unknown-unknown`; use it with
 //! `--no-default-features` (docs/spikes/datafusion-wasm.md).
 
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+
 mod calendar;
 mod checked;
 mod dynamic;

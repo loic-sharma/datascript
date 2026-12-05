@@ -826,7 +826,7 @@ impl SandboxedGlob<'_> {
                     }
                     let next = dir.join(&name);
                     let is_symlink =
-                        std::fs::symlink_metadata(&next).is_ok_and(|m| m.file_type().is_symlink());
+                        std::fs::symlink_metadata(&next).is_ok_and(|m| is_link(&next, &m));
                     if is_last {
                         let is_file = next.is_file();
                         if is_file || is_symlink {
@@ -856,10 +856,10 @@ impl SandboxedGlob<'_> {
                     if is_dir {
                         self.check_path(&next)?;
                         self.walk(&next, idx)?;
-                    } else if is_last {
-                        let is_file = next.is_file();
-                        let is_symlink = std::fs::symlink_metadata(&next)
-                            .is_ok_and(|m| m.file_type().is_symlink());
+                    } else {
+                        let is_symlink =
+                            std::fs::symlink_metadata(&next).is_ok_and(|m| is_link(&next, &m));
+                        let is_file = is_last && next.is_file();
                         if is_file || is_symlink {
                             let canon = self.check_path(&next)?;
                             if is_file {
@@ -892,6 +892,20 @@ pub(crate) fn resolve_path(path: &str, base_dir: &Path) -> PathBuf {
         path.to_path_buf()
     } else {
         base_dir.join(path)
+    }
+}
+
+/// Returns `true` when `path` is a symlink or (on Windows) a directory junction / mount point,
+/// without treating non-link reparse points such as OneDrive placeholders as links.
+fn is_link(path: &Path, meta: &std::fs::Metadata) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::sandbox_store::is_symlink_or_junction(path, meta)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        meta.file_type().is_symlink()
     }
 }
 
@@ -1051,8 +1065,9 @@ fn push_components_front(queue: &mut VecDeque<Step>, path: &Path) {
 ///    left-to-right following symlinks (including dangling ones via `read_link`) before applying
 ///    `..`, then canonicalizes the deepest existing ancestor and appends the remaining tail.
 ///
-/// Returns `Err(())` if symlink expansion hits [`MAX_SYMLINK_HOPS`] with further path components
-/// still pending (so `..` can never pop an unfollowed symlink).
+/// Returns `Err(())` if symlink/junction expansion hits [`MAX_SYMLINK_HOPS`] with further path
+/// components still pending (so `..` can never pop an unfollowed link) or if reading the target
+/// of a verified symlink/junction fails.
 pub(crate) fn resolve_real(path: &Path) -> Result<PathBuf, ()> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
@@ -1092,7 +1107,7 @@ pub(crate) fn resolve_real(path: &Path) -> Result<PathBuf, ()> {
             Step::Normal(name) => {
                 current.push(&name);
                 if let Ok(meta) = std::fs::symlink_metadata(&current)
-                    && meta.file_type().is_symlink()
+                    && is_link(&current, &meta)
                 {
                     if hops >= MAX_SYMLINK_HOPS {
                         if pending.iter().any(|s| matches!(s, Step::ParentDir)) {
@@ -1100,26 +1115,27 @@ pub(crate) fn resolve_real(path: &Path) -> Result<PathBuf, ()> {
                         }
                         continue;
                     }
-                    if let Ok(raw_target) = std::fs::read_link(&current) {
-                        let target = strip_verbatim(&raw_target);
-                        hops += 1;
-                        if target.is_absolute() {
-                            current.clear();
-                        } else if target.has_root() {
-                            // Windows root-relative target (`\foo`): keep only the drive/UNC prefix.
-                            let prefix = current.components().next().and_then(|c| match c {
-                                Component::Prefix(p) => Some(p.as_os_str().to_os_string()),
-                                _ => None,
-                            });
-                            current.clear();
-                            if let Some(p) = prefix {
-                                current.push(p);
-                            }
-                        } else {
-                            current.pop();
+                    let Ok(raw_target) = std::fs::read_link(&current) else {
+                        return Err(());
+                    };
+                    let target = strip_verbatim(&raw_target);
+                    hops += 1;
+                    if target.is_absolute() {
+                        current.clear();
+                    } else if target.has_root() {
+                        // Windows root-relative target (`\foo`): keep only the drive/UNC prefix.
+                        let prefix = current.components().next().and_then(|c| match c {
+                            Component::Prefix(p) => Some(p.as_os_str().to_os_string()),
+                            _ => None,
+                        });
+                        current.clear();
+                        if let Some(p) = prefix {
+                            current.push(p);
                         }
-                        push_components_front(&mut pending, &target);
+                    } else {
+                        current.pop();
                     }
+                    push_components_front(&mut pending, &target);
                 }
             }
         }

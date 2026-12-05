@@ -1,6 +1,6 @@
 # M4-34 — Windows handle-relative sandboxed opens (`SandboxedObjectStore`)
 
-**Status:** todo
+**Status:** done — Replaced Windows `FILE_FLAG_OPEN_REPARSE_POINT` + `same-file` verification in `SandboxedObjectStore` with an open root directory handle (`root_handle`), direct `GetFinalPathNameByHandleW` + `GetFileType` handle verification, and `GetFileInformationByHandleEx(FileAttributeTagInfo)` reparse-tag inspection via a minimal isolated `windows-sys` helper; updated D-016 and added Windows junction, double-swap race, and WOF reparse-point tests.
 **Depends on:** M4-19
 **Crates:** `datascript-datafusion`
 **Diagnostic codes:** none (reuses `DS3007`)
@@ -30,12 +30,12 @@ files.
 - Update the Windows bullet in [DECISIONS.md](../DECISIONS.md) (D-016) once landed.
 
 ## Acceptance criteria
-- [ ] On Windows, `SandboxedObjectStore` verifies the opened file handle's resolved path directly
+- [x] On Windows, `SandboxedObjectStore` verifies the opened file handle's resolved path directly
       (or opens component-wise relative to an open root handle) so an intermediate-directory
       double-swap race cannot escape the sandbox.
-- [ ] Non-symlink Windows reparse points (such as OneDrive Files On-Demand placeholders) inside the
+- [x] Non-symlink Windows reparse points (such as OneDrive Files On-Demand placeholders) inside the
       sandbox are not falsely rejected as `DS3007`.
-- [ ] Windows tests cover escaping junctions (`DS3007`) and valid inside reads; `cargo test` passes
+- [x] Windows tests cover escaping junctions (`DS3007`) and valid inside reads; `cargo test` passes
       on Linux, macOS, Windows, and `wasm32-unknown-unknown` builds cleanly.
 
 ## Follow-ups
