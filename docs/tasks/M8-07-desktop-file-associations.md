@@ -1,7 +1,7 @@
 # M8-07 — Desktop: open `.dsnb` and `.ds` files from the OS
 
 **Status:** todo
-**Depends on:** M8-05
+**Depends on:** M8-05, M8-06
 **Crates:** `datascript-desktop`, `web/`
 **Diagnostic codes:** none
 
@@ -17,15 +17,19 @@ the file's folder.
   running app and exits. macOS delivers files through the "opened" run event; handle both paths.
 - **Picking the workspace:** the deepest open workspace that contains the file; else open the
   file's parent folder as a new workspace.
-- **Opening the tab:** the UI needs a way to be told "open this file". Add it without a new
-  desktop-only HTTP endpoint (guardrail 2): e.g. a `?open=<relative path>` launch parameter read
-  once at start, plus a `runtime.host` event for windows already open.
+- **Opening the tab:** the UI needs a way to be told "open this file", without a new desktop-only
+  HTTP endpoint (guardrail 2). Do not use a query parameter on `launch_url()`: `auth.rs` answers
+  `GET /?token=` with a `302` to a bare `/`, which drops it. Instead, on mount the page asks
+  `runtime.host` for any pending file to open (the desktop side keeps it until asked), and windows
+  already open get M8-06's open-file event.
 - A file outside any folder the user could open (e.g. a home directory root) follows the same
   folder rules as `ds ui` and M8-05.
 
 ## Acceptance criteria
 - [ ] Rust tests for the workspace-picking rule (nested workspaces, no match, path normalisation
-      incl. Windows case-insensitivity and `\\?\` prefixes; see `strip_verbatim`).
+      incl. Windows case-insensitivity and `\\?\` prefixes; `strip_verbatim` in
+      `datascript-server/src/lib.rs` is `pub(crate)`; make it public with a doc comment (or move
+      it to a shared helper) rather than copying it).
 - [ ] Manual check on macOS and Windows: cold start with a file, file while running, file in an
       open workspace.
 

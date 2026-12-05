@@ -22,8 +22,14 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
 - **Startup errors** (folder missing, not a folder, cannot bind) show a native dialog in plain
   words with a fix, in the style of `report_ui_bind_error`, and the app exits non-zero. They are
   not DataScript diagnostics, so no DS codes.
-- The SPA is the one the server already embeds; release builds need `web/dist` built first (same
-  rule as M6-02's carried-over item). `build.rs` or a CI step checks `web/dist/index.html` exists.
+- **The SPA is the one the server already embeds** (`rust-embed` in `datascript-server`, with
+  `allow_missing` so workspace builds work without `npm run build`). Do not point Tauri's
+  `build.frontendDist` at `web/dist`: that would embed the whole SPA a second time, and
+  `tauri::generate_context!()` fails to compile when `frontendDist` is missing, which would break
+  `cargo clippy/test --workspace` on a fresh checkout. Point it at a small directory that always
+  exists (a committed placeholder page until M8-05 adds the welcome screen).
+- Release builds need `web/dist` built first (same rule as M6-02's carried-over item). Check that in
+  the packaging workflow (M8-08), not in `build.rs`, so ordinary workspace builds never fail on it.
 - Apply what M8-01 found (port choice, capabilities, CSP) and the guardrails in
   [tasks/README.md § M8](README.md#m8--desktop-app).
 - **Linux system libraries:** with the crate in the workspace, `cargo clippy --workspace` and
@@ -31,6 +37,10 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
   Linux CI job that builds the workspace, and add the list to AGENTS.md "Commands" and README's
   build section so agents and contributors know to install it. macOS and Windows need nothing.
   Check that the wasm32 job (`cargo check -p … --target wasm32-unknown-unknown`) is unaffected.
+  The Linux runner is already short of disk (`ci.yml` strips debuginfo for that reason): record
+  free disk before and after adding the crate, and trim (e.g. `debug = 0` for the GTK graph) if it
+  gets tight. Cloud agent environments need the same packages; document the one-line install in
+  AGENTS.md so a session can add it to its setup script.
 - CI: build `datascript-desktop` on the existing `ubuntu`/`macos`/`windows` matrix.
 
 ## Acceptance criteria
@@ -38,6 +48,9 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
       and on Linux with the documented packages.
 - [ ] A test that starting and stopping the app's server lifecycle (without a window) frees the port.
 - [ ] CI is green on all three OSes with the new crate; AGENTS.md lists the Linux packages.
-- [ ] WEB_UI.md §6 desktop row describes what landed.
+- [ ] WEB_UI.md §6 desktop row and ARCHITECTURE.md's Frontends row describe what landed, and the
+      crate graph in ARCHITECTURE.md includes `datascript-desktop`.
+- [ ] Any new use of origin-keyed browser storage in `web/` is listed in WEB_UI.md §6 with why it
+      is safe to lose (D-078's storage rule).
 
 ## Follow-ups

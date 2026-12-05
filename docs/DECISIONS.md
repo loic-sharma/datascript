@@ -1820,7 +1820,8 @@ streaming as Tauri commands before the app could show anything; the server alrea
 that and is a library. **Costs accepted:** a token-protected loopback port; Tauri treats the
 `http://127.0.0.1` page as remote, so native calls need a `remote.urls` capability; a random port
 changes the page's origin on every launch, so no important state may live in browser storage
-(M8-04); one server per workspace window. **Keeping the switch cheap:** the guardrails in
+(the theme already comes from server prefs, and M4-07 caches in the OS cache dir); one server per
+workspace window. **Keeping the switch cheap:** the guardrails in
 [tasks/README.md § M8](tasks/README.md#m8--desktop-app). One `Cargo.lock` was preferred over a
 separate `desktop/` workspace, which would let DataFusion/Arrow versions drift, hide breaking
 `datascript-server` changes from workspace commands, and build DataFusion twice.

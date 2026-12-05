@@ -25,7 +25,13 @@ desktop app's first phase (D-078) but makes a later switch to IPC a single task.
 - **Runs:** `ws.rs::execute_run` writes `Message::Text`/`Message::Binary` straight to the socket's
   sender. Make it send `WsServerMessage`s and batch frames through a small sink trait (or channel of
   an enum), with the WebSocket loop as one implementation. `encode_batch_frame` stays the frame
-  format. Cancellation and `MAX_CONCURRENT_RUNS` stay where they are, outside the transport.
+  format.
+- **Run registry:** today `active_runs` (the per-run cancellation handles that also enforce
+  `MAX_CONCURRENT_RUNS`) is a local `HashMap` inside the WebSocket connection loop
+  (`handle_socket`). Move it into a transport-neutral run registry on the service (start, cancel,
+  drop all on disconnect), so an IPC transport (M8-12) gets the same limits and cancellation
+  without reimplementing them. Keep the per-connection scope: closing a connection still cancels
+  its runs.
 - Watcher events (`WorkspaceChangedEvent`) are already transport-free; expose a subscribe method
   on the service.
 - Auth, CSP, cookies, origin checks and static assets stay in the HTTP layer; they are not part of

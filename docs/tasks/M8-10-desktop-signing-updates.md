@@ -1,7 +1,7 @@
 # M8-10 — Desktop: code signing, notarization and auto-update
 
 **Status:** todo
-**Depends on:** M8-08, M8-09, M6-02
+**Depends on:** M8-06, M8-07, M8-08, M8-09, M6-02
 **Crates:** `datascript-desktop`, CI / release tooling
 **Diagnostic codes:** none
 
