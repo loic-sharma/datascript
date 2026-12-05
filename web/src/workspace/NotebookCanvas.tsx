@@ -1503,6 +1503,7 @@ export function NotebookCanvas({
                       });
                       if (typeof newId === "string") {
                         pendingFocusFrameCellIdRef.current = newId;
+                        setLiveAnnouncement("Inserted DataScript cell.");
                       }
                     } else if (
                       !e.shiftKey &&
@@ -1605,20 +1606,9 @@ export function NotebookCanvas({
                     );
                     const hasErrors =
                       !isMarkdown && (diagCounts.errors > 0 || hasRunErrors);
-                    const visibleRunDiagnostics = dedupedOutput
-                      ? dedupedOutput.bindingsCount > 0
-                        ? dedupedOutput.diagnostics.filter(
-                            (d) => d.code !== "DS0004",
-                          )
-                        : dedupedOutput.diagnostics
-                      : [];
-                    const showResultsPanel = Boolean(
-                      dedupedOutput &&
-                        (dedupedOutput.status === "running" ||
-                          dedupedOutput.status === "cancelled" ||
-                          dedupedOutput.results.length > 0 ||
-                          visibleRunDiagnostics.length > 0 ||
-                          dedupedOutput.transportError !== null),
+                    const showResultsPanel = hasCollapsibleCellOutput(
+                      cellOutput,
+                      cellDiagnostics,
                     );
                     const isRunDocumentFresh = Boolean(
                       dedupedOutput &&

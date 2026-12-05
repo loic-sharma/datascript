@@ -88,7 +88,6 @@ describe("cellStructureUndo", () => {
         kind: "convert",
         cellId: CELL_A.id,
         prevKind: "markdown",
-        prevEditing: true,
       },
     );
     expect(undoneMd?.nextCells[0]).toEqual({

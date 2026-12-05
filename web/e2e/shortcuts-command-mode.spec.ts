@@ -141,8 +141,13 @@ test.describe("M4-05 Command Mode, Command Palette, Quick Open & shortcuts", () 
       await expect(salesTab).toHaveAttribute("aria-selected", "true");
       await expect(page.getByTestId("open-tab")).toHaveCount(2);
 
-      // 3. Data file in Quick Open: Enter shows Source Schema (does not edit notebook);
-      //    Shift+Enter inserts notebook-relative `from '../data/orders.csv'`.
+      // 3. Data file in Quick Open: Enter shows Source Schema (does not edit notebook and
+      //    restores prior cell focus); Shift+Enter inserts notebook-relative `from '../data/orders.csv'`.
+      await page.getByTestId("notebook-cell").nth(1).focus();
+      await expect(page.getByTestId("notebook-cell").nth(1)).toHaveAttribute(
+        "data-command-mode",
+        "true",
+      );
       await page.keyboard.press(`${modKey}+p`);
       await page.keyboard.type("ord");
       const ordersRow = page.locator(
@@ -156,11 +161,12 @@ test.describe("M4-05 Command Mode, Command Palette, Quick Open & shortcuts", () 
         "from '../data/orders.csv'",
       );
 
-      // Enter -> opens right inspector Source Schema view.
+      // Enter -> opens right inspector Source Schema view AND restores focus to cell 1.
       await page.keyboard.press("Enter");
       await expect(page.getByTestId("quick-open-modal")).toBeHidden();
       await expect(page.getByTestId("right-pane")).toBeVisible();
       await expect(page.getByTestId("right-pane")).toContainText("order_id");
+      await expect(page.getByTestId("notebook-cell").nth(1)).toBeFocused();
 
       // Focus cell 1's editor, open Quick Open via trigger button, search `customers`, press Shift+Enter
       // -> inserts relative path AND keeps editor focused (Radix Dialog must not restore focus to trigger).
@@ -377,14 +383,28 @@ test.describe("M4-05 Command Mode, Command Palette, Quick Open & shortcuts", () 
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("quick-open-modal")).toBeHidden();
 
-      // 4c. Focus preservation for non-focusing and DOM-reordering Command Palette commands:
-      //     (a) From Cell Command Mode, `Copy Cell` restores focus to the cell frame (not document.body),
-      //     (b) `Move Cell Down` and `Undo Cell Structure Change` keep Command Mode focus after DOM reorder!
+      // 4c. Focus preservation for overlay-to-overlay switching, non-focusing, and DOM-reordering commands:
+      //     (a) Direct `Cmd/Ctrl+P` -> `Cmd/Ctrl+K` -> `Escape` restores Command Mode focus to cell 1,
+      //     (b) From Cell Command Mode, `Copy Cell` restores focus to the cell frame (not document.body),
+      //     (c) `Move Cell Down` and `Undo Cell Structure Change` keep Command Mode focus after DOM reorder!
       await page.getByTestId("notebook-cell").nth(1).focus();
       await expect(page.getByTestId("notebook-cell").nth(1)).toHaveAttribute(
         "data-command-mode",
         "true",
       );
+      await page.keyboard.press(`${modKey}+p`);
+      await expect(page.getByTestId("quick-open-modal")).toBeVisible();
+      await page.keyboard.press(`${modKey}+k`);
+      await expect(page.getByTestId("command-palette-modal")).toBeVisible();
+      await expect(page.getByTestId("command-palette-input")).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("command-palette-modal")).toBeHidden();
+      await expect(page.getByTestId("notebook-cell").nth(1)).toHaveAttribute(
+        "data-command-mode",
+        "true",
+      );
+      await expect(page.getByTestId("notebook-cell").nth(1)).toBeFocused();
+
       await page.keyboard.press(`${modKey}+k`);
       await page.keyboard.type("copy cell");
       await expect(

@@ -1047,7 +1047,6 @@ export function useOpenTabs({
         kind: "convert",
         cellId,
         prevKind: existing.kind,
-        prevEditing: existing.editing,
       });
       if (focusMode === "editor") {
         // Keep editor focus after converting between DataScript and Markdown from buttons/menus.

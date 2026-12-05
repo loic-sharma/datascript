@@ -12,6 +12,8 @@ import {
 export interface ShortcutsCheatSheetModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Optional centralized focus-restoration handler shared across workspace shortcut overlays. */
+  onOverlayCloseAutoFocus?: (event: Event, skipRestore: boolean) => void;
 }
 
 interface ShortcutRow {
@@ -33,10 +35,11 @@ interface ShortcutSection {
 export function ShortcutsCheatSheetModal({
   open,
   onOpenChange,
+  onOverlayCloseAutoFocus,
 }: ShortcutsCheatSheetModalProps) {
   const mac = isMacPlatform();
   const escKey = useMemo(() => escapeKeyDisplay(), []);
-  const returnFocusElRef = useRef<HTMLElement | null>(null);
+  const localReturnFocusElRef = useRef<HTMLElement | null>(null);
 
   const sections = useMemo<readonly ShortcutSection[]>(() => {
     const mod = (key: string, opts?: { shift?: boolean; alt?: boolean }) =>
@@ -126,15 +129,21 @@ export function ShortcutsCheatSheetModal({
           aria-label="Keyboard shortcuts"
           data-testid="shortcuts-cheat-sheet-modal"
           onOpenAutoFocus={() => {
-            const active = document.activeElement;
-            returnFocusElRef.current =
-              active instanceof HTMLElement && active !== document.body
-                ? active
-                : null;
+            if (!onOverlayCloseAutoFocus) {
+              const active = document.activeElement;
+              localReturnFocusElRef.current =
+                active instanceof HTMLElement && active !== document.body
+                  ? active
+                  : null;
+            }
           }}
           onCloseAutoFocus={(e) => {
-            const prevEl = returnFocusElRef.current;
-            returnFocusElRef.current = null;
+            if (onOverlayCloseAutoFocus) {
+              onOverlayCloseAutoFocus(e, false);
+              return;
+            }
+            const prevEl = localReturnFocusElRef.current;
+            localReturnFocusElRef.current = null;
             if (prevEl && prevEl.isConnected) {
               e.preventDefault();
               prevEl.focus();

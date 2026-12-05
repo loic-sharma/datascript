@@ -56,6 +56,8 @@ export interface CommandPaletteModalProps {
   manageableEntries: readonly FileEntry[];
   onPickRenameEntry: (entry: FileEntry) => void;
   onPickDeleteEntry: (entry: FileEntry) => void;
+  /** Optional centralized focus-restoration handler shared across workspace shortcut overlays. */
+  onOverlayCloseAutoFocus?: (event: Event, skipRestore: boolean) => void;
 }
 
 function HighlightedLabel({
@@ -114,6 +116,7 @@ export function CommandPaletteModal({
   manageableEntries,
   onPickRenameEntry,
   onPickDeleteEntry,
+  onOverlayCloseAutoFocus,
 }: CommandPaletteModalProps) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -123,7 +126,7 @@ export function CommandPaletteModal({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const skipCloseAutoFocusRef = useRef(false);
-  const returnFocusElRef = useRef<HTMLElement | null>(null);
+  const localReturnFocusElRef = useRef<HTMLElement | null>(null);
   const escKey = useMemo(() => escapeKeyDisplay(), []);
 
   useEffect(() => {
@@ -334,7 +337,7 @@ export function CommandPaletteModal({
       setEntryPickerMode(null);
       return;
     }
-    if (e.key === "Enter" && safeSelectedIndex >= 0) {
+    if (e.key === "Enter" && !e.repeat && safeSelectedIndex >= 0) {
       e.preventDefault();
       if (entryPickerMode === null) {
         const picked = matchedCommands[safeSelectedIndex];
@@ -376,19 +379,26 @@ export function CommandPaletteModal({
           aria-label="Command Palette"
           data-testid="command-palette-modal"
           onOpenAutoFocus={(e) => {
-            const active = document.activeElement;
-            returnFocusElRef.current =
-              active instanceof HTMLElement && active !== document.body
-                ? active
-                : null;
+            if (!onOverlayCloseAutoFocus) {
+              const active = document.activeElement;
+              localReturnFocusElRef.current =
+                active instanceof HTMLElement && active !== document.body
+                  ? active
+                  : null;
+            }
             e.preventDefault();
             inputRef.current?.focus();
           }}
           onCloseAutoFocus={(e) => {
-            const prevEl = returnFocusElRef.current;
-            returnFocusElRef.current = null;
-            if (skipCloseAutoFocusRef.current) {
-              skipCloseAutoFocusRef.current = false;
+            const skipRestore = skipCloseAutoFocusRef.current;
+            skipCloseAutoFocusRef.current = false;
+            if (onOverlayCloseAutoFocus) {
+              onOverlayCloseAutoFocus(e, skipRestore);
+              return;
+            }
+            const prevEl = localReturnFocusElRef.current;
+            localReturnFocusElRef.current = null;
+            if (skipRestore) {
               e.preventDefault();
               return;
             }

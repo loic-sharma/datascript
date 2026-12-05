@@ -28,7 +28,6 @@ export type CellStructureUndoEntry =
       readonly kind: "convert";
       readonly cellId: string;
       readonly prevKind: CellKind;
-      readonly prevEditing?: boolean;
     }
   | {
       readonly kind: "insert";

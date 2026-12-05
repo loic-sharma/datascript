@@ -148,6 +148,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const [gridFullscreenOpen, setGridFullscreenOpen] = useState(false);
   const [activeOverlay, setActiveOverlay] =
     useState<ActiveShortcutOverlay>(null);
+  const activeOverlayRef = useRef<ActiveShortcutOverlay>(null);
+  activeOverlayRef.current = activeOverlay;
+  const overlayReturnFocusRef = useRef<HTMLElement | null>(null);
   const [recentItemKeys, setRecentItemKeys] = useState<string[]>([]);
   const [collapsedOutputsByTab, setCollapsedOutputsByTab] = useState<
     Readonly<Record<string, ReadonlySet<string>>>
@@ -1227,27 +1230,70 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     }
   }, [activeOverlay, treeScanTruncated, scanFoldersForPicker]);
 
+  // Centralized overlay transitions preserve the pre-overlay focused element across direct
+  // overlay-to-overlay switches (`Cmd+P` <-> `Cmd+K`, `?` -> `Cmd+K`, Palette -> Quick Open)
+  // and prevent an outgoing modal's delayed `onCloseAutoFocus` from bouncing focus.
+  const setOverlay = useCallback(
+    (
+      nextOrUpdater:
+        | ActiveShortcutOverlay
+        | ((cur: ActiveShortcutOverlay) => ActiveShortcutOverlay),
+    ) => {
+      const prev = activeOverlayRef.current;
+      const next =
+        typeof nextOrUpdater === "function"
+          ? nextOrUpdater(prev)
+          : nextOrUpdater;
+      if (prev === null && next !== null) {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && active !== document.body) {
+          overlayReturnFocusRef.current = active;
+        }
+      }
+      activeOverlayRef.current = next;
+      setActiveOverlay(next);
+    },
+    [],
+  );
+
+  const handleOverlayCloseAutoFocus = useCallback(
+    (event: Event, skipRestore: boolean) => {
+      event.preventDefault();
+      // Another shortcut overlay is now active; keep `overlayReturnFocusRef` intact and do not bounce focus.
+      if (activeOverlayRef.current !== null) {
+        return;
+      }
+      const prevEl = overlayReturnFocusRef.current;
+      overlayReturnFocusRef.current = null;
+      if (skipRestore) {
+        return;
+      }
+      if (prevEl && prevEl.isConnected) {
+        prevEl.focus();
+      }
+    },
+    [],
+  );
+
   const openQuickOpen = useCallback(() => {
-    setActiveOverlay("quick-open");
-  }, []);
+    setOverlay("quick-open");
+  }, [setOverlay]);
 
   const toggleQuickOpen = useCallback(() => {
-    setActiveOverlay((cur) => (cur === "quick-open" ? null : "quick-open"));
-  }, []);
+    setOverlay((cur) => (cur === "quick-open" ? null : "quick-open"));
+  }, [setOverlay]);
 
   const openCommandPalette = useCallback(() => {
-    setActiveOverlay("command-palette");
-  }, []);
+    setOverlay("command-palette");
+  }, [setOverlay]);
 
   const toggleCommandPalette = useCallback(() => {
-    setActiveOverlay((cur) =>
-      cur === "command-palette" ? null : "command-palette",
-    );
-  }, []);
+    setOverlay((cur) => (cur === "command-palette" ? null : "command-palette"));
+  }, [setOverlay]);
 
   const openShortcutsSheet = useCallback(() => {
-    setActiveOverlay("shortcuts");
-  }, []);
+    setOverlay("shortcuts");
+  }, [setOverlay]);
 
   // Global keyboard shortcuts (Cmd/Ctrl+K, Cmd/Ctrl+Shift+P, Cmd/Ctrl+P, Cmd/Ctrl+B,
   // Cmd/Ctrl+Shift+B, Cmd/Ctrl+S, Cmd/Ctrl+Shift+Enter, Cmd/Ctrl+., Alt+W, Alt+N, ?)
@@ -2081,16 +2127,20 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onPreviewDataFile={snippets.handlePreviewDataFile}
           onDismissQuickPreview={tabsState.handleDismissQuickPreview}
           onReloadFromDisk={(id) => {
-            tabsState.clearCellUndoHistory(id);
-            setCollapsedOutputsByTab((prev) => {
-              if (!(id in prev)) {
-                return prev;
+            void conflict.handleReloadFromDisk(id).then((reloaded) => {
+              if (!reloaded) {
+                return;
               }
-              const next = { ...prev };
-              delete next[id];
-              return next;
+              tabsState.clearCellUndoHistory(id);
+              setCollapsedOutputsByTab((prev) => {
+                if (!(id in prev)) {
+                  return prev;
+                }
+                const next = { ...prev };
+                delete next[id];
+                return next;
+              });
             });
-            void conflict.handleReloadFromDisk(id);
           }}
           onOverwriteDisk={(id) => void conflict.handleOverwriteDisk(id)}
           onRetrySave={(id) => void conflict.handleRetrySave(id)}
@@ -2226,7 +2276,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       <QuickOpenModal
         open={activeOverlay === "quick-open"}
         onOpenChange={(nextOpen) =>
-          setActiveOverlay((cur) =>
+          setOverlay((cur) =>
             nextOpen ? "quick-open" : cur === "quick-open" ? null : cur,
           )
         }
@@ -2246,12 +2296,13 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           handleSelectSourceTracked({ kind: "table", name })
         }
         onInsertHostTable={handleInsertHostTableKeepingMode}
+        onOverlayCloseAutoFocus={handleOverlayCloseAutoFocus}
       />
 
       <CommandPaletteModal
         open={activeOverlay === "command-palette"}
         onOpenChange={(nextOpen) =>
-          setActiveOverlay((cur) =>
+          setOverlay((cur) =>
             nextOpen
               ? "command-palette"
               : cur === "command-palette"
@@ -2263,15 +2314,17 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         manageableEntries={manageableEntries}
         onPickRenameEntry={openRenameDialog}
         onPickDeleteEntry={openDeleteDialog}
+        onOverlayCloseAutoFocus={handleOverlayCloseAutoFocus}
       />
 
       <ShortcutsCheatSheetModal
         open={activeOverlay === "shortcuts"}
         onOpenChange={(nextOpen) =>
-          setActiveOverlay((cur) =>
+          setOverlay((cur) =>
             nextOpen ? "shortcuts" : cur === "shortcuts" ? null : cur,
           )
         }
+        onOverlayCloseAutoFocus={handleOverlayCloseAutoFocus}
       />
 
       {/* Floating toast notification */}
