@@ -49,7 +49,8 @@ This lands before M2-06, M2-10 and M2-35 so the functions they add start with th
 - **Migration.** Rewrite every call in `tests/cases/`, `examples/`, `docs/` (not DECISIONS.md),
   `README.md` (`startofmonth`), Rust tests, `web/` and `editors/vscode` with a throwaway script that
   applies the `DS1004` fixes until none are left (D-077). Re-bless with
-  `DS_BLESS=1 cargo test -p datascript-tests` and review the diff. Swap the arguments of every existing `trim` call.
+  `DS_BLESS=1 cargo test -p datascript-tests` and review the diff. Swap the arguments of every
+  existing `trim` call.
 - **Spec.** LANGUAGE.md: the introduction (no longer keeps KQL's function names; operator names
   until M2-43), §7 with the new names and `trim(s [, regex])` marked ≠ KQL, §4 and §5.2 examples,
   and any other example. DIAGNOSTICS.md: the `DS1004` row mentions old KQL names; register the

@@ -36,9 +36,9 @@ machine-applicable fix. Every call in the repo moves to its one form.
   old names give a targeted error from this task's syntax block with a fix to `s starts_with 'x'`
   (M2-06 adds `has_prefix`/`has_suffix` to the list later). As in `targeted.rs` today, only exactly
   one argument gets the fix; inside another comparison the fix adds parentheses
-  (`s.starts_with('x') == false` → `(s starts_with 'x') == false`). Retire `DS0113`: list it with the retired codes in
-  DIAGNOSTICS.md and never reuse it. (The `!` forms are single `NEGATED_OP` tokens and cannot follow
-  `.`.)
+  (`s.starts_with('x') == false` → `(s starts_with 'x') == false`). Retire `DS0113`: list it
+  with the retired codes in DIAGNOSTICS.md and never reuse it. (The `!` forms are single
+  `NEGATED_OP` tokens and cannot follow `.`.)
 - **Errors.** Arity errors count arguments without the receiver (`s.to_lower(1)` "takes no
   arguments, found 1"); argument type errors number arguments the same way; a type error on the
   receiver points at the receiver and calls it the value. `DS2011` (named arguments) is
