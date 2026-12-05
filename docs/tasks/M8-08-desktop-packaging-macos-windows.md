@@ -1,0 +1,31 @@
+# M8-08 — Desktop packaging: macOS and Windows (unsigned)
+
+**Status:** todo
+**Depends on:** M8-05
+**Crates:** `datascript-desktop`, CI / release tooling
+**Diagnostic codes:** none
+
+## Goal
+Produce installable desktop builds for macOS and Windows from CI, unsigned for now (signing is
+M8-10), so the app can be tried outside a dev checkout.
+
+## Scope
+- CI workflow (`tauri-apps/tauri-action` or `cargo tauri build`) that runs `npm run build` in
+  `web/`, then builds:
+  - macOS: universal (or separate arm64 and x86_64) `.app` in a `.dmg`.
+  - Windows: NSIS `.exe` installer and/or `.msi` (pick one primary and say why). Keep Tauri's
+    default WebView2 install mode (download it during install if missing); choosing the final mode
+    is M8-13.
+- Run on manual dispatch and on release tags; upload artifacts to the workflow run. Nothing is
+  published (same maintainer-approval rule as M6-02).
+- App metadata: version from the workspace, identifier, product name, placeholder icon set.
+- Document in README how to open an unsigned build (macOS right-click → Open; Windows SmartScreen
+  "More info → Run anyway").
+- Coordinate with M6-02: if M6-02 has landed, add these artifacts to its release dry run; if not,
+  add a "Carried over" item to M6-02 to include them.
+
+## Acceptance criteria
+- [ ] A manual CI run produces a `.dmg` and a Windows installer that install and open a workspace.
+- [ ] Installed size and cold start recorded in the task file, compared with M8-01's numbers.
+
+## Follow-ups

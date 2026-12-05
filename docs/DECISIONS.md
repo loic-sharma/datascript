@@ -1163,7 +1163,7 @@ standardizes on:
   PNG/SVG, and supports matching dark/light themes.
 - **Desktop readiness**: all UI state talks through a typed `Runtime` interface (`ServerRuntime`,
   `WasmRuntime`, and later `TauriRuntime` wrapping Rust's `Session` natively with no Electron
-  overhead). See [WEB_UI.md §6](WEB_UI.md#6-architecture-stack--multi-target-reuse).
+  overhead; D-078 refines the desktop plan: Phase 1 reuses `ServerRuntime`). See [WEB_UI.md §6](WEB_UI.md#6-architecture-stack--multi-target-reuse).
 *(Web UI design session, 2026-11-27.)*
 
 ### D-064 — Notebook-first local web UI with `.dsnb` source-only Markdown format
@@ -1797,6 +1797,36 @@ with the migration to method form; M2-45 IDE support (completion after `x.`, hov
 help with a receiver). Every task that adds or changes functions or operators (M2-01, M2-04,
 M2-05, M2-06, M2-10, M2-20, M2-35, M2-36) waits for M2-44, so none runs alongside a rewrite and
 each writes new code in its final form.
+
+### D-078 — Desktop app: Tauri 2 over the in-process server first, as a workspace member (M8)
+**Accepted** (maintainer, 2026-12-05; M8-01's spike confirms or amends it). Refines D-063's
+"`TauriRuntime` via Tauri IPC" plan.
+- **Phase 1:** the desktop app (`datascript-desktop`) runs `datascript_server::BoundServer` on its
+  own tokio runtime, bound to `127.0.0.1`, and opens a Tauri 2 window at `launch_url()`. The UI uses
+  `ServerRuntime` unchanged, so sign-in, CSP, origin checks, the D-016 sandbox, streaming runs and
+  the file watcher are reused as they are. Native features (folder picker, menus, save dialog,
+  reveal in file manager, opening files from the OS) go through an optional `runtime.host` bridge.
+  There is still no Node or Electron.
+- **Phase 2 (optional, M8-12):** a `TauriRuntime` over Tauri IPC, backed by a server service layer
+  free of HTTP (M8-02), taken only if the loopback port is judged unacceptable.
+- **Workspace member:** the crate lives in `crates/` with the rest of the workspace (one
+  `Cargo.lock`; workspace commands build it). Linux builds therefore need WebKitGTK development
+  packages, installed in CI and listed in AGENTS.md.
+- **Platforms:** macOS and Windows first; Linux (AppImage, `.deb`) lower priority; code signing,
+  notarization and auto-update last.
+- **No command-line tool:** the desktop app does not install `ds`. People who want the CLI install
+  it separately (M6-02).
+
+**Why.** IPC first would mean rebuilding file operations, sandbox checks, watcher events and Arrow
+streaming as Tauri commands before the app could show anything; the server already does all of
+that and is a library. **Costs accepted:** a token-protected loopback port; Tauri treats the
+`http://127.0.0.1` page as remote, so native calls need a `remote.urls` capability; a random port
+changes the page's origin on every launch, so no important state may live in browser storage
+(the theme already comes from server prefs, and M4-07 caches in the OS cache dir); one server per
+workspace window. **Keeping the switch cheap:** the guardrails in
+[tasks/README.md § M8](tasks/README.md#m8--desktop-app). One `Cargo.lock` was preferred over a
+separate `desktop/` workspace, which would let DataFusion/Arrow versions drift, hide breaking
+`datascript-server` changes from workspace commands, and build DataFusion twice.
 
 ## Proposed (open questions)
 

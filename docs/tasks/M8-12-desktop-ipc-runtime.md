@@ -1,0 +1,29 @@
+# M8-12 — Desktop: `TauriRuntime` over IPC (optional)
+
+**Status:** todo
+**Depends on:** M8-02, M8-11
+**Crates:** `datascript-desktop`, `web/`
+**Diagnostic codes:** none
+
+## Goal
+D-078's optional second phase: talk to the engine through Tauri IPC instead of the loopback HTTP
+server, so the app opens no network port. Do this only if the maintainer decides the port is not
+acceptable (security review, corporate endpoint tools, or the storage/capability issues of M8-01).
+
+## Scope
+- **Rust:** Tauri commands that call M8-02's service layer, one per `Runtime` method. Runs stream
+  through Tauri Channels, sending the same `WsServerMessage` JSON and `encode_batch_frame` bytes as
+  the WebSocket, so the client decoding is shared. Workspace events through a Channel too.
+- **Web:** `web/src/runtime/tauriRuntime.ts` implementing `Runtime` with the same JSON shapes as
+  `ServerRuntime`, so `types.ts` and components do not change. Pick the runtime at start-up.
+- The page is loaded from bundled assets, so the `remote.urls` capability and the in-process
+  server go away in desktop builds; keep the server for `ds ui`.
+- Sandbox, path checks, versioned saves and cancellation behave exactly as over HTTP; run the
+  service-level tests from M8-02 and the M8-11 smoke test against the IPC path.
+- Update D-078 (Phase 2 taken) and WEB_UI.md §6.
+
+## Acceptance criteria
+- [ ] The desktop app works with no listening socket (checked in the smoke test).
+- [ ] Everything in M8-11 passes on the IPC path.
+
+## Follow-ups
