@@ -870,8 +870,8 @@ describe("FileSaveQueue", () => {
     });
   });
 
-  it("retargetPath updates the queue path and optional version without triggering conflict (M4-16)", async () => {
-    const writeFile = vi.fn(async () => ({ version: "v3" }));
+  it("retargetPath updates only the queue path and preserves the base version (M4-16)", async () => {
+    const writeFile = vi.fn(async () => ({ version: "v2" }));
     const queue = new FileSaveQueue({
       runtime: { writeFile },
       path: "notebooks/sales.dsnb",
@@ -882,23 +882,23 @@ describe("FileSaveQueue", () => {
     const states: string[] = [];
     queue.subscribe((s) => states.push(`${s.path}@${s.version}:${s.status}`));
 
-    queue.retargetPath("notebooks/revenue.dsnb", "v2");
+    queue.retargetPath("notebooks/revenue.dsnb");
     expect(queue.path).toBe("notebooks/revenue.dsnb");
     expect(queue.getState()).toMatchObject({
       path: "notebooks/revenue.dsnb",
-      version: "v2",
+      version: "v1",
       status: "idle",
       hasUnsavedChanges: false,
     });
 
     queue.enqueue(nb("from 'orders.csv' | take 20"));
     const res = await queue.flush();
-    expect(res).toEqual({ ok: true, status: "idle", version: "v3" });
+    expect(res).toEqual({ ok: true, status: "idle", version: "v2" });
     expect(writeFile).toHaveBeenCalledWith(
       "notebooks/revenue.dsnb",
       nb("from 'orders.csv' | take 20"),
-      "v2",
+      "v1",
     );
-    expect(states[0]).toBe("notebooks/revenue.dsnb@v2:idle");
+    expect(states[0]).toBe("notebooks/revenue.dsnb@v1:idle");
   });
 });

@@ -80,12 +80,8 @@ export interface SaveQueuesHandle {
   readonly get: (tabId: string) => FileSaveQueue | undefined;
   readonly has: (tabId: string) => boolean;
   readonly dispose: (tabId: string) => void;
-  /** Retargets a tab's save queue to a new path (and optional disk version) after rename (M4-16). */
-  readonly retarget: (
-    tabId: string,
-    newPath: string,
-    newVersion?: string,
-  ) => void;
+  /** Retargets a tab's save queue to a new path after rename while keeping its base version (M4-16). */
+  readonly retarget: (tabId: string, newPath: string) => void;
   readonly enqueueNotebook: (
     tabId: string,
     cells: readonly EditableCell[],
@@ -210,15 +206,12 @@ export function useSaveQueues({
     }
   }, []);
 
-  const retarget = useCallback(
-    (tabId: string, newPath: string, newVersion?: string) => {
-      const queue = saveQueuesRef.current.get(tabId)?.queue;
-      if (queue) {
-        queue.retargetPath(newPath, newVersion);
-      }
-    },
-    [],
-  );
+  const retarget = useCallback((tabId: string, newPath: string) => {
+    const queue = saveQueuesRef.current.get(tabId)?.queue;
+    if (queue) {
+      queue.retargetPath(newPath);
+    }
+  }, []);
 
   const enqueueNotebook = useCallback(
     (tabId: string, cells: readonly EditableCell[]) => {

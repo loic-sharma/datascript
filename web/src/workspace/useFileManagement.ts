@@ -1,4 +1,4 @@
-import { useCallback, type RefObject } from "react";
+import { useCallback, useRef, type RefObject } from "react";
 import {
   isRuntimeError,
   type FileEntry,
@@ -34,6 +34,8 @@ export interface UseFileManagementOptions {
 
 export interface FileManagementActions {
   readonly canManageFiles: boolean;
+  /** Tab IDs whose backing file/folder currently has an in-flight rename request. */
+  readonly renamingTabIdsRef: RefObject<ReadonlySet<string>>;
   readonly handleCreateFolder: (fullPath: string) => Promise<void>;
   readonly handleRenameEntry: (
     entry: FileEntry,
@@ -74,6 +76,7 @@ export function useFileManagement({
   const canManageFiles = Boolean(
     runtime.createDir && runtime.renameFile && runtime.deleteFile,
   );
+  const renamingTabIdsRef = useRef<Set<string>>(new Set());
 
   const getAffectedOpenTabs = useCallback(
     (entry: FileEntry): OpenTab[] =>
@@ -123,18 +126,33 @@ export function useFileManagement({
         }
       }
 
-      const renamed = await runtime.renameFile(entry.path, targetPath);
-
-      // If a file changed kind across `.dsnb` <-> `.ds`, cancel any in-flight runs for its open
-      // tab before retargeting reloads the document under the new kind.
-      if (entry.kind !== "directory" && renamed.kind !== entry.kind) {
-        for (const tab of affected) {
-          cancelTabRuns(tab.id);
-        }
+      const renamingIds = tabsRef.current
+        .filter((tab) => isTabUnderEntry(tab, entry))
+        .map((tab) => tab.id);
+      for (const id of renamingIds) {
+        renamingTabIdsRef.current.add(id);
       }
 
-      // Move open notebook/script views cleanly to their new paths (no "changed on disk" banner).
-      retargetTabsForRename(entry.path, renamed);
+      let renamed: FileEntry;
+      try {
+        renamed = await runtime.renameFile(entry.path, targetPath);
+
+        // If a file changed kind across `.dsnb` <-> `.ds`, cancel any in-flight runs for its open
+        // tab before retargeting reloads the document under the new kind.
+        if (entry.kind !== "directory" && renamed.kind !== entry.kind) {
+          for (const id of renamingIds) {
+            cancelTabRuns(id);
+          }
+        }
+
+        // Move open notebook/script views cleanly to their new paths before clearing the in-flight
+        // rename mark so rescan 404s settling afterward see `latestTab.path !== oldPath`.
+        retargetTabsForRename(entry.path, renamed);
+      } finally {
+        for (const id of renamingIds) {
+          renamingTabIdsRef.current.delete(id);
+        }
+      }
 
       if (entry.kind === "directory") {
         await handleFolderRenamed(entry.path, renamed.path);
@@ -224,6 +242,7 @@ export function useFileManagement({
 
   return {
     canManageFiles,
+    renamingTabIdsRef,
     handleCreateFolder,
     handleRenameEntry,
     handleDeleteEntry,

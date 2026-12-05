@@ -15,6 +15,8 @@ export interface UseWorkspaceSyncOptions {
   readonly tabsRef: RefObject<OpenTab[]>;
   readonly activeTabIdRef: RefObject<string>;
   readonly saveQueues: Pick<SaveQueuesHandle, "get">;
+  /** Tab IDs with a UI rename currently in flight (so rescan 404s on old paths do not raise false conflicts). */
+  readonly renamingTabIdsRef?: RefObject<ReadonlySet<string>>;
   readonly scanWorkspaceTree: () => Promise<void>;
   readonly refreshDirsForChanges: (
     changes: readonly WorkspaceFileChange[],
@@ -54,6 +56,7 @@ export function useWorkspaceSync({
   tabsRef,
   activeTabIdRef,
   saveQueues,
+  renamingTabIdsRef,
   scanWorkspaceTree,
   refreshDirsForChanges,
   triggerImmediateCheck,
@@ -128,6 +131,7 @@ export function useWorkspaceSync({
               const latestQueue = saveQueues.get(tabId);
               if (
                 latestTab &&
+                latestTab.path === filePath &&
                 latestQueue === queue &&
                 latestQueue.getVersionSeq() === capturedVersionSeq
               ) {
@@ -140,14 +144,19 @@ export function useWorkspaceSync({
             },
             (err: unknown) => {
               // Only flag conflict when the file was genuinely removed on disk; ignore transient
-              // network/timeout/5xx errors during reconnect rescan.
+              // network/timeout/5xx errors during reconnect rescan, and ignore 404s for tabs whose
+              // path was retargeted or has a rename currently in flight.
               if (!active || !isRuntimeError(err) || err.kind !== "not_found") {
+                return;
+              }
+              if (renamingTabIdsRef?.current.has(tabId)) {
                 return;
               }
               const latestTab = tabsRef.current.find((t) => t.id === tabId);
               const latestQueue = saveQueues.get(tabId);
               if (
                 latestTab &&
+                latestTab.path === filePath &&
                 latestQueue === queue &&
                 latestQueue.getVersionSeq() === capturedVersionSeq
               ) {
@@ -218,5 +227,5 @@ export function useWorkspaceSync({
       active = false;
       unsubscribe();
     };
-  }, [runtime, enabled, tabsRef, activeTabIdRef, saveQueues]);
+  }, [runtime, enabled, tabsRef, activeTabIdRef, saveQueues, renamingTabIdsRef]);
 }

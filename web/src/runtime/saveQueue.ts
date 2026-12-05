@@ -198,25 +198,15 @@ export class FileSaveQueue {
   }
 
   /**
-   * Updates the target path (and optionally confirmed disk `version`) after the user renames
-   * this file or an ancestor folder through the UI (M4-16), keeping existing edits/status intact
-   * without triggering a false "changed on disk" conflict.
+   * Updates the target path after the user renames this file or an ancestor folder through the UI
+   * (M4-16), preserving the queue's existing base `version` so any concurrent external edit on disk
+   * is never silently adopted or overwritten.
    */
-  retargetPath(newPath: string, newVersion?: string): void {
-    if (this.disposed) {
-      return;
-    }
-    const pathChanged = this.currentPath !== newPath;
-    const versionChanged =
-      newVersion !== undefined && newVersion !== this.version;
-    if (!pathChanged && !versionChanged) {
+  retargetPath(newPath: string): void {
+    if (this.disposed || this.currentPath === newPath) {
       return;
     }
     this.currentPath = newPath;
-    if (versionChanged) {
-      this.version = newVersion;
-      this.versionSeq += 1;
-    }
     this.emitState();
   }
 

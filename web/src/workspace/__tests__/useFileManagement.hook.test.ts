@@ -8,6 +8,7 @@ import {
 } from "../../runtime/index.ts";
 import type { OpenTab } from "../types.ts";
 import { useFileManagement } from "../useFileManagement.ts";
+import { makeDeferred } from "./hookTestUtils.ts";
 
 function makeTab(id: string, path: string, title: string): OpenTab {
   return {
@@ -229,5 +230,81 @@ describe("useFileManagement (M4-16)", () => {
       "notebooks/sales.dsnb",
       expect.objectContaining({ path: "notebooks/sales.ds", kind: "script" }),
     );
+  });
+
+  it("tracks affected tabs in renamingTabIdsRef while renameFile is in flight and clears on success or error", async () => {
+    const renameOk = makeDeferred<FileEntry>();
+    const renameFail = makeDeferred<FileEntry>();
+    const renameFile = vi
+      .fn<() => Promise<FileEntry>>()
+      .mockImplementationOnce(() => renameOk.promise)
+      .mockImplementationOnce(() => renameFail.promise);
+
+    const tabsRef = {
+      current: [makeTab("t1", "notebooks/sales.dsnb", "sales.dsnb")],
+    };
+
+    const { result } = renderHook(() =>
+      useFileManagement({
+        runtime: {
+          createDir: vi.fn(),
+          renameFile,
+          deleteFile: vi.fn(),
+        },
+        tabsRef,
+        saveQueues: { get: () => undefined },
+        closeTabImmediately: vi.fn(),
+        retargetTabsForRename: vi.fn(),
+        cancelTabRuns: vi.fn(),
+        expandAndRefreshParentChain: vi.fn(async () => {}),
+        loadDirectory: vi.fn(async () => {}),
+        handleFolderRenamed: vi.fn(async () => {}),
+        handlePathsDeleted: vi.fn(async () => {}),
+        showToast: vi.fn(),
+      }),
+    );
+
+    const entry: FileEntry = {
+      name: "sales.dsnb",
+      path: "notebooks/sales.dsnb",
+      kind: "notebook",
+      isHidden: false,
+    };
+
+    // 1. Success path: marked while rename is pending, cleared after completion.
+    let pendingOk!: Promise<void>;
+    act(() => {
+      pendingOk = result.current.handleRenameEntry(
+        entry,
+        "notebooks/revenue.dsnb",
+      );
+    });
+    expect(result.current.renamingTabIdsRef.current.has("t1")).toBe(true);
+
+    await act(async () => {
+      renameOk.resolve({
+        name: "revenue.dsnb",
+        path: "notebooks/revenue.dsnb",
+        kind: "notebook",
+        isHidden: false,
+        version: "v1",
+      });
+      await pendingOk;
+    });
+    expect(result.current.renamingTabIdsRef.current.has("t1")).toBe(false);
+
+    // 2. Failure path: marked while pending, cleared when rename rejects.
+    let pendingFail!: Promise<void>;
+    act(() => {
+      pendingFail = result.current.handleRenameEntry(
+        entry,
+        "notebooks/existing.dsnb",
+      );
+    });
+    expect(result.current.renamingTabIdsRef.current.has("t1")).toBe(true);
+
+    renameFail.reject(new RuntimeError("conflict", "already exists"));
+    await expect(pendingFail).rejects.toThrow("already exists");
+    expect(result.current.renamingTabIdsRef.current.has("t1")).toBe(false);
   });
 });

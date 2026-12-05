@@ -266,6 +266,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     tabsRef: tabsState.tabsRef,
     activeTabIdRef: tabsState.activeTabIdRef,
     saveQueues: tabsState.saveQueues,
+    renamingTabIdsRef: fileManagement.renamingTabIdsRef,
     scanWorkspaceTree: tree.scanWorkspaceTree,
     refreshDirsForChanges: tree.refreshDirsForChanges,
     triggerImmediateCheck: liveCheck.triggerImmediateCheck,

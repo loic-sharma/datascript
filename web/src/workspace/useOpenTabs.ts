@@ -9,6 +9,7 @@ import {
 import type {
   CellDiagnostic,
   CellKind,
+  FileDocumentInput,
   FileEntry,
   Runtime,
   SaveQueueState,
@@ -664,7 +665,8 @@ export function useOpenTabs({
       const retargetOps: Array<{
         tabId: string;
         nextPath: string;
-        nextVersion?: string;
+        diskVersion?: string;
+        fallbackTab: OpenTab;
       }> = [];
       const reloadTargets: Array<{ tabId: string; newPath: string }> = [];
 
@@ -686,16 +688,18 @@ export function useOpenTabs({
               saveState: null,
             };
           }
-          retargetOps.push({
-            tabId: tab.id,
-            nextPath: renamedEntry.path,
-            nextVersion: renamedEntry.version,
-          });
-          return {
+          const updatedTab: OpenTab = {
             ...tab,
             path: renamedEntry.path,
             title: nextTitle,
           };
+          retargetOps.push({
+            tabId: tab.id,
+            nextPath: renamedEntry.path,
+            diskVersion: renamedEntry.version,
+            fallbackTab: updatedTab,
+          });
+          return updatedTab;
         }),
       );
 
@@ -703,7 +707,27 @@ export function useOpenTabs({
         disposeTabResources(tab);
       }
       for (const op of retargetOps) {
-        saveQueues.retarget(op.tabId, op.nextPath, op.nextVersion);
+        // Retarget the path only, keeping the queue's existing base version. If the file changed
+        // on disk externally before the rename, `renamedEntry.version` differs from the queue's
+        // version — surface an external conflict instead of silently adopting the diverged version.
+        saveQueues.retarget(op.tabId, op.nextPath);
+        if (op.diskVersion !== undefined) {
+          const queue = saveQueues.get(op.tabId);
+          if (queue && queue.getState().version !== op.diskVersion) {
+            const latestTab =
+              tabsRef.current.find((t) => t.id === op.tabId) ?? op.fallbackTab;
+            const currentDoc: FileDocumentInput =
+              latestTab.kind === "script"
+                ? { text: latestTab.scriptText }
+                : {
+                    cells: latestTab.cells.map(({ kind, text }) => ({
+                      kind,
+                      text,
+                    })),
+                  };
+            queue.markExternalConflict(currentDoc, op.diskVersion);
+          }
+        }
       }
       for (const item of reloadTargets) {
         void fetchIntoTab(item.tabId, item.newPath);

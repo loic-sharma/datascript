@@ -767,19 +767,20 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       await Promise.resolve();
     });
 
-    // File rename must update BOTH `tab.path` and `tab.saveState.{path,version}` on the tab state.
+    // File rename with unchanged disk version (`v1`) keeps `v1`, updates path, and stays clean.
     act(() => {
       result.current.retargetTabsForRename("work/sales.dsnb", {
         name: "revenue.dsnb",
         path: "work/revenue.dsnb",
         kind: "notebook",
         isHidden: false,
-        version: "v2",
+        version: "v1",
       });
     });
     expect(result.current.activeTab.path).toBe("work/revenue.dsnb");
     expect(result.current.activeTab.saveState?.path).toBe("work/revenue.dsnb");
-    expect(result.current.activeTab.saveState?.version).toBe("v2");
+    expect(result.current.activeTab.saveState?.version).toBe("v1");
+    expect(result.current.activeTab.saveState?.status).toBe("idle");
 
     // Folder rename must also update `tab.saveState.path` without clobbering.
     act(() => {
@@ -794,7 +795,7 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     expect(result.current.activeTab.saveState?.path).toBe(
       "analyses/revenue.dsnb",
     );
-    expect(result.current.activeTab.saveState?.version).toBe("v2");
+    expect(result.current.activeTab.saveState?.version).toBe("v1");
 
     // Renaming a still-loading tab across `.dsnb` -> `.ds` must only read `slow.ds` once even
     // after the superseded `slow.dsnb` read settles.
@@ -821,5 +822,119 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     expect(result.current.activeTab.kind).toBe("script");
     expect(result.current.activeTab.path).toBe("slow.ds");
     expect(result.current.activeTab.saveState?.path).toBe("slow.ds");
+  });
+
+  it("enters external conflict instead of adopting a diverged disk version when renaming an externally edited file", async () => {
+    const writeFile = vi.fn(async (): Promise<WriteResult> => ({
+      version: "v3",
+    }));
+    const readFile = vi.fn(
+      async (path: string): Promise<FileDocument> => ({
+        kind: "notebook",
+        path,
+        version: "v1",
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+      }),
+    );
+    const runtime = createMockRuntime({ readFile, writeFile });
+
+    const { result } = renderHook(() => useTabsWithSnippets(runtime), {
+      reactStrictMode: true,
+    });
+
+    await act(async () => {
+      result.current.handleOpenFile(notebookEntry("sales.dsnb"));
+      await Promise.resolve();
+    });
+
+    const tabId = result.current.activeTab.id;
+    const cellId = result.current.activeTab.cells[0]!.id;
+
+    // File changed on disk to v2 externally right before rename; retargeting must NOT adopt v2.
+    act(() => {
+      result.current.retargetTabsForRename("sales.dsnb", {
+        name: "revenue.dsnb",
+        path: "revenue.dsnb",
+        kind: "notebook",
+        isHidden: false,
+        version: "v2",
+      });
+    });
+
+    expect(result.current.activeTab.path).toBe("revenue.dsnb");
+    expect(result.current.activeTab.saveState?.path).toBe("revenue.dsnb");
+    expect(result.current.activeTab.saveState?.status).toBe("conflict");
+    expect(result.current.activeTab.saveState?.version).toBe("v1");
+
+    // Subsequent edits must NOT write using `v2` as expectedVersion.
+    act(() => {
+      result.current.handleCellChange(
+        tabId,
+        cellId,
+        "from 'orders.csv' | take 10",
+      );
+    });
+    await act(async () => {
+      await result.current.saveQueues.get(tabId)?.flush();
+    });
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it("keeps the existing version with no conflict on rename when disk version is unchanged, and saves to the new path with v1", async () => {
+    const writeFile = vi.fn(async (): Promise<WriteResult> => ({
+      version: "v2",
+    }));
+    const readFile = vi.fn(
+      async (path: string): Promise<FileDocument> => ({
+        kind: "notebook",
+        path,
+        version: "v1",
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+      }),
+    );
+    const runtime = createMockRuntime({ readFile, writeFile });
+
+    const { result } = renderHook(() => useTabsWithSnippets(runtime), {
+      reactStrictMode: true,
+    });
+
+    await act(async () => {
+      result.current.handleOpenFile(notebookEntry("sales.dsnb"));
+      await Promise.resolve();
+    });
+
+    const tabId = result.current.activeTab.id;
+    const cellId = result.current.activeTab.cells[0]!.id;
+
+    act(() => {
+      result.current.retargetTabsForRename("sales.dsnb", {
+        name: "revenue.dsnb",
+        path: "revenue.dsnb",
+        kind: "notebook",
+        isHidden: false,
+        version: "v1",
+      });
+    });
+
+    expect(result.current.activeTab.saveState?.status).toBe("idle");
+    expect(result.current.activeTab.saveState?.version).toBe("v1");
+
+    act(() => {
+      result.current.handleCellChange(
+        tabId,
+        cellId,
+        "from 'orders.csv' | take 5",
+      );
+    });
+    await act(async () => {
+      await result.current.saveQueues.get(tabId)?.flush();
+    });
+
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(writeFile).toHaveBeenCalledWith(
+      "revenue.dsnb",
+      { cells: [{ kind: "datascript", text: "from 'orders.csv' | take 5" }] },
+      "v1",
+    );
   });
 });

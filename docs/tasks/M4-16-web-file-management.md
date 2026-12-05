@@ -39,4 +39,4 @@ Split out of M4-05.
 - [x] (from M4-09) Close the cold-start race where a file created on disk after the initial `GET /api/files` tree scan completes but before `WS /api/ws` finishes opening is missed until another change happens in that folder — trigger a rescan only when the initial scan finished before the first WS open (avoiding a double tree scan on normal startup), with a unit test in `serverRuntime.test.ts` or `useWorkspaceSync`.
 
 ## Follow-ups
-- Note: On case-insensitive filesystems (macOS APFS / Windows NTFS), a case-only rename such as `sales.dsnb` → `Sales.dsnb` is refused with `409 Conflict` by strict no-clobber (`verify_dest_absent` + `RENAME_EXCL` / `MoveFileExW` without replace). This is intentional under the no-clobber contract; users can rename via an intermediate name if changing only letter case.
+- Five minor follow-ups from PR #82 review (mid-scan WS open gap, multi-window watcher broadcasts, clearer case-only rename error copy on APFS/NTFS, non-partial error when zero entries were deleted, and counting only newly discovered entries toward `MAX_REMAINING_REPORT_ENTRIES`) are tracked in [M4-35](M4-35-web-file-management-followups.md).
