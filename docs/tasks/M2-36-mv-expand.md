@@ -1,7 +1,7 @@
 # M2-36 — `mv-expand` operator
 
 **Status:** todo
-**Depends on:** M2-03
+**Depends on:** M2-03, M2-43
 **Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-datafusion`, `datascript-tests`
 **Diagnostic codes:** DS0237–DS0239 (syntax), DS2245–DS2249 (types) (D-018)
 
@@ -39,5 +39,7 @@ implementing, and record anything that differs from KQL in DECISIONS.md:
 ## Carried over
 - [ ] (from M1-02) `mv-expand` parses as a planned unknown operator (`LATER_OPERATORS` in `crates/datascript-syntax/src/parser/grammar.rs`). Replace that with real parsing and remove it from the list.
 - [ ] (from M2-19) Accept optional trailing commas in `mv-expand` column lists by parsing them with `list()` (or matching terminator logic).
+- [ ] (from D-077) The operator is `mv_expand` (D-077); M2-43 already gives `mv-expand` the
+      old-name error.
 
 ## Follow-ups

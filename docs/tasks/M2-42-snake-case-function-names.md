@@ -1,0 +1,65 @@
+# M2-42 — snake_case function names, method flags and source-first `trim`
+
+**Status:** todo
+**Depends on:** M1-13, M2-13
+**Crates:** `datascript-compiler` (catalog, builtins, binder), `datascript-syntax`
+(`PREDICATE_FUNCTIONS`), `datascript-datafusion` (lowering by function name), `datascript-tests`,
+`datascript-cli`/`datascript-lsp`/`datascript-server` (tests), `editors/vscode`, `web`
+**Diagnostic codes:** DS2340–DS2344 (D-018). Old names reuse `DS1004`.
+
+## Goal
+Part 1 of 4 of [D-077](../DECISIONS.md) (closes Q-010). Every function takes its snake_case name,
+the old KQL names become `DS1004` errors with a machine-applicable fix, the catalog gains the
+method flag (read by M2-44 and M2-45, not used for calls yet), and `trim` takes its source first.
+This lands before M2-06, M2-10 and M2-35 so the functions they add start with the new names.
+
+## Scope
+- **Rename** every function in D-077's table in `crates/datascript-compiler/src/builtins.rs`,
+  including docs and examples. Check every place that matches on a function name as a string:
+  `catalog.rs` (the conversion list near `"tostring"`), `capabilities.rs`, `binder.rs`,
+  `ide/`, and `datascript-datafusion`'s lowering. `git grep -nwE` over the old names lists them.
+- **Old names.** Add every old KQL name to `FOREIGN_NAMES` (`catalog.rs`) pointing at the new name.
+  `concat`, `count_distinct` and `length` become catalog names, so drop those entries and repoint
+  the others (`len`, `char_length` → `length`; `lower` → `to_lower`; `todouble` → `to_real`;
+  `countdistinct` → `count_distinct`, …). Update the comment on `FOREIGN_NAMES` and
+  `UnknownFunction::equivalent`, which say KQL names need no entry (D-014). The `DS1004` help
+  for an old KQL name may say so ("`tolower` is KQL's name; DataScript calls it `to_lower`"); the
+  fix stays machine-applicable. Add `PLANNED` names in their new spelling.
+- **`PREDICATE_FUNCTIONS`** (`crates/datascript-syntax/src/parser/targeted.rs`) gains `count_if`
+  and `sum_if` and keeps `countif`, `sumif` and `iif`, so `countif(x = 1)` still gets `DS0110`.
+- **Method flag.** A boolean on `FunctionDef`, set for exactly the methods D-077 lists. Nothing
+  reads it in this task except a unit test that pins the list; M2-44 makes calls use it.
+- **`trim(source [, regex])`.** Flip the parameters, make the regex optional (default: whitespace,
+  `@"\s+"` semantics), and move the constant-regex check in `Binder::check_constant_args` to
+  argument 1. When argument 0 is a constant and argument 1 is not, give a warning from this
+  task's block with a machine-applicable fix that swaps them ("`trim` takes the text first").
+  Update the M2-06 carried-over item on `trim_start`/`trim_end` if it still says `(regex, s)`.
+- **`datetime_part`.** Document `day_of_year`; keep `dayofyear` accepted.
+- **Generated names.** Unnamed aggregates follow the new names (`count_distinct_x`, `count_if_`);
+  the naming code reads the catalog name, so this should need no code change. Check it with a
+  `.dstest` case.
+- **Migration.** Rewrite every call in `tests/cases/`, `examples/`, `docs/` (not DECISIONS.md),
+  Rust tests, `web/` and `editors/vscode` with a throwaway script that applies the `DS1004` fixes
+  until none are left (D-077). Re-bless with `DS_BLESS=1 cargo test -p datascript-tests` and
+  review the diff. Swap the arguments of every existing `trim` call.
+- **Spec.** LANGUAGE.md: the introduction (no longer keeps KQL's function names; operator names
+  until M2-43), §7 with the new names and `trim(s [, regex])` marked ≠ KQL, §4 and §5.2 examples,
+  and any other example. DIAGNOSTICS.md: the `DS1004` row mentions old KQL names; register the
+  new warning. ARCHITECTURE.md if it names functions.
+
+## Acceptance criteria
+- [ ] `git grep -nwE 'countif|sumif|dcount|isnull|isnotnull|isempty|isnotempty|strlen|strcat|tolower|toupper|indexof|tostring|toint|tolong|toreal|tobool|todatetime|totimespan|startof(day|week|month|year)|endof(day|week|month|year)|dayofweek' -- ':!docs/DECISIONS.md' ':!docs/tasks'`
+      finds only `FOREIGN_NAMES`, `PREDICATE_FUNCTIONS`, old-name tests and ≠ KQL notes.
+- [ ] `tolower(s)` gives `DS1004` with a machine-applicable fix to `to_lower(s)`, with a golden
+      case; one golden case per row of D-077's table.
+- [ ] `countif(x = 1)` and `count_if(x = 1)` both get `DS0110`.
+- [ ] `trim(s)`, `trim(s, @"[-_]+")` work; `trim(@"\s+", name)` gives the new warning with a swap
+      fix; a bad constant regex in argument 1 is still `DS4004` at check time.
+- [ ] `summarize count_distinct(x)` names its column `count_distinct_x`.
+- [ ] A unit test pins the set of functions with the method flag to D-077's list.
+- [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
+      crates, and the web and VS Code test suites pass.
+
+## Carried over
+
+## Follow-ups

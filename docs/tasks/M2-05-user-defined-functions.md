@@ -22,5 +22,8 @@ starts with `from`, D-036, including one over a tabular parameter).
 - [ ] (from planning, 2026-11-22) If M3-02 or M3-03 is done, extend the language server to UDFs: completion and signature help for UDF calls, and go to definition, find references and rename for UDFs and their parameters, each with an LSP test.
 - [ ] (from M3-02) Offer user-defined functions in completion (expression contexts in `datascript_compiler::ide::complete`), with hover and signature help from their definitions.
 - [ ] (from M2-19) Accept optional trailing commas in UDF parameter lists (`(x: long, y: real = 1.0,)`) and tabular parameter schema lists (`(timestamp: datetime,)`) by parsing them with `list()` (or matching terminator logic).
+- [ ] (from D-077) User-defined functions are not methods: `x.my_udf()` is an error with a fix to
+      `my_udf(x)`. Old KQL names are not catalog names, so a UDF may be called `strlen`, and calls
+      then reach the UDF instead of the old-name `DS1004`; add a golden case.
 
 ## Follow-ups
