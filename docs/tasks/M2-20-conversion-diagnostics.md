@@ -1,7 +1,7 @@
 # M2-20 — Conversions that can never succeed
 
 **Status:** todo
-**Depends on:** M1-13, M2-42
+**Depends on:** M1-13, M2-44
 **Crates:** `datascript-diagnostics`, `datascript-compiler`, `datascript-tests`
 **Diagnostic codes:** DS2320–DS2329 (types) (D-018)
 
@@ -57,6 +57,7 @@ merge conflicts there; land one first and rebase the other.
 
 ## Carried over
 - [ ] (from D-077) M2-42 renames the conversion functions (`tolong` → `to_long`, …) and their
-      golden files. Use the new names in code, messages and test file names.
+      golden files, and M2-44 moves them to method form. Use the new names and method form in code,
+      help text (`x.to_long()`, `x.to_real()`) and test file names.
 
 ## Follow-ups

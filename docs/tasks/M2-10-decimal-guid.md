@@ -1,7 +1,7 @@
 # M2-10 — `decimal` and `guid` types
 
 **Status:** todo
-**Depends on:** M1-13, M2-13, M2-42
+**Depends on:** M1-13, M2-13, M2-44
 **Crates:** `datascript-compiler`, `datascript-datafusion`, `datascript-engine` (table formatting
 for `decimal`/`guid`), `datascript-fixtures` (`types.parquet` has no `arrow.uuid` column yet)
 **Diagnostic codes:** none new expected (reuse DS2003, DS2006, DS2008); DS2310–DS2319 if needed (D-018)
@@ -34,6 +34,7 @@ Make `decimal` and `guid` real types. In M1 they exist only as typed nulls (`dec
 - [ ] (from M2-40) Add `"guid"` back to `TYPED_COLUMN_TYPES` in `web/src/components/results/visualizeQuery.ts`
       (and update `visualizeQuery.test.ts`) once `arrow.uuid` columns are typed in the compiler.
 - [ ] (from D-077) Name the new functions by D-077: `to_decimal`, `to_guid` (methods) and `new_guid`
-      (top-level), and add `todecimal`/`toguid` to the old-name table (`FOREIGN_NAMES`).
+      (top-level), and add `todecimal`/`toguid` to the old-name table (`FOREIGN_NAMES`). Write
+      calls, examples and help in method form (`x.to_decimal()`, `x.to_guid()`).
 
 ## Follow-ups

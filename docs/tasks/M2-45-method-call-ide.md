@@ -12,12 +12,15 @@ Part 4 of 4 of [D-077](../DECISIONS.md). Completion after `x.` lists only the me
 receiver apart from the arguments.
 
 ## Scope
-- **Receiver type.** Today the binder does not bind the base of a broken `x.` and drops a
-  non-`dynamic` base when it reports `DS2012`, so the HIR has no receiver type to look up. Keep
-  the base's type for the IDE (bind the base even when the member is missing, and record it), or
-  type it separately in `ide/`.
+- **Receiver type.** `Binder::field_access` binds the base of `x.` but then discards it: it
+  returns `Expr::error` both when the base is not `dynamic` (`needs_dynamic`, `DS2012`) and when
+  the member name is missing. So the HIR has no receiver type to look up. Keep the base's type for
+  the IDE (record it before returning the error), or type it separately in `ide/`.
 - **Completion.** After `x.`, offer the functions with the method flag whose first parameter
-  accepts `x`'s type, inserting `name()` with the cursor inside the parentheses. Never offer
+  accepts `x`'s type. Insert `name($0)` when the method takes arguments beyond the receiver, and
+  `name()` with the cursor after `)` when it takes none (`to_lower`, `length`, `abs`), as
+  `function_item` in `ide/complete.rs` does for functions with no arguments, so chaining stays
+  smooth. Never offer
   aggregates or other top-level functions there. In function position, offer only functions
   without the flag.
 - **Signature help and hover.** Show the receiver separately (`s.substring(start [, len])`, with
@@ -26,6 +29,8 @@ receiver apart from the arguments.
   is the `CALL_EXPR`; in `s.to_lower()` the name sits under the `FIELD_EXPR`, so methods come out
   as variables. Classify the member of a method call as a function (`DEFAULT_LIBRARY` for catalog
   names), with tests.
+- **IDE tests.** Move the completion, hover and signature-help tests that M2-44 left in function
+  form (`ide/tests.rs`, `crates/datascript-lsp/tests/lsp.rs`) to method form.
 - **Surfaces.** The LSP, the web UI (M4-33's completion) and the REPL all use `ide/`; add tests in
   each where tests already cover completion.
 

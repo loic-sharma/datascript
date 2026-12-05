@@ -1,7 +1,7 @@
 # M2-05 — User-defined functions
 
 **Status:** todo
-**Depends on:** M1-13, M2-13, M2-42
+**Depends on:** M1-13, M2-13, M2-44
 **Crates:** `datascript-syntax`, `datascript-compiler`
 **Diagnostic codes:** DS0250–DS0269 (syntax), DS1060–DS1079 (names), DS2260–DS2279 (types) (D-018)
 
@@ -24,7 +24,7 @@ starts with `from`, D-036, including one over a tabular parameter).
 - [ ] (from M2-19) Accept optional trailing commas in UDF parameter lists (`(x: long, y: real = 1.0,)`) and tabular parameter schema lists (`(timestamp: datetime,)`) by parsing them with `list()` (or matching terminator logic).
 - [ ] (from D-077) Old KQL names are not catalog names, so a UDF may be called `strlen`, and calls
       then reach the UDF instead of the old-name `DS1004` (M2-42); add a golden case.
-- [ ] (from D-077) If M2-44 (method calls) is done, user-defined functions are not methods:
-      `x.my_udf()` is an error with a fix to `my_udf(x)`, with a golden case. If not, M2-44 does it.
+- [ ] (from D-077) User-defined functions are not methods: `x.my_udf()` is an error with a fix to
+      `my_udf(x)` (M2-44's wrong-form error), with a golden case.
 
 ## Follow-ups

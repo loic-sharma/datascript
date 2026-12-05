@@ -33,6 +33,10 @@ machine-applicable fix. Runs after M2-42 because both rewrite the same golden fi
 - **Editors.** `editors/vscode/syntaxes/datascript.tmLanguage.json` and its grammar test (checked
   against the lexer, D-053), and the web editor's grammar and tests. Hyphen joining leaves the
   grammars.
+- **Help text and strings outside the migration script.** Rust help that names an operator
+  (`targeted.rs`: the SQL `DROP`/`RENAME`/`LIKE` habits and `not startswith`; `binder/ops.rs`;
+  `binder/join.rs`) and `IMPLICIT_KEYWORD_SPACE_RE` in `web/src/editor/cmIde.ts`, which lists
+  `project-away`. The acceptance grep finds them.
 - **IDE.** Remove the three-token merge for hyphenated operators in `ide/semantic_tokens.rs` and
   the `hyphenated_operator` handling in `ide/complete.rs`, with their tests.
 - **Migration.** Rewrite every operator use in `tests/cases/`, `examples/`, `docs/` (not

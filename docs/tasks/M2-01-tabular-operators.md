@@ -1,7 +1,7 @@
 # M2-01 — Remaining tabular operators
 
 **Status:** todo
-**Depends on:** M1-13, M2-13, M2-43
+**Depends on:** M1-13, M2-13, M2-44
 **Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-datafusion`
 **Diagnostic codes:** DS0200–DS0219 (syntax), DS1050–DS1059 (names), DS2200–DS2219 (types) (D-018)
 

@@ -5,7 +5,7 @@
 **Crates:** `datascript-compiler` (catalog, builtins, binder), `datascript-syntax`
 (`PREDICATE_FUNCTIONS`), `datascript-datafusion` (lowering by function name), `datascript-tests`,
 `datascript-cli`/`datascript-lsp`/`datascript-server` (tests), `editors/vscode`, `web`
-**Diagnostic codes:** DS2340–DS2344 (D-018). Old names reuse `DS1004`.
+**Diagnostic codes:** DS2104 (the `trim` warning, in the lint range) (D-018). Old names reuse `DS1004`.
 
 ## Goal
 Part 1 of 4 of [D-077](../DECISIONS.md) (closes Q-010). Every function takes its snake_case name,
@@ -36,19 +36,20 @@ This lands before M2-06, M2-10 and M2-35 so the functions they add start with th
   reads it in this task except a unit test that pins the list; M2-44 makes calls use it.
 - **`trim(source [, regex])`.** Flip the parameters, make the regex optional (default: whitespace,
   `@"\s+"` semantics), and move the constant-regex check in `Binder::check_constant_args` to
-  argument 1. When argument 0 is a constant and argument 1 is not, give a warning from this
-  task's block with a `MaybeIncorrect` fix that swaps them ("`trim` takes the text first"); it is
-  a guess, since `trim("  x  ", chars)` is valid. Add it as a row of `lints::LINTS` (DIAGNOSTICS.md),
-  and make the lint pass visit scalar `let` values too (`lints.rs` skips `LetValue::Scalar`
-  today).
+  argument 1. When argument 0 is a constant and argument 1 is not, give warning `DS2104` with a
+  `MaybeIncorrect` fix that swaps them ("`trim` takes the text first"); it is a guess, since
+  `trim("  x  ", chars)` is valid. Add it as a row of `lints::LINTS` (DIAGNOSTICS.md; the test
+  `lints_match_the_registry` keeps every lint in DS2100–DS2149). Make the lint pass visit scalar
+  `let` values too: `lints.rs` skips `LetValue::Scalar` today, and `Lint::check` takes only a
+  `&Stage`, so add a hook that sees expressions (M2-44's `dynamic` lint uses it too).
 - **`datetime_part`.** Document `day_of_year`; keep `dayofyear` accepted.
 - **Generated names.** Unnamed aggregates follow the new names (`count_distinct_x`, `count_if_`);
   the naming code reads the catalog name, so this should need no code change. Check it with a
   `.dstest` case.
 - **Migration.** Rewrite every call in `tests/cases/`, `examples/`, `docs/` (not DECISIONS.md),
-  Rust tests, `web/` and `editors/vscode` with a throwaway script that applies the `DS1004` fixes
-  until none are left (D-077). Re-bless with `DS_BLESS=1 cargo test -p datascript-tests` and
-  review the diff. Swap the arguments of every existing `trim` call.
+  `README.md` (`startofmonth`), Rust tests, `web/` and `editors/vscode` with a throwaway script that
+  applies the `DS1004` fixes until none are left (D-077). Re-bless with
+  `DS_BLESS=1 cargo test -p datascript-tests` and review the diff. Swap the arguments of every existing `trim` call.
 - **Spec.** LANGUAGE.md: the introduction (no longer keeps KQL's function names; operator names
   until M2-43), §7 with the new names and `trim(s [, regex])` marked ≠ KQL, §4 and §5.2 examples,
   and any other example. DIAGNOSTICS.md: the `DS1004` row mentions old KQL names; register the

@@ -1,7 +1,7 @@
 # M2-36 — `mv-expand` operator
 
 **Status:** todo
-**Depends on:** M2-03, M2-43
+**Depends on:** M2-03, M2-44
 **Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-datafusion`, `datascript-tests`
 **Diagnostic codes:** DS0237–DS0239 (syntax), DS2245–DS2249 (types) (D-018)
 
