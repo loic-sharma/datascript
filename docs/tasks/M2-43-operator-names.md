@@ -24,11 +24,25 @@ because both rewrite the same golden files.
   the operator hover table in `ide/mod.rs`, whose `describe` entry names `getschema`);
   `datascript-datafusion` where it matches operator names. D-026's joining stays as it is,
   including the `spaced` flag and `DS0104`'s `project - away` suggestion.
-- **Lookahead that reads one token.** `at_double_pipe` checks a single `IDENT` against
-  `OPERATORS`, so `|| get-schema` would stop being read as a doubled pipe (`|| project-away`
-  already has this gap). Make it, and any other single-token operator check such as the
-  forgotten-pipe recovery (`at_operator_on_new_line`), use the same joined-name lookahead as
-  `op_name`.
+- **Checks that read one token.** A few places look at a single `IDENT` where a hyphenated name
+  may follow. Today they work for `project-away` only because `project` is itself an operator;
+  `get-schema`, `make-series` and `mv-expand` fall through. Make each use `op_name`'s joined-name
+  lookahead (`at_operator_on_new_line` already does, through `at_known_operator`):
+  - `at_double_pipe` in `parser/grammar.rs`, so `|| get-schema` is read as a doubled pipe;
+  - `from_after_pipe` in `parser/grammar.rs`, so `| from get-schema` is seen as `from` before an
+    operator (`DS0152`);
+  - the forgotten-pipe branch of `pipeline` in `parser/grammar.rs`, which passes
+    `p.nth_text(0)` to `missing_pipe` (`parser/targeted.rs`). Pass the joined name, and make
+    `missing_pipe` underline all of it, as `operator_without_source` does with `op_name_text()`.
+    Today `where x > 1 project-away a` says "missing `|` before `project`".
+- **Case variants.** `op_name` matches `HYPHENATED_OPERATORS` case-sensitively, so `| Get-Schema`
+  and `| Project-Away` are read as `Get` and `Project`. Match it case-insensitively (keeping the
+  source text as the name), so the existing wrong-case branch of `unknown_operator_diagnostic`
+  gives `DS0104` "operator names are case-sensitive" with a fix to `get-schema`, underlining the
+  whole joined name. `operator_inner` keeps its exact-case check against `OPERATORS`. Match the old
+  and underscore spellings below case-insensitively too, so `| GetSchema`, `| GETSCHEMA`,
+  `| Get_Schema` and `| Project_Away` get this task's new error with a fix to the hyphenated name
+  (the wrong-case message would be misleading, since the fix also adds a hyphen).
 - **String operators.** The lexer's negatable names (`NEGATABLE`) and the parser accept
   `starts_with`, `ends_with`, `!starts_with`, `!ends_with` and the `_cs` forms.
 - **Old names.** `| getschema`, `startswith`, `!startswith` and the other old string-operator
@@ -50,8 +64,9 @@ because both rewrite the same golden files.
   against the lexer, D-053), and the web editor's grammar and tests: add `get-schema` to the
   joined names and the new string-operator names. Hyphen joining stays.
 - **Names in Rust code.** Help text and display names that spell `getschema` or an old string
-  operator: `parser/targeted.rs` (the SQL `LIKE` habit, `not startswith`, and others),
-  `INFIX_WORDS` in `parser/grammar.rs`, `StringOp`'s display names in `operators.rs`, `ast.rs`,
+  operator: `parser/targeted.rs` (`bang_prefix`'s note, the SQL `LIKE` habit, and `method_call`'s
+  `DS0113` list until M2-44 retires it), `INFIX_WORDS` and `CONTINUATIONS` in
+  `parser/grammar.rs`, `StringOp`'s display names in `operators.rs`, `ast.rs`,
   `datascript-datafusion`'s `lower.rs`, and `ide/mod.rs`. The acceptance grep finds them all.
 - **IDE.** Semantic tokens and completion keep their hyphenated-operator handling; check that
   `get-schema` highlights and completes as one operator, with tests.
@@ -75,8 +90,12 @@ because both rewrite the same golden files.
       machine-applicable fix except the three planned operators, which have none.
 - [ ] `| get-schema`, `| project-away a`, `where s starts_with 'x'` and `where s !ends_with_cs 'x'`
       work, with golden cases. `| project - away a` and `| get - schema` give `DS0104` with its
-      suggestion. `|| get-schema` is read as a doubled pipe. Case variants (`| GetSchema`,
-      `| Get-Schema`) get the same help as other wrongly cased operators.
+      suggestion. `|| get-schema` and `|| mv-expand` are read as doubled pipes. `| from get-schema`
+      gives `DS0152` as before an operator. `where x > 1 project-away a` gives `DS0102` naming and
+      underlining `project-away`.
+- [ ] `| Get-Schema` gives `DS0104` "operator names are case-sensitive" with a fix to
+      `get-schema`. `| GetSchema` and `| Project_Away` give this task's new error with a fix to
+      the hyphenated name. Each has a golden case.
 - [ ] The VS Code and web grammars highlight `get-schema` and the new string-operator names, and
       their tests pass.
 - [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
