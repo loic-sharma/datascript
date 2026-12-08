@@ -55,8 +55,8 @@ This lands before M2-06, M2-10 and M2-35 so the functions they add start with th
   `DS_BLESS=1 cargo test -p datascript-tests` and review the diff. Swap the arguments of every
   existing `trim` call.
 - **Spec.** LANGUAGE.md: the introduction (no longer keeps KQL's function names; operator names
-  until M2-43), §7 with the new names and `trim(s [, regex])` marked ≠ KQL, §4 and §5.2 examples,
-  and any other example. DIAGNOSTICS.md: the `DS1004` row mentions old KQL names; register the
+  are M2-43's, D-079), §7 with the new names and `trim(s [, regex])` marked ≠ KQL, §4 and §5.2
+  examples, and any other example. DIAGNOSTICS.md: the `DS1004` row mentions old KQL names; register the
   new warning. ARCHITECTURE.md if it names functions.
 
 ## Acceptance criteria

@@ -120,7 +120,7 @@ Two shared files are touched by many tasks:
 | [M2-40](M2-40-categorical-chart-datetime-x.md) | Categorical charts (`columnchart`, `barchart`, `piechart`) fall back to non-`string` typed x-axis columns | M1-10, M4-03 | done |
 | [M2-41](M2-41-dynamic-generated-names.md) | Generated names for `dynamic` member and index access | M2-03 | todo |
 | [M2-42](M2-42-snake-case-function-names.md) | snake_case function names, method flags and source-first `trim` (D-077) | M1-13, M2-13 | todo |
-| [M2-43](M2-43-snake-case-operator-names.md) | snake_case operator names (`project_away`, `starts_with`, `get_schema`) | M2-42 | todo |
+| [M2-43](M2-43-operator-names.md) | Operator names: snake_case string operators (`starts_with`), `get-schema`; pipe operators keep hyphens (D-079) | M2-42 | todo |
 | [M2-44](M2-44-method-calls.md) | Method calls `a.f(x)` | M2-43 | todo |
 | [M2-45](M2-45-method-call-ide.md) | IDE support for method calls | M2-44 | todo |
 
@@ -274,13 +274,13 @@ the same rename when it rebases; prefer landing M2-38 between other test-heavy t
 M2-38 can run alongside M4 web work (they touch no `web/` code); M2-39 edits
 `web/e2e/workspace.spec.ts`, so run it one at a time with M4 tasks that edit that spec.
 
-M2-42…M2-45 carry out D-077 (closes Q-010): snake_case function names (M2-42), operator names
-(M2-43), method calls (M2-44) and their IDE support (M2-45). They run one after another, because
-each rewrites most golden files, and nothing else that adds or edits many `.dstest` cases should
-run alongside them; an open branch that adds golden cases applies the same rewrite when it
-rebases. Every task that adds or changes functions or operators (M2-01, M2-04, M2-05, M2-06,
-M2-10, M2-20, M2-35, M2-36) waits for M2-44, so none runs alongside a rewrite and each writes its
-code in the final form (snake_case names, method calls).
+M2-42…M2-45 carry out D-077 (closes Q-010), amended by D-079: snake_case function names (M2-42),
+operator names (M2-43; pipe operators keep hyphens), method calls (M2-44) and their IDE support
+(M2-45). They run one after another, because each rewrites most golden files, and nothing else that
+adds or edits many `.dstest` cases should run alongside them; an open branch that adds golden cases
+applies the same rewrite when it rebases. Every task that adds or changes functions or operators
+(M2-01, M2-04, M2-05, M2-06, M2-10, M2-20, M2-35, M2-36) waits for M2-44, so none runs alongside a
+rewrite and each writes its code in the final form (snake_case names, method calls).
 
 M2-29, M2-31, M2-32 and M3-10 can run in parallel: they touch `datascript-datafusion`/
 `datascript-engine` tests; `datascript-cli`; `datascript-compiler`/`datascript-diagnostics` (and
