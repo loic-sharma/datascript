@@ -180,6 +180,7 @@ Two shared files are touched by many tasks:
 | [M4-31](M4-31-server-text-file-followups.md) | Local server: text file watcher & listing performance follow-ups | M4-25 | done |
 | [M4-34](M4-34-windows-sandbox-handle-opens.md) | Windows handle-relative sandboxed opens (`SandboxedObjectStore`) | M4-19 | done |
 | [M4-35](M4-35-web-file-management-followups.md) | Web UI & server: file management follow-ups | M4-16 | todo |
+| [M4-36](M4-36-web-file-tree-keyboard.md) | Web UI: keyboard navigation in the File Explorer | M4-16, M4-05 | todo |
 
 ## M5 — In-browser runtime (WASM)
 
@@ -253,7 +254,9 @@ M4-25…M4-29 change what clicking a file in the File Explorer does (planned 202
 touches only `datascript-server` (plus wire types in `web/src/runtime/types.ts`), so it can run in
 parallel with M4-15. M4-26, M4-27 and M4-28 all edit `useOpenTabs.ts` (plus `WorkspaceShell.tsx`
 for wiring) and `FileTreePane.tsx`, as do M4-15, M4-32, M4-09 and M4-16 (which also edits
-`useWorkspaceTree.ts`), so run them one at a time with each other and with those. M4-25 and M4-28
+`useWorkspaceTree.ts`), so run them one at a time with each other and with those. M4-36 (File
+Explorer keyboard navigation, planned 2026-12-08) also edits `FileTreePane.tsx` and `TreeRow.tsx`,
+so run it one at a time with M4-26, M4-27 and M4-28. M4-25 and M4-28
 both record a decision; whichever lands second takes the next free D-number.
 
 M4-15 was split (2026-11-29) into M4-15 (the reusable Markdown viewer/editor, drag-and-drop
