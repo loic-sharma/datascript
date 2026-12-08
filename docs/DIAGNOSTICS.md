@@ -155,7 +155,7 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS3085–DS3089 | M2-28 Excel writer |
 | DS3075–DS3079 | M2-34 JSON/NDJSON read diagnostics (none expected; DS3008 is reused) |
 | DS2104 | M2-42 `trim` argument-order warning (old function names reuse DS1004) |
-| DS0300–DS0309 | M2-43 operator names (old and underscore spellings, D-078) |
+| DS0300–DS0309 | M2-43 operator names (old and underscore spellings, D-079) |
 | DS0310–DS0319, DS2105, DS2345–DS2359 | M2-44 method calls (also retires DS0113) |
 | DS3100–DS3119 | M7-01 HTTPS sources |
 | DS3120–DS3139 | M7-02 S3, GCS and Azure sources |

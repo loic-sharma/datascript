@@ -23,7 +23,14 @@ import {
   LanguageClientOptions,
   ServerOptions,
 } from 'vscode-languageclient/node';
-import { RUN_FILE_COMMAND, RUN_STATEMENT_COMMAND, RunRecord, Runner } from './run';
+import {
+  CANCEL_RUN_COMMAND,
+  RUN_FILE_COMMAND,
+  RUN_STATEMENT_COMMAND,
+  RunRecord,
+  Runner,
+} from './run';
+import type { WebviewRenderSummary } from './resultsPanel';
 
 /** The `initializationOptions` the server reads (crates/datascript-lsp/src/server.rs). */
 export interface InitializationOptions {
@@ -39,8 +46,20 @@ export interface DataScriptApi {
   initializationOptions(): InitializationOptions | undefined;
   /** Settles once the latest start or restart has finished, successfully or not. */
   ready(): Promise<void>;
-  /** The latest finished Run: what the server returned and what the terminal showed. */
+  /** The latest finished Run: what the server returned and what the panel/terminal showed. */
   lastRun(): RunRecord | undefined;
+  /** Whether the results webview panel is currently open. */
+  isPanelOpen(): boolean;
+  /** Latest DOM render summary reported by the results webview panel. */
+  lastPanelRender(): WebviewRenderSummary | undefined;
+  /** Waits until the results panel renders `runId` matching optional `predicate`. */
+  waitForPanelRender(
+    runId: string,
+    predicate?: (summary: WebviewRenderSummary) => boolean,
+    timeoutMs?: number,
+  ): Promise<WebviewRenderSummary>;
+  /** Closes the results panel if open (cancelling any active panel run). */
+  closePanel(): void;
 }
 
 let client: LanguageClient | undefined;
@@ -52,7 +71,7 @@ let runner: Runner | undefined;
 
 export function activate(context: vscode.ExtensionContext): DataScriptApi {
   output = vscode.window.createOutputChannel('DataScript');
-  const run = new Runner(() => client);
+  const run = new Runner(() => client, context.extensionUri);
   runner = run;
   context.subscriptions.push(
     output,
@@ -62,6 +81,7 @@ export function activate(context: vscode.ExtensionContext): DataScriptApi {
       run.runStatement(uri, statement),
     ),
     vscode.commands.registerCommand(RUN_FILE_COMMAND, (uri?: string) => run.runFile(uri)),
+    vscode.commands.registerCommand(CANCEL_RUN_COMMAND, () => run.cancelAll()),
     vscode.workspace.onDidGrantWorkspaceTrust(() => {
       output?.appendLine('The workspace is now trusted: restarting with the full check.');
       restart();
@@ -69,6 +89,9 @@ export function activate(context: vscode.ExtensionContext): DataScriptApi {
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('datascript.server')) {
         restart();
+      }
+      if (event.affectsConfiguration('datascript.run.panelMaxRows')) {
+        run.syncRowLimitConfig();
       }
     }),
   );
@@ -78,6 +101,11 @@ export function activate(context: vscode.ExtensionContext): DataScriptApi {
     initializationOptions: () => options,
     ready: () => queue,
     lastRun: () => run.lastRun(),
+    isPanelOpen: () => run.isPanelOpen(),
+    lastPanelRender: () => run.lastPanelRender(),
+    waitForPanelRender: (runId, predicate, timeoutMs) =>
+      run.waitForPanelRender(runId, predicate, timeoutMs),
+    closePanel: () => run.closePanel(),
   };
 }
 

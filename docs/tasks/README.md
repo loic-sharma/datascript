@@ -120,7 +120,7 @@ Two shared files are touched by many tasks:
 | [M2-40](M2-40-categorical-chart-datetime-x.md) | Categorical charts (`columnchart`, `barchart`, `piechart`) fall back to non-`string` typed x-axis columns | M1-10, M4-03 | done |
 | [M2-41](M2-41-dynamic-generated-names.md) | Generated names for `dynamic` member and index access | M2-03 | todo |
 | [M2-42](M2-42-snake-case-function-names.md) | snake_case function names, method flags and source-first `trim` (D-077) | M1-13, M2-13 | todo |
-| [M2-43](M2-43-operator-names.md) | Operator names: snake_case string operators (`starts_with`), `get-schema`; pipe operators keep hyphens (D-078) | M2-42 | todo |
+| [M2-43](M2-43-operator-names.md) | Operator names: snake_case string operators (`starts_with`), `get-schema`; pipe operators keep hyphens (D-079) | M2-42 | todo |
 | [M2-44](M2-44-method-calls.md) | Method calls `a.f(x)` | M2-43 | todo |
 | [M2-45](M2-45-method-call-ide.md) | IDE support for method calls | M2-44 | todo |
 
@@ -133,11 +133,13 @@ Two shared files are touched by many tasks:
 | [M3-03](M3-03-lsp-navigation-fixes.md) | LSP quick fixes, navigation, semantic tokens | M3-01, M2-13 | done |
 | [M3-04](M3-04-vscode-extension.md) | VS Code extension | M3-01 | done |
 | [M3-05](M3-05-vscode-run.md) | VS Code Run CodeLens with CLI-style output | M3-04 | done |
-| [M3-06](M3-06-vscode-results-panel.md) | VS Code results panel (grid and charts) | M3-05, M4-09, M4-03, M2-13 | todo |
+| [M3-06](M3-06-vscode-results-panel.md) | VS Code results panel (grid and charts) | M3-05, M4-09, M4-03, M2-13 | done |
 | [M3-07](M3-07-repl-column-completion.md) | REPL column completion | M3-02 | done |
 | [M3-08](M3-08-lsp-test-gaps.md) | LSP integration test gaps | M3-05 | done |
 | [M3-09](M3-09-vscode-e2e-gaps.md) | VS Code extension E2E test gaps | M3-05 | done |
 | [M3-10](M3-10-lsp-vscode-test-improvements.md) | LSP and VS Code test improvements | M3-08, M3-09 | done |
+| [M3-11](M3-11-shared-arrow-column-helper.md) | Shared Arrow schema column-mapping helper across LSP and server | M3-06, M4-10 | todo |
+| [M3-12](M3-12-vscode-panel-sort-export.md) | VS Code results panel: Sort in query and Export full result (D-066) | M3-06, M4-14 | todo |
 
 ## M4 — Local web UI
 
@@ -159,7 +161,7 @@ Two shared files are touched by many tasks:
 | [M4-03](M4-03-web-charts.md) | Charts from `RenderSpec` (Apache ECharts) | M4-09, M1-10 | done |
 | [M4-04](M4-04-web-schema-completion.md) | Web UI: Contextual Inspector — Result Profiler & Source Schema | M4-09 | done |
 | [M4-33](M4-33-web-ide-completion.md) | Web UI & Server: IDE completion, hover & signature help | M4-32, M3-02, M2-13 | done |
-| [M4-05](M4-05-web-shortcuts-polish.md) | Web UI: Command Mode, Command Palette & Quick Open | M4-09, M4-03, M4-04, M4-33, M4-16, M4-17 | todo |
+| [M4-05](M4-05-web-shortcuts-polish.md) | Web UI: Command Mode, Command Palette & Quick Open | M4-09, M4-03, M4-04, M4-33, M4-16, M4-17 | done |
 | [M4-16](M4-16-web-file-management.md) | Web UI: safe file & folder management | M4-02, M4-10, M4-20 | done |
 | [M4-17](M4-17-web-tabs-outline.md) | Web UI: tab pinning, Outline & Scope | M4-09, M4-04 | done |
 | [M4-06](M4-06-notebook-cli-lsp.md) | `.dsnb` notebooks in CLI (`ds run`/`ds check`) and LSP / VS Code | M4-08, M4-13, M3-01, M3-02 | done |
@@ -272,7 +274,7 @@ the same rename when it rebases; prefer landing M2-38 between other test-heavy t
 M2-38 can run alongside M4 web work (they touch no `web/` code); M2-39 edits
 `web/e2e/workspace.spec.ts`, so run it one at a time with M4 tasks that edit that spec.
 
-M2-42…M2-45 carry out D-077 (closes Q-010), amended by D-078: snake_case function names (M2-42),
+M2-42…M2-45 carry out D-077 (closes Q-010), amended by D-079: snake_case function names (M2-42),
 operator names (M2-43; pipe operators keep hyphens), method calls (M2-44) and their IDE support
 (M2-45). They run one after another, because each rewrites most golden files, and nothing else that
 adds or edits many `.dstest` cases should run alongside them; an open branch that adds golden cases

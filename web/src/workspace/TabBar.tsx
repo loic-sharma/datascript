@@ -1,6 +1,7 @@
 import {
   AlertCircle,
   AlertTriangle,
+  Command,
   Loader2,
   Moon,
   MoreHorizontal,
@@ -64,6 +65,7 @@ export interface TabBarProps {
   onToggleLeft: () => void;
   onToggleRight: () => void;
   onToggleTheme: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 function tabFileIconKind(tab: OpenTab): FileIconKind {
@@ -296,6 +298,7 @@ export function TabBar({
   onToggleLeft,
   onToggleRight,
   onToggleTheme,
+  onOpenCommandPalette,
 }: TabBarProps) {
   const hints = useMemo(() => disambiguateTabHints(tabs), [tabs]);
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
@@ -333,6 +336,18 @@ export function TabBar({
     [],
   );
   const stopKeys = useMemo(() => formatShortcutKeys(".", { mod: true }), []);
+  const newScratchpadKeys = useMemo(
+    () => formatShortcutKeys("N", { alt: true }),
+    [],
+  );
+  const closeTabKeys = useMemo(
+    () => formatShortcutKeys("W", { alt: true }),
+    [],
+  );
+  const commandPaletteKeys = useMemo(
+    () => formatShortcutKeys("K", { mod: true }),
+    [],
+  );
 
   const handleTabKeyDown = (
     event: KeyboardEvent<HTMLDivElement>,
@@ -558,6 +573,7 @@ export function TabBar({
                   <MenuSeparator />
                   <MenuItem
                     icon={<Icon icon={X} size={16} />}
+                    shortcut={closeTabKeys}
                     disabled={isPinned}
                     data-testid="tab-menu-close"
                     onSelect={() => {
@@ -595,7 +611,12 @@ export function TabBar({
 
         {/* New Scratchpad & Tab actions buttons (siblings outside `role="tablist"` for valid ARIA) */}
         <div className="self-center flex items-center gap-1 ml-1 pr-1 shrink-0">
-          <Tooltip content="New Scratchpad" side="bottom" align="start">
+          <Tooltip
+            content="New Scratchpad"
+            shortcut={newScratchpadKeys}
+            side="bottom"
+            align="start"
+          >
             <IconButton
               aria-label="New Scratchpad"
               data-testid="new-scratchpad-button"
@@ -713,6 +734,23 @@ export function TabBar({
             >
               Save…
             </Button>
+          </Tooltip>
+        )}
+
+        {onOpenCommandPalette && (
+          <Tooltip
+            content="Command palette"
+            shortcut={commandPaletteKeys}
+            side="bottom"
+            align="end"
+          >
+            <IconButton
+              aria-label="Command palette"
+              data-testid="command-palette-button"
+              onClick={onOpenCommandPalette}
+            >
+              <Icon icon={Command} size={16} />
+            </IconButton>
           </Tooltip>
         )}
 

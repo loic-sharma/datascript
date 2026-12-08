@@ -8,9 +8,9 @@
 **Diagnostic codes:** DS0300–DS0309 (D-018)
 
 ## Goal
-Part 2 of 4 of [D-077](../DECISIONS.md), as amended by [D-078](../DECISIONS.md). String operators
+Part 2 of 4 of [D-077](../DECISIONS.md), as amended by [D-079](../DECISIONS.md). String operators
 take their snake_case names: `starts_with` and `ends_with`, with their `!` and `_cs` forms. Pipe
-operators keep hyphens between words (D-078): `getschema` becomes `get-schema`, and
+operators keep hyphens between words (D-079): `getschema` becomes `get-schema`, and
 `project-away`, `project-rename` and the planned `project-reorder`, `make-series` and `mv-expand`
 keep their names. Old spellings, and underscore spellings of pipe operators, give an error with a
 machine-applicable fix (except the three planned operators, which get no fix). Runs after M2-42
@@ -76,7 +76,7 @@ because both rewrite the same golden files.
   planning time: about 60 are uses the script rewrites, and the rest are Rust code edited by hand
   (see the bullet above).
 - **Spec.** LANGUAGE.md: the introduction (keeps KQL's operator names except where D-077 and
-  D-078 say otherwise), §1 (negated operators), §1.1 (add `get-schema` to the hyphenated names;
+  D-079 say otherwise), §1 (negated operators), §1.1 (add `get-schema` to the hyphenated names;
   underscore spellings are recognized only for the error), §3.2 operator table, §4 string
   operators, §5.2, §8 grammar, each ≠ KQL where the name changed. DIAGNOSTICS.md: register the
   new codes.

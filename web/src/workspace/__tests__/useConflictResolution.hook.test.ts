@@ -230,7 +230,7 @@ describe("useConflictResolution paired with useOpenTabs (renderHook)", () => {
     });
 
     // Start reload (in-flight).
-    let reloadPromise!: Promise<void>;
+    let reloadPromise!: Promise<boolean>;
     act(() => {
       reloadPromise = result.current.conflict.handleReloadFromDisk(tabId);
     });
@@ -283,7 +283,7 @@ describe("useConflictResolution paired with useOpenTabs (renderHook)", () => {
     });
 
     const tabId2 = result.current.tabsState.activeTab.id;
-    let reloadPromise2!: Promise<void>;
+    let reloadPromise2!: Promise<boolean>;
     act(() => {
       reloadPromise2 = result.current.conflict.handleReloadFromDisk(tabId2);
     });

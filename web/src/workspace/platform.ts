@@ -23,6 +23,10 @@ export function shiftKeyDisplay(): string {
   return isMacPlatform() ? "⇧" : "Shift";
 }
 
+export function escapeKeyDisplay(): string {
+  return isMacPlatform() ? "⎋" : "Esc";
+}
+
 export function formatShortcutKeys(
   key: string,
   options: { mod?: boolean; shift?: boolean; alt?: boolean } = {},

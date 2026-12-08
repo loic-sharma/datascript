@@ -209,7 +209,7 @@ Now the lexer always emits `project` `-` `away`, and the parser joins them right
 they are adjacent with no trivia. Incremental relexing then never depends on earlier tokens, and
 the TextMate grammar (M3-04) can follow the same rule. `| project - away` is `DS0104` with a
 suggestion. *(Design review 2, 2026-11-20.)* *(D-077 planned to supersede this by spelling
-operators with underscores; D-078 restores it: pipe operators keep their hyphens, and the joining
+operators with underscores; D-079 restores it: pipe operators keep their hyphens, and the joining
 rule stays the grammar's rule.)*
 
 ### D-027 — Diagnostic renderers are hand-written
@@ -1648,7 +1648,7 @@ LANGUAGE.md's introduction to keep KQL's operator and function names, the method
 D-033 (and LANGUAGE.md §4's "There are no methods"), D-026's joining rule (kept only for the
 old-name error), D-031's `trim(regex, source)` order, and D-040's `countif_` example.
 *(Proposed as Q-010, agreed in principle by the maintainer 2026-12-01; open points decided
-2026-12-04.)* *(Amended by D-078: multi-word pipe operators are spelled with hyphens, not
+2026-12-04.)* *(Amended by D-079: multi-word pipe operators are spelled with hyphens, not
 underscores, so `project-away`, `project-rename`, `project-reorder`, `make-series` and `mv-expand`
 keep their names, `getschema` becomes `get-schema`, and D-026's joining rule is not superseded.
 String operators such as `starts_with` keep D-077's underscores.)*
@@ -1666,7 +1666,7 @@ and let completion after `x.` list only the functions that take `x`'s type.
   `dcount` → `count_distinct`). Standard math and statistics abbreviations stay (`abs`, `sqrt`,
   `log`, `log10`, `exp`, `pow`, `avg`, `stdev`). The `_cs` suffix on string operators stays: it is
   a short convention, not an abbreviated word. New functions and operators follow the rule.
-  *(Amended by D-078: the rule covers functions, string operators and generated columns; pipe
+  *(Amended by D-079: the rule covers functions, string operators and generated columns; pipe
   operators join words with hyphens.)*
 - **Functions renamed** (M2-42):
 
@@ -1691,13 +1691,13 @@ and let completion after `x.` list only the functions that take `x`'s type.
   name every KQL user knows, `if` and `iif` already point to it, and renaming it buys nothing.
   `ago` and `bin` stay: both are short real words. `mv-expand` becomes `mv_expand`, not `expand`:
   `expand` is two edits from `extend`, both would be common, and `mv_` keeps KQL's family prefix.
-  *(Amended by D-078: it stays `mv-expand`.)*
+  *(Amended by D-079: it stays `mv-expand`.)*
 - **Operators renamed** (M2-43): `startswith` → `starts_with`, `endswith` → `ends_with`, with their
   `!` and `_cs` forms; `getschema` → `get_schema`; `project-away`, `project-rename`,
   `project-reorder`, `make-series`, `mv-expand` → `project_away`, `project_rename`,
   `project_reorder`, `make_series`, `mv_expand`; and the planned string operators `hasprefix` and
   `hassuffix` become `has_prefix` and `has_suffix` (M2-06). `has`, `contains`, `matches regex`,
-  `has_any` and `has_all` are already words. *(Amended by D-078: pipe operators keep hyphens and
+  `has_any` and `has_all` are already words. *(Amended by D-079: pipe operators keep hyphens and
   `getschema` becomes `get-schema`; the rest of this bullet about hyphenated names no longer
   applies. The string-operator renames stand.)* With no hyphenated names left, D-026's joining rule
   leaves the grammar, LANGUAGE.md and the editor grammars. The parser still recognizes the adjacent
@@ -1794,7 +1794,7 @@ and let completion after `x.` list only the functions that take `x`'s type.
 
 **Migration.** Roughly 450 calls of renamed functions in about 120 files under `tests/cases/`,
 `examples/` and `docs/`, about 100 more in Rust tests and 10 in `web/`, about 465 operator uses
-(about 115 after D-078),
+(about 115 after D-079),
 and every call that moves to method form. Each task rewrites them with its own fixes, driven by a
 throwaway script that applies every machine-applicable fix and repeats until nothing changes; the
 script is not shipped. Expected sections are re-blessed and the diff is reviewed by hand. Prose
@@ -1807,7 +1807,45 @@ help with a receiver). Every task that adds or changes functions or operators (M
 M2-05, M2-06, M2-10, M2-20, M2-35, M2-36) waits for M2-44, so none runs alongside a rewrite and
 each writes new code in its final form.
 
-### D-078 — Pipe operators keep hyphens; amends D-077 (M2-43)
+### D-078 — VS Code results panel, Arrow `datascript/run` format, and keeping CLI wording in terminal mode (M3-06)
+**Accepted.**
+
+- **`datascript/run` adds `format: "arrow"` alongside `format: "text"` (default).** Asking for
+  `format: "arrow"` streams each query directly through `LimitedQueryStream::collect_arrow_ipc`
+  in `datascript-engine` (without buffering all `RecordBatch`es in memory) up to `maxRows`
+  (default `10_000` per D-066; `maxRows` outside `1..=1_000_000` is refused with `RequestFailed`,
+  matching D-056).
+  Each result carries its 0-based `statementIndex`, `sourceCount`, output `columns`, base64-encoded
+  Arrow IPC Stream bytes, row count, `truncated` flag, `durationMs`, resolved `RenderSpec`, and
+  per-result UTF-16 `JsonDiagnostic`s (`DS4060` when truncated, or a mid-stream runtime error).
+  `DS5001` ("charts are not drawn on the command line") is omitted because the panel draws charts.
+  Runtime errors are still published as LSP diagnostics on the document until the next edit, and
+  `$/cancelRequest` aborts the spawned query task identically to M3-05.
+- **Terminal mode keeps `Frontend::Run` / exact `ds run` parity.** Resolves the M3-05 carry-over
+  question: `datascript/run` with `format: "text"` keeps `Frontend::Run` (footer naming
+  `--max-rows` and `DS5001` naming "the command line") rather than adding a VS Code-specific
+  `Frontend` variant to `datascript_engine::printer`. `datascript-engine` and `datascript-lsp` are
+  editor-agnostic (used by Neovim, Helix, Emacs, and others, not only VS Code), so baking VS Code
+  setting names (`datascript.run.maxRows`) or "the results panel" into the core engine/LSP would
+  mislead other LSP clients and break the `ds run` parity contract (`lsp_run.rs`, D-056). In VS
+  Code, the results panel is now the default (`datascript.run.output: "panel"`, with
+  `datascript.run.panelMaxRows` defaulting to `10_000`), and `"terminal"` remains available for
+  users who want CLI-style `ds run` output.
+- **Component reuse without duplicating web dependencies.** The VS Code webview bundle
+  (`editors/vscode/dist/webview/{results.js,results.css}`) is built from `web/src/vscode/` via a
+  dedicated Vite IIFE config (`web/vite.vscode.config.ts`) invoked by `editors/vscode/scripts/build.mjs`,
+  reusing `CellResultsView`, `ArrowResultsGrid`, `ChartResultsView`, `KpiCardView`, and
+  `DiagnosticCard` directly from `web/src/components/`. `CellResultsView` gains opt-in
+  `showSingleResultStatus` (closing M4-09's carry-over without changing the web UI cell-header
+  layout), `fillHeight` (expanding grid/chart height to fill the panel), `focusFailingSubTab`
+  (auto-focusing the first failing sub-tab once a multi-statement run finishes with an error), and
+  `onExportChartFile` (routing PNG/SVG export through VS Code's native save dialog), plus a subtle
+  error icon (`data-has-error`) on failing sub-tabs in multi-statement runs. The webview syncs
+  dark/light theme from VS Code's `<body>` theme classes, inherits VS Code's UI and editor fonts
+  without shipping web font files, and runs under a strict nonce-based CSP (`default-src 'none'`).
+*(M3-06, 2026-12-04.)*
+
+### D-079 — Pipe operators keep hyphens; amends D-077 (M2-43)
 **Accepted.** D-077 applies to functions, string operators and generated columns, but not to the
 names of pipe operators (the name right after `|`). A pipe operator made of several words joins
 them with hyphens, as KQL does. *(Maintainer, 2026-12-05, before M2-43 started.)*
