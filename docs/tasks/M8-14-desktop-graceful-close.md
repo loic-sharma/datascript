@@ -24,10 +24,15 @@ window that closes and stops its server straight away can skip both.
 - **Files that can't be flushed:** `flushPendingSaveQueues` (`useSaveQueues.ts`) skips files in
   `conflict` or `error` and only reports that something is unsaved. The close dialog lists those
   files as well as a dirty Scratchpad, so closing never silently drops a conflicted or failed save.
+- **Await, then re-check.** `flushPendingSaveQueues()` (`useSaveQueues.ts`) starts flushes
+  without awaiting them. The close handshake awaits every flush it starts *and* any save already
+  in `saving`, then re-checks every queue: a file that was dirty when Close was clicked can end in
+  `conflict` (`409`) or `error`, and must then be listed in the dialog rather than dropped.
 - **No double prompt:** in the desktop app the in-app dialog replaces `beforeunload`'s browser
-  prompt. Don't call `preventDefault()` in `beforeunload` when `runtime.host` exists, and close the
-  window with `destroy()` once the user has confirmed, so WebView2/WebKitGTK never show a second
-  "Leave site?" dialog.
+  prompt. Skip `preventDefault()` in `beforeunload` only once the close handshake has approved the
+  close, and close the window with `destroy()`, so WebView2/WebKitGTK never show a second
+  "Leave site?" dialog. Until then `beforeunload` still guards a reload (`Cmd/Ctrl+R`, `F5`);
+  alternatively disable reload in the desktop webview and say so.
 - **Quitting the app** goes through one shared `request_quit()` flow: run the handshake for every
   workspace window (focusing any window that shows a dialog); if none is cancelled, set an
   `approved_exit` flag and call `app.exit(0)`. Callers: M8-16's custom Quit menu item (Tauri's

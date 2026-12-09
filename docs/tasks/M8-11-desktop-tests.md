@@ -1,7 +1,7 @@
 # M8-11 — Desktop tests
 
 **Status:** todo
-**Depends on:** M8-05
+**Depends on:** M8-05, M8-07
 **Crates:** `datascript-desktop`, CI
 **Diagnostic codes:** none
 
@@ -16,7 +16,9 @@ the server, `web/` or Tauri does not break the app silently.
   existing Playwright suite against the same embedded server setup. Linux CI needs `xvfb-run` and
   `webkit2gtk-driver`; Windows CI needs an `msedgedriver` matching the installed WebView2.
 - Set M8-07's single-instance opt-out, so a test run never hands its folder to an open copy of the
-  app (one test keeps single-instance on, with no other copy running, to cover it).
+  app (one test keeps single-instance on, with no other copy running, to cover it). Check which
+  OSes the plugin enforces single-instance on (on macOS a bundled `.app` may rely on
+  LaunchServices instead) and run that test only there.
 - Point `DATASCRIPT_CONFIG_DIR` at a temporary folder so tests never read or write a developer's
   real recent workspaces, window state or prefs.
 - Run the smoke test on every PR that touches `crates/datascript-desktop`, `crates/datascript-server`

@@ -22,9 +22,13 @@ If taken, split this first into (1) Rust IPC commands and streaming export and (
 - **Export:** with no HTTP server, M4-14's ticket download and M8-06's `on_download` hook no longer
   apply. `TauriRuntime.exportResult` asks Rust to show the save dialog and stream the result from
   the engine's writers straight to the chosen file, with no bytes passing through the page (D-066).
+  Write to a temporary file next to it and rename on success (delete it on error), so a failed
+  export never leaves a file that looks complete (WEB_UI.md §6).
   Chart downloads keep using `runtime.host.saveChartFile`.
 - The page is loaded from bundled assets, so the `remote.urls` capability and the in-process
-  server go away in desktop builds; keep the server for `ds ui`.
+  server go away in desktop builds; keep the server for `ds ui`. Revisit M8-03's
+  `frontendDist = web/dist-welcome/` split: the desktop app now bundles the full SPA itself, so
+  make sure it isn't also embedded through `datascript-server`'s `rust-embed`.
 - Sandbox, path checks, versioned saves and cancellation behave exactly as over HTTP; run the
   service-level tests from M8-02 and the M8-11 smoke test against the IPC path.
 - Update D-080 (Phase 2 taken) and WEB_UI.md §6.

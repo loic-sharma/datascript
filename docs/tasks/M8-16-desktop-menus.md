@@ -25,8 +25,14 @@ don't clash with the editor's.
 - **One path for each command:** a menu accelerator fires before the page's `keydown` handler, so
   menu commands must go through the same checks as `useGlobalShortcuts.ts` (`isReady`, open modal,
   active overlay, IME composition) and must not also run from the keyboard handler (no double
-  firing). Today that hook binds `Alt+W`/`Alt+N`; when `runtime.host` exists, the cheat sheet
+  firing). A menu callback gets no `KeyboardEvent`, so there is no `isComposing`: track
+  `compositionstart`/`compositionend` in the page to apply the IME guard. Today that hook binds `Alt+W`/`Alt+N`; when `runtime.host` exists, the cheat sheet
   (`ShortcutsCheatSheetModal.tsx`) and Command Palette show the desktop chords instead.
+- **Edit menu on macOS:** without the standard Edit items, `Cmd+C`/`V`/`X`/`A` stop working in
+  WKWebView; with Tauri's predefined Undo/Redo, `Cmd+Z`/`Cmd+Shift+Z` may go to the native
+  responder chain instead of CodeMirror or the notebook's own undo. Test copy, paste, select all,
+  undo and redo inside a CodeMirror cell and at notebook level, and use custom Undo/Redo items that
+  dispatch to the page if needed.
 - **macOS has one menu bar for the whole app:** disable workspace-only items (Save, Run, View,
   Close tab) when the welcome window or no window is focused.
 - Audit every accelerator against WEB_UI.md §5 and record the final table there.

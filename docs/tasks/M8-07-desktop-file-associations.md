@@ -33,9 +33,11 @@ the file's folder.
   workspaces" is skipped.
 - **Opening the tab:** the UI needs a way to be told "open this file", without a new desktop-only
   HTTP endpoint (guardrail 2). Do not use a query parameter on `launch_url()`: `auth.rs` answers
-  `GET /?token=` with a `302` to a bare `/`, which drops it. Instead, on mount the page asks
-  `runtime.host` for any pending file to open (the desktop side keeps it until asked), and windows
-  already open get M8-06's open-file event.
+  `GET /?token=` with a `302` to a bare `/`, which drops it. Instead, the desktop side keeps a
+  **queue** of pending files per window, and on mount the page drains it with
+  `runtime.host.takePendingOpenFiles()`. A second file opened while a new window is still loading
+  joins the queue instead of being lost. Once the page has mounted, further files arrive through
+  M8-06's open-file event.
 
 ## Acceptance criteria
 - [ ] Rust tests for the workspace-picking rule (nested workspaces, no match, path normalisation

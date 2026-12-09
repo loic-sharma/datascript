@@ -13,8 +13,8 @@ without changing how the UI talks to the engine. Native menus are M8-16.
 ## Scope
 - **`runtime.host`**: an optional object on the runtime (absent in `ds ui` and the WASM
   playground) with `openFolder()`, `revealInFileManager(path)`, `openExternal(url)`,
-  `chooseExportDestination(suggestedName)`, `saveChartFile(file)` (the existing `ChartExportFile`, `{ filename, mimeType, base64 }`), plus, for M8-07, an open-file event for windows already open and a mount-time
-  `takePendingOpenFile()` call.
+  `chooseExportDestination(suggestedName)`, `bindExportReservation(id, url)`, `saveChartFile(file)` (the existing `ChartExportFile`, `{ filename, mimeType, base64 }`), plus, for M8-07, an open-file event for windows already open and a mount-time
+  `takePendingOpenFiles()` call (a queue, M8-07).
   M8-14 adds a close-requested hook to the same object. Components check for it and hide or fall back when
   it is missing.
   It is separate from the engine-facing `Runtime` methods (guardrail 2, README § M8).
@@ -24,16 +24,25 @@ without changing how the UI talks to the engine. Native menus are M8-16.
   triggers `<a download>` on `/api/export/<ticket>` and resolves at once. In the desktop app:
   - **Choose the destination first.** When `runtime.host` exists, `exportResult()` first calls
     `runtime.host.chooseExportDestination(suggestedName)`. Rust shows the save dialog and keeps
-    the path in its own state; the page only learns "chosen" or "cancelled", never the path.
+    the path in its own state, keyed by an opaque `reservationId` that it returns; the page only
+    learns the id or "cancelled", never the path.
     Cancel ends the export with no `POST`. Choosing first keeps a slow dialog from eating the 60 s
     ticket and avoids blocking inside `on_download`. Suggest the same filename the server derives
     (share the derivation, or approximate it client-side).
-  - Then `POST` and `<a download>` as today. `WebviewWindowBuilder::on_download` (synchronous)
-    sets the destination from Rust state. Only accept downloads whose URL is the window's own
-    `http://127.0.0.1:<port>/api/export/…` and that match a pending chosen destination.
+  - Then `POST /api/export`. If it fails (diagnostics, `429`, disposed runtime), release the
+    reservation in `catch`/`finally`. If it succeeds, bind the reservation to the ticket's exact URL
+    (`runtime.host.bindExportReservation(reservationId, ticketUrl)`), then trigger `<a download>`.
+    `WebviewWindowBuilder::on_download` (synchronous) sets the destination only for a URL bound to
+    a reservation of this window (`http://127.0.0.1:<port>/api/export/…`); anything else is
+    refused. Several exports can run at once (`useCellExport.ts` allows one per
+    `(runId, statementIndex)`), so nothing is matched by "the next download". Reservations that
+    are never used expire.
   - **Reporting:** `useCellExport.ts` only hears mid-stream `exportFailed` events today. Rust
-    sends a `runtime.host` event on `DownloadEvent::Finished` (saved, or failed with a plain
-    reason such as a disk error), and `useCellExport` shows it.
+    sends a `runtime.host` event on `DownloadEvent::Finished` carrying the `reservationId` (saved,
+    or failed with a plain reason such as a disk error), so the page can match it to
+    `(runId, statementIndex)`. A mid-stream query error sends both `exportFailed` (with its
+    `CellDiagnostic`) and a failed `Finished`: the diagnostic wins, and the generic failure must
+    not overwrite it. In desktop mode the cell stays "exporting" until `Finished` arrives.
   - If M8-01 found a blocking dialog inside `on_download` safe on every OS, still prefer the flow
     above because of the ticket TTL. Do not hand an OS path to the
   page or to an HTTP endpoint (it would break guardrail 2 and the D-016 sandbox). Use what M8-01
@@ -61,6 +70,9 @@ without changing how the UI talks to the engine. Native menus are M8-16.
     today (e.g. `parse_workspace_path`, `verify_existing_dir` in `path_guard.rs`): export one
     documented public function that resolves and verifies a workspace-relative path, rather than
     copying the checks.
+- **Where users reach the bridge:** "Reveal in Finder" / "Show in File Explorer" in the File
+  Explorer's context menu for files and folders (`revealInFileManager`), and "Open Folder…" in the
+  Command Palette (`openFolder`; M8-16 adds the menu item). Hidden when `runtime.host` is absent.
 - Document the bridge in WEB_UI.md §6.
 
 ## Acceptance criteria

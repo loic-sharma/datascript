@@ -24,8 +24,10 @@ exports are split out to M8-15, which builds on this task.
   current version, too large, read-only with reason, invalid content, …) plus the plain-words
   message. The axum layer maps it to today's status codes and `ApiError` bodies. A unit test pins
   that mapping.
-- Watcher events (`WorkspaceChangedEvent`) are already transport-free; expose a subscribe method
-  on the service.
+- Watcher events (`WorkspaceChangedEvent`) are transport-free, but since M4-35 `watcher.rs` imports
+  `axum::http::HeaderMap` for `extract_client_id()` (the `x-datascript-client-id` header). Move the
+  header reading into the HTTP layer and pass `origin_client_id: Option<String>` to the service.
+  Expose a subscribe method on the service.
 - Auth, CSP, cookies, origin checks and static assets stay in the HTTP layer; they are not part of
   the service.
 - Public API: export the service type and its request/response types from `lib.rs` with doc
@@ -35,7 +37,7 @@ exports are split out to M8-15, which builds on this task.
 
 ## Constraints
 - Do not run in parallel with other tasks that edit `datascript-server` handlers or `ws.rs`
-  (today M4-07 and M3-11, and M8-03, M8-06, M8-07, which also change it).
+  (today M4-07, M4-37 and M3-11, and M8-03, M8-06, M8-07, which also change it).
 - If this turns out too large for one session, split it at the start (e.g. `files.rs` first, then
   `api.rs` and `ide.rs`) and add the new task to the index.
 - No behaviour change. If a test has to change, explain why in the PR.

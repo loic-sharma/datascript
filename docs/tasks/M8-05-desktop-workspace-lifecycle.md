@@ -39,8 +39,9 @@ workspaces open at once, each in its own window with its own server.
 - Reopen the last workspaces on launch (on by default; a setting to turn it off can come later).
   Not when the app was launched with an explicit folder argument (M8-03, used by M8-11's tests).
   On macOS a double-clicked file arrives as `RunEvent::Opened` after `setup()`, not in the
-  arguments, so decide whether to reopen only once that event has had its chance (e.g. after the
-  first `RunEvent::Ready`/`Resumed`), not inside `setup()`.
+  arguments, so decide whether to reopen only once that event has had its chance, not inside
+  `setup()`. `Opened` can even arrive after `RunEvent::Ready`; use the ordering M8-01 recorded
+  (e.g. wait briefly after `Ready` before reopening).
   Not when the app was launched to open a file (M8-07): then only that file's workspace opens.
   A folder that no longer exists is skipped (and marked in the recent list), not treated as a
   fatal startup error; if none remain, show the welcome window.

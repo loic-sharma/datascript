@@ -24,8 +24,9 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
   workspace's saved theme (`WorkspacePrefs.theme`; `system` follows the OS setting). The prefs
   module is private today, so add a small public getter to `datascript-server` rather than reading
   the prefs file directly. The welcome window (M8-05) follows the OS setting.
-- On window close: `serve_with_shutdown` finishes and the process exits. No orphan server. (M8-14
-  makes closing wait for pending saves.)
+- On window close: `serve_with_shutdown` finishes and the process exits. No orphan server. Stop the
+  server on `WindowEvent::Destroyed`, not `CloseRequested`, so M8-14 can keep it alive while the
+  page flushes its saves.
 - **Shutdown with open WebSockets:** axum's graceful shutdown waits for open connections, and
   `handle_socket` (`ws.rs`) only ends when the client closes the socket. Pass a shutdown signal into
   `handle_socket` so server shutdown cancels the connection's active runs, closes the socket and

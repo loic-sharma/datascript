@@ -1,7 +1,7 @@
 # M8-01 — Spike: Tauri 2 window over the in-process `ds ui` server
 
 **Status:** todo
-**Depends on:** M4-09
+**Depends on:** M4-09, M4-14
 **Crates:** `spikes/tauri-desktop` (throwaway; not a workspace member)
 **Diagnostic codes:** none
 
@@ -76,7 +76,13 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
     `127.0.0.1` (cookies ignore the port), and on macOS the app keeps running with no window, so
     stale cookies pile up over days. Check whether each workspace window can use an ephemeral data
     store (Tauri's `incognito` window option), which would also enforce D-080's storage rule, or
-    whether the cookie should be cleared on close. Input for M8-05.
+    whether the cookie should be cleared on close. Test with **two** workspace windows open at once:
+    on WebView2, `incognito` windows sharing the default data folder share one InPrivate profile
+    (and its cookies) until all of them close. Input for M8-05.
+  - **Clipboard and undo:** copy, paste and undo inside a CodeMirror cell work in each webview
+    with a minimal Edit menu (input for M8-16).
+  - **macOS file-open order:** on a cold launch from a double-clicked `.dsnb`, record whether
+    `RunEvent::Opened` arrives before or after `RunEvent::Ready` (input for M8-05 and M8-07).
   - **Closing with unsaved edits:** the UI flushes debounced auto-saves on `pagehide` with
     `fetch(…, { keepalive: true })` and warns about any unsaved work (pending saves, conflicted or
     failed saves, a dirty Scratchpad) on `beforeunload`
