@@ -34,6 +34,23 @@ import type {
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 /**
+ * HTTP request header identifying this browser window on mutating `/api/file` and `/api/dir`
+ * requests so `WS /api/ws` suppresses self-echoes while broadcasting changes to other windows
+ * (WEB_UI_WIRE.md §2, §3; M4-35).
+ */
+export const CLIENT_ID_HEADER = "X-DataScript-Client-Id";
+
+function generateClientId(): string {
+  if (
+    typeof globalThis.crypto !== "undefined" &&
+    typeof globalThis.crypto.randomUUID === "function"
+  ) {
+    return globalThis.crypto.randomUUID();
+  }
+  return `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/**
  * Browser `fetch(..., { keepalive: true })` enforces a 64 KiB body limit. Payloads larger than
  * this fall back to a regular request so `pagehide` unload flushes never throw `TypeError`.
  */
@@ -149,6 +166,8 @@ export interface ServerRuntimeOptions {
   wsOpenTimeoutMs?: number;
   /** Reconnect delay (ms or backoff fn) when `WS /api/ws` drops with active workspace subscribers. */
   wsReconnectDelayMs?: number | ((attempt: number) => number);
+  /** Optional per-window client identifier (defaults to a random UUID) for multi-window WS sync. */
+  clientId?: string;
 }
 
 interface ActiveRunEntry {
@@ -177,6 +196,8 @@ interface PendingExportListenerEntry {
  * {@link Runtime} implementation backed by the local `datascript-server` (`ds ui`) HTTP/WS API.
  */
 export class ServerRuntime implements Runtime {
+  /** Stable per-window client id sent via `?clientId=` on WS and `X-DataScript-Client-Id` on mutations. */
+  readonly clientId: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof globalThis.fetch;
   private readonly createWebSocketImpl: WebSocketFactory;
@@ -209,6 +230,7 @@ export class ServerRuntime implements Runtime {
   private disposed = false;
 
   constructor(options: ServerRuntimeOptions = {}) {
+    this.clientId = options.clientId ?? generateClientId();
     this.baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.createWebSocketImpl =
@@ -298,6 +320,7 @@ export class ServerRuntime implements Runtime {
   ): Promise<WriteResult> {
     return this.requestJson<WriteResult>("/api/file", {
       method: "PUT",
+      headers: { [CLIENT_ID_HEADER]: this.clientId },
       body: {
         ...doc,
         path,
@@ -313,6 +336,7 @@ export class ServerRuntime implements Runtime {
   ): Promise<FileEntry> {
     return this.requestJson<FileEntry>("/api/file", {
       method: "POST",
+      headers: { [CLIENT_ID_HEADER]: this.clientId },
       body: doc ? { ...doc, path } : { path },
     });
   }
@@ -320,6 +344,7 @@ export class ServerRuntime implements Runtime {
   async createDir(path: string): Promise<FileEntry> {
     return this.requestJson<FileEntry>("/api/dir", {
       method: "POST",
+      headers: { [CLIENT_ID_HEADER]: this.clientId },
       body: { path },
     });
   }
@@ -327,6 +352,7 @@ export class ServerRuntime implements Runtime {
   async renameFile(from: string, to: string): Promise<FileEntry> {
     return this.requestJson<FileEntry>("/api/file", {
       method: "PATCH",
+      headers: { [CLIENT_ID_HEADER]: this.clientId },
       body: { from, to },
     });
   }
@@ -335,6 +361,7 @@ export class ServerRuntime implements Runtime {
     const params = new URLSearchParams({ path });
     return this.requestJson<DeleteResult>(`/api/file?${params.toString()}`, {
       method: "DELETE",
+      headers: { [CLIENT_ID_HEADER]: this.clientId },
     });
   }
 
@@ -631,15 +658,16 @@ export class ServerRuntime implements Runtime {
   // ---------------------------------------------------------------------------
 
   private resolveWsUrl(): string {
+    const query = `?clientId=${encodeURIComponent(this.clientId)}`;
     if (this.baseUrl.length > 0) {
       const wsBase = this.baseUrl.replace(/^http(?=:)/i, "ws");
-      return `${wsBase}/api/ws`;
+      return `${wsBase}/api/ws${query}`;
     }
     if (typeof globalThis.location !== "undefined" && globalThis.location.host) {
       const proto = globalThis.location.protocol === "https:" ? "wss:" : "ws:";
-      return `${proto}//${globalThis.location.host}/api/ws`;
+      return `${proto}//${globalThis.location.host}/api/ws${query}`;
     }
-    return "ws://127.0.0.1/api/ws";
+    return `ws://127.0.0.1/api/ws${query}`;
   }
 
   private ensureSocket(): WebSocketLike | null {
@@ -1021,6 +1049,7 @@ export class ServerRuntime implements Runtime {
     path: string,
     options: {
       method: string;
+      headers?: Record<string, string>;
       body?: unknown;
       keepalive?: boolean;
       signal?: AbortSignal;
@@ -1033,6 +1062,7 @@ export class ServerRuntime implements Runtime {
     const url = `${this.baseUrl}${path}`;
     const headers: Record<string, string> = {
       Accept: "application/json",
+      ...options.headers,
     };
 
     const init: RequestInit = {

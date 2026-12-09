@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FileEntry, ListFilesOptions } from "../../runtime/index.ts";
+import {
+  RuntimeError,
+  type FileEntry,
+  type ListFilesOptions,
+} from "../../runtime/index.ts";
 import { useWorkspaceTree } from "../useWorkspaceTree.ts";
 import {
   createMockRuntime,
@@ -219,5 +223,141 @@ describe("useWorkspaceTree (renderHook)", () => {
     expect(
       result.current.entriesByDir["renamed/sub"]?.map((e) => e.path),
     ).toEqual(["renamed/sub/a.csv"]);
+  });
+
+  it("does not request removed directories when refreshDirsForChanges receives folder and child removals (M4-35)", async () => {
+    let deleted = false;
+    const listFiles = vi.fn(async (dir = ""): Promise<FileEntry[]> => {
+      if (!deleted) {
+        if (dir === "") return [dirEntry("shared_dir")];
+        if (dir === "shared_dir") return [dirEntry("shared_dir/sub")];
+        if (dir === "shared_dir/sub") return [dataEntry("shared_dir/sub/a.csv")];
+        return [];
+      }
+      if (dir === "") return [];
+      throw new Error(`unexpected listFiles on removed dir: ${dir}`);
+    });
+
+    const runtime = createMockRuntime({ listFiles });
+    const { result } = renderHook(
+      () => useWorkspaceTree({ runtime, showToast: vi.fn() }),
+      { reactStrictMode: true },
+    );
+
+    await act(async () => {
+      await result.current.scanWorkspaceTree();
+    });
+    listFiles.mockClear();
+
+    deleted = true;
+    await act(async () => {
+      await result.current.refreshDirsForChanges([
+        { path: "shared_dir", kind: "removed" },
+        { path: "shared_dir/sub", kind: "removed" },
+        { path: "shared_dir/sub/a.csv", kind: "removed" },
+      ]);
+    });
+
+    expect(listFiles).toHaveBeenCalledTimes(1);
+    expect(listFiles).toHaveBeenCalledWith("", { includeHidden: false });
+    expect(result.current.entriesByDir["shared_dir"]).toBeUndefined();
+    expect(result.current.entriesByDir["shared_dir/sub"]).toBeUndefined();
+  });
+
+  it("evicts cached dirs in refreshDirs on not_found, forbidden, and bad_request errors while keeping them on transient errors", async () => {
+    const dirModes: Record<string, "ok" | "timeout" | "server_error" | "not_found" | "forbidden" | "bad_request"> = {
+      notebooks: "ok",
+      symlinked: "ok",
+      replaced_by_file: "ok",
+    };
+    const listFiles = vi.fn(async (dir = ""): Promise<FileEntry[]> => {
+      if (dir === "") {
+        return [
+          dirEntry("notebooks"),
+          dirEntry("symlinked"),
+          dirEntry("replaced_by_file"),
+        ];
+      }
+      if (dir === "symlinked/nested") {
+        return [dataEntry("symlinked/nested/b.csv")];
+      }
+      const mode = dirModes[dir];
+      if (mode === "timeout") {
+        throw new RuntimeError("timeout", "Request timed out");
+      }
+      if (mode === "server_error") {
+        throw new RuntimeError("server_error", "Internal server error", {
+          status: 500,
+        });
+      }
+      if (mode === "not_found") {
+        throw new RuntimeError("not_found", `directory \`${dir}\` does not exist`, {
+          status: 404,
+        });
+      }
+      if (mode === "forbidden") {
+        throw new RuntimeError("forbidden", `symlinks are not allowed: \`${dir}\``, {
+          status: 403,
+        });
+      }
+      if (mode === "bad_request") {
+        throw new RuntimeError("bad_request", `path \`${dir}\` is not a directory`, {
+          status: 400,
+        });
+      }
+      if (dir === "notebooks") return [dataEntry("notebooks/a.csv")];
+      if (dir === "symlinked") return [dirEntry("symlinked/nested")];
+      if (dir === "replaced_by_file") return [dataEntry("replaced_by_file/c.csv")];
+      return [];
+    });
+
+    const runtime = createMockRuntime({ listFiles });
+    const { result } = renderHook(
+      () => useWorkspaceTree({ runtime, showToast: vi.fn() }),
+      { reactStrictMode: true },
+    );
+
+    await act(async () => {
+      await result.current.scanWorkspaceTree();
+    });
+    expect(result.current.entriesByDir["notebooks"]?.map((e) => e.path)).toEqual([
+      "notebooks/a.csv",
+    ]);
+    expect(result.current.entriesByDir["symlinked/nested"]?.map((e) => e.path)).toEqual([
+      "symlinked/nested/b.csv",
+    ]);
+    expect(result.current.entriesByDir["replaced_by_file"]?.map((e) => e.path)).toEqual([
+      "replaced_by_file/c.csv",
+    ]);
+
+    // Transient timeout and 5xx errors must keep the existing cached listing intact.
+    dirModes.notebooks = "timeout";
+    await act(async () => {
+      await result.current.refreshDirs(["notebooks"]);
+    });
+    expect(result.current.entriesByDir["notebooks"]?.map((e) => e.path)).toEqual([
+      "notebooks/a.csv",
+    ]);
+
+    dirModes.notebooks = "server_error";
+    await act(async () => {
+      await result.current.refreshDirs(["notebooks"]);
+    });
+    expect(result.current.entriesByDir["notebooks"]?.map((e) => e.path)).toEqual([
+      "notebooks/a.csv",
+    ]);
+
+    // Genuine 404 not_found, 403 forbidden (e.g. symlink), and 400 bad_request (e.g. replaced
+    // by a regular file) must evict the directory and any cached descendants.
+    dirModes.notebooks = "not_found";
+    dirModes.symlinked = "forbidden";
+    dirModes.replaced_by_file = "bad_request";
+    await act(async () => {
+      await result.current.refreshDirs(["notebooks", "symlinked", "replaced_by_file"]);
+    });
+    expect(result.current.entriesByDir["notebooks"]).toBeUndefined();
+    expect(result.current.entriesByDir["symlinked"]).toBeUndefined();
+    expect(result.current.entriesByDir["symlinked/nested"]).toBeUndefined();
+    expect(result.current.entriesByDir["replaced_by_file"]).toBeUndefined();
   });
 });

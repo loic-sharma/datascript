@@ -12,8 +12,9 @@ use arrow_array::RecordBatch;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::SchemaRef;
 use axum::Json;
-use axum::extract::State;
+use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use datascript_compiler::ir::RenderSpec;
@@ -32,7 +33,7 @@ use crate::api::{ApiError, SchemaColumn};
 use crate::auth::constant_time_eq;
 use crate::export::ExportFailedEvent;
 use crate::path_guard::{PathError, resolve_notebook_base_dir};
-use crate::watcher::WorkspaceChangedEvent;
+use crate::watcher::{WorkspaceChangedEvent, normalize_client_id};
 
 /// Capacity of the per-connection outbound WebSocket message channel. Bounds memory under slow
 /// consumers while still allowing `cancel` messages to abort active query tasks immediately.
@@ -162,8 +163,8 @@ pub enum WsServerMessage {
     /// Emitted after `cancel` aborts an active run and drops its `RunStream`.
     #[serde(rename_all = "camelCase")]
     Cancelled { run_id: String },
-    /// Broadcast when files or directories under the workspace root change externally (excludes
-    /// the server's own `PUT`/`POST` saves).
+    /// Broadcast when workspace files change externally or via another window's server mutation
+    /// (suppressed for the originating client when `?clientId=` matches `X-DataScript-Client-Id`).
     WorkspaceChanged(WorkspaceChangedEvent),
     /// Broadcast when a `GET /api/export/<ticket>` download fails mid-stream after `200` headers
     /// were already sent (WEB_UI.md §6, M4-14).
@@ -249,10 +250,21 @@ struct ActiveRun {
     terminal_sent: Arc<AtomicBool>,
 }
 
+/// Optional query parameters on `GET /api/ws`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WsConnectQuery {
+    /// Per-window client identifier matched against `X-DataScript-Client-Id` on mutating HTTP
+    /// requests so this socket does not echo its own mutations while other windows receive them.
+    #[serde(default)]
+    client_id: Option<String>,
+}
+
 /// `GET /api/ws` — upgrades an authenticated, same-origin request to a multiplexed WebSocket.
 pub(crate) async fn ws_handler(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    query: Result<Query<WsConnectQuery>, QueryRejection>,
     ws: WebSocketUpgrade,
 ) -> Response {
     // Defense in depth: `require_api_auth` already checks cookie + Origin on `/ws`; re-verify
@@ -273,10 +285,19 @@ pub(crate) async fn ws_handler(
         )
             .into_response();
     };
-    ws.on_upgrade(move |socket| handle_socket(socket, state, session_id))
+    let client_id = query
+        .ok()
+        .and_then(|Query(q)| q.client_id)
+        .and_then(|raw| normalize_client_id(&raw));
+    ws.on_upgrade(move |socket| handle_socket(socket, state, session_id, client_id))
 }
 
-async fn handle_socket(socket: WebSocket, state: Arc<AppState>, session_id: String) {
+async fn handle_socket(
+    socket: WebSocket,
+    state: Arc<AppState>,
+    session_id: String,
+    client_id: Option<String>,
+) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(OUTBOUND_CHANNEL_CAPACITY);
 
@@ -300,7 +321,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, session_id: Stri
                 }
                 watch_ev = workspace_rx.recv(), if workspace_open => {
                     let event = match watch_ev {
-                        Ok(event) => event,
+                        Ok(broadcast_ev) => match broadcast_ev.for_client(client_id.as_deref()) {
+                            Some(event) => event,
+                            None => continue,
+                        },
                         Err(broadcast::error::RecvError::Lagged(_)) => WorkspaceChangedEvent {
                             changes: Vec::new(),
                             rescan: true,

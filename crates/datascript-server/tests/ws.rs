@@ -16,9 +16,9 @@ use datascript_datafusion::DataFusionEngine;
 use datascript_diagnostics::{Diagnostic, Severity};
 use datascript_engine::{Engine, ExecContext, ResultStream, Session, SystemClock};
 use datascript_server::{
-    BoundServer, DEFAULT_ROW_LIMIT, FileChangeKind, FileDocument, MAX_CONCURRENT_RUNS, RunMode,
-    ServerConfig, WorkspaceChangedEvent, WriteResult, WsBatchHeader, WsClientMessage, WsRunRequest,
-    WsServerMessage, decode_batch_frame,
+    BoundServer, CLIENT_ID_HEADER, DEFAULT_ROW_LIMIT, FileChangeKind, FileDocument,
+    MAX_CONCURRENT_RUNS, RunMode, ServerConfig, WorkspaceChangedEvent, WriteResult, WsBatchHeader,
+    WsClientMessage, WsRunRequest, WsServerMessage, decode_batch_frame,
 };
 use futures::{SinkExt, StreamExt};
 use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
@@ -115,7 +115,20 @@ impl TestServer {
         cookie: Option<&str>,
         origin: Option<&str>,
     ) -> Result<WsConn, WsError> {
-        let mut req = self.ws_url().into_client_request().unwrap();
+        self.connect_ws_with_client_id(cookie, origin, None).await
+    }
+
+    async fn connect_ws_with_client_id(
+        &self,
+        cookie: Option<&str>,
+        origin: Option<&str>,
+        client_id: Option<&str>,
+    ) -> Result<WsConn, WsError> {
+        let url = match client_id {
+            Some(id) => format!("{}?clientId={id}", self.ws_url()),
+            None => self.ws_url(),
+        };
+        let mut req = url.into_client_request().unwrap();
         if let Some(c) = cookie {
             req.headers_mut()
                 .insert("cookie", HeaderValue::from_str(c).unwrap());
@@ -1483,8 +1496,9 @@ async fn file_watcher_invalidates_schema_cache_and_suppresses_server_own_saves()
 
     let server = TestServer::start(&root, tmp.path().join("cfg")).await;
     let (cookie, client) = server.sign_in().await;
+    let client_id = "win-own-saves";
     let mut ws = server
-        .connect_ws(Some(&cookie), Some(&server.origin()))
+        .connect_ws_with_client_id(Some(&cookie), Some(&server.origin()), Some(client_id))
         .await
         .unwrap();
 
@@ -1573,6 +1587,7 @@ async fn file_watcher_invalidates_schema_cache_and_suppresses_server_own_saves()
     let put_resp = client
         .put(server.url("/api/file"))
         .header(ORIGIN, server.origin())
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({
             "path": "notebooks/auto.dsnb",
             "expectedVersion": doc.version,
@@ -1654,6 +1669,7 @@ async fn file_watcher_invalidates_schema_cache_and_suppresses_server_own_saves()
     let post_resp = client
         .post(server.url("/api/file"))
         .header(ORIGIN, server.origin())
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({
             "path": "notebooks/created.dsnb",
             "cells": [Cell::datascript("let x = 1;")],
@@ -1757,6 +1773,7 @@ async fn file_watcher_invalidates_schema_cache_and_suppresses_server_own_saves()
     let txt_put = client
         .put(server.url("/api/file"))
         .header(ORIGIN, server.origin())
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({
             "path": "sentinel.txt",
             "expectedVersion": txt_doc.version,
@@ -1854,8 +1871,9 @@ async fn workspace_watcher_filters_venv_and_skips_hashing_readonly_text_files() 
 
     let server = TestServer::start(&root, tmp.path().join("cfg")).await;
     let (cookie, client) = server.sign_in().await;
+    let client_id = "win-venv-test";
     let mut ws = server
-        .connect_ws(Some(&cookie), Some(&server.origin()))
+        .connect_ws_with_client_id(Some(&cookie), Some(&server.origin()), Some(client_id))
         .await
         .unwrap();
 
@@ -1980,6 +1998,7 @@ async fn workspace_watcher_filters_venv_and_skips_hashing_readonly_text_files() 
     let put_resp = client
         .put(server.url("/api/file"))
         .header(ORIGIN, server.origin())
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({
             "path": "README.md",
             "expectedVersion": md_doc.version,
@@ -2575,8 +2594,9 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
     let server = TestServer::start(&root, tmp.path().join("cfg")).await;
     let (cookie, client) = server.sign_in().await;
     let origin = server.origin();
+    let client_id = "win-m4-16";
     let mut ws = server
-        .connect_ws(Some(&cookie), Some(&origin))
+        .connect_ws_with_client_id(Some(&cookie), Some(&origin), Some(client_id))
         .await
         .expect("connect ws");
 
@@ -2588,6 +2608,7 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
     let mk = client
         .post(server.url("/api/dir"))
         .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({ "path": "own_dir" }))
         .send()
         .await
@@ -2597,6 +2618,7 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
     let mk_file = client
         .post(server.url("/api/file"))
         .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({
             "path": "own_dir/draft.dsnb",
             "cells": [{ "kind": "datascript", "text": "let a = 1;" }]
@@ -2609,6 +2631,7 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
     let mv_file = client
         .patch(server.url("/api/file"))
         .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({ "from": "own_dir/draft.dsnb", "to": "own_dir/final.dsnb" }))
         .send()
         .await
@@ -2618,6 +2641,7 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
     let mv_dir = client
         .patch(server.url("/api/file"))
         .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({ "from": "own_dir", "to": "own_dir_renamed" }))
         .send()
         .await
@@ -2627,6 +2651,7 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
     let rm_dir = client
         .delete(server.url("/api/file"))
         .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, client_id)
         .query(&[("path", "own_dir_renamed")])
         .send()
         .await
@@ -2668,6 +2693,316 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
             "server-initiated path `{own}` must not be broadcast as external; seen={seen_paths:?}"
         );
     }
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn m4_35_multi_window_broadcasts_mutations_to_other_clients_only() {
+    // Start with an empty workspace so macOS FSEvents cannot replay pre-watch setup files
+    // (`data/`, `notebooks/`, etc.) onto freshly connected WebSockets ahead of the server events.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("workspace");
+    std::fs::create_dir_all(&root).unwrap();
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, client) = server.sign_in().await;
+    let origin = server.origin();
+
+    let mut ws_a = server
+        .connect_ws_with_client_id(Some(&cookie), Some(&origin), Some("win-a"))
+        .await
+        .expect("connect ws_a");
+    let mut ws_b = server
+        .connect_ws_with_client_id(Some(&cookie), Some(&origin), Some("win-b"))
+        .await
+        .expect("connect ws_b");
+
+    // Allow the OS recursive watcher a brief moment to settle before mutations.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // 1. Window A creates a folder -> Window B receives `created` for `shared_dir`.
+    let mk_dir = client
+        .post(server.url("/api/dir"))
+        .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, "win-a")
+        .json(&json!({ "path": "shared_dir" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mk_dir.status(), StatusCode::CREATED);
+
+    let ev_dir = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.changes.iter().any(|c| c.path == "shared_dir")
+    })
+    .await
+    .pop()
+    .unwrap();
+    assert_eq!(ev_dir.changes.len(), 1);
+    assert_eq!(ev_dir.changes[0].path, "shared_dir");
+    assert_eq!(ev_dir.changes[0].kind, FileChangeKind::Created);
+
+    // 2. Window A creates a notebook inside `shared_dir` -> Window B receives `created` with version.
+    let mk_file = client
+        .post(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, "win-a")
+        .json(&json!({
+            "path": "shared_dir/draft.dsnb",
+            "cells": [{ "kind": "datascript", "text": "let a = 1;" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mk_file.status(), StatusCode::CREATED);
+    let created_entry: serde_json::Value = mk_file.json().await.unwrap();
+    let v1 = created_entry["version"].as_str().unwrap().to_owned();
+
+    let ev_create = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.changes.iter().any(|c| c.path == "shared_dir/draft.dsnb")
+    })
+    .await
+    .pop()
+    .unwrap();
+    assert_eq!(ev_create.changes.len(), 1);
+    assert_eq!(ev_create.changes[0].path, "shared_dir/draft.dsnb");
+    assert_eq!(ev_create.changes[0].kind, FileChangeKind::Created);
+    assert_eq!(ev_create.changes[0].version.as_deref(), Some(v1.as_str()));
+
+    // 3. Window A saves the notebook -> Window B receives `modified` with the new version.
+    let put_file = client
+        .put(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, "win-a")
+        .json(&json!({
+            "path": "shared_dir/draft.dsnb",
+            "expectedVersion": v1,
+            "cells": [{ "kind": "datascript", "text": "let a = 2;" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_file.status(), StatusCode::OK);
+    let write_res: WriteResult = put_file.json().await.unwrap();
+
+    let ev_put = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.changes.iter().any(|c| c.path == "shared_dir/draft.dsnb")
+    })
+    .await
+    .pop()
+    .unwrap();
+    assert_eq!(ev_put.changes.len(), 1);
+    assert_eq!(ev_put.changes[0].path, "shared_dir/draft.dsnb");
+    assert_eq!(ev_put.changes[0].kind, FileChangeKind::Modified);
+    assert_eq!(
+        ev_put.changes[0].version.as_deref(),
+        Some(write_res.version.as_str())
+    );
+
+    // 4. Window A renames the file -> Window B receives `removed` old path + `created` new path.
+    let mv_file = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, "win-a")
+        .json(&json!({ "from": "shared_dir/draft.dsnb", "to": "shared_dir/final.dsnb" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mv_file.status(), StatusCode::OK);
+
+    let ev_mv_file = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.changes.iter().any(|c| c.path == "shared_dir/final.dsnb")
+    })
+    .await
+    .pop()
+    .unwrap();
+    let mv_summary: Vec<(&str, FileChangeKind)> = ev_mv_file
+        .changes
+        .iter()
+        .map(|c| (c.path.as_str(), c.kind))
+        .collect();
+    assert_eq!(
+        mv_summary,
+        vec![
+            ("shared_dir/draft.dsnb", FileChangeKind::Removed),
+            ("shared_dir/final.dsnb", FileChangeKind::Created),
+        ]
+    );
+
+    // 5. Window A renames the folder -> Window B receives old folder + nested file removed and
+    //    new folder + nested file created.
+    let mv_dir = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, "win-a")
+        .json(&json!({ "from": "shared_dir", "to": "moved_dir" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mv_dir.status(), StatusCode::OK);
+
+    let ev_mv_dir = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.changes.iter().any(|c| c.path == "moved_dir")
+    })
+    .await
+    .pop()
+    .unwrap();
+    let dir_mv_summary: Vec<(&str, FileChangeKind)> = ev_mv_dir
+        .changes
+        .iter()
+        .map(|c| (c.path.as_str(), c.kind))
+        .collect();
+    assert_eq!(
+        dir_mv_summary,
+        vec![
+            ("moved_dir", FileChangeKind::Created),
+            ("moved_dir/final.dsnb", FileChangeKind::Created),
+            ("shared_dir", FileChangeKind::Removed),
+            ("shared_dir/final.dsnb", FileChangeKind::Removed),
+        ]
+    );
+
+    // 6. Window A deletes the folder -> Window B receives `removed` for both file and folder.
+    let rm_dir = client
+        .delete(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, "win-a")
+        .query(&[("path", "moved_dir")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rm_dir.status(), StatusCode::OK);
+
+    let ev_rm_dir = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.changes
+            .iter()
+            .any(|c| c.path == "moved_dir" && c.kind == FileChangeKind::Removed)
+    })
+    .await
+    .pop()
+    .unwrap();
+    let rm_summary: Vec<(&str, FileChangeKind)> = ev_rm_dir
+        .changes
+        .iter()
+        .map(|c| (c.path.as_str(), c.kind))
+        .collect();
+    assert_eq!(
+        rm_summary,
+        vec![
+            ("moved_dir", FileChangeKind::Removed),
+            ("moved_dir/final.dsnb", FileChangeKind::Removed),
+        ]
+    );
+
+    // 7. Wait past the OS watcher's coalesce window, then write an external marker file on disk.
+    //    Both Window A and Window B must receive `external_sync.ds`, while Window A must have
+    //    received NONE of its own server mutations.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::write(root.join("external_sync.ds"), "let ext = 1;\n").unwrap();
+
+    let mut seen_a = Vec::new();
+    let deadline_a = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let rem = deadline_a.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !rem.is_zero(),
+            "timed out waiting for external_sync.ds on ws_a; seen={seen_a:?}"
+        );
+        if let Frame::Json(WsServerMessage::WorkspaceChanged(ev)) = recv_frame(&mut ws_a, rem).await
+        {
+            for c in ev.changes {
+                seen_a.push(c.path);
+            }
+            if seen_a.iter().any(|p| p == "external_sync.ds") {
+                break;
+            }
+        }
+    }
+    for own in [
+        "shared_dir",
+        "shared_dir/draft.dsnb",
+        "shared_dir/final.dsnb",
+        "moved_dir",
+        "moved_dir/final.dsnb",
+    ] {
+        assert!(
+            !seen_a.iter().any(|p| p == own),
+            "originating client ws_a must not receive its own mutation `{own}`; seen={seen_a:?}"
+        );
+    }
+
+    let mut seen_b = Vec::new();
+    let deadline_b = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let rem = deadline_b.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !rem.is_zero(),
+            "timed out waiting for external_sync.ds on ws_b; seen={seen_b:?}"
+        );
+        if let Frame::Json(WsServerMessage::WorkspaceChanged(ev)) = recv_frame(&mut ws_b, rem).await
+        {
+            for c in ev.changes {
+                seen_b.push(c.path);
+            }
+            if seen_b.iter().any(|p| p == "external_sync.ds") {
+                break;
+            }
+        }
+    }
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn m4_35_headerless_mutation_broadcasts_to_unnamed_ws_client() {
+    // Use an empty workspace and create the target file via the server API before connecting the
+    // WebSocket so macOS FSEvents cannot replay pre-watch disk writes ahead of the DELETE event.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("workspace");
+    std::fs::create_dir_all(&root).unwrap();
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, client) = server.sign_in().await;
+    let origin = server.origin();
+
+    let create = client
+        .post(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({
+            "path": "script_target.dsnb",
+            "cells": [{ "kind": "datascript", "text": "print 1" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create.status(), StatusCode::CREATED);
+
+    // Connect a WebSocket without `?clientId=`.
+    let mut ws = server
+        .connect_ws(Some(&cookie), Some(&origin))
+        .await
+        .expect("connect unnamed ws");
+
+    // Send a DELETE without `X-DataScript-Client-Id` (e.g. an external script/curl caller).
+    let rm = client
+        .delete(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .query(&[("path", "script_target.dsnb")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rm.status(), StatusCode::OK);
+
+    // The unnamed socket must still receive the `removed` event (None != None for suppression).
+    let ev = recv_workspace_change_matching(&mut ws, Duration::from_secs(3), |ev| {
+        ev.changes
+            .iter()
+            .any(|c| c.path == "script_target.dsnb" && c.kind == FileChangeKind::Removed)
+    })
+    .await
+    .pop()
+    .unwrap();
+    assert_eq!(ev.changes.len(), 1);
+    assert_eq!(ev.changes[0].path, "script_target.dsnb");
+    assert_eq!(ev.changes[0].kind, FileChangeKind::Removed);
 
     server.stop().await;
 }

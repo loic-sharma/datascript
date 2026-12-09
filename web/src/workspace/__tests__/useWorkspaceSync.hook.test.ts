@@ -5,12 +5,14 @@ import {
   FileSaveQueue,
   RuntimeError,
   type FileDocument,
+  type FileEntry,
   type SubscribeWorkspaceOptions,
   type WorkspaceEvent,
 } from "../../runtime/index.ts";
 import { useWorkspaceSync } from "../useWorkspaceSync.ts";
+import { useWorkspaceTree } from "../useWorkspaceTree.ts";
 import type { OpenTab } from "../types.ts";
-import { makeDeferred } from "./hookTestUtils.ts";
+import { createMockRuntime, makeDeferred } from "./hookTestUtils.ts";
 
 function makeOpenNotebookTab(id: string, path: string): OpenTab {
   return {
@@ -131,6 +133,360 @@ describe("useWorkspaceSync — cold-start race handling (M4-09 carry-over)", () 
       capturedOnOpen?.();
     });
     expect(scanWorkspaceTree).not.toHaveBeenCalled();
+  });
+
+  it("runs a scoped catch-up refresh when WS /api/ws opens mid-initial-scan after a folder was already listed (M4-35)", async () => {
+    let capturedOnOpen: (() => void) | undefined;
+    const subscribeWorkspace = vi.fn(
+      (
+        _onEvent: (ev: WorkspaceEvent) => void,
+        options?: SubscribeWorkspaceOptions,
+      ) => {
+        capturedOnOpen = options?.onOpen;
+        return () => {};
+      },
+    );
+
+    const scanWorkspaceTree = vi.fn(async () => {});
+    const refreshDirs = vi.fn(async () => {});
+    const triggerImmediateCheck = vi.fn();
+    let finishListener: ((completed: boolean) => void) | undefined;
+    const onInitialScanFinish = vi.fn(
+      (listener: (completed: boolean) => void) => {
+        finishListener = listener;
+        return () => {
+          finishListener = undefined;
+        };
+      },
+    );
+
+    const tabsRef = { current: [] as OpenTab[] };
+    const activeTabIdRef = { current: "tab-1" };
+
+    renderHook(() =>
+      useWorkspaceSync({
+        runtime: { subscribeWorkspace, readFile: vi.fn() },
+        enabled: true,
+        tabsRef,
+        activeTabIdRef,
+        saveQueues: { get: () => undefined },
+        scanWorkspaceTree,
+        refreshDirs,
+        refreshDirsForChanges: vi.fn(async () => {}),
+        triggerImmediateCheck,
+        hasInitialScanCompleted: () => false,
+        getInitialScanListedDirs: () => ["", "notebooks"],
+        onInitialScanFinish,
+      }),
+    );
+
+    // WS opens while initial scan is still running after "" and "notebooks" were already listed.
+    act(() => {
+      capturedOnOpen?.();
+    });
+    expect(onInitialScanFinish).toHaveBeenCalledTimes(1);
+    expect(refreshDirs).not.toHaveBeenCalled();
+    expect(scanWorkspaceTree).not.toHaveBeenCalled();
+
+    // Once the initial scan finishes, only the pre-open folders are refreshed and live check reruns.
+    act(() => {
+      finishListener?.(true);
+    });
+    expect(refreshDirs).toHaveBeenCalledTimes(1);
+    expect(refreshDirs).toHaveBeenCalledWith(["", "notebooks"]);
+    expect(scanWorkspaceTree).not.toHaveBeenCalled();
+    expect(triggerImmediateCheck).toHaveBeenCalledWith("tab-1");
+  });
+
+  it("skips mid-scan catch-up if the initial scan is superseded or the hook unmounts before it finishes (M4-35)", () => {
+    let capturedOnOpen: (() => void) | undefined;
+    const subscribeWorkspace = vi.fn(
+      (
+        _onEvent: (ev: WorkspaceEvent) => void,
+        options?: SubscribeWorkspaceOptions,
+      ) => {
+        capturedOnOpen = options?.onOpen;
+        return () => {};
+      },
+    );
+
+    const refreshDirs = vi.fn(async () => {});
+    const triggerImmediateCheck = vi.fn();
+    let finishListener: ((completed: boolean) => void) | undefined;
+    const onInitialScanFinish = vi.fn(
+      (listener: (completed: boolean) => void) => {
+        finishListener = listener;
+        return () => {
+          finishListener = undefined;
+        };
+      },
+    );
+
+    const tabsRef = { current: [] as OpenTab[] };
+    const activeTabIdRef = { current: "tab-1" };
+
+    const { unmount } = renderHook(() =>
+      useWorkspaceSync({
+        runtime: { subscribeWorkspace, readFile: vi.fn() },
+        enabled: true,
+        tabsRef,
+        activeTabIdRef,
+        saveQueues: { get: () => undefined },
+        scanWorkspaceTree: vi.fn(async () => {}),
+        refreshDirs,
+        refreshDirsForChanges: vi.fn(async () => {}),
+        triggerImmediateCheck,
+        hasInitialScanCompleted: () => false,
+        getInitialScanListedDirs: () => [""],
+        onInitialScanFinish,
+      }),
+    );
+
+    act(() => {
+      capturedOnOpen?.();
+    });
+    expect(finishListener).toBeDefined();
+
+    // Superseded initial scan (`completed = false`) -> no catch-up refresh.
+    act(() => {
+      finishListener?.(false);
+    });
+    expect(refreshDirs).not.toHaveBeenCalled();
+    expect(triggerImmediateCheck).not.toHaveBeenCalled();
+
+    unmount();
+
+    // Unmounting while a mid-scan catch-up is still pending must unsubscribe and never fire.
+    let pendingListener: ((completed: boolean) => void) | undefined;
+    const unsubscribeSpy = vi.fn(() => {
+      pendingListener = undefined;
+    });
+    const onFinishPending = vi.fn((listener: (completed: boolean) => void) => {
+      pendingListener = listener;
+      return unsubscribeSpy;
+    });
+    let unmountOnOpen: (() => void) | undefined;
+    const unmountHook = renderHook(() =>
+      useWorkspaceSync({
+        runtime: {
+          subscribeWorkspace: (_onEvent, options) => {
+            unmountOnOpen = options?.onOpen;
+            return () => {};
+          },
+          readFile: vi.fn(),
+        },
+        enabled: true,
+        tabsRef,
+        activeTabIdRef,
+        saveQueues: { get: () => undefined },
+        scanWorkspaceTree: vi.fn(async () => {}),
+        refreshDirs,
+        refreshDirsForChanges: vi.fn(async () => {}),
+        triggerImmediateCheck,
+        hasInitialScanCompleted: () => false,
+        getInitialScanListedDirs: () => [""],
+        onInitialScanFinish: onFinishPending,
+      }),
+    );
+
+    act(() => {
+      unmountOnOpen?.();
+    });
+    expect(pendingListener).toBeDefined();
+
+    // Unmount BEFORE the scan finishes -> unsubscribe runs and a stray callback is ignored.
+    const capturedListener = pendingListener;
+    unmountHook.unmount();
+    expect(unsubscribeSpy).toHaveBeenCalledTimes(1);
+    expect(pendingListener).toBeUndefined();
+    capturedListener?.(true);
+    expect(refreshDirs).not.toHaveBeenCalled();
+    expect(triggerImmediateCheck).not.toHaveBeenCalled();
+  });
+
+  it("closes the mid-scan cold-start gap end-to-end with useWorkspaceTree without double-scanning normal startup (M4-35)", async () => {
+    const dirEntry = (path: string): FileEntry => ({
+      name: path.split("/").pop() ?? path,
+      path,
+      kind: "directory",
+      isHidden: false,
+    });
+    const nbEntry = (path: string): FileEntry => ({
+      name: path.split("/").pop() ?? path,
+      path,
+      kind: "notebook",
+      sizeBytes: 10,
+      isHidden: false,
+    });
+
+    // Scenario A: WS opens mid-initial-scan AFTER "" and "notebooks" were listed while "data" is
+    // already in flight (and "data/child" has not been queried yet); files created in "notebooks"
+    // or "data" during that window must be discovered on catch-up without re-listing "data/child".
+    const dataDeferred = makeDeferred<FileEntry[]>();
+    let midScanFilesCreated = false;
+    let dataCallCount = 0;
+    const listCalls: string[] = [];
+    const listFiles = vi.fn(async (dir = ""): Promise<FileEntry[]> => {
+      listCalls.push(dir);
+      if (dir === "") {
+        return [dirEntry("notebooks"), dirEntry("data")];
+      }
+      if (dir === "notebooks") {
+        return midScanFilesCreated
+          ? [nbEntry("notebooks/existing.dsnb"), nbEntry("notebooks/created_mid_scan.dsnb")]
+          : [nbEntry("notebooks/existing.dsnb")];
+      }
+      if (dir === "data") {
+        dataCallCount += 1;
+        if (dataCallCount === 1) {
+          return dataDeferred.promise;
+        }
+        return [dirEntry("data/child"), nbEntry("data/created_while_inflight.dsnb")];
+      }
+      if (dir === "data/child") {
+        return [nbEntry("data/child/post_ws.dsnb")];
+      }
+      return [];
+    });
+
+    let capturedOnOpen: (() => void) | undefined;
+    const runtime = createMockRuntime({
+      listFiles,
+      subscribeWorkspace: (_onEvent, options) => {
+        capturedOnOpen = options?.onOpen;
+        return () => {};
+      },
+    });
+    const triggerImmediateCheck = vi.fn();
+    const tabsRef = { current: [] as OpenTab[] };
+    const activeTabIdRef = { current: "tab-1" };
+
+    const { result, unmount } = renderHook(() => {
+      const tree = useWorkspaceTree({ runtime, showToast: vi.fn() });
+      useWorkspaceSync({
+        runtime,
+        enabled: true,
+        tabsRef,
+        activeTabIdRef,
+        saveQueues: { get: () => undefined },
+        scanWorkspaceTree: tree.scanWorkspaceTree,
+        refreshDirs: tree.refreshDirs,
+        refreshDirsForChanges: tree.refreshDirsForChanges,
+        triggerImmediateCheck,
+        hasInitialScanCompleted: tree.hasInitialScanCompleted,
+        getInitialScanListedDirs: tree.getInitialScanListedDirs,
+        onInitialScanFinish: tree.onInitialScanFinish,
+      });
+      return tree;
+    });
+
+    // Start initial scan: "" and "notebooks" resolve, "data" stays in flight.
+    let scanPromise!: Promise<void>;
+    await act(async () => {
+      scanPromise = result.current.scanWorkspaceTree();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.current.hasInitialScanCompleted()).toBe(false);
+    expect(result.current.getInitialScanListedDirs()).toEqual([
+      "",
+      "notebooks",
+      "data",
+    ]);
+
+    // Files appear in "notebooks" (already listed) and "data" (in flight) BEFORE WS /api/ws opens.
+    midScanFilesCreated = true;
+
+    // WS opens mid-scan -> defers catch-up until initial scan finishes.
+    act(() => {
+      capturedOnOpen?.();
+    });
+    expect(listCalls).toEqual(["", "notebooks", "data"]);
+
+    // Now "data" resolves (discovering "data/child", which is listed AFTER WS opened) -> initial
+    // scan commits, then scoped catch-up refreshes "", "notebooks", and "data" without re-listing
+    // "data/child".
+    await act(async () => {
+      dataDeferred.resolve([dirEntry("data/child")]);
+      await scanPromise;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(
+      result.current.entriesByDir["notebooks"]?.map((e) => e.path),
+    ).toEqual(["notebooks/existing.dsnb", "notebooks/created_mid_scan.dsnb"]);
+    expect(result.current.entriesByDir["data"]?.map((e) => e.path)).toEqual([
+      "data/child",
+      "data/created_while_inflight.dsnb",
+    ]);
+    expect(listCalls.filter((d) => d === "notebooks")).toHaveLength(2);
+    expect(listCalls.filter((d) => d === "data")).toHaveLength(2);
+    expect(listCalls.filter((d) => d === "data/child")).toHaveLength(1);
+    expect(triggerImmediateCheck).toHaveBeenCalledWith("tab-1");
+    unmount();
+
+    // Scenario B (normal startup): WS opens BEFORE "" resolves -> NO double scan.
+    const rootDeferred = makeDeferred<FileEntry[]>();
+    const normalCalls: string[] = [];
+    const normalListFiles = vi.fn(async (dir = ""): Promise<FileEntry[]> => {
+      normalCalls.push(dir);
+      if (dir === "") {
+        return rootDeferred.promise;
+      }
+      if (dir === "notebooks") {
+        return [nbEntry("notebooks/existing.dsnb")];
+      }
+      return [];
+    });
+
+    let normalOnOpen: (() => void) | undefined;
+    const normalRuntime = createMockRuntime({
+      listFiles: normalListFiles,
+      subscribeWorkspace: (_onEvent, options) => {
+        normalOnOpen = options?.onOpen;
+        return () => {};
+      },
+    });
+    const normalCheck = vi.fn();
+
+    const normalHook = renderHook(() => {
+      const tree = useWorkspaceTree({ runtime: normalRuntime, showToast: vi.fn() });
+      useWorkspaceSync({
+        runtime: normalRuntime,
+        enabled: true,
+        tabsRef,
+        activeTabIdRef,
+        saveQueues: { get: () => undefined },
+        scanWorkspaceTree: tree.scanWorkspaceTree,
+        refreshDirs: tree.refreshDirs,
+        refreshDirsForChanges: tree.refreshDirsForChanges,
+        triggerImmediateCheck: normalCheck,
+        hasInitialScanCompleted: tree.hasInitialScanCompleted,
+        getInitialScanListedDirs: tree.getInitialScanListedDirs,
+        onInitialScanFinish: tree.onInitialScanFinish,
+      });
+      return tree;
+    });
+
+    let normalScan!: Promise<void>;
+    act(() => {
+      normalScan = normalHook.result.current.scanWorkspaceTree();
+    });
+    expect(normalHook.result.current.getInitialScanListedDirs()).toEqual([]);
+
+    // WS opens before root finishes listing.
+    act(() => {
+      normalOnOpen?.();
+    });
+
+    await act(async () => {
+      rootDeferred.resolve([dirEntry("notebooks")]);
+      await normalScan;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(normalCalls).toEqual(["", "notebooks"]);
+    expect(normalCheck).not.toHaveBeenCalled();
+    normalHook.unmount();
   });
 });
 
@@ -277,6 +633,46 @@ describe("useWorkspaceSync — rescan during rename vs real deletion (M4-16)", (
       readDeferred.reject(new RuntimeError("not_found", "sales.dsnb deleted"));
       await Promise.resolve();
       await Promise.resolve();
+    });
+
+    expect(queue.getState().status).toBe("conflict");
+    queue.dispose();
+  });
+
+  it("marks an open tab inside a removed ancestor folder as conflicted on workspaceChanged", () => {
+    let capturedOnEvent: ((ev: WorkspaceEvent) => void) | undefined;
+    const subscribeWorkspace = vi.fn((onEvent: (ev: WorkspaceEvent) => void) => {
+      capturedOnEvent = onEvent;
+      return () => {};
+    });
+
+    const queue = new FileSaveQueue({
+      runtime: { writeFile: vi.fn() },
+      path: "reports/sales.dsnb",
+      initialVersion: "v1",
+      debounceMs: 500,
+    });
+    const tabsRef = { current: [makeOpenNotebookTab("t1", "reports/sales.dsnb")] };
+    const activeTabIdRef = { current: "t1" };
+
+    renderHook(() =>
+      useWorkspaceSync({
+        runtime: { subscribeWorkspace, readFile: vi.fn() },
+        enabled: true,
+        tabsRef,
+        activeTabIdRef,
+        saveQueues: { get: (id) => (id === "t1" ? queue : undefined) },
+        scanWorkspaceTree: vi.fn(async () => {}),
+        refreshDirsForChanges: vi.fn(async () => {}),
+        triggerImmediateCheck: vi.fn(),
+      }),
+    );
+
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [{ path: "reports", kind: "removed" }],
+      });
     });
 
     expect(queue.getState().status).toBe("conflict");
