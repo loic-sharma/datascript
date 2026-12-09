@@ -163,8 +163,8 @@ A single WebSocket connection per browser tab multiplexes:
    `resultDone`, `done` / `cancelled`). Up to `8` concurrent runs with distinct `runId`s may be
    active on one connection (`MAX_CONCURRENT_RUNS`); additional `run` requests past the cap are
    rejected with `error`.
-2. **Live workspace file-change notifications** (`workspaceChanged`), broadcast to every connected
-   client whenever workspace files change externally.
+2. **Live workspace file-change notifications** (`workspaceChanged`), broadcast to connected
+   clients whenever workspace files change externally or via another window's server mutation.
 3. **Mid-stream export failure notifications** (`exportFailed`, M4-14), delivered to WebSocket
    connections belonging to the owning session whenever an active `GET /api/export/<ticket>`
    download fails after `200` headers were already sent.
@@ -462,9 +462,10 @@ externally. The server automatically invalidates `Session`'s schema cache before
     the UI to detect whether an open file actually changed on disk; omitted for data files, binary
     files, read-only hidden/clutter or Unix-executable text files, oversized files, and macOS
     dataless files (D-071).
-- `rescan` *(optional boolean, omitted when `false`)*: `true` when the OS watcher overflowed or a
-  slow WebSocket client lagged past the broadcast buffer; clients should refresh their file tree
-  and re-check open files.
+- `rescan` *(optional boolean, omitted when `false`)*: `true` when the OS watcher overflowed, a
+  server mutation affected more than `256` paths (e.g. a large folder rename or delete), or a slow
+  WebSocket client lagged past the broadcast buffer; clients should refresh their file tree and
+  re-check open files.
 - **Per-client server-mutation suppression (M4-35):** OS file-watcher events caused by `PUT /api/file`,
   `POST /api/file`, `POST /api/dir`, `PATCH /api/file`, and `DELETE /api/file` (temporary
   `.ds-tmp-*` files, parent directory metadata updates, saved/renamed files whose on-disk `version`

@@ -124,6 +124,8 @@ impl BroadcastWorkspaceEvent {
         }
     }
 
+    /// Constructs a server-mutation broadcast from a list of **distinct** path changes.
+    /// Collapses bursts exceeding [`MAX_BATCH_PATHS`] into `rescan: true`.
     pub(crate) fn server_mutation(
         mut changes: Vec<WorkspaceFileChange>,
         origin_client_id: Option<String>,
@@ -132,6 +134,10 @@ impl BroadcastWorkspaceEvent {
             return None;
         }
         changes.sort_by(|a, b| a.path.cmp(&b.path));
+        debug_assert!(
+            changes.windows(2).all(|w| w[0].path != w[1].path),
+            "server_mutation expects distinct paths: {changes:?}"
+        );
         changes.dedup_by(|a, b| a.path == b.path);
         let event = if changes.len() > MAX_BATCH_PATHS {
             WorkspaceChangedEvent {

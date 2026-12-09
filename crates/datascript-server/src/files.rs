@@ -1029,28 +1029,30 @@ pub(crate) async fn post_file(
             DataScriptFileKind::Notebook => FileEntryKind::Notebook,
             DataScriptFileKind::Script => FileEntryKind::Script,
         };
-        Ok(FileEntry {
+        let entry = FileEntry {
             name,
             path: canonical.rel_posix,
             kind,
             size_bytes: Some(meta.len()),
             is_hidden,
             version: Some(version),
-        })
+        };
+        // Broadcast while still holding the tree and per-path locks so WS events stay strictly
+        // ordered with disk commits.
+        broadcast_server_changes(
+            &files,
+            vec![WorkspaceFileChange {
+                path: entry.path.clone(),
+                kind: FileChangeKind::Created,
+                version: entry.version.clone(),
+            }],
+            origin_client_id,
+        );
+        Ok(entry)
     })
     .await
     .map_err(join_error_response)?
     .map_err(PathError::into_response)?;
-
-    broadcast_server_changes(
-        &state,
-        vec![WorkspaceFileChange {
-            path: entry.path.clone(),
-            kind: FileChangeKind::Created,
-            version: entry.version.clone(),
-        }],
-        origin_client_id,
-    );
 
     Ok((StatusCode::CREATED, Json(entry)))
 }
@@ -1088,107 +1090,94 @@ pub(crate) async fn put_file(
     let guard = path_lock.lock_owned().await;
 
     let state_clone = Arc::clone(&state);
-    let (result, written_path) =
-        tokio::task::spawn_blocking(move || -> Result<(WriteResult, Option<String>), Response> {
-            let _tree_guard = _tree_guard;
-            let _guard = guard;
-            let (file, disk_meta, canonical) =
-                open_existing_file_nofollow(&state_clone.root, &target.path)
-                    .map_err(PathError::into_response)?;
-            if let Some(reason) = read_only_file_reason(kind, &canonical.rel_path, &disk_meta) {
-                return Err(read_only_response(&canonical.rel_posix, reason));
-            }
-            let reject_nul = matches!(kind, WorkspaceFileKind::Text | WorkspaceFileKind::Markdown);
-            let disk_text = read_bounded_utf8(file, &disk_meta, &canonical.rel_posix, reject_nul)?;
-            let disk_version = compute_file_version(&disk_meta, disk_text.as_bytes());
+    let result = tokio::task::spawn_blocking(move || -> Result<WriteResult, Response> {
+        let _tree_guard = _tree_guard;
+        let _guard = guard;
+        let (file, disk_meta, canonical) =
+            open_existing_file_nofollow(&state_clone.root, &target.path)
+                .map_err(PathError::into_response)?;
+        if let Some(reason) = read_only_file_reason(kind, &canonical.rel_path, &disk_meta) {
+            return Err(read_only_response(&canonical.rel_posix, reason));
+        }
+        let reject_nul = matches!(kind, WorkspaceFileKind::Text | WorkspaceFileKind::Markdown);
+        let disk_text = read_bounded_utf8(file, &disk_meta, &canonical.rel_posix, reject_nul)?;
+        let disk_version = compute_file_version(&disk_meta, disk_text.as_bytes());
 
-            if expected_version != disk_version {
-                // Idempotent PUT (WEB_UI.md §2): if disk already equals the requested normalized
-                // content, answer 200 with the current version instead of 409 so a resent save is
-                // harmless.
-                if disk_matches_request(&disk_text, &content) {
-                    return Ok((
-                        WriteResult {
+        if expected_version != disk_version {
+            // Idempotent PUT (WEB_UI.md §2): if disk already equals the requested normalized
+            // content, answer 200 with the current version instead of 409 so a resent save is
+            // harmless.
+            if disk_matches_request(&disk_text, &content) {
+                return Ok(WriteResult {
+                    version: disk_version,
+                });
+            }
+            return Err((
+                StatusCode::CONFLICT,
+                Json(ApiError::new(format!(
+                    "file `{}` has changed on disk since version `{expected_version}`",
+                    canonical.rel_posix
+                ))),
+            )
+                .into_response());
+        }
+
+        let new_text = match &content {
+            WriteContent::Notebook(cells) => notebook::serialize_with_base(&disk_text, cells),
+            WriteContent::Script(text)
+            | WriteContent::Text(text)
+            | WriteContent::Markdown(text) => {
+                // Compare LF-normalized text (ignoring a leading UTF-8 BOM if disk has one) so
+                // saving an unchanged CRLF/BOM file is a true no-op. When changed, preserve the
+                // file's dominant line ending and any leading UTF-8 BOM.
+                match apply_text_preservation(&disk_text, text) {
+                    Some(updated) => updated,
+                    None => {
+                        return Ok(WriteResult {
                             version: disk_version,
-                        },
-                        None,
-                    ));
-                }
-                return Err((
-                    StatusCode::CONFLICT,
-                    Json(ApiError::new(format!(
-                        "file `{}` has changed on disk since version `{expected_version}`",
-                        canonical.rel_posix
-                    ))),
-                )
-                    .into_response());
-            }
-
-            let new_text = match &content {
-                WriteContent::Notebook(cells) => notebook::serialize_with_base(&disk_text, cells),
-                WriteContent::Script(text)
-                | WriteContent::Text(text)
-                | WriteContent::Markdown(text) => {
-                    // Compare LF-normalized text (ignoring a leading UTF-8 BOM if disk has one) so
-                    // saving an unchanged CRLF/BOM file is a true no-op. When changed, preserve the
-                    // file's dominant line ending and any leading UTF-8 BOM.
-                    match apply_text_preservation(&disk_text, text) {
-                        Some(updated) => updated,
-                        None => {
-                            return Ok((
-                                WriteResult {
-                                    version: disk_version,
-                                },
-                                None,
-                            ));
-                        }
+                        });
                     }
                 }
-            };
-
-            if new_text == disk_text {
-                return Ok((
-                    WriteResult {
-                        version: disk_version,
-                    },
-                    None,
-                ));
             }
-            if new_text.len() as u64 > MAX_EDITABLE_FILE_BYTES {
-                return Err(file_too_large_response(&canonical.rel_posix));
-            }
+        };
 
-            let new_version = write_file_atomic(
-                &state_clone.root,
-                &canonical.full_path,
-                &canonical,
-                new_text.as_bytes(),
-                &disk_meta,
-                &state_clone.files,
-            )
-            .map_err(PathError::into_response)?;
+        if new_text == disk_text {
+            return Ok(WriteResult {
+                version: disk_version,
+            });
+        }
+        if new_text.len() as u64 > MAX_EDITABLE_FILE_BYTES {
+            return Err(file_too_large_response(&canonical.rel_posix));
+        }
 
-            Ok((
-                WriteResult {
-                    version: new_version,
-                },
-                Some(canonical.rel_posix),
-            ))
-        })
-        .await
-        .map_err(join_error_response)??;
+        let new_version = write_file_atomic(
+            &state_clone.root,
+            &canonical.full_path,
+            &canonical,
+            new_text.as_bytes(),
+            &disk_meta,
+            &state_clone.files,
+        )
+        .map_err(PathError::into_response)?;
 
-    if let Some(path) = written_path {
+        // Broadcast while still holding the tree and per-path locks so WS events stay strictly
+        // ordered with disk commits.
         broadcast_server_changes(
-            &state,
+            &state_clone,
             vec![WorkspaceFileChange {
-                path,
+                path: canonical.rel_posix,
                 kind: FileChangeKind::Modified,
-                version: Some(result.version.clone()),
+                version: Some(new_version.clone()),
             }],
             origin_client_id,
         );
-    }
+
+        Ok(WriteResult {
+            version: new_version,
+        })
+    })
+    .await
+    .map_err(join_error_response)??;
 
     Ok(Json(result))
 }
@@ -1239,28 +1228,28 @@ pub(crate) async fn post_dir(
             .unwrap_or(&canonical.rel_posix)
             .to_owned();
         let is_hidden = is_hidden_or_clutter(&name);
-        Ok(FileEntry {
+        let entry = FileEntry {
             name,
             path: canonical.rel_posix,
             kind: FileEntryKind::Directory,
             size_bytes: None,
             is_hidden,
             version: None,
-        })
+        };
+        broadcast_server_changes(
+            &state_clone,
+            vec![WorkspaceFileChange {
+                path: entry.path.clone(),
+                kind: FileChangeKind::Created,
+                version: None,
+            }],
+            origin_client_id,
+        );
+        Ok(entry)
     })
     .await
     .map_err(join_error_response)?
     .map_err(PathError::into_response)?;
-
-    broadcast_server_changes(
-        &state,
-        vec![WorkspaceFileChange {
-            path: entry.path.clone(),
-            kind: FileChangeKind::Created,
-            version: None,
-        }],
-        origin_client_id,
-    );
 
     Ok((StatusCode::CREATED, Json(entry)))
 }
@@ -1349,20 +1338,19 @@ pub(crate) async fn patch_file(
 
         let path_guards = state.files.lock_many(lock_paths).await;
         let state_clone = Arc::clone(&state);
-        let (entry, changes) = tokio::task::spawn_blocking(
-            move || -> Result<(FileEntry, Vec<WorkspaceFileChange>), PathError> {
-                let _tree_guard = tree_guard;
-                let _path_guards = path_guards;
-                verify_parent_dirs_exist(&state_clone.root, &from)?;
-                verify_parent_dirs_exist(&state_clone.root, &to)?;
-                rename_folder_under_lock(&state_clone, &from, &to)
-            },
-        )
+        let entry = tokio::task::spawn_blocking(move || -> Result<FileEntry, PathError> {
+            let _tree_guard = tree_guard;
+            let _path_guards = path_guards;
+            verify_parent_dirs_exist(&state_clone.root, &from)?;
+            verify_parent_dirs_exist(&state_clone.root, &to)?;
+            let (entry, changes) = rename_folder_under_lock(&state_clone, &from, &to)?;
+            broadcast_server_changes(&state_clone, changes, origin_client_id);
+            Ok(entry)
+        })
         .await
         .map_err(join_error_response)?
         .map_err(PathError::into_response)?;
 
-        broadcast_server_changes(&state, changes, origin_client_id);
         return Ok(Json(entry));
     }
 
@@ -1373,49 +1361,48 @@ pub(crate) async fn patch_file(
         .await;
     let state_clone = Arc::clone(&state);
 
-    let (entry, changes) = tokio::task::spawn_blocking(
-        move || -> Result<(FileEntry, Vec<WorkspaceFileChange>), PathError> {
-            let _tree_guard = tree_guard;
-            let _path_guards = path_guards;
-            verify_parent_dirs_exist(&state_clone.root, &from)?;
-            verify_parent_dirs_exist(&state_clone.root, &to)?;
+    let entry = tokio::task::spawn_blocking(move || -> Result<FileEntry, PathError> {
+        let _tree_guard = tree_guard;
+        let _path_guards = path_guards;
+        verify_parent_dirs_exist(&state_clone.root, &from)?;
+        verify_parent_dirs_exist(&state_clone.root, &to)?;
 
-            let meta = match std::fs::symlink_metadata(&from.full_path) {
-                Ok(meta) => meta,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    return Err(PathError::NotFound(format!(
-                        "path `{}` does not exist",
-                        from.rel_posix
-                    )));
-                }
-                Err(e) => return Err(PathError::Io(e)),
-            };
-            if is_symlink_or_reparse(&meta) {
-                return Err(PathError::Forbidden(
-                    "workspace path must not be or traverse a symlink".into(),
-                ));
+        let meta = match std::fs::symlink_metadata(&from.full_path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(PathError::NotFound(format!(
+                    "path `{}` does not exist",
+                    from.rel_posix
+                )));
             }
+            Err(e) => return Err(PathError::Io(e)),
+        };
+        if is_symlink_or_reparse(&meta) {
+            return Err(PathError::Forbidden(
+                "workspace path must not be or traverse a symlink".into(),
+            ));
+        }
 
-            if meta.is_file() {
-                rename_regular_file_under_lock(&state_clone, &from, &to)
-            } else if meta.is_dir() {
-                Err(PathError::Invalid(format!(
-                    "`{}` changed to a directory; retry the rename",
-                    from.rel_posix
-                )))
-            } else {
-                Err(PathError::Invalid(format!(
-                    "`{}` is not a regular file or directory",
-                    from.rel_posix
-                )))
-            }
-        },
-    )
+        if meta.is_file() {
+            let (entry, changes) = rename_regular_file_under_lock(&state_clone, &from, &to)?;
+            broadcast_server_changes(&state_clone, changes, origin_client_id);
+            Ok(entry)
+        } else if meta.is_dir() {
+            Err(PathError::Invalid(format!(
+                "`{}` changed to a directory; retry the rename",
+                from.rel_posix
+            )))
+        } else {
+            Err(PathError::Invalid(format!(
+                "`{}` is not a regular file or directory",
+                from.rel_posix
+            )))
+        }
+    })
     .await
     .map_err(join_error_response)?
     .map_err(PathError::into_response)?;
 
-    broadcast_server_changes(&state, changes, origin_client_id);
     Ok(Json(entry))
 }
 
@@ -1763,58 +1750,55 @@ pub(crate) async fn delete_file(
 
         let path_guards = state.files.lock_many(lock_paths).await;
         let state_clone = Arc::clone(&state);
-        let outcome = tokio::task::spawn_blocking(
-            move || -> Result<Result<DeleteResult, FolderDeleteError>, Response> {
-                let _tree_guard = tree_guard;
-                let _path_guards = path_guards;
-                verify_existing_dir(&state_clone.root, &target)
-                    .map_err(PathError::into_response)?;
-                let canonical = resolve_canonical_existing_path(&state_clone.root, &target)
-                    .map_err(PathError::into_response)?;
-                let verified = verify_safe_folder_tree(&state_clone.root, &canonical, "delete")
-                    .map_err(PathError::into_response)?;
-                Ok(delete_verified_folder_bottom_up(
-                    &canonical.rel_posix,
-                    &verified,
-                    &state_clone.files,
-                    |_, _| {},
-                ))
-            },
-        )
+        let result = tokio::task::spawn_blocking(move || -> Result<DeleteResult, Response> {
+            let _tree_guard = tree_guard;
+            let _path_guards = path_guards;
+            verify_existing_dir(&state_clone.root, &target).map_err(PathError::into_response)?;
+            let canonical = resolve_canonical_existing_path(&state_clone.root, &target)
+                .map_err(PathError::into_response)?;
+            let verified = verify_safe_folder_tree(&state_clone.root, &canonical, "delete")
+                .map_err(PathError::into_response)?;
+            match delete_verified_folder_bottom_up(
+                &canonical.rel_posix,
+                &verified,
+                &state_clone.files,
+                |_, _| {},
+            ) {
+                Ok(result) => {
+                    let changes = result
+                        .deleted
+                        .iter()
+                        .map(|path| WorkspaceFileChange {
+                            path: path.clone(),
+                            kind: FileChangeKind::Removed,
+                            version: None,
+                        })
+                        .collect();
+                    broadcast_server_changes(&state_clone, changes, origin_client_id);
+                    Ok(result)
+                }
+                Err(FolderDeleteError::Aborted(msg)) => {
+                    Err((StatusCode::CONFLICT, Json(ApiError::new(msg))).into_response())
+                }
+                Err(FolderDeleteError::Partial(partial)) => {
+                    let changes = partial
+                        .deleted
+                        .iter()
+                        .map(|path| WorkspaceFileChange {
+                            path: path.clone(),
+                            kind: FileChangeKind::Removed,
+                            version: None,
+                        })
+                        .collect();
+                    broadcast_server_changes(&state_clone, changes, origin_client_id);
+                    Err((StatusCode::CONFLICT, Json(partial)).into_response())
+                }
+            }
+        })
         .await
         .map_err(join_error_response)??;
 
-        match outcome {
-            Ok(result) => {
-                let changes = result
-                    .deleted
-                    .iter()
-                    .map(|path| WorkspaceFileChange {
-                        path: path.clone(),
-                        kind: FileChangeKind::Removed,
-                        version: None,
-                    })
-                    .collect();
-                broadcast_server_changes(&state, changes, origin_client_id);
-                return Ok(Json(result));
-            }
-            Err(FolderDeleteError::Aborted(msg)) => {
-                return Err((StatusCode::CONFLICT, Json(ApiError::new(msg))).into_response());
-            }
-            Err(FolderDeleteError::Partial(partial)) => {
-                let changes = partial
-                    .deleted
-                    .iter()
-                    .map(|path| WorkspaceFileChange {
-                        path: path.clone(),
-                        kind: FileChangeKind::Removed,
-                        version: None,
-                    })
-                    .collect();
-                broadcast_server_changes(&state, changes, origin_client_id);
-                return Err((StatusCode::CONFLICT, Json(partial)).into_response());
-            }
-        }
+        return Ok(Json(result));
     }
 
     let tree_guard = state.files.read_tree_lock().await;
@@ -1868,6 +1852,15 @@ pub(crate) async fn delete_file(
                     .restore_written(&canonical.rel_posix, prev_written);
                 return Err(PathError::Io(err).into_response());
             }
+            broadcast_server_changes(
+                &state_clone,
+                vec![WorkspaceFileChange {
+                    path: canonical.rel_posix.clone(),
+                    kind: FileChangeKind::Removed,
+                    version: None,
+                }],
+                origin_client_id,
+            );
             Ok(DeleteResult {
                 deleted: vec![canonical.rel_posix],
             })
@@ -1887,17 +1880,6 @@ pub(crate) async fn delete_file(
     })
     .await
     .map_err(join_error_response)??;
-
-    let changes = result
-        .deleted
-        .iter()
-        .map(|path| WorkspaceFileChange {
-            path: path.clone(),
-            kind: FileChangeKind::Removed,
-            version: None,
-        })
-        .collect();
-    broadcast_server_changes(&state, changes, origin_client_id);
 
     Ok(Json(result))
 }

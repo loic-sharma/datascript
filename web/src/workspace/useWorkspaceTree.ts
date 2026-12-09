@@ -1,8 +1,9 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import type {
-  FileEntry,
-  Runtime,
-  WorkspaceFileChange,
+import {
+  isRuntimeError,
+  type FileEntry,
+  type Runtime,
+  type WorkspaceFileChange,
 } from "../runtime/index.ts";
 import { dirnamePosix } from "./paths.ts";
 import type { ShowToast } from "./tabHelpers.ts";
@@ -787,9 +788,15 @@ export function useWorkspaceTree({
                 scanGenExtraDirsRef.current.entries[dir] = entries;
               }
               setEntriesByDir((prev) => ({ ...prev, [dir]: entries }));
-            } catch {
-              // Directory may itself have been removed concurrently; remove stale cache entry.
-              if (dir !== "" && scanGen === treeScanGenRef.current) {
+            } catch (err: unknown) {
+              // Only evict the cached directory when the server reports it no longer exists;
+              // preserve existing entries on transient network/timeout/5xx errors.
+              if (
+                dir !== "" &&
+                scanGen === treeScanGenRef.current &&
+                isRuntimeError(err) &&
+                err.kind === "not_found"
+              ) {
                 delete scanGenExtraDirsRef.current.entries[dir];
                 setEntriesByDir((prev) => {
                   if (!(dir in prev)) {

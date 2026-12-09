@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FileEntry, ListFilesOptions } from "../../runtime/index.ts";
+import {
+  RuntimeError,
+  type FileEntry,
+  type ListFilesOptions,
+} from "../../runtime/index.ts";
 import { useWorkspaceTree } from "../useWorkspaceTree.ts";
 import {
   createMockRuntime,
@@ -258,5 +262,53 @@ describe("useWorkspaceTree (renderHook)", () => {
     expect(listFiles).toHaveBeenCalledWith("", { includeHidden: false });
     expect(result.current.entriesByDir["shared_dir"]).toBeUndefined();
     expect(result.current.entriesByDir["shared_dir/sub"]).toBeUndefined();
+  });
+
+  it("evicts cached dirs in refreshDirs only on not_found errors and keeps them on transient errors", async () => {
+    let mode: "ok" | "timeout" | "not_found" = "ok";
+    const listFiles = vi.fn(async (dir = ""): Promise<FileEntry[]> => {
+      if (dir === "") return [dirEntry("notebooks")];
+      if (dir === "notebooks") {
+        if (mode === "timeout") {
+          throw new RuntimeError("timeout", "Request timed out");
+        }
+        if (mode === "not_found") {
+          throw new RuntimeError("not_found", "directory `notebooks` does not exist", {
+            status: 404,
+          });
+        }
+        return [dataEntry("notebooks/a.csv")];
+      }
+      return [];
+    });
+
+    const runtime = createMockRuntime({ listFiles });
+    const { result } = renderHook(
+      () => useWorkspaceTree({ runtime, showToast: vi.fn() }),
+      { reactStrictMode: true },
+    );
+
+    await act(async () => {
+      await result.current.scanWorkspaceTree();
+    });
+    expect(result.current.entriesByDir["notebooks"]?.map((e) => e.path)).toEqual([
+      "notebooks/a.csv",
+    ]);
+
+    // Transient timeout must keep the existing cached listing intact.
+    mode = "timeout";
+    await act(async () => {
+      await result.current.refreshDirs(["notebooks"]);
+    });
+    expect(result.current.entriesByDir["notebooks"]?.map((e) => e.path)).toEqual([
+      "notebooks/a.csv",
+    ]);
+
+    // Genuine 404 not_found must evict the removed directory from cache.
+    mode = "not_found";
+    await act(async () => {
+      await result.current.refreshDirs(["notebooks"]);
+    });
+    expect(result.current.entriesByDir["notebooks"]).toBeUndefined();
   });
 });
