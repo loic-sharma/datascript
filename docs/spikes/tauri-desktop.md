@@ -229,19 +229,21 @@ Notes for M8-03 / M8-09:
 - On Ubuntu 24.04, Tauri's bundled `linuxdeploy` `strip` fails on `DT_RELR` (`.relr.dyn`) sections;
   set `NO_STRIP=true` when building `.AppImage` on Ubuntu 24.04 (M8-09 targets Ubuntu 22.04 for
   glibc compatibility, where this also avoids surprises).
-- Linux runner free disk (CI): *pending CI run on this PR — updated below once the workflow completes.*
+- Linux runner free disk (CI `ubuntu-latest`, run `48259016000`): **87 GB available** before setup
+  (`58G / 145G`, 40% used) → **80 GB available** after apt packages, `cargo test`, and release
+  `.deb`/`.AppImage` bundling (`65G / 145G`, 45% used; **~7 GB** total disk footprint).
 
 ## Size and cold-start measurements
 
 Measured with default `[profile.release]` (full DataFusion 55.3 + embedded production `web/dist`
-SPA, ~2.34 MB JS + 53 KB CSS):
+SPA, ~2.34 MB JS + 53 KB CSS; MB = 10⁶ bytes, MiB = 2²⁰ bytes):
 
 | Platform | Release binary | Stripped binary | Installed / bundle | Installer | Cold start (to `DOMContentLoaded` / `#root` mount) | Source |
 |---|---|---|---|---|---|---|
-| macOS (arm64, local) | 110.68 MB (105.55 MiB) | 81.13 MB (77.38 MiB, `strip -x`) | `.app`: 105.55 MiB | `.dmg`: **28.65 MiB** | **317–370 ms** `DOMContentLoaded`, **322–375 ms** `#root` mounted (median 330 ms, 3 runs) | local release build |
-| macOS (CI `macos-latest`) | *pending CI* | — | *pending CI* | *pending CI* | — | CI |
-| Windows (CI `windows-latest`) | *pending CI* | — | — | *pending CI* (`.exe` NSIS, `.msi`) | — | CI |
-| Linux (CI `ubuntu-latest`) | *pending CI* | — | — | *pending CI* (`.deb`, `.AppImage`) | — | CI |
+| macOS (arm64, local) | 110.68 MB (105.55 MiB) | 81.13 MB (77.38 MiB, `strip -x`) | `.app`: 105.55 MiB | `.dmg`: **28.65 MiB** (30.04 MB) | **317–370 ms** `DOMContentLoaded`, **322–375 ms** `#root` mounted (median 330 ms, 3 runs) | local release build |
+| macOS (`macos-latest`, arm64) | 110.65 MB (105.53 MiB) | — | `.app`: 105.53 MiB | `.dmg`: **28.64 MiB** (30.03 MB) | — | CI (`48259016000`) |
+| Windows (`windows-latest`, x64) | 101.46 MB (96.76 MiB) | — | `.exe`: 101.46 MB | NSIS `.exe`: **18.29 MB** (17.44 MiB) · `.msi`: **29.54 MB** (28.17 MiB) | ⏳ manual | CI (`48259016000`) |
+| Linux (`ubuntu-latest`, x64) | 131.28 MB (125.20 MiB) | — | binary: 131.28 MB | `.deb`: **33.86 MB** (32.29 MiB) · `.AppImage`: **112.95 MB** (107.72 MiB) | ⏳ manual | CI (`48259016000`) |
 
 Packaging notes:
 - **macOS DMG in headless shells (M8-08):** Running `npx @tauri-apps/cli build` without `CI=true`
