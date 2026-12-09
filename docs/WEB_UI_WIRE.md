@@ -111,7 +111,7 @@ Serialized using the existing camelCase JSON contract in
 ### `ApiError`
 
 Plain error envelope for HTTP-level errors (`400`, `401`, `403`, `404`, `409`, `413`, `415`, `422`,
-`428`, `500`) that carry no DataScript program span:
+`428`, `429`, `500`) that carry no DataScript program span:
 
 ```json
 { "error": "human-readable one-line explanation" }
@@ -128,6 +128,11 @@ Plain error envelope for HTTP-level errors (`400`, `401`, `403`, `404`, `409`, `
   one).
 - **Every mutating HTTP route** (`POST`, `PUT`, `PATCH`, `DELETE`) and **`WS /api/ws`** also require
   exactly one `Origin` header matching `http://127.0.0.1:<port>` (`403 Forbidden` otherwise).
+- **Per-window client identity (`M4-35`):** browser windows may pass a random per-window ASCII
+  identifier (`[A-Za-z0-9._-]`, up to 128 bytes) as `?clientId=<id>` on `WS /api/ws` and as
+  `X-DataScript-Client-Id: <id>` on mutating `/api/file` and `/api/dir` requests. The server
+  broadcasts those mutations to every connected WebSocket client *except* the originating client so
+  other open browser windows stay synchronized without self-echoes.
 
 | Endpoint | Request | Response (`200` / `201`) |
 |---|---|---|
@@ -140,11 +145,13 @@ Plain error envelope for HTTP-level errors (`400`, `401`, `403`, `404`, `409`, `
 | `POST /api/file` | `{ path, cells? \| text? }` (`.dsnb` or `.ds` only; `403` for all other extensions; JSON body up to `MAX_DOCUMENT_JSON_BODY_BYTES` = 33 MiB and serialized file up to `MAX_EDITABLE_FILE_BYTES` = 16 MiB, `413` JSON `ApiError` above) | `201 Created` with `FileEntry` including initial `version` |
 | `PUT /api/file` | `{ path, expectedVersion, cells? \| text? }` (`.dsnb`, `.ds`, or existing writable UTF-8 text/Markdown file; `403` for data files or hidden/clutter/Unix-executable text/Markdown files, `400` for NUL bytes in body, `413` JSON `ApiError` above `MAX_DOCUMENT_JSON_BODY_BYTES` = 33 MiB or `MAX_EDITABLE_FILE_BYTES` = 16 MiB, `422` if on-disk file is invalid UTF-8 or has NUL bytes, `428` without `expectedVersion`, `409` on external edit, idempotent `200` if disk matches; preserves dominant line ending and leading UTF-8 BOM) | `{ version }` |
 | `POST /api/dir` | `{ path }` (relative path inside workspace root; `403` for symlink/escape, `404` if parent missing, `409` if path already exists; M4-16) | `201 Created` with `FileEntry` (`kind: "directory"`) |
-| `PATCH /api/file` | `{ from, to }` (renames/moves a `.dsnb`/`.ds` file or safe folder containing only `.dsnb`/`.ds`, nested safe subfolders, and OS clutter; atomic no-clobber via `rustix` `RENAME_NOREPLACE`/`RENAME_EXCL` on Unix and `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows, `hard_link` fallback for files only; `400` for identical paths or moving a folder into itself, `403` for symlinks, data/non-`.dsnb`/`.ds` files, or folders containing disallowed files/symlinks, `404` if missing, `409` if `to` exists, `422` if filesystem lacks safe no-replace support; M4-16) | `FileEntry` for `to` (includes `version` for files) |
-| `DELETE /api/file?path=` | query param `path` (deletes a `.dsnb`/`.ds` file or safe folder via two-phase verify-then-delete bottom-up without `remove_dir_all`; `403` for symlinks, non-`.dsnb`/`.ds` files, or folders containing symlinks or files other than `.dsnb`/`.ds` and OS clutter naming the first blocking path, `404` if missing, `409` `PartialDeleteError` `{ error, partial: true, deleted, remaining }` if a concurrent change stops deletion mid-way; M4-16) | `{ deleted: string[] }` |
+| `PATCH /api/file` | `{ from, to }` (renames/moves a `.dsnb`/`.ds` file or safe folder containing only `.dsnb`/`.ds`, nested safe subfolders, and OS clutter; atomic no-clobber via `rustix` `RENAME_NOREPLACE`/`RENAME_EXCL` on Unix and `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows, `hard_link` fallback for files only; `400` for identical paths or moving a folder into itself, `403` for symlinks, data/non-`.dsnb`/`.ds` files, or folders containing disallowed files/symlinks, `404` if missing, `409` if `to` exists — with a dedicated case-only message suggesting an intermediate name on case-insensitive filesystems, `422` if filesystem lacks safe no-replace support; M4-16, M4-35) | `FileEntry` for `to` (includes `version` for files) |
+| `DELETE /api/file?path=` | query param `path` (deletes a `.dsnb`/`.ds` file or safe folder via two-phase verify-then-delete bottom-up without `remove_dir_all`; `403` for symlinks, non-`.dsnb`/`.ds` files, or folders containing symlinks or files other than `.dsnb`/`.ds` and OS clutter naming the first blocking path, `404` if missing, `409` `ApiError` if a concurrent change stops deletion before anything is removed, `409` `PartialDeleteError` `{ error, partial: true, deleted, remaining }` if stopped mid-way after deleting at least one entry; M4-16, M4-35) | `{ deleted: string[] }` |
 | `POST /api/complete` | `{ path?, cells, targetCellIndex, offset }` (`offset` in UTF-16 code units inside the target DataScript cell; JSON body up to `MAX_DOCUMENT_JSON_BODY_BYTES`; `400` if `targetCellIndex` is out of bounds or not DataScript) | `{ from, to, items: [{ label, kind, detail?, documentation?, insertText?, snippet?, retrigger? }] }` (`from`/`to` UTF-16 offsets in the target cell; `kind`: `"column" \| "property" \| "value" \| "table" \| "variable" \| "function" \| "operator" \| "keyword" \| "file" \| "folder"`; files sandboxed to workspace root, D-016) |
 | `POST /api/hover` | `{ path?, cells, targetCellIndex, offset }` | `{ contents, span?: CellUtf16Span } \| null` (`contents` is Markdown) |
 | `POST /api/signature-help` | `{ path?, cells, targetCellIndex, offset }` | `{ signatures: [{ label, documentation?, parameters: [{ label, start, end }], activeParameter? }], activeSignature, activeParameter? } \| null` (`start`/`end` are UTF-16 offsets inside `signature.label`) |
+| `POST /api/export` | `{ path?, cells, targetCellIndex, statementIndex, nowMicros?, format }` (`statementIndex` is 0-based among the target cell's own query statements; JSON body up to `MAX_DOCUMENT_JSON_BODY_BYTES`; `400` for unsupported `format`, out-of-bounds cell/statement, or invalid `path`; `429` if 32 unconsumed export tickets are already pending; check / `DS1085` / missing-source / query-start failures return `{ version: 1, diagnostics: CellDiagnostic[] }` with status `403` for `DS3007`, `404` for `DS3001`/`DS3004`/`DS1002`, `422` otherwise, and no ticket; M4-14) | `{ exportId, url, format, filename }` (`url` is single-use `/api/export/<ticket>`, expires after 60 s dropping the started stream) |
+| `GET /api/export/<ticket>` | Session cookie required; `Sec-Fetch-Site` must be `"same-origin"` when present (`403` otherwise without consuming the ticket); `404` if unknown, expired, already consumed, or owned by another session (M4-14) | `200 OK` streaming uncapped result (`Content-Type: text/csv; charset=utf-8` or `application/x-ndjson; charset=utf-8`; `Content-Disposition: attachment; filename="..."`; no `Content-Length`). Mid-stream runtime/I/O errors abort the connection (no clean chunked EOF) and broadcast `exportFailed` over `WS /api/ws` |
 
 ---
 
@@ -156,12 +163,17 @@ A single WebSocket connection per browser tab multiplexes:
    `resultDone`, `done` / `cancelled`). Up to `8` concurrent runs with distinct `runId`s may be
    active on one connection (`MAX_CONCURRENT_RUNS`); additional `run` requests past the cap are
    rejected with `error`.
-2. **Live workspace file-change notifications** (`workspaceChanged`), broadcast to every connected
-   client whenever workspace files change externally.
+2. **Live workspace file-change notifications** (`workspaceChanged`), broadcast to connected
+   clients whenever workspace files change externally or via another window's server mutation.
+3. **Mid-stream export failure notifications** (`exportFailed`, M4-14), delivered to WebSocket
+   connections belonging to the owning session whenever an active `GET /api/export/<ticket>`
+   download fails after `200` headers were already sent.
 
 ### Handshake
 
-- URL: `ws://127.0.0.1:<port>/api/ws`
+- URL: `ws://127.0.0.1:<port>/api/ws` (optional query parameter `?clientId=<id>`, ASCII
+  `[A-Za-z0-9._-]`, up to 128 bytes, matching `X-DataScript-Client-Id` on mutating HTTP requests
+  for per-client suppression in multi-window setups)
 - Required headers:
   - `Cookie: ds_session_<port>=<session_id>` (missing/invalid → `401 Unauthorized`)
   - `Origin: http://127.0.0.1:<port>` (missing/mismatched/duplicate → `403 Forbidden`)
@@ -450,14 +462,70 @@ externally. The server automatically invalidates `Session`'s schema cache before
     the UI to detect whether an open file actually changed on disk; omitted for data files, binary
     files, read-only hidden/clutter or Unix-executable text files, oversized files, and macOS
     dataless files (D-071).
-- `rescan` *(optional boolean, omitted when `false`)*: `true` when the OS watcher overflowed or a
-  slow WebSocket client lagged past the broadcast buffer; clients should refresh their file tree
-  and re-check open files.
-- **Server-mutation suppression:** events caused by `PUT /api/file`, `POST /api/file`,
-  `POST /api/dir`, `PATCH /api/file`, and `DELETE /api/file` (temporary `.ds-tmp-*` files, parent
-  directory metadata updates, saved/renamed files whose on-disk `version` matches the server's last
-  written version under the per-path lock, and server-recorded directory creations and removals) are
-  dropped and never broadcast.
+- `rescan` *(optional boolean, omitted when `false`)*: `true` when the OS watcher overflowed, a
+  server mutation affected more than `256` paths (e.g. a large folder rename or delete), or a slow
+  WebSocket client lagged past the broadcast buffer; clients should refresh their file tree and
+  re-check open files.
+- **Per-client server-mutation suppression (M4-35):** OS file-watcher events caused by `PUT /api/file`,
+  `POST /api/file`, `POST /api/dir`, `PATCH /api/file`, and `DELETE /api/file` (temporary
+  `.ds-tmp-*` files, parent directory metadata updates, saved/renamed files whose on-disk `version`
+  matches the server's last written version under the per-path lock, and server-recorded directory
+  creations and removals) are suppressed so the OS watcher never emits duplicate or external events
+  for them. Instead, when a mutating file/dir request commits, the server broadcasts the resulting
+  `workspaceChanged` update to every connected `WS /api/ws` client whose `?clientId=` does not
+  match the request's `X-DataScript-Client-Id` header (suppressing only the originating client when
+  both header and query param carry the same `clientId`; requests without `X-DataScript-Client-Id`
+  broadcast to every connected client). External disk changes are always broadcast to every
+  connected client.
+
+#### `exportFailed`
+
+Sent to WebSocket connections belonging to the owning session when an active
+`GET /api/export/<ticket>` download encounters a runtime or I/O error after `200` headers were
+already sent (the server simultaneously aborts the HTTP connection so the browser marks the
+download failed rather than complete; WEB_UI.md §6, M4-14).
+
+```json
+{
+  "type": "exportFailed",
+  "exportId": "9f8c...e1a2",
+  "path": "notebooks/sales.dsnb",
+  "cellIndex": 2,
+  "statementIndex": 0,
+  "format": "csv",
+  "diagnostic": {
+    "code": "DS4003",
+    "severity": "error",
+    "message": "integer division by zero",
+    "cellIndex": 2,
+    "primary": {
+      "span": {
+        "cellIndex": 2,
+        "start": 28,
+        "end": 37,
+        "line": 1,
+        "column": 29,
+        "endLine": 1,
+        "endColumn": 38
+      },
+      "message": "divisor is zero"
+    },
+    "secondary": [],
+    "help": [],
+    "notes": []
+  }
+}
+```
+
+- `exportId`: opaque identifier returned by `POST /api/export` so the originating client routes the
+  diagnostic back to the exact cell and statement without echoing the single-use ticket.
+- `path` *(optional)*: workspace-relative POSIX path from the export snapshot, omitted for unsaved
+  Scratchpads.
+- `cellIndex`: 0-based target cell index from the export snapshot.
+- `statementIndex`: 0-based cell-relative query statement index.
+- `format`: export format (`"csv"`, `"ndjson"`, …).
+- `diagnostic`: cell-mapped UTF-16 `CellDiagnostic` (mapped via `StitchedProgram::map_diagnostics_utf16`
+  so runtime errors pointing into an inlined upstream `let` keep their real diagnostic code).
 
 #### `error`
 
@@ -481,12 +549,6 @@ non-DataScript target cell, or sandbox-violating notebook `path`). Program and q
   `runId` never terminate the healthy active run).
 - An `error` carrying a `runId` is always strictly terminal for that run (no `resultDone` or `done`
   follows), including in the rare case of a fatal mid-stream IPC encoding failure.
-
-### 3.3 Reserved Future Server Events
-
-- **`exportFailed`** *(M4-14)*: will be added to this section when streaming export (`POST /api/export`
-  → `GET /api/export/<ticket>`) lands, carrying the `Diagnostic` for a mid-stream export failure
-  after `200` headers were sent.
 
 ---
 

@@ -157,7 +157,7 @@ Two shared files are touched by many tasks:
 | [M4-15](M4-15-web-cell-editing.md) | Web UI: Markdown cells, cell reordering & cell-kind switching (v1) | M4-02, M4-24 | done |
 | [M4-32](M4-32-web-live-checking.md) | Web UI: DataScript syntax highlighting & live notebook checking (v1) | M4-15 | done |
 | [M4-09](M4-09-web-results-grid.md) | Web UI: cell execution, virtualized Arrow grid & multi-result tabs | M4-32, M4-10 | done |
-| [M4-14](M4-14-export-full-result.md) | Export full result (server & UI) | M4-09 | todo |
+| [M4-14](M4-14-export-full-result.md) | Export full result (server & UI) | M4-09 | done |
 | [M4-03](M4-03-web-charts.md) | Charts from `RenderSpec` (Apache ECharts) | M4-09, M1-10 | done |
 | [M4-04](M4-04-web-schema-completion.md) | Web UI: Contextual Inspector — Result Profiler & Source Schema | M4-09 | done |
 | [M4-33](M4-33-web-ide-completion.md) | Web UI & Server: IDE completion, hover & signature help | M4-32, M3-02, M2-13 | done |
@@ -179,8 +179,9 @@ Two shared files are touched by many tasks:
 | [M4-30](M4-30-web-hook-integration-tests.md) | Web UI: `renderHook` unit tests for workspace hooks | M4-24 | done |
 | [M4-31](M4-31-server-text-file-followups.md) | Local server: text file watcher & listing performance follow-ups | M4-25 | done |
 | [M4-34](M4-34-windows-sandbox-handle-opens.md) | Windows handle-relative sandboxed opens (`SandboxedObjectStore`) | M4-19 | done |
-| [M4-35](M4-35-web-file-management-followups.md) | Web UI & server: file management follow-ups | M4-16 | todo |
+| [M4-35](M4-35-web-file-management-followups.md) | Web UI & server: file management follow-ups | M4-16 | done |
 | [M4-36](M4-36-web-file-tree-keyboard.md) | Web UI: keyboard navigation in the File Explorer | M4-16, M4-05 | todo |
+| [M4-37](M4-37-web-multi-window-rename-sync.md) | Web UI & server: multi-window rename tab remapping & file-identity case check | M4-35 | todo |
 
 ## M5 — In-browser runtime (WASM)
 

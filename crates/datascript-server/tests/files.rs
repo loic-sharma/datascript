@@ -3700,3 +3700,92 @@ async fn m4_16_delete_file_enforces_verify_then_delete_os_clutter_and_symlink_sa
 
     server.stop().await;
 }
+
+#[tokio::test]
+async fn m4_35_case_only_rename_explains_intermediate_name_on_case_insensitive_fs() {
+    let (tmp, root) = setup_workspace();
+    std::fs::write(root.join("sales.dsnb"), "```ds\nlet x = 1;\n```\n").unwrap();
+    std::fs::create_dir_all(root.join("reports")).unwrap();
+    std::fs::write(root.join("reports/q1.ds"), "let q = 1;\n").unwrap();
+
+    // Probe at runtime whether the test directory lives on a case-insensitive filesystem
+    // (macOS default APFS, Windows NTFS) or a case-sensitive filesystem (Linux ext4, etc.).
+    let is_case_insensitive = std::fs::symlink_metadata(root.join("Sales.dsnb")).is_ok();
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let client = server.signed_in_client().await;
+    let origin = server.origin();
+
+    let file_rename = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "from": "sales.dsnb", "to": "Sales.dsnb" }))
+        .send()
+        .await
+        .unwrap();
+
+    let dir_rename = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({ "from": "reports", "to": "Reports" }))
+        .send()
+        .await
+        .unwrap();
+
+    if is_case_insensitive {
+        // Case-only file rename returns 409 with clear intermediate-name guidance.
+        assert_eq!(file_rename.status(), StatusCode::CONFLICT);
+        let file_err: ApiError = file_rename.json().await.unwrap();
+        assert!(
+            file_err.error.contains("letter case")
+                && file_err.error.contains("intermediate name")
+                && file_err.error.contains("sales.dsnb")
+                && file_err.error.contains("Sales.dsnb"),
+            "unexpected case-only file rename error: {}",
+            file_err.error
+        );
+
+        // Case-only folder rename returns 409 with clear intermediate-name guidance.
+        assert_eq!(dir_rename.status(), StatusCode::CONFLICT);
+        let dir_err: ApiError = dir_rename.json().await.unwrap();
+        assert!(
+            dir_err.error.contains("letter case")
+                && dir_err.error.contains("intermediate name")
+                && dir_err.error.contains("reports")
+                && dir_err.error.contains("Reports"),
+            "unexpected case-only folder rename error: {}",
+            dir_err.error
+        );
+
+        // Following the suggestion (renaming through an intermediate name) succeeds cleanly.
+        let step1 = client
+            .patch(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "from": "sales.dsnb", "to": "sales_tmp.dsnb" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(step1.status(), StatusCode::OK);
+        let step2 = client
+            .patch(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "from": "sales_tmp.dsnb", "to": "Sales.dsnb" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(step2.status(), StatusCode::OK);
+        let entry: FileEntry = step2.json().await.unwrap();
+        assert_eq!(entry.path, "Sales.dsnb");
+    } else {
+        // Case-sensitive filesystem: direct case-only renames succeed atomically.
+        assert_eq!(file_rename.status(), StatusCode::OK);
+        let entry: FileEntry = file_rename.json().await.unwrap();
+        assert_eq!(entry.path, "Sales.dsnb");
+
+        assert_eq!(dir_rename.status(), StatusCode::OK);
+        let dir_entry: FileEntry = dir_rename.json().await.unwrap();
+        assert_eq!(dir_entry.path, "Reports");
+    }
+
+    server.stop().await;
+}

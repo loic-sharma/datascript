@@ -318,13 +318,13 @@ fn is_mutating_method(method: &Method) -> bool {
     !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
 }
 
-fn generate_secret() -> io::Result<String> {
+pub(crate) fn generate_secret() -> io::Result<String> {
     let mut bytes = [0u8; SECRET_BYTES];
     getrandom::fill(&mut bytes).map_err(|e| io::Error::other(format!("OS RNG failed: {e}")))?;
     Ok(hex::encode(bytes))
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

@@ -207,10 +207,14 @@ A `.dsnb` file is a sequence of cells parsed from and serialized to UTF-8 Markdo
 - **External-change protection**: Writes carry the last-known file `version` (etag from mtime +
   content hash). If the file changed on disk (e.g. edited in VS Code or switched by `git checkout`),
   auto-save pauses and displays a non-destructive banner (`Reload from disk` / `Overwrite disk`).
-- **The server's own writes are not external changes**: the atomic rename fires a file-watch event
-  for every save. The server remembers the `version` it last wrote per path and drops (does not
-  broadcast) watch events whose resulting `version` matches it, so auto-save never trips the
-  banner on its own writes.
+- **Per-client suppression & multi-window sync (D-081)**: every server mutation
+  (`PUT`/`POST`/`PATCH`/`DELETE` on `/api/file` and `/api/dir`) fires an OS file-watch event. The
+  server remembers the paths and versions it wrote so the OS watcher suppresses duplicate
+  filesystem notifications, and broadcasts each committed server mutation directly over `/api/ws` to
+  every connected client *except* the originating window (identified by `X-DataScript-Client-Id` /
+  `?clientId=`). That way a window's own auto-saves and file operations never trip its conflict
+  banner, while other open windows on the same workspace still refresh their file tree and conflict
+  banners immediately.
 
 ---
 

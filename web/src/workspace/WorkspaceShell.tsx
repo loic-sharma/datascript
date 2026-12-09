@@ -68,6 +68,7 @@ import {
   SCRIPT_OUTPUT_KEY,
   useCellExecution,
 } from "./useCellExecution.ts";
+import { useCellExport } from "./useCellExport.ts";
 import { useConflictResolution } from "./useConflictResolution.ts";
 import { useFileCreation } from "./useFileCreation.ts";
 import { useFileManagement } from "./useFileManagement.ts";
@@ -207,6 +208,11 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     defaultRowLimit,
   });
 
+  const cellExport = useCellExport({
+    runtime,
+    outputsByTabId: execution.outputsByTabId,
+  });
+
   const inspector = useInspectorState({
     tabs: tabsState.tabs,
     activeTab: tabsState.activeTab,
@@ -296,9 +302,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     saveQueues: tabsState.saveQueues,
     renamingTabIdsRef: fileManagement.renamingTabIdsRef,
     scanWorkspaceTree: tree.scanWorkspaceTree,
+    refreshDirs: tree.refreshDirs,
     refreshDirsForChanges: tree.refreshDirsForChanges,
     triggerImmediateCheck: liveCheck.triggerImmediateCheck,
     hasInitialScanCompleted: tree.hasInitialScanCompleted,
+    getInitialScanListedDirs: tree.getInitialScanListedDirs,
+    onInitialScanFinish: tree.onInitialScanFinish,
     onWorkspaceChanged: inspector.handleWorkspaceChanged,
   });
 
@@ -2086,6 +2095,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           }
           activeSubTabByTarget={inspector.activeTabSubTabs}
           workspaceRowLimit={info.prefs.rowLimit}
+          exportFormats={
+            info.capabilities.streamingExport
+              ? info.capabilities.exportFormats
+              : []
+          }
+          cellExport={cellExport}
           editorStateCache={tabsState.editorStateCacheRef.current}
           editorDiagnosticsCache={tabsState.editorDiagnosticsCacheRef.current}
           scrollTopCache={tabsState.scrollTopCacheRef.current}

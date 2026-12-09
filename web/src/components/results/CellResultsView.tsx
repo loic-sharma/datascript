@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  Cell,
   CellDiagnostic,
   CellSuggestion,
   CellUtf16Span,
@@ -38,6 +39,7 @@ import {
   type ArrowResultStore,
 } from "./arrowFormat.ts";
 import { ArrowResultsGrid } from "./ArrowResultsGrid.tsx";
+import { ExportResultMenu, formatExportOptionLabel } from "./ExportResultMenu.tsx";
 import { isVisualRenderSpec } from "./chartOptions.ts";
 import {
   ChartResultsView,
@@ -48,6 +50,32 @@ import {
 } from "./ChartResultsView.tsx";
 import type { ChartResolvedTheme } from "./chartTheme.ts";
 import type { SortDirection } from "./sortInQuery.ts";
+
+/**
+ * Immutable cell context captured when a run starts so **Export full result** (D-066, M4-14)
+ * always re-executes the exact snapshot that produced the grid, even after the user edits the
+ * notebook into a Stale state.
+ */
+export interface ExportSnapshot {
+  /** Workspace-relative POSIX path at run time (`null` for unsaved Scratchpad). */
+  readonly path: string | null;
+  /** Immutable cell snapshot (`{ kind, text }[]`) in document order (Markdown included). */
+  readonly cells: readonly Cell[];
+  /** 0-based index of the target DataScript cell in `cells` at run time (Markdown included). */
+  readonly targetCellIndex: number;
+}
+
+/**
+ * Failure state attached to a result footer when `POST /api/export` returns diagnostics or a
+ * streaming download fails mid-stream via `WS /api/ws` `exportFailed` (M4-14).
+ */
+export interface ExportFailureState {
+  readonly format: string;
+  readonly diagnostics: readonly CellDiagnostic[];
+  readonly message: string | null;
+  readonly cellTextSnapshot: string;
+  readonly cellIndex: number;
+}
 
 export interface StatementResultState {
   readonly statementIndex: number;
@@ -84,6 +112,8 @@ export interface CellRunOutput {
   readonly runFingerprint: string;
   /** Structural document signature at run start (for validating `DS1085` jump links & Apply fix). */
   readonly documentSignature: string;
+  /** Immutable run-time cell snapshot for **Export full result** (D-066, M4-14). */
+  readonly exportSnapshot?: ExportSnapshot;
 }
 
 export interface CellResultsViewProps {
@@ -137,6 +167,20 @@ export interface CellResultsViewProps {
   focusFailingSubTab?: boolean;
   /** Optional custom chart export handler (e.g. VS Code webview `postMessage` save dialog). */
   onExportChartFile?: (file: ChartExportFile) => void;
+  /** Formats advertised by `Runtime.capabilities.exportFormats` (M4-14, D-066). */
+  exportFormats?: readonly string[];
+  /** True when the cell or an upstream `let` has been edited since this run started. */
+  isStale?: boolean;
+  /** Returns whether a full-result export is currently starting for `statementIndex`. */
+  isStatementExporting?: (statementIndex: number) => boolean;
+  /** Returns any active export error for `statementIndex` (`POST` diagnostics or WS `exportFailed`). */
+  getStatementExportError?: (statementIndex: number) => ExportFailureState | null;
+  /** Returns brief feedback text when an export download starts for `statementIndex`. */
+  getStatementExportFeedback?: (statementIndex: number) => string | null;
+  /** Invoked when the user triggers **Export full result** for `statementIndex` and `format`. */
+  onExportResult?: (statementIndex: number, format: string) => void;
+  /** Invoked when the user dismisses the export error panel for `statementIndex`. */
+  onDismissExportError?: (statementIndex: number) => void;
   onChangeRowLimit?: (nextLimit: number) => void;
   onFullscreenChange?: (open: boolean) => void;
   className?: string;
@@ -190,6 +234,13 @@ export function CellResultsView({
   fillHeight = false,
   focusFailingSubTab = false,
   onExportChartFile,
+  exportFormats,
+  isStale = false,
+  isStatementExporting,
+  getStatementExportError,
+  getStatementExportFeedback,
+  onExportResult,
+  onDismissExportError,
   onChangeRowLimit,
   onFullscreenChange,
   className,
@@ -202,6 +253,7 @@ export function CellResultsView({
     Record<number, OutputViewMode>
   >({});
   const [chartFullscreenState, setChartFullscreenState] = useState(false);
+  const [gridFullscreenOpen, setGridFullscreenOpen] = useState(false);
   const [chartCaps, setChartCaps] =
     useState<ChartExportCapabilities>(INITIAL_CHART_CAPS);
 
@@ -244,6 +296,11 @@ export function CellResultsView({
     },
     [snapshotActiveChartViewState],
   );
+
+  const handleGridFullscreenChange = useCallback((open: boolean) => {
+    setGridFullscreenOpen(open);
+    onFullscreenChangeRef.current?.(open);
+  }, []);
 
   // Notify parent of fullscreen changes outside state updaters (React StrictMode-safe).
   useEffect(() => {
@@ -402,6 +459,25 @@ export function CellResultsView({
       ? activeResult.diagnostics.filter((d) => d.code !== "DS0004")
       : activeResult.diagnostics
     : [];
+  const activeExporting =
+    activeResult && isStatementExporting
+      ? isStatementExporting(activeResult.statementIndex)
+      : false;
+  const activeExportError =
+    activeResult && getStatementExportError
+      ? getStatementExportError(activeResult.statementIndex)
+      : null;
+  const activeExportFeedback =
+    activeResult && getStatementExportFeedback
+      ? getStatementExportFeedback(activeResult.statementIndex)
+      : null;
+  const canExportData = Boolean(
+    activeResult &&
+      onExportResult &&
+      exportFormats &&
+      exportFormats.length > 0 &&
+      output.exportSnapshot,
+  );
 
   const isLetOnlyValidated =
     output.status === "done" &&
@@ -531,6 +607,81 @@ export function CellResultsView({
       />
     </>
   );
+
+  const renderExportErrorFooter = (closeFullscreen?: () => void) => {
+    if (!activeResult || !activeExportError) {
+      return null;
+    }
+    const handleExportJump = onJumpToSpan
+      ? (span: CellUtf16Span) => {
+          closeFullscreen?.();
+          onJumpToSpan(span);
+        }
+      : undefined;
+    return (
+      <div
+        data-testid="export-error-footer"
+        role="alert"
+        className="shrink-0 px-3 py-2 space-y-2 border-t border-border-subtle"
+      >
+        <div className="flex items-center gap-2">
+          <Icon icon={CircleAlert} size={12} className="shrink-0 text-error" />
+          <span className="font-sans text-[12px] font-medium leading-4 text-error">
+            Export failed ({formatExportOptionLabel(activeExportError.format).label})
+          </span>
+          <span className="flex-1" />
+          {onDismissExportError && (
+            <Tooltip content="Dismiss export error" side="top">
+              <IconButton
+                aria-label="Dismiss export error"
+                data-testid="dismiss-export-error"
+                onClick={() =>
+                  onDismissExportError(activeResult.statementIndex)
+                }
+              >
+                <Icon icon={X} size={12} />
+              </IconButton>
+            </Tooltip>
+          )}
+        </div>
+        {activeExportError.diagnostics.length > 0 ? (
+          activeExportError.diagnostics.map((diag, idx) => {
+            const diagCellIndex =
+              diag.primary !== null
+                ? diag.primary.span.cellIndex
+                : activeExportError.cellIndex;
+            const snippetCellText =
+              diag.primary !== null
+                ? (output.exportSnapshot?.cells[diagCellIndex]?.text ??
+                  activeExportError.cellTextSnapshot)
+                : activeExportError.cellTextSnapshot;
+            return (
+              <DiagnosticCard
+                key={`export-${diag.code}-${diag.primary?.span.start ?? idx}-${idx}`}
+                diagnostic={diag}
+                cellText={snippetCellText}
+                cellIndex={diagCellIndex}
+                isNotebook={isNotebook}
+                canApplyFix={false}
+                canJump={canJumpFromRun}
+                disabledJumpHint="Re-run cell to update diagnostic locations"
+                onJumpToSpan={handleExportJump}
+              />
+            );
+          })
+        ) : (
+          activeExportError.message && (
+            <p
+              data-testid="export-error-message"
+              className="font-sans text-[12px] leading-4 text-text-secondary"
+            >
+              {activeExportError.message}
+            </p>
+          )
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -673,7 +824,31 @@ export function CellResultsView({
               <span className="text-info">truncated</span>
             </span>
           )}
+          {activeViewMode === "chart" && activeExportFeedback && (
+            <span
+              data-testid="chart-export-feedback"
+              className="font-sans text-[12px] text-success"
+            >
+              {activeExportFeedback}
+            </span>
+          )}
           <span className="flex-1" />
+          {activeViewMode === "chart" &&
+            activeResult.truncated &&
+            canExportData &&
+            exportFormats &&
+            onExportResult && (
+              <ExportResultMenu
+                formats={exportFormats}
+                truncated
+                isStale={isStale}
+                exporting={activeExporting}
+                disabled={!activeResult.done && output.status === "running"}
+                onSelectFormat={(fmt) =>
+                  onExportResult(activeResult.statementIndex, fmt)
+                }
+              />
+            )}
           {renderChartActions(false)}
         </div>
       )}
@@ -755,7 +930,19 @@ export function CellResultsView({
                 : undefined
             }
             onChangeRowLimit={onChangeRowLimit}
-            onFullscreenChange={onFullscreenChange}
+            exportFormats={canExportData ? exportFormats : undefined}
+            exporting={activeExporting}
+            exportFeedback={activeExportFeedback}
+            isStale={isStale}
+            onExport={
+              canExportData && onExportResult
+                ? (fmt) => onExportResult(activeResult.statementIndex, fmt)
+                : undefined
+            }
+            exportErrorFooter={(closeFullscreen) =>
+              renderExportErrorFooter(closeFullscreen)
+            }
+            onFullscreenChange={handleGridFullscreenChange}
           />
         )
       )}
@@ -782,7 +969,39 @@ export function CellResultsView({
             <span className="font-mono text-[12px] leading-4 text-text-tertiary tabular-nums">
               {activeRender.kind} · {formatRowCount(activeResult.rows)}
             </span>
+            {activeViewMode === "chart" && activeResult.truncated && (
+              <span
+                data-testid="chart-fullscreen-truncation-notice"
+                className="inline-flex items-center gap-1.5 font-mono text-[11px] leading-4 tabular-nums text-text-secondary"
+              >
+                <span className="text-text-tertiary">·</span>
+                <span>{formatTruncationLabel(output.rowLimit)}</span>
+                <span className="text-info">truncated</span>
+              </span>
+            )}
+            {activeViewMode === "chart" && activeExportFeedback && (
+              <span className="font-sans text-[12px] text-success">
+                {activeExportFeedback}
+              </span>
+            )}
             <span className="flex-1" />
+            {activeViewMode === "chart" &&
+              activeResult.truncated &&
+              canExportData &&
+              exportFormats &&
+              onExportResult && (
+                <ExportResultMenu
+                  formats={exportFormats}
+                  truncated
+                  isStale={isStale}
+                  exporting={activeExporting}
+                  disabled={!activeResult.done && output.status === "running"}
+                  tooltipSide="bottom"
+                  onSelectFormat={(fmt) =>
+                    onExportResult(activeResult.statementIndex, fmt)
+                  }
+                />
+              )}
             {renderChartActions(true)}
             <Tooltip
               content="Exit fullscreen"
@@ -845,10 +1064,23 @@ export function CellResultsView({
                   : undefined
               }
               onChangeRowLimit={onChangeRowLimit}
+              exportFormats={canExportData ? exportFormats : undefined}
+              exporting={activeExporting}
+              exportFeedback={activeExportFeedback}
+              isStale={isStale}
+              onExport={
+                canExportData && onExportResult
+                  ? (fmt) => onExportResult(activeResult.statementIndex, fmt)
+                  : undefined
+              }
             />
           )}
+          {renderExportErrorFooter(() => setChartFullscreen(false))}
         </div>
       )}
+
+      {/* Export failure diagnostics (`POST /api/export` or mid-stream WS `exportFailed`, M4-14) */}
+      {!chartFullscreenState && !gridFullscreenOpen && renderExportErrorFooter()}
 
       {/* Per-result diagnostics (`DS4060` truncation info or mid-stream runtime errors) */}
       {activeResultDiags.length > 0 && (

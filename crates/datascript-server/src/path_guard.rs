@@ -1141,6 +1141,86 @@ pub(crate) fn verify_dest_absent(to: &ResolvedPath) -> Result<(), PathError> {
     }
 }
 
+/// Checks via `symlink_metadata` that rename destination `to` does not already exist and is not a
+/// symlink/reparse point. When `from` and `to` differ only in letter case and resolve to the same
+/// on-disk entry on a case-insensitive filesystem (macOS APFS, Windows NTFS), returns a clearer
+/// `409` message explaining the case-only limitation and suggesting an intermediate name.
+pub(crate) fn verify_rename_dest_absent(
+    from: &ResolvedPath,
+    to: &ResolvedPath,
+) -> Result<(), PathError> {
+    match std::fs::symlink_metadata(&to.full_path) {
+        Ok(meta) if is_symlink_or_reparse(&meta) => Err(PathError::Forbidden(
+            "workspace path must not be or traverse a symlink".into(),
+        )),
+        Ok(_) => Err(existing_rename_dest_error(
+            &from.full_path,
+            &to.full_path,
+            &from.rel_posix,
+            &to.rel_posix,
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PathError::Io(e)),
+    }
+}
+
+/// Returns whether `from` and `to` differ only in letter case and resolve to the exact same
+/// canonical path on disk (which happens for case-only renames on case-insensitive filesystems such
+/// as macOS APFS and Windows NTFS, and never for two distinct entries on case-sensitive volumes).
+pub(crate) fn is_case_only_same_entry(
+    from_full: &Path,
+    to_full: &Path,
+    from_rel: &str,
+    to_rel: &str,
+) -> bool {
+    if from_rel == to_rel || from_rel.to_lowercase() != to_rel.to_lowercase() {
+        return false;
+    }
+    let Ok(from_canon) = std::fs::canonicalize(from_full) else {
+        return false;
+    };
+    let Ok(to_canon) = std::fs::canonicalize(to_full) else {
+        return false;
+    };
+    from_canon == to_canon
+}
+
+/// Formats the user-facing error message when a case-only rename cannot run directly under atomic
+/// no-replace semantics on a case-insensitive filesystem.
+pub(crate) fn format_case_only_rename_error(from_rel: &str, to_rel: &str) -> String {
+    let from_path = Path::new(from_rel);
+    let to_path = Path::new(to_rel);
+    let from_parent = from_path.parent();
+    let to_parent = to_path.parent();
+    let from_leaf = from_path.file_name();
+    let to_leaf = to_path.file_name();
+    if from_parent != to_parent {
+        if from_leaf == to_leaf {
+            return format!(
+                "cannot rename `{from_rel}` to `{to_rel}` because both refer to the same path on a case-insensitive filesystem (only a parent folder's letter case differs); rename the parent folder instead"
+            );
+        }
+        return format!(
+            "cannot rename `{from_rel}` to `{to_rel}` because both refer to the same path on a case-insensitive filesystem (a parent folder's letter case differs); rename the parent folder first, then rename the item via an intermediate name"
+        );
+    }
+    format!(
+        "cannot change only the letter case of `{from_rel}` to `{to_rel}` directly on a case-insensitive filesystem; rename it to an intermediate name first, then rename to `{to_rel}`"
+    )
+}
+
+fn existing_rename_dest_error(
+    from_full: &Path,
+    to_full: &Path,
+    from_rel: &str,
+    to_rel: &str,
+) -> PathError {
+    if is_case_only_same_entry(from_full, to_full, from_rel, to_rel) {
+        return PathError::AlreadyExists(format_case_only_rename_error(from_rel, to_rel));
+    }
+    PathError::AlreadyExists(format!("destination `{to_rel}` already exists"))
+}
+
 /// Atomically renames `from` to `to` without ever overwriting an existing destination
 /// (WEB_UI.md §4.1, M4-16):
 /// - On Linux (`RENAME_NOREPLACE`) and macOS (`RENAME_EXCL`), uses `rustix::fs::renameat_with`
@@ -1155,7 +1235,7 @@ pub(crate) fn rename_no_replace(
     to: &ResolvedPath,
     is_dir: bool,
 ) -> Result<(), PathError> {
-    verify_dest_absent(to)?;
+    verify_rename_dest_absent(from, to)?;
 
     rename_no_replace_raw(
         &from.full_path,
@@ -1166,11 +1246,16 @@ pub(crate) fn rename_no_replace(
     )
 }
 
-fn map_existing_dest_err(to_full: &Path, to_rel: &str) -> PathError {
+fn map_existing_dest_err(
+    from_full: &Path,
+    to_full: &Path,
+    from_rel: &str,
+    to_rel: &str,
+) -> PathError {
     if std::fs::symlink_metadata(to_full).is_ok_and(|m| is_symlink_or_reparse(&m)) {
         return PathError::Forbidden("workspace path must not be or traverse a symlink".into());
     }
-    PathError::AlreadyExists(format!("destination `{to_rel}` already exists"))
+    existing_rename_dest_error(from_full, to_full, from_rel, to_rel)
 }
 
 fn rename_no_replace_raw(
@@ -1192,7 +1277,7 @@ fn rename_no_replace_raw(
 
         match renameat_with(CWD, from_full, CWD, to_full, RenameFlags::NOREPLACE) {
             Ok(()) => Ok(()),
-            Err(Errno::EXIST) => Err(map_existing_dest_err(to_full, to_rel)),
+            Err(Errno::EXIST) => Err(map_existing_dest_err(from_full, to_full, from_rel, to_rel)),
             Err(Errno::XDEV) => Err(PathError::Unsupported(format!(
                 "cannot rename `{from_rel}` across different filesystems"
             ))),
@@ -1236,7 +1321,7 @@ fn rename_no_replace_raw(
         }
         let err = io::Error::last_os_error();
         if err.kind() == io::ErrorKind::AlreadyExists {
-            return Err(map_existing_dest_err(to_full, to_rel));
+            return Err(map_existing_dest_err(from_full, to_full, from_rel, to_rel));
         }
         // `ERROR_NOT_SAME_DEVICE` (17): cross-volume rename is unsupported, matching Unix `EXDEV`.
         if err.raw_os_error() == Some(17) {
@@ -1281,7 +1366,7 @@ pub(crate) fn fallback_rename_no_replace(
     match std::fs::hard_link(from_full, to_full) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            return Err(map_existing_dest_err(to_full, to_rel));
+            return Err(map_existing_dest_err(from_full, to_full, from_rel, to_rel));
         }
         Err(e) if is_hard_link_unsupported_error(&e) => {
             return Err(PathError::Unsupported(format!(
@@ -1749,5 +1834,94 @@ mod tests {
         std::fs::write(&path, "hello\n").unwrap();
         let meta = std::fs::symlink_metadata(&path).unwrap();
         assert!(!is_dataless_file(&meta));
+    }
+
+    #[test]
+    fn case_only_rename_error_explains_intermediate_name_and_distinguishes_distinct_files() {
+        let msg = format_case_only_rename_error("sales.dsnb", "Sales.dsnb");
+        assert!(msg.contains("letter case"), "{msg}");
+        assert!(msg.contains("intermediate name"), "{msg}");
+        assert!(msg.contains("`sales.dsnb`"), "{msg}");
+        assert!(msg.contains("`Sales.dsnb`"), "{msg}");
+
+        // When only a parent folder's letter case differs, advise renaming the parent folder
+        // instead of suggesting an intermediate file name that would still land in the same dir.
+        let parent_msg = format_case_only_rename_error("reports/sales.dsnb", "Reports/sales.dsnb");
+        assert!(parent_msg.contains("parent folder"), "{parent_msg}");
+        assert!(!parent_msg.contains("intermediate name"), "{parent_msg}");
+
+        // When both a parent folder's letter case and the leaf name's letter case differ, still
+        // advise renaming the parent folder first (an intermediate file name alone cannot change
+        // the parent folder's case).
+        let both_msg = format_case_only_rename_error("reports/q1.ds", "Reports/Q1.ds");
+        assert!(both_msg.contains("parent folder"), "{both_msg}");
+        assert!(both_msg.contains("`reports/q1.ds`"), "{both_msg}");
+        assert!(both_msg.contains("`Reports/Q1.ds`"), "{both_msg}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
+
+        std::fs::write(root.join("sales.dsnb"), "# sales\n").unwrap();
+        std::fs::create_dir(root.join("reports")).unwrap();
+        std::fs::write(root.join("reports/q1.ds"), "print 1\n").unwrap();
+        let from = parse_workspace_path(&root, "sales.dsnb", false).unwrap();
+        let to_case_only = parse_workspace_path(&root, "Sales.dsnb", false).unwrap();
+        let from_nested = parse_workspace_path(&root, "reports/q1.ds", false).unwrap();
+        let to_nested_both = parse_workspace_path(&root, "Reports/Q1.ds", false).unwrap();
+
+        // Identical path string is never classified as a case-only rename.
+        assert!(!is_case_only_same_entry(
+            &from.full_path,
+            &from.full_path,
+            &from.rel_posix,
+            &from.rel_posix
+        ));
+
+        // Detect whether this tempdir's filesystem is case-insensitive.
+        let is_case_insensitive = std::fs::symlink_metadata(root.join("Sales.dsnb")).is_ok();
+        if is_case_insensitive {
+            assert!(is_case_only_same_entry(
+                &from.full_path,
+                &to_case_only.full_path,
+                &from.rel_posix,
+                &to_case_only.rel_posix,
+            ));
+            let err = verify_rename_dest_absent(&from, &to_case_only).unwrap_err();
+            match err {
+                PathError::AlreadyExists(text) => {
+                    assert!(text.contains("intermediate name"), "{text}");
+                    assert!(text.contains("case-insensitive"), "{text}");
+                }
+                other => panic!("expected AlreadyExists, got {other:?}"),
+            }
+
+            let nested_err = verify_rename_dest_absent(&from_nested, &to_nested_both).unwrap_err();
+            match nested_err {
+                PathError::AlreadyExists(text) => {
+                    assert!(text.contains("parent folder"), "{text}");
+                    assert!(text.contains("case-insensitive"), "{text}");
+                }
+                other => panic!("expected AlreadyExists, got {other:?}"),
+            }
+        } else {
+            // Case-sensitive volume: `Sales.dsnb` does not exist yet -> absent is Ok.
+            verify_rename_dest_absent(&from, &to_case_only).unwrap();
+            // If a distinct `Sales.dsnb` file exists, it is NOT a case-only alias of `sales.dsnb`
+            // and must still report the generic destination-already-exists conflict.
+            std::fs::write(root.join("Sales.dsnb"), "# distinct\n").unwrap();
+            assert!(!is_case_only_same_entry(
+                &from.full_path,
+                &to_case_only.full_path,
+                &from.rel_posix,
+                &to_case_only.rel_posix,
+            ));
+            let err = verify_rename_dest_absent(&from, &to_case_only).unwrap_err();
+            match err {
+                PathError::AlreadyExists(text) => {
+                    assert_eq!(text, "destination `Sales.dsnb` already exists");
+                }
+                other => panic!("expected AlreadyExists, got {other:?}"),
+            }
+        }
     }
 }

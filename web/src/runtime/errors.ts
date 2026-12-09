@@ -1,4 +1,8 @@
-import type { JsonReport, PartialDeleteDetails } from "./types.ts";
+import type {
+  CellDiagnostic,
+  JsonReport,
+  PartialDeleteDetails,
+} from "./types.ts";
 
 /**
  * Discriminated error categories produced by `Runtime` implementations so the UI can switch on
@@ -21,6 +25,7 @@ export type RuntimeErrorKind =
 export interface RuntimeErrorOptions {
   status?: number;
   diagnostics?: JsonReport;
+  cellDiagnostics?: CellDiagnostic[];
   partialDelete?: PartialDeleteDetails;
   cause?: unknown;
 }
@@ -33,6 +38,7 @@ export class RuntimeError extends Error {
   readonly kind: RuntimeErrorKind;
   readonly status: number | undefined;
   readonly diagnostics: JsonReport | undefined;
+  readonly cellDiagnostics: CellDiagnostic[] | undefined;
   readonly partialDelete: PartialDeleteDetails | undefined;
 
   constructor(
@@ -45,6 +51,7 @@ export class RuntimeError extends Error {
     this.kind = kind;
     this.status = options?.status;
     this.diagnostics = options?.diagnostics;
+    this.cellDiagnostics = options?.cellDiagnostics;
     this.partialDelete = options?.partialDelete;
   }
 }
@@ -118,6 +125,31 @@ function extractPartialDeleteDetails(
   return undefined;
 }
 
+interface CellDiagnosticsReport {
+  version: number;
+  diagnostics: CellDiagnostic[];
+}
+
+function isCellDiagnosticsReport(value: unknown): value is CellDiagnosticsReport {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.version !== "number" || !Array.isArray(obj.diagnostics)) {
+    return false;
+  }
+  return (
+    obj.diagnostics.length > 0 &&
+    obj.diagnostics.every(
+      (item) =>
+        typeof item === "object" &&
+        item !== null &&
+        "cellIndex" in item &&
+        !("file" in item),
+    )
+  );
+}
+
 function isJsonReport(value: unknown): value is JsonReport {
   return (
     typeof value === "object" &&
@@ -165,6 +197,20 @@ export async function responseToRuntimeError(
       return new RuntimeError(kind, parsed.error, {
         status: response.status,
         partialDelete,
+      });
+    }
+    if (isCellDiagnosticsReport(parsed)) {
+      const primaryDiag =
+        parsed.diagnostics.find((d) => d.severity === "error") ??
+        parsed.diagnostics[0];
+      const firstMessage = primaryDiag?.message;
+      const message =
+        typeof firstMessage === "string" && firstMessage.trim().length > 0
+          ? firstMessage
+          : fallback;
+      return new RuntimeError(kind, message, {
+        status: response.status,
+        cellDiagnostics: parsed.diagnostics,
       });
     }
     if (isJsonReport(parsed)) {

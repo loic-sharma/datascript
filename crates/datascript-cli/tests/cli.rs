@@ -1448,6 +1448,44 @@ fn lsp_receive(stdout: &mut impl std::io::BufRead) -> String {
     String::from_utf8(body).unwrap()
 }
 
+/// Reads framed JSON-RPC messages until a response arrives, skipping any
+/// interleaved server notifications (such as a follow-up
+/// `textDocument/publishDiagnostics` after `syntax_grace` expires), and asserts
+/// that the response matches `id`.
+fn lsp_receive_response(stdout: &mut impl std::io::BufRead, id: i64) -> serde_json::Value {
+    loop {
+        let raw = lsp_receive(stdout);
+        let msg: serde_json::Value =
+            serde_json::from_str(&raw).unwrap_or_else(|e| panic!("invalid JSON-RPC ({e}): {raw}"));
+        if msg.get("method").is_some() && msg.get("id").is_none() {
+            continue;
+        }
+        assert!(
+            msg.get("method").is_none(),
+            "expected JSON-RPC response for id {id}, got server request: {raw}"
+        );
+        assert_eq!(msg["id"], id, "unexpected JSON-RPC response id: {raw}");
+        return msg;
+    }
+}
+
+/// Reads framed JSON-RPC messages until a server notification for `method`
+/// arrives, skipping any unrelated server notifications.
+fn lsp_receive_notification(stdout: &mut impl std::io::BufRead, method: &str) -> serde_json::Value {
+    loop {
+        let raw = lsp_receive(stdout);
+        let msg: serde_json::Value =
+            serde_json::from_str(&raw).unwrap_or_else(|e| panic!("invalid JSON-RPC ({e}): {raw}"));
+        if msg.get("id").is_none() && msg["method"] == method {
+            return msg;
+        }
+        assert!(
+            msg.get("method").is_some() && msg.get("id").is_none(),
+            "expected `{method}` notification, got non-notification: {raw}"
+        );
+    }
+}
+
 #[test]
 fn lsp_speaks_the_protocol_on_stdio() {
     use std::io::BufReader;
@@ -1465,8 +1503,8 @@ fn lsp_speaks_the_protocol_on_stdio() {
         &mut stdin,
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}"#,
     );
-    let reply = lsp_receive(&mut stdout);
-    assert!(reply.contains(r#""serverInfo":{"name":"ds""#), "{reply}");
+    let reply = lsp_receive_response(&mut stdout, 1);
+    assert_eq!(reply["result"]["serverInfo"]["name"], "ds", "{reply}");
     lsp_send(
         &mut stdin,
         r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#,
@@ -1475,17 +1513,19 @@ fn lsp_speaks_the_protocol_on_stdio() {
         &mut stdin,
         r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"untitled:q","languageId":"datascript","version":1,"text":"from 'orders.csv' | where amount = 1"}}}"#,
     );
-    let published = lsp_receive(&mut stdout);
+    let published = lsp_receive_notification(&mut stdout, "textDocument/publishDiagnostics");
     assert!(
-        published.contains("textDocument/publishDiagnostics"),
+        published["params"]["diagnostics"]
+            .as_array()
+            .is_some_and(|diags| diags.iter().any(|d| d["code"] == "DS0110")),
         "{published}"
     );
-    assert!(published.contains(r#""code":"DS0110""#), "{published}");
     lsp_send(
         &mut stdin,
         r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#,
     );
-    assert!(lsp_receive(&mut stdout).contains(r#""id":2"#));
+    let shutdown = lsp_receive_response(&mut stdout, 2);
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
     lsp_send(&mut stdin, r#"{"jsonrpc":"2.0","method":"exit"}"#);
     assert!(child.wait().unwrap().success());
 }

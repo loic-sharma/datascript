@@ -544,22 +544,64 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
         reservedTableDescribeCell.getByTestId("grid-col-header-column_name"),
       ).toBeVisible();
 
-      // Corrupt file shows a designed error banner in Source Schema, and Retry recovers once fixed.
+      // Corrupt file shows a designed error banner in Source Schema.
       await page.getByTestId("tree-row-data/corrupt.json").click();
       await expect(page.getByTestId("schema-error")).toBeVisible();
       await expect(page.getByTestId("schema-error")).toContainText(
         "Could not inspect schema.",
       );
-      fs.writeFileSync(
-        path.join(instance.workspaceDir, "data/corrupt.json"),
-        '[{"ok":true}]\n',
-        "utf8",
-      );
-      await page
-        .getByTestId("schema-error")
-        .getByRole("button", { name: "Retry" })
-        .click();
-      await expect(page.getByTestId("schema-col-ok")).toContainText("bool");
+
+      // Transient GET /api/schema failure shows the error banner and Retry recovers cleanly
+      // without mutating disk (avoiding races with the live workspace file watcher).
+      let failNextSchema = true;
+      const isSalesSchemaGet = (req: { method(): string; url(): string }) => {
+        if (req.method() !== "GET") {
+          return false;
+        }
+        const url = new URL(req.url());
+        return (
+          url.pathname === "/api/schema" &&
+          url.searchParams.get("source") === "data/sales.csv"
+        );
+      };
+      await page.route("**/api/schema**", async (route) => {
+        if (failNextSchema && isSalesSchemaGet(route.request())) {
+          failNextSchema = false;
+          await route.fulfill({
+            status: 500,
+            contentType: "application/json",
+            body: JSON.stringify({ error: "simulated schema failure" }),
+          });
+          return;
+        }
+        await route.continue();
+      });
+      try {
+        await page.getByTestId("tree-row-data/sales.csv").click();
+        await expect(page.getByTestId("schema-error")).toBeVisible();
+        await expect(page.getByTestId("schema-error")).toContainText(
+          "Could not inspect schema.",
+        );
+        await expect(page.getByTestId("schema-error")).toContainText(
+          "simulated schema failure",
+        );
+
+        await Promise.all([
+          page.waitForResponse(
+            (res) => isSalesSchemaGet(res.request()) && res.status() === 200,
+          ),
+          page
+            .getByTestId("schema-error")
+            .getByRole("button", { name: "Retry" })
+            .click(),
+        ]);
+        await expect(page.getByTestId("schema-error")).toBeHidden();
+        await expect(page.getByTestId("schema-col-order_id")).toContainText(
+          "string",
+        );
+      } finally {
+        await page.unroute("**/api/schema**");
+      }
 
       expect(await monitor.getViolations()).toEqual([]);
       expect(monitor.pageErrors).toEqual([]);

@@ -13,6 +13,7 @@ export interface MenuContentProps {
   sideOffset?: number;
   onCloseAutoFocus?: (event: Event) => void;
   className?: string;
+  "data-testid"?: string;
 }
 
 /**
@@ -25,6 +26,7 @@ export function MenuContent({
   sideOffset = 4,
   onCloseAutoFocus,
   className,
+  "data-testid": testId,
 }: MenuContentProps) {
   return (
     <DropdownMenu.Portal>
@@ -33,6 +35,7 @@ export function MenuContent({
         side={side}
         sideOffset={sideOffset}
         onCloseAutoFocus={onCloseAutoFocus}
+        data-testid={testId}
         className={cn(
           "z-50 min-w-[220px] p-1 rounded-lg border border-border-default bg-surface-overlay shadow-overlay outline-none",
           className,
