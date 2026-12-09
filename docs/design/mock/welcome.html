@@ -420,10 +420,7 @@ body[data-state="error"] [data-only]:not([data-only~="error"]) { display: none !
         <li>A dialog, not a banner: the user just made a choice and needs to confirm or change it.</li>
         <li><span class="kbd">↵</span> is the safe choice, <b>Choose a subfolder…</b>, which reopens the picker inside that folder. <b>Open anyway</b> sits apart, on the left.</li>
         <li>Plain words about the effect (slow, memory), no mention of the file watcher.</li>
-      </ul>
-      <h4 class="label-caps">Open questions</h4>
-      <ul class="q">
-        <li>Warn on other large folders too (e.g. more than 50,000 files), or only home and roots?</li>
+        <li>Only the home folder and drive roots get this warning, never other large folders: those are known up front, with no file count needed (maintainer, 2026-12-09).</li>
       </ul>
     </div>
     <div data-only="opening">
