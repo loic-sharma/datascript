@@ -554,8 +554,18 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       // Transient GET /api/schema failure shows the error banner and Retry recovers cleanly
       // without mutating disk (avoiding races with the live workspace file watcher).
       let failNextSchema = true;
+      const isSalesSchemaGet = (req: { method(): string; url(): string }) => {
+        if (req.method() !== "GET") {
+          return false;
+        }
+        const url = new URL(req.url());
+        return (
+          url.pathname === "/api/schema" &&
+          url.searchParams.get("source") === "data/sales.csv"
+        );
+      };
       await page.route("**/api/schema**", async (route) => {
-        if (failNextSchema) {
+        if (failNextSchema && isSalesSchemaGet(route.request())) {
           failNextSchema = false;
           await route.fulfill({
             status: 500,
@@ -576,17 +586,15 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
           "simulated schema failure",
         );
 
-        const retryResponse = page.waitForResponse(
-          (res) =>
-            res.url().includes("/api/schema") &&
-            res.request().method() === "GET" &&
-            res.status() === 200,
-        );
-        await page
-          .getByTestId("schema-error")
-          .getByRole("button", { name: "Retry" })
-          .click();
-        await retryResponse;
+        await Promise.all([
+          page.waitForResponse(
+            (res) => isSalesSchemaGet(res.request()) && res.status() === 200,
+          ),
+          page
+            .getByTestId("schema-error")
+            .getByRole("button", { name: "Retry" })
+            .click(),
+        ]);
         await expect(page.getByTestId("schema-error")).toBeHidden();
         await expect(page.getByTestId("schema-col-order_id")).toContainText(
           "string",
