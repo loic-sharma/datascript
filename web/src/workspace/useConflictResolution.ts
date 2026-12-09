@@ -28,10 +28,10 @@ export interface ConflictResolutionDeps {
 export async function reloadTabFromDisk(
   tabId: string,
   deps: ConflictResolutionDeps,
-): Promise<void> {
+): Promise<boolean> {
   const initialTab = deps.getTabs().find((t) => t.id === tabId);
   if (!initialTab || !initialTab.path) {
-    return;
+    return false;
   }
   const filePath = initialTab.path;
   deps.setTabConflictBusy(tabId, "reload");
@@ -39,7 +39,7 @@ export async function reloadTabFromDisk(
     const freshDoc = await deps.runtime.readFile(filePath);
     const latestTab = deps.getTabs().find((t) => t.id === tabId);
     if (!latestTab) {
-      return;
+      return false;
     }
 
     // Clear cached EditorStates using the latest tab cells so no entries leak.
@@ -89,6 +89,7 @@ export async function reloadTabFromDisk(
       deps.saveQueues.attach(tabId, freshDoc.path, freshDoc.version);
     }
     deps.showToast(`Reloaded ${latestTab.title} from disk.`);
+    return true;
   } catch (err: unknown) {
     const latestTab = deps.getTabs().find((t) => t.id === tabId);
     if (latestTab) {
@@ -97,6 +98,7 @@ export async function reloadTabFromDisk(
         "error",
       );
     }
+    return false;
   } finally {
     deps.setTabConflictBusy(tabId, null);
   }
@@ -236,7 +238,7 @@ export interface ConflictResolutionState {
   readonly resolvingConflictByTab: Readonly<
     Record<string, ConflictResolutionAction>
   >;
-  readonly handleReloadFromDisk: (tabId: string) => Promise<void>;
+  readonly handleReloadFromDisk: (tabId: string) => Promise<boolean>;
   readonly handleOverwriteDisk: (tabId: string) => Promise<void>;
   readonly handleRetrySave: (tabId: string) => Promise<void>;
 }
@@ -276,8 +278,8 @@ export function useConflictResolution({
   );
 
   const handleReloadFromDisk = useCallback(
-    async (tabId: string) => {
-      await reloadTabFromDisk(tabId, {
+    async (tabId: string): Promise<boolean> => {
+      return reloadTabFromDisk(tabId, {
         runtime,
         getTabs: () => tabsRef.current,
         updateTabs,

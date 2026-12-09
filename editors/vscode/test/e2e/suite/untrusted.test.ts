@@ -116,5 +116,6 @@ describe('in an untrusted workspace', () => {
     });
     assert.deepEqual(infos, []);
     assert.equal(api.lastRun(), undefined);
+    assert.equal(api.isPanelOpen(), false);
   });
 });

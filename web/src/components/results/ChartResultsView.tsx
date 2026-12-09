@@ -40,6 +40,12 @@ export interface ChartViewState {
   readonly legendSelected?: Readonly<Record<string, boolean>>;
 }
 
+export interface ChartExportFile {
+  readonly filename: string;
+  readonly mimeType: string;
+  readonly base64: string;
+}
+
 export interface ChartResultsHandle {
   /** Exports the chart as a 2x PNG via the Canvas renderer and triggers browser download. */
   exportPng(): boolean;
@@ -60,10 +66,14 @@ export interface ChartResultsViewProps {
   readonly streaming?: boolean;
   /** True when rendered inside a fullscreen dialog (expands to fill vertical space). */
   readonly fullscreen?: boolean;
-  /** Inline chart height in pixels (default `320`, ignored when `fullscreen` is true). */
+  /** True when rendered inside a standalone full-height panel (expands to fill parent flex height). */
+  readonly fillHeight?: boolean;
+  /** Inline chart height in pixels (default `320`, ignored when `fullscreen` or `fillHeight` is true). */
   readonly height?: number;
   /** Optional zoom/legend state restored when mounting (e.g. moving between inline and fullscreen). */
   readonly initialViewState?: ChartViewState | null;
+  /** Optional custom export handler (e.g. VS Code webview `postMessage` save dialog). */
+  readonly onExportFile?: (file: ChartExportFile) => void;
   readonly onSwitchToTable?: () => void;
   readonly onCapabilitiesChange?: (caps: ChartExportCapabilities) => void;
   readonly className?: string;
@@ -235,6 +245,16 @@ function dataUrlToBlob(dataUrl: string): Blob | null {
   return new Blob([bytes], { type: mimeMatch[1]! });
 }
 
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 /**
  * Decoupled Apache ECharts + KPI Card renderer for `RenderSpec` (D-063, M4-03).
  * Exported from `web/src/components/results/` for direct reuse in VS Code's M3-06 results panel.
@@ -249,8 +269,10 @@ export const ChartResultsView = forwardRef<
     theme,
     streaming = false,
     fullscreen = false,
+    fillHeight = false,
     height = 320,
     initialViewState,
+    onExportFile,
     onSwitchToTable,
     onCapabilitiesChange,
     className,
@@ -307,6 +329,8 @@ export const ChartResultsView = forwardRef<
   latestPaletteRef.current = palette;
   const latestSpecRef = useRef<RenderSpec>(spec);
   latestSpecRef.current = spec;
+  const onExportFileRef = useRef(onExportFile);
+  onExportFileRef.current = onExportFile;
   const initialViewStateRef = useRef<ChartViewState | null | undefined>(
     initialViewState,
   );
@@ -443,14 +467,24 @@ export const ChartResultsView = forwardRef<
           pixelRatio: 2,
           backgroundColor: latestPaletteRef.current.surfaceRaised,
         });
+        const filename = buildChartExportFilename(latestSpecRef.current, "png");
+        if (onExportFileRef.current) {
+          const commaIdx = dataUrl.indexOf(",");
+          if (commaIdx < 0) {
+            return false;
+          }
+          onExportFileRef.current({
+            filename,
+            mimeType: "image/png",
+            base64: dataUrl.slice(commaIdx + 1),
+          });
+          return true;
+        }
         const blob = dataUrlToBlob(dataUrl);
         if (!blob) {
           return false;
         }
-        return triggerBlobDownload(
-          blob,
-          buildChartExportFilename(latestSpecRef.current, "png"),
-        );
+        return triggerBlobDownload(blob, filename);
       },
 
       exportSvg(): boolean {
@@ -481,13 +515,19 @@ export const ChartResultsView = forwardRef<
         if (!svgStr) {
           return false;
         }
+        const filename = buildChartExportFilename(latestSpecRef.current, "svg");
+        if (onExportFileRef.current) {
+          onExportFileRef.current({
+            filename,
+            mimeType: "image/svg+xml",
+            base64: utf8ToBase64(svgStr),
+          });
+          return true;
+        }
         const blob = new Blob([svgStr], {
           type: "image/svg+xml;charset=utf-8",
         });
-        return triggerBlobDownload(
-          blob,
-          buildChartExportFilename(latestSpecRef.current, "svg"),
-        );
+        return triggerBlobDownload(blob, filename);
       },
 
       resetZoom(): void {
@@ -604,9 +644,10 @@ export const ChartResultsView = forwardRef<
       className={cn(
         "relative w-full min-w-0 bg-surface-raised",
         fullscreen && "flex-1 min-h-0",
+        !fullscreen && fillHeight && "flex-1 min-h-[240px]",
         className,
       )}
-      style={fullscreen ? undefined : { height: `${height}px` }}
+      style={fullscreen || fillHeight ? undefined : { height: `${height}px` }}
     >
       <div
         ref={chartHostRef}

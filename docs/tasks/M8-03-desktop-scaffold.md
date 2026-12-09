@@ -6,7 +6,7 @@
 **Diagnostic codes:** none
 
 ## Goal
-Add the desktop app as a workspace member (D-078): a Tauri 2 crate that starts the in-process
+Add the desktop app as a workspace member (D-080): a Tauri 2 crate that starts the in-process
 server for one workspace folder, opens a window at its launch URL, and shuts down cleanly. Builds
 in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
 
@@ -55,6 +55,6 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
 - [ ] WEB_UI.md §6 desktop row and ARCHITECTURE.md's Frontends row describe what landed, and the
       crate graph in ARCHITECTURE.md includes `datascript-desktop`.
 - [ ] Any new use of origin-keyed browser storage in `web/` is listed in WEB_UI.md §6 with why it
-      is safe to lose (D-078's storage rule).
+      is safe to lose (D-080's storage rule).
 
 ## Follow-ups

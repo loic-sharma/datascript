@@ -33,6 +33,7 @@ import {
   type Runtime,
   type WorkspaceInfo,
 } from "../runtime/index.ts";
+import { CommandPaletteModal } from "./CommandPaletteModal.tsx";
 import type { EditorIdeProvider } from "./CodeMirrorEditor.tsx";
 import { useTheme } from "../theme/index.ts";
 import {
@@ -49,8 +50,19 @@ import {
 } from "./Dialogs.tsx";
 import { FileTreePane } from "./FileTreePane.tsx";
 import { InspectorPane } from "./InspectorPane.tsx";
-import { NotebookCanvas } from "./NotebookCanvas.tsx";
+import {
+  NotebookCanvas,
+  hasCollapsibleCellOutput,
+  type FocusCellFrameOptions,
+} from "./NotebookCanvas.tsx";
+import { QuickOpenModal } from "./QuickOpenModal.tsx";
+import { ShortcutsCheatSheetModal } from "./ShortcutsCheatSheetModal.tsx";
 import { TabBar } from "./TabBar.tsx";
+import {
+  canReplaceInitialScratchpad,
+  getClosableOtherTabIds,
+  getClosableUnpinnedTabIds,
+} from "./tabHelpers.ts";
 import type { SelectedSource } from "./types.ts";
 import {
   SCRIPT_OUTPUT_KEY,
@@ -59,7 +71,10 @@ import {
 import { useConflictResolution } from "./useConflictResolution.ts";
 import { useFileCreation } from "./useFileCreation.ts";
 import { useFileManagement } from "./useFileManagement.ts";
-import { useGlobalShortcuts } from "./useGlobalShortcuts.ts";
+import {
+  useGlobalShortcuts,
+  type ActiveShortcutOverlay,
+} from "./useGlobalShortcuts.ts";
 import {
   DEFAULT_INSPECTOR_WIDTH,
   useInspectorState,
@@ -74,6 +89,7 @@ import { useOpenTabs } from "./useOpenTabs.ts";
 import { useSnippetInsertion } from "./useSnippetInsertion.ts";
 import { useWorkspaceSync } from "./useWorkspaceSync.ts";
 import { useWorkspaceTree } from "./useWorkspaceTree.ts";
+import { buildWorkspaceCommands } from "./workspaceCommands.ts";
 
 const DEFAULT_LEFT_WIDTH = 256;
 const MIN_LEFT_WIDTH = 180;
@@ -130,7 +146,19 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const [deleteTarget, setDeleteTarget] = useState<FileEntry | null>(null);
   const [saveScratchpadOpen, setSaveScratchpadOpen] = useState(false);
   const [gridFullscreenOpen, setGridFullscreenOpen] = useState(false);
+  const [activeOverlay, setActiveOverlay] =
+    useState<ActiveShortcutOverlay>(null);
+  const activeOverlayRef = useRef<ActiveShortcutOverlay>(null);
+  activeOverlayRef.current = activeOverlay;
+  const overlayReturnFocusRef = useRef<HTMLElement | null>(null);
+  const [recentItemKeys, setRecentItemKeys] = useState<string[]>([]);
+  const [collapsedOutputsByTab, setCollapsedOutputsByTab] = useState<
+    Readonly<Record<string, ReadonlySet<string>>>
+  >({});
   const fileTreeFocusRowRef = useRef<((path: string) => boolean) | null>(null);
+  const focusCellFrameRef = useRef<
+    ((cellId: string | null, options?: FocusCellFrameOptions) => void) | null
+  >(null);
   const dialogReturnFocusPathRef = useRef<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -1027,7 +1055,249 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     }
   }, [treeScanTruncated, scanFoldersForPicker]);
 
-  // Global keyboard shortcuts (Cmd/Ctrl+B, Cmd/Ctrl+Shift+B, Cmd/Ctrl+S, Cmd/Ctrl+Shift+Enter, Cmd/Ctrl+.)
+  const recordRecentItem = useCallback((key: string) => {
+    setRecentItemKeys((prev) => [key, ...prev.filter((k) => k !== key)].slice(0, 30));
+  }, []);
+
+  const handleOpenFileTracked = useCallback(
+    (entry: FileEntry) => {
+      inspector.clearFocusedColumn();
+      recordRecentItem(`file:${entry.path}`);
+      tabsState.handleOpenFile(entry);
+    },
+    [inspector, recordRecentItem, tabsState],
+  );
+
+  const handleSelectSourceTracked = useCallback(
+    (source: SelectedSource) => {
+      recordRecentItem(
+        source.kind === "file"
+          ? `file:${source.entry.path}`
+          : `table:${source.name}`,
+      );
+      inspector.handleSelectSource(source);
+    },
+    [recordRecentItem, inspector],
+  );
+
+  const handleRegisterFocusCellFrame = useCallback(
+    (
+      fn:
+        | ((cellId: string | null, options?: FocusCellFrameOptions) => void)
+        | null,
+    ) => {
+      focusCellFrameRef.current = fn;
+    },
+    [],
+  );
+
+  // Prune collapsed output entries for tabs that have been closed.
+  useEffect(() => {
+    const openIds = new Set(tabsState.tabs.map((t) => t.id));
+    setCollapsedOutputsByTab((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.every((id) => openIds.has(id))) {
+        return prev;
+      }
+      const next: Record<string, ReadonlySet<string>> = {};
+      for (const id of keys) {
+        if (openIds.has(id)) {
+          next[id] = prev[id]!;
+        }
+      }
+      return next;
+    });
+  }, [tabsState.tabs]);
+
+  const handleToggleCollapseOutput = useCallback(
+    (tabId: string, cellId: string) => {
+      setCollapsedOutputsByTab((prev) => {
+        const cur = prev[tabId];
+        const nextSet = new Set(cur ?? []);
+        if (nextSet.has(cellId)) {
+          nextSet.delete(cellId);
+        } else {
+          nextSet.add(cellId);
+        }
+        return { ...prev, [tabId]: nextSet };
+      });
+    },
+    [],
+  );
+
+  const expandCellOutput = useCallback((tabId: string, cellId: string) => {
+    setCollapsedOutputsByTab((prev) => {
+      const cur = prev[tabId];
+      if (!cur || !cur.has(cellId)) {
+        return prev;
+      }
+      const nextSet = new Set(cur);
+      nextSet.delete(cellId);
+      return { ...prev, [tabId]: nextSet };
+    });
+  }, []);
+
+  const handleRunCellWithExpand = useCallback(
+    (tabId: string, cellId: string) => {
+      expandCellOutput(tabId, cellId);
+      inspector.handleRunCellWithInspector(tabId, cellId);
+    },
+    [expandCellOutput, inspector],
+  );
+
+  const handleRunStatementAtCursorWithExpand = useCallback(
+    (tabId: string, target: string | "script") => {
+      if (target !== "script") {
+        expandCellOutput(tabId, target);
+      }
+      inspector.handleRunStatementAtCursorWithInspector(tabId, target);
+    },
+    [expandCellOutput, inspector],
+  );
+
+  const handleRunCellAndBelowWithExpand = useCallback(
+    (tabId: string, cellId: string) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      const targetIndex = tab
+        ? tab.cells.findIndex((c) => c.id === cellId)
+        : -1;
+      if (tab && targetIndex >= 0) {
+        const affectedIds = new Set(
+          tab.cells.slice(targetIndex).map((c) => c.id),
+        );
+        setCollapsedOutputsByTab((prev) => {
+          const cur = prev[tabId];
+          if (!cur) {
+            return prev;
+          }
+          let changed = false;
+          const nextSet = new Set<string>();
+          for (const id of cur) {
+            if (affectedIds.has(id)) {
+              changed = true;
+            } else {
+              nextSet.add(id);
+            }
+          }
+          if (!changed) {
+            return prev;
+          }
+          if (nextSet.size === 0) {
+            const next = { ...prev };
+            delete next[tabId];
+            return next;
+          }
+          return { ...prev, [tabId]: nextSet };
+        });
+      }
+      inspector.handleRunCellAndBelowWithInspector(tabId, cellId);
+    },
+    [tabsRef, inspector],
+  );
+
+  const handleRunAllWithExpand = useCallback(
+    (tabId: string) => {
+      setCollapsedOutputsByTab((prev) => {
+        if (!(tabId in prev)) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next[tabId];
+        return next;
+      });
+      inspector.handleRunAllWithInspector(tabId);
+    },
+    [inspector],
+  );
+
+  const handleClearCellOutputWithExpand = useCallback(
+    (tabId: string, cellId: string) => {
+      expandCellOutput(tabId, cellId);
+      inspector.handleClearCellOutput(tabId, cellId);
+    },
+    [expandCellOutput, inspector],
+  );
+
+  // When Quick Open or Command Palette opens on a truncated workspace tree, trigger deeper scan
+  // outside state updater functions so React StrictMode double-invocations stay pure.
+  useEffect(() => {
+    if (
+      (activeOverlay === "quick-open" ||
+        activeOverlay === "command-palette") &&
+      treeScanTruncated
+    ) {
+      void scanFoldersForPicker();
+    }
+  }, [activeOverlay, treeScanTruncated, scanFoldersForPicker]);
+
+  // Centralized overlay transitions preserve the pre-overlay focused element across direct
+  // overlay-to-overlay switches (`Cmd+P` <-> `Cmd+K`, `?` -> `Cmd+K`, Palette -> Quick Open)
+  // and prevent an outgoing modal's delayed `onCloseAutoFocus` from bouncing focus.
+  const setOverlay = useCallback(
+    (
+      nextOrUpdater:
+        | ActiveShortcutOverlay
+        | ((cur: ActiveShortcutOverlay) => ActiveShortcutOverlay),
+    ) => {
+      const prev = activeOverlayRef.current;
+      const next =
+        typeof nextOrUpdater === "function"
+          ? nextOrUpdater(prev)
+          : nextOrUpdater;
+      if (prev === null && next !== null) {
+        const active = document.activeElement;
+        overlayReturnFocusRef.current =
+          active instanceof HTMLElement && active !== document.body
+            ? active
+            : null;
+      }
+      activeOverlayRef.current = next;
+      setActiveOverlay(next);
+    },
+    [],
+  );
+
+  const handleOverlayCloseAutoFocus = useCallback(
+    (event: Event, skipRestore: boolean) => {
+      event.preventDefault();
+      // Another shortcut overlay is now active; keep `overlayReturnFocusRef` intact and do not bounce focus.
+      if (activeOverlayRef.current !== null) {
+        return;
+      }
+      const prevEl = overlayReturnFocusRef.current;
+      overlayReturnFocusRef.current = null;
+      if (skipRestore) {
+        return;
+      }
+      if (prevEl && prevEl.isConnected) {
+        prevEl.focus();
+      }
+    },
+    [],
+  );
+
+  const openQuickOpen = useCallback(() => {
+    setOverlay("quick-open");
+  }, [setOverlay]);
+
+  const toggleQuickOpen = useCallback(() => {
+    setOverlay((cur) => (cur === "quick-open" ? null : "quick-open"));
+  }, [setOverlay]);
+
+  const openCommandPalette = useCallback(() => {
+    setOverlay("command-palette");
+  }, [setOverlay]);
+
+  const toggleCommandPalette = useCallback(() => {
+    setOverlay((cur) => (cur === "command-palette" ? null : "command-palette"));
+  }, [setOverlay]);
+
+  const openShortcutsSheet = useCallback(() => {
+    setOverlay("shortcuts");
+  }, [setOverlay]);
+
+  // Global keyboard shortcuts (Cmd/Ctrl+K, Cmd/Ctrl+Shift+P, Cmd/Ctrl+P, Cmd/Ctrl+B,
+  // Cmd/Ctrl+Shift+B, Cmd/Ctrl+S, Cmd/Ctrl+Shift+Enter, Cmd/Ctrl+., Alt+W, Alt+N, ?)
   useGlobalShortcuts({
     isReady: connection.status === "ready",
     isModalOpen:
@@ -1038,6 +1308,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       saveScratchpadOpen ||
       gridFullscreenOpen ||
       tabsState.pendingDiscardTab !== null,
+    activeOverlay,
     onToggleLeftPane: () => setLeftOpen((v) => !v),
     onToggleRightPane: inspector.handleToggleRightPane,
     onSave: () => {
@@ -1048,10 +1319,26 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         onOpenSaveScratchpad: openSaveScratchpadDialog,
       });
     },
-    onRunAll: () =>
-      inspector.handleRunAllWithInspector(tabsState.activeTabIdRef.current),
+    onRunAll: () => handleRunAllWithExpand(tabsState.activeTabIdRef.current),
     onCancelRun: () => {
       execution.cancelTabRuns(tabsState.activeTabIdRef.current);
+    },
+    onOpenCommandPalette: toggleCommandPalette,
+    onOpenQuickOpen: toggleQuickOpen,
+    onOpenShortcutsSheet: openShortcutsSheet,
+    onCloseActiveTab: () => {
+      const active = tabsRef.current.find(
+        (t) => t.id === tabsState.activeTabIdRef.current,
+      );
+      if (!active || active.pinned) {
+        return;
+      }
+      inspector.clearFocusedColumn();
+      void tabsState.handleCloseTab(active.id);
+    },
+    onNewScratchpad: () => {
+      inspector.clearFocusedColumn();
+      tabsState.handleNewScratchpad();
     },
   });
 
@@ -1172,6 +1459,483 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     activeTabForInspector.loadError === null &&
     !canApplySuggestionForTab(activeTabForInspector, activeTabCheckState);
 
+  const openFilePaths = useMemo(() => {
+    const paths = new Set<string>();
+    for (const t of tabsState.tabs) {
+      if (t.path) {
+        paths.add(t.path);
+      }
+    }
+    return paths;
+  }, [tabsState.tabs]);
+
+  // All manageable entries (`.dsnb`, `.ds`, folders) for Command Palette's Rename/Delete pickers.
+  const manageableEntries = useMemo(() => {
+    const seen = new Set<string>();
+    const list: FileEntry[] = [];
+    const visit = (dir: string) => {
+      const entries = tree.entriesByDir[dir];
+      if (!entries) {
+        return;
+      }
+      for (const entry of entries) {
+        if (
+          entry.kind === "directory" ||
+          entry.kind === "notebook" ||
+          entry.kind === "script"
+        ) {
+          if (!seen.has(entry.path)) {
+            seen.add(entry.path);
+            list.push(entry);
+          }
+        }
+        if (entry.kind === "directory") {
+          visit(entry.path);
+        }
+      }
+    };
+    visit("");
+    list.sort((a, b) => a.path.localeCompare(b.path));
+    return list;
+  }, [tree.entriesByDir]);
+
+  const activeFileEntry = useMemo(() => {
+    if (!activeTabForInspector.path) {
+      return null;
+    }
+    const found = manageableEntries.find(
+      (e) => e.path === activeTabForInspector.path,
+    );
+    if (found) {
+      return found;
+    }
+    return {
+      name: activeTabForInspector.title,
+      path: activeTabForInspector.path,
+      kind:
+        activeTabForInspector.kind === "script"
+          ? ("script" as const)
+          : ("notebook" as const),
+      sizeBytes: 0,
+      isHidden: activeTabForInspector.path
+        .split("/")
+        .some((seg) => seg.startsWith(".")),
+    };
+  }, [activeTabForInspector, manageableEntries]);
+
+  const activeTabCollapsedOutputs =
+    collapsedOutputsByTab[activeTabForInspector.id];
+  const activeCellOutput =
+    activeCell && activeCell.kind === "datascript"
+      ? (activeTabOutputsForOutline?.[activeCell.id] ?? null)
+      : null;
+  const activeCellLiveDiagnostics =
+    activeCell && activeCell.kind === "datascript"
+      ? (activeTabCheckState.diagnosticsByCellId[activeCell.id] ?? [])
+      : [];
+  const activeCellHasClearableOutput = activeCellOutput !== null;
+  const activeCellHasCollapsibleOutput = hasCollapsibleCellOutput(
+    activeCellOutput,
+    activeCellLiveDiagnostics,
+  );
+  const activeCellOutputCollapsed = Boolean(
+    activeCell &&
+      activeCellHasCollapsibleOutput &&
+      activeTabCollapsedOutputs?.has(activeCell.id),
+  );
+
+  const canCloseOtherTabs =
+    getClosableOtherTabIds(tabsState.tabs, activeTabForInspector.id).length > 0;
+  const canCloseUnpinnedTabs =
+    !canReplaceInitialScratchpad(tabsState.tabs) &&
+    getClosableUnpinnedTabIds(tabsState.tabs).length > 0;
+
+  const workspaceFilesCapability =
+    connection.status === "ready" &&
+    connection.info.capabilities.workspaceFiles;
+
+  const workspaceCommands = useMemo(
+    () =>
+      buildWorkspaceCommands({
+        activeTab: activeTabForInspector,
+        tabs: tabsState.tabs,
+        activeCell,
+        activeCellIndex,
+        activeCellHasCollapsibleOutput,
+        activeCellHasClearableOutput,
+        activeCellOutputCollapsed,
+        isActiveTabRunning: execution.isTabRunning(activeTabForInspector.id),
+        workspaceFilesEnabled: workspaceFilesCapability,
+        fileManagementEnabled: fileManagement.canManageFiles,
+        hasManageableEntries: manageableEntries.length > 0,
+        showHidden: tree.showHidden,
+        hasExpandedDirs: tree.expandedDirs.size > 0,
+        canCloseOtherTabs,
+        canCloseUnpinnedTabs,
+        hasCellClipboard: tabsState.cellClipboard !== null,
+        canUndoCellStructure: tabsState.canUndoCellStructure(
+          activeTabForInspector.id,
+        ),
+        resolvedTheme,
+        leftOpen,
+        rightOpen: inspector.rightOpen,
+        onOpenQuickOpen: openQuickOpen,
+        onNewNotebook: () => openNewNotebookDialog(),
+        onNewScratchpad: () => {
+          inspector.clearFocusedColumn();
+          tabsState.handleNewScratchpad();
+        },
+        onNewFolder: () => openNewFolderDialog(),
+        onRenameActiveFile: () => {
+          if (activeFileEntry) {
+            openRenameDialog(activeFileEntry);
+          }
+        },
+        onDeleteActiveFile: () => {
+          if (activeFileEntry) {
+            openDeleteDialog(activeFileEntry);
+          }
+        },
+        onSave: () => {
+          tabsState.handleSaveActiveTab({
+            canSaveScratchpad: workspaceFilesCapability,
+            onOpenSaveScratchpad: openSaveScratchpadDialog,
+          });
+        },
+        onToggleHidden: tree.handleToggleHidden,
+        onCollapseAllFolders: tree.handleCollapseAll,
+        onCloseActiveTab: () => {
+          if (activeTabForInspector.pinned) {
+            return;
+          }
+          inspector.clearFocusedColumn();
+          void tabsState.handleCloseTab(activeTabForInspector.id);
+        },
+        onTogglePinActiveTab: () =>
+          tabsState.handleTogglePinTab(activeTabForInspector.id),
+        onCloseOtherTabs: () => {
+          inspector.clearFocusedColumn();
+          void tabsState.handleCloseOtherTabs(activeTabForInspector.id);
+        },
+        onCloseUnpinnedTabs: () => {
+          inspector.clearFocusedColumn();
+          void tabsState.handleCloseUnpinnedTabs();
+        },
+        onSelectNextTab: () => {
+          const idx = tabsState.tabs.findIndex(
+            (t) => t.id === activeTabForInspector.id,
+          );
+          const next = tabsState.tabs[(idx + 1) % tabsState.tabs.length];
+          if (next) {
+            inspector.clearFocusedColumn();
+            tabsState.handleSelectTab(next.id);
+          }
+        },
+        onSelectPrevTab: () => {
+          const idx = tabsState.tabs.findIndex(
+            (t) => t.id === activeTabForInspector.id,
+          );
+          const prev =
+            tabsState.tabs[
+              (idx - 1 + tabsState.tabs.length) % tabsState.tabs.length
+            ];
+          if (prev) {
+            inspector.clearFocusedColumn();
+            tabsState.handleSelectTab(prev.id);
+          }
+        },
+        onRunActiveCellOrScript: () => {
+          if (activeTabForInspector.kind === "script") {
+            inspector.handleRunScriptWithInspector(activeTabForInspector.id);
+          } else if (activeCell) {
+            if (activeCell.kind === "markdown") {
+              tabsState.handleSetCellEditing(
+                activeTabForInspector.id,
+                activeCell.id,
+                false,
+              );
+            } else {
+              handleRunCellWithExpand(activeTabForInspector.id, activeCell.id);
+            }
+          }
+        },
+        onRunCellAndAdvance: () => {
+          if (!activeCell || activeCellIndex < 0) {
+            return;
+          }
+          if (activeCell.kind === "markdown") {
+            tabsState.handleSetCellEditing(
+              activeTabForInspector.id,
+              activeCell.id,
+              false,
+            );
+          } else {
+            handleRunCellWithExpand(activeTabForInspector.id, activeCell.id);
+          }
+          const nextCell = activeTabForInspector.cells[activeCellIndex + 1];
+          if (!nextCell) {
+            tabsState.handleAddCell(
+              activeTabForInspector.id,
+              "datascript",
+              activeCellIndex,
+            );
+          } else {
+            inspector.handleFocusCellWithInspector(
+              activeTabForInspector.id,
+              nextCell.id,
+            );
+            if (nextCell.kind === "datascript") {
+              tabsState.requestEditorFocus(nextCell.id);
+            } else {
+              focusCellFrameRef.current?.(nextCell.id);
+            }
+          }
+        },
+        onRunStatementAtCursor: () => {
+          if (activeTabForInspector.kind === "script") {
+            handleRunStatementAtCursorWithExpand(
+              activeTabForInspector.id,
+              "script",
+            );
+          } else if (activeCell && activeCell.kind === "datascript") {
+            handleRunStatementAtCursorWithExpand(
+              activeTabForInspector.id,
+              activeCell.id,
+            );
+          }
+        },
+        onRunCellAndBelow: () => {
+          if (activeCell && activeCell.kind === "datascript") {
+            handleRunCellAndBelowWithExpand(
+              activeTabForInspector.id,
+              activeCell.id,
+            );
+          }
+        },
+        onRunAll: () => handleRunAllWithExpand(activeTabForInspector.id),
+        onCancelRun: () => execution.cancelTabRuns(activeTabForInspector.id),
+        onToggleCollapseOutput: () => {
+          if (activeCell && activeCell.kind === "datascript") {
+            handleToggleCollapseOutput(activeTabForInspector.id, activeCell.id);
+          }
+        },
+        onClearCellOutput: () => {
+          if (activeCell && activeCell.kind === "datascript") {
+            handleClearCellOutputWithExpand(
+              activeTabForInspector.id,
+              activeCell.id,
+            );
+          }
+        },
+        onInsertDataScriptAbove: () => {
+          tabsState.handleAddCell(
+            activeTabForInspector.id,
+            "datascript",
+            activeCellIndex >= 0 ? activeCellIndex - 1 : -1,
+          );
+        },
+        onInsertDataScriptBelow: () => {
+          tabsState.handleAddCell(
+            activeTabForInspector.id,
+            "datascript",
+            activeCellIndex >= 0 ? activeCellIndex : undefined,
+          );
+        },
+        onInsertMarkdownAbove: () => {
+          tabsState.handleAddCell(
+            activeTabForInspector.id,
+            "markdown",
+            activeCellIndex >= 0 ? activeCellIndex - 1 : -1,
+          );
+        },
+        onInsertMarkdownBelow: () => {
+          tabsState.handleAddCell(
+            activeTabForInspector.id,
+            "markdown",
+            activeCellIndex >= 0 ? activeCellIndex : undefined,
+          );
+        },
+        onMoveCellUp: () => {
+          if (activeCell && activeCellIndex > 0) {
+            tabsState.handleMoveCell(
+              activeTabForInspector.id,
+              activeCellIndex,
+              activeCellIndex - 1,
+            );
+            focusCellFrameRef.current?.(activeCell.id, { defer: true });
+          }
+        },
+        onMoveCellDown: () => {
+          if (
+            activeCell &&
+            activeCellIndex >= 0 &&
+            activeCellIndex < activeTabForInspector.cells.length - 1
+          ) {
+            tabsState.handleMoveCell(
+              activeTabForInspector.id,
+              activeCellIndex,
+              activeCellIndex + 1,
+            );
+            focusCellFrameRef.current?.(activeCell.id, { defer: true });
+          }
+        },
+        onConvertToMarkdown: () => {
+          if (activeCell) {
+            tabsState.handleConvertCellKind(
+              activeTabForInspector.id,
+              activeCell.id,
+              "markdown",
+            );
+          }
+        },
+        onConvertToDataScript: () => {
+          if (activeCell) {
+            tabsState.handleConvertCellKind(
+              activeTabForInspector.id,
+              activeCell.id,
+              "datascript",
+            );
+          }
+        },
+        onCutCell: () => {
+          if (activeCell) {
+            const nextId = tabsState.handleCutCell(
+              activeTabForInspector.id,
+              activeCell.id,
+            );
+            focusCellFrameRef.current?.(nextId, { defer: true });
+          }
+        },
+        onCopyCell: () => {
+          if (activeCell) {
+            const copiedKind = tabsState.handleCopyCell(
+              activeTabForInspector.id,
+              activeCell.id,
+            );
+            if (copiedKind) {
+              showToast(
+                copiedKind === "markdown"
+                  ? "Copied Markdown cell."
+                  : "Copied DataScript cell.",
+              );
+            }
+          }
+        },
+        onPasteCell: () => {
+          const pastedId = tabsState.handlePasteCell(
+            activeTabForInspector.id,
+            activeCellIndex >= 0 ? activeCellIndex : undefined,
+            { focusMode: "frame" },
+          );
+          if (pastedId) {
+            focusCellFrameRef.current?.(pastedId, { defer: true });
+          }
+        },
+        onDeleteCell: () => {
+          if (activeCell) {
+            const nextId = tabsState.handleDeleteCell(
+              activeTabForInspector.id,
+              activeCell.id,
+            );
+            focusCellFrameRef.current?.(nextId, { defer: true });
+          }
+        },
+        onUndoCellStructure: () => {
+          const res = tabsState.handleUndoCellStructure(
+            activeTabForInspector.id,
+          );
+          if (res) {
+            focusCellFrameRef.current?.(res.focusCellId, { defer: true });
+          }
+        },
+        onEnterCommandMode: () => {
+          if (activeCell) {
+            if (activeCell.kind === "markdown" && activeCell.editing) {
+              tabsState.handleSetCellEditing(
+                activeTabForInspector.id,
+                activeCell.id,
+                false,
+              );
+            }
+            focusCellFrameRef.current?.(activeCell.id);
+          }
+        },
+        onEnterEditMode: () => {
+          if (activeCell) {
+            if (activeCell.kind === "markdown" && !activeCell.editing) {
+              tabsState.handleSetCellEditing(
+                activeTabForInspector.id,
+                activeCell.id,
+                true,
+              );
+            } else {
+              tabsState.requestEditorFocus(activeCell.id);
+            }
+          }
+        },
+        onToggleLeftPane: () => setLeftOpen((v) => !v),
+        onToggleRightPane: inspector.handleToggleRightPane,
+        onShowInspectorProfile: () => {
+          if (!inspector.rightOpen) {
+            inspector.handleToggleRightPane();
+          }
+          inspector.setInspectorTab("inspector");
+        },
+        onShowInspectorOutline: () => {
+          if (!inspector.rightOpen) {
+            inspector.handleToggleRightPane();
+          }
+          inspector.setInspectorTab("outline");
+        },
+        onShowInspectorScope: () => {
+          if (!inspector.rightOpen) {
+            inspector.handleToggleRightPane();
+          }
+          inspector.setInspectorTab("scope");
+        },
+        onToggleTheme: handleToggleTheme,
+        onOpenShortcutsSheet: openShortcutsSheet,
+      }),
+    [
+      activeTabForInspector,
+      tabsState,
+      activeCell,
+      activeCellIndex,
+      activeCellHasCollapsibleOutput,
+      activeCellHasClearableOutput,
+      activeCellOutputCollapsed,
+      execution,
+      workspaceFilesCapability,
+      fileManagement.canManageFiles,
+      manageableEntries.length,
+      tree.showHidden,
+      tree.expandedDirs.size,
+      tree.handleToggleHidden,
+      tree.handleCollapseAll,
+      canCloseOtherTabs,
+      canCloseUnpinnedTabs,
+      resolvedTheme,
+      leftOpen,
+      inspector,
+      openQuickOpen,
+      openNewNotebookDialog,
+      openNewFolderDialog,
+      activeFileEntry,
+      openRenameDialog,
+      openDeleteDialog,
+      openSaveScratchpadDialog,
+      handleRunCellWithExpand,
+      handleRunStatementAtCursorWithExpand,
+      handleRunCellAndBelowWithExpand,
+      handleRunAllWithExpand,
+      handleToggleCollapseOutput,
+      handleClearCellOutputWithExpand,
+      handleToggleTheme,
+      openShortcutsSheet,
+      showToast,
+    ],
+  );
+
   // ---------------------------------------------------------------------------
   // Render
   // ---------------------------------------------------------------------------
@@ -1252,14 +2016,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             onRequestRename={openRenameDialog}
             onRequestDelete={openDeleteDialog}
             onRetryLoad={() => void tree.scanWorkspaceTree()}
-            onOpenFile={(entry) => {
-              inspector.clearFocusedColumn();
-              tabsState.handleOpenFile(entry);
-            }}
-            onSelectSource={inspector.handleSelectSource}
+            onOpenFile={handleOpenFileTracked}
+            onSelectSource={handleSelectSourceTracked}
             onInsertDataFile={handleInsertDataFileKeepingMode}
             onInsertHostTable={handleInsertHostTableKeepingMode}
             onRegisterFocusRow={handleRegisterFocusTreeRow}
+            onOpenQuickOpen={openQuickOpen}
           />
           <Splitter
             aria-label="Resize files sidebar"
@@ -1303,11 +2065,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             tabsState.handleNewScratchpad();
           }}
           onSaveScratchpad={openSaveScratchpadDialog}
-          onRunAll={() => inspector.handleRunAllWithInspector(activeTab.id)}
+          onRunAll={() => handleRunAllWithExpand(activeTab.id)}
           onCancelActiveTab={() => execution.cancelTabRuns(activeTab.id)}
           onToggleLeft={() => setLeftOpen((v) => !v)}
           onToggleRight={inspector.handleToggleRightPane}
           onToggleTheme={handleToggleTheme}
+          onOpenCommandPalette={openCommandPalette}
         />
 
         <NotebookCanvas
@@ -1327,10 +2090,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           editorDiagnosticsCache={tabsState.editorDiagnosticsCacheRef.current}
           scrollTopCache={tabsState.scrollTopCacheRef.current}
           scrollContainerRef={tabsState.canvasScrollRef}
+          collapsedOutputCellIds={collapsedOutputsByTab[activeTab.id]}
           resolvingConflict={
             conflict.resolvingConflictByTab[activeTab.id] ?? null
           }
           onRegisterEditorHandle={tabsState.handleRegisterEditorHandle}
+          onRegisterFocusCellFrame={handleRegisterFocusCellFrame}
           onCellChange={tabsState.handleCellChange}
           onScriptChange={tabsState.handleScriptChange}
           onFocusCell={inspector.handleFocusCellWithInspector}
@@ -1338,18 +2103,22 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onDeleteCell={tabsState.handleDeleteCell}
           onMoveCell={tabsState.handleMoveCell}
           onConvertCellKind={tabsState.handleConvertCellKind}
+          onCopyCell={tabsState.handleCopyCell}
+          onCutCell={tabsState.handleCutCell}
+          onPasteCell={tabsState.handlePasteCell}
+          onUndoCellStructure={tabsState.handleUndoCellStructure}
+          onToggleCollapseOutput={handleToggleCollapseOutput}
+          onOpenShortcutsSheet={openShortcutsSheet}
           onSetCellEditing={tabsState.handleSetCellEditing}
           onApplyFix={handleApplyFix}
           onJumpToSpan={handleJumpToSpan}
           onJumpToSpanFromRun={handleJumpToSpanFromRun}
-          onRunCell={inspector.handleRunCellWithInspector}
-          onRunStatementAtCursor={
-            inspector.handleRunStatementAtCursorWithInspector
-          }
-          onRunCellAndBelow={inspector.handleRunCellAndBelowWithInspector}
+          onRunCell={handleRunCellWithExpand}
+          onRunStatementAtCursor={handleRunStatementAtCursorWithExpand}
+          onRunCellAndBelow={handleRunCellAndBelowWithExpand}
           onRunScript={inspector.handleRunScriptWithInspector}
           onCancelRun={execution.cancelTarget}
-          onClearCellOutput={inspector.handleClearCellOutput}
+          onClearCellOutput={handleClearCellOutputWithExpand}
           onSortInQuery={handleSortInQuery}
           onVisualizeQuery={handleVisualizeQuery}
           onInspectColumn={inspector.handleInspectColumn}
@@ -1358,7 +2127,22 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onGridFullscreenChange={setGridFullscreenOpen}
           onPreviewDataFile={snippets.handlePreviewDataFile}
           onDismissQuickPreview={tabsState.handleDismissQuickPreview}
-          onReloadFromDisk={(id) => void conflict.handleReloadFromDisk(id)}
+          onReloadFromDisk={(id) => {
+            void conflict.handleReloadFromDisk(id).then((reloaded) => {
+              if (!reloaded) {
+                return;
+              }
+              tabsState.clearCellUndoHistory(id);
+              setCollapsedOutputsByTab((prev) => {
+                if (!(id in prev)) {
+                  return prev;
+                }
+                const next = { ...prev };
+                delete next[id];
+                return next;
+              });
+            });
+          }}
           onOverwriteDisk={(id) => void conflict.handleOverwriteDisk(id)}
           onRetrySave={(id) => void conflict.handleRetrySave(id)}
           onRetryLoad={tabsState.handleRetryLoad}
@@ -1487,6 +2271,61 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         reason={tabsState.pendingDiscardTab?.reason ?? "conflict"}
         onCancel={tabsState.cancelDiscardTab}
         onConfirmDiscard={tabsState.confirmDiscardTab}
+      />
+
+      {/* Quick Open (Cmd/Ctrl+P), Command Palette (Cmd/Ctrl+K) & Keyboard Shortcuts (?) */}
+      <QuickOpenModal
+        open={activeOverlay === "quick-open"}
+        onOpenChange={(nextOpen) =>
+          setOverlay((cur) =>
+            nextOpen ? "quick-open" : cur === "quick-open" ? null : cur,
+          )
+        }
+        entriesByDir={tree.entriesByDir}
+        hostTables={info.hostTables}
+        openFilePaths={openFilePaths}
+        recentItemKeys={recentItemKeys}
+        activeFilePath={activeTab.path}
+        showHidden={tree.showHidden}
+        treeScanTruncated={tree.treeScanTruncated}
+        onOpenFile={handleOpenFileTracked}
+        onSelectDataFile={(entry) =>
+          handleSelectSourceTracked({ kind: "file", entry })
+        }
+        onInsertDataFile={handleInsertDataFileKeepingMode}
+        onSelectHostTable={(name) =>
+          handleSelectSourceTracked({ kind: "table", name })
+        }
+        onInsertHostTable={handleInsertHostTableKeepingMode}
+        onOverlayCloseAutoFocus={handleOverlayCloseAutoFocus}
+      />
+
+      <CommandPaletteModal
+        open={activeOverlay === "command-palette"}
+        onOpenChange={(nextOpen) =>
+          setOverlay((cur) =>
+            nextOpen
+              ? "command-palette"
+              : cur === "command-palette"
+                ? null
+                : cur,
+          )
+        }
+        commands={workspaceCommands}
+        manageableEntries={manageableEntries}
+        onPickRenameEntry={openRenameDialog}
+        onPickDeleteEntry={openDeleteDialog}
+        onOverlayCloseAutoFocus={handleOverlayCloseAutoFocus}
+      />
+
+      <ShortcutsCheatSheetModal
+        open={activeOverlay === "shortcuts"}
+        onOpenChange={(nextOpen) =>
+          setOverlay((cur) =>
+            nextOpen ? "shortcuts" : cur === "shortcuts" ? null : cur,
+          )
+        }
+        onOverlayCloseAutoFocus={handleOverlayCloseAutoFocus}
       />
 
       {/* Floating toast notification */}

@@ -6,7 +6,7 @@
 **Diagnostic codes:** none
 
 ## Goal
-Prove that D-078's first phase works before any real desktop code is written: a Tauri 2 app starts
+Prove that D-080's first phase works before any real desktop code is written: a Tauri 2 app starts
 `datascript_server::BoundServer` on its own tokio runtime and opens a window at `launch_url()`, and
 the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebView), Windows
 (WebView2) and Linux (WebKitGTK). Write the findings down so M8-03…M8-07 can rely on them.
@@ -58,7 +58,7 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
 ## Acceptance criteria
 - [ ] `docs/spikes/tauri-desktop.md` with a pass/fail table per OS for every check above, the Linux
       package list, sizes, and a recommendation.
-- [ ] D-078 updated with anything the spike changed (or a note that it confirmed it).
+- [ ] D-080 updated with anything the spike changed (or a note that it confirmed it).
 - [ ] New task files (with index rows) for any problem found that no M8 task covers.
 
 ## Follow-ups

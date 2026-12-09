@@ -3875,3 +3875,410 @@ async fn notebook_syntax_only_and_watched_files() {
 
     client.shutdown().await;
 }
+
+/// Minimal standard RFC 4648 base64 decoder for verifying `datascript/run` (`format: "arrow"`).
+fn decode_base64(input: &str) -> Vec<u8> {
+    let val = |b: u8| -> u8 {
+        match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => panic!("invalid base64 byte: {b}"),
+        }
+    };
+    let bytes = input.as_bytes();
+    let (chunks, rem) = bytes.as_chunks::<4>();
+    assert!(rem.is_empty(), "base64 length must be a multiple of 4");
+    let mut out = Vec::with_capacity(chunks.len() * 3);
+    for chunk in chunks {
+        let a = val(chunk[0]);
+        let b = val(chunk[1]);
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2]);
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3]);
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    out
+}
+
+fn decode_ipc_batches(b64: &str) -> (SchemaRef, Vec<arrow_array::RecordBatch>) {
+    let bytes = decode_base64(b64);
+    let reader = arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(bytes), None)
+        .expect("valid Arrow IPC stream");
+    let schema = reader.schema();
+    let batches = reader.map(|b| b.expect("valid batch")).collect();
+    (schema, batches)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_arrow_returns_decoded_batches_render_spec_and_subtabs() {
+    let mut client = Client::start(datafusion(), one_publish(20), false).await;
+    client.write("orders.csv", ORDERS);
+    let uri = client.uri("report.ds");
+    client
+        .open(
+            &uri,
+            "from 'orders.csv' | sort by order_id asc;\n\
+             from 'orders.csv' | project customer_id, amount | sort by customer_id asc | render barchart with (title = \"Sales\")\n",
+        )
+        .await;
+    assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
+
+    // Whole file: two results, no DS5001, valid Arrow IPC streams, resolved RenderSpec.
+    let res = client
+        .request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": uri }, "format": "arrow" }),
+        )
+        .await;
+    assert_eq!(res["failed"], false);
+    assert_eq!(res["output"], "");
+    assert_eq!(res["rowLimit"], 10_000);
+    assert_eq!(res["diagnosticsVersion"], 1);
+    assert!(
+        res["diagnostics"]
+            .as_array()
+            .is_none_or(|d| !d.iter().any(|x| x["code"] == "DS5001")),
+        "arrow format must not emit DS5001: {res}"
+    );
+    let results = res["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+
+    assert_eq!(results[0]["statementIndex"], 0);
+    assert_eq!(results[0]["sourceCount"], 1);
+    assert_eq!(results[0]["rows"], 2);
+    assert_eq!(results[0]["truncated"], false);
+    assert!(results[0].get("render").is_none());
+    let (schema0, batches0) = decode_ipc_batches(results[0]["arrowIpc"].as_str().unwrap());
+    assert_eq!(schema0.fields().len(), 3);
+    assert_eq!(batches0.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+
+    assert_eq!(results[1]["statementIndex"], 1);
+    assert_eq!(results[1]["rows"], 2);
+    assert_eq!(results[1]["render"]["kind"], "barchart");
+    assert_eq!(results[1]["render"]["title"], "Sales");
+    let (schema1, batches1) = decode_ipc_batches(results[1]["arrowIpc"].as_str().unwrap());
+    assert_eq!(schema1.field(0).name(), "customer_id");
+    assert_eq!(schema1.field(1).name(), "amount");
+    assert_eq!(batches1.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+
+    // Single statement selection (`statement: 2` -> `statementIndex: 1`).
+    let single = client
+        .request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": uri }, "statement": 2, "format": "arrow" }),
+        )
+        .await;
+    assert_eq!(single["failed"], false);
+    let single_results = single["results"].as_array().unwrap();
+    assert_eq!(single_results.len(), 1);
+    assert_eq!(single_results[0]["statementIndex"], 1);
+    assert_eq!(single_results[0]["render"]["kind"], "barchart");
+
+    client.shutdown().await;
+}
+
+/// Engine yielding fixed batches while tracking how many were polled and when the stream drops.
+#[derive(Debug)]
+struct CountingBatchEngine {
+    inner: DataFusionEngine,
+    total_batches: usize,
+    rows_per_batch: usize,
+    polled: Arc<std::sync::atomic::AtomicUsize>,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+struct DropSignal(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for DropSignal {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[async_trait::async_trait]
+impl Engine for CountingBatchEngine {
+    fn name(&self) -> &str {
+        "counting"
+    }
+
+    fn capabilities(&self) -> &Capabilities {
+        self.inner.capabilities()
+    }
+
+    async fn schema_of(&self, _: &SourceRef, _: &ExecContext) -> Result<SchemaRef, SourceError> {
+        Ok(Arc::new(arrow_schema::Schema::new(vec![
+            arrow_schema::Field::new("n", arrow_schema::DataType::Int64, false),
+        ])))
+    }
+
+    async fn execute(&self, _: &QueryPlan, _: &ExecContext) -> Result<ResultStream, Diagnostic> {
+        use futures::StreamExt as _;
+        let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+            "n",
+            arrow_schema::DataType::Int64,
+            false,
+        )]));
+        let polled = Arc::clone(&self.polled);
+        let guard = DropSignal(Arc::clone(&self.dropped));
+        let rows_per_batch = self.rows_per_batch;
+        let total = self.total_batches;
+        let schema_clone = Arc::clone(&schema);
+        let stream = futures::stream::iter(0..total).map(move |batch_idx| {
+            let _keep = &guard;
+            polled.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let start = (batch_idx * rows_per_batch) as i64;
+            let vals: Vec<i64> = (start..start + rows_per_batch as i64).collect();
+            let arr = Arc::new(arrow_array::Int64Array::from(vals));
+            Ok(arrow_array::RecordBatch::try_new(Arc::clone(&schema_clone), vec![arr]).unwrap())
+        });
+        Ok(ResultStream {
+            schema,
+            batches: Box::pin(stream),
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_arrow_truncates_and_cancels_without_buffering_whole_stream() {
+    let polled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let engine = Arc::new(CountingBatchEngine {
+        inner: DataFusionEngine::default(),
+        total_batches: 10,
+        rows_per_batch: 5,
+        polled: Arc::clone(&polled),
+        dropped: Arc::clone(&dropped),
+    });
+    let mut client = Client::start(engine, one_publish(20), false).await;
+    let uri = client.uri("big.ds");
+    client.open(&uri, "from 'rows.csv'\n").await;
+    assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
+
+    // `maxRows: 7` should read only 2 batches (10 rows -> sliced to 7), cancel immediately,
+    // emit DS4060, and never poll batches 3..10.
+    let res = client
+        .request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": uri }, "format": "arrow", "maxRows": 7 }),
+        )
+        .await;
+    assert_eq!(res["failed"], false);
+    assert_eq!(res["rowLimit"], 7);
+    let results = res["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["rows"], 7);
+    assert_eq!(results[0]["truncated"], true);
+    assert_eq!(results[0]["diagnostics"][0]["code"], "DS4060");
+    assert_eq!(polled.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+
+    let (_, batches) = decode_ipc_batches(results[0]["arrowIpc"].as_str().unwrap());
+    let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+    assert_eq!(total_rows, 7);
+
+    // `maxRows` outside `1..=1_000_000` is refused for `format: "arrow"`.
+    for bad_max_rows in [0usize, 1_000_001] {
+        let refused = client
+            .request_response(
+                "datascript/run",
+                json!({ "textDocument": { "uri": uri }, "format": "arrow", "maxRows": bad_max_rows }),
+            )
+            .await;
+        assert_eq!(refused["error"]["code"], -32803, "maxRows={bad_max_rows}");
+    }
+
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_arrow_reports_compile_runtime_errors_notebooks_and_respects_syntax_only() {
+    let mut client = Client::start(datafusion(), one_publish(20), false).await;
+    client.write("orders.csv", ORDERS);
+    client.write("big.csv", "x\n1\n10000\n");
+
+    // 1. Compile error returns UTF-16 JSON diagnostic and empty results.
+    let bad_uri = client.uri("bad.ds");
+    client
+        .open(&bad_uri, "from 'orders.csv' | project amout\n")
+        .await;
+    assert_eq!(client.diagnostics(&bad_uri).await.codes(), ["DS1001"]);
+    let bad = client
+        .request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": bad_uri }, "format": "arrow" }),
+        )
+        .await;
+    assert_eq!(bad["failed"], true);
+    assert!(bad["results"].as_array().is_none_or(|r| r.is_empty()));
+    assert_eq!(bad["diagnostics"][0]["code"], "DS1001");
+    assert_eq!(bad["diagnostics"][0]["primary"]["span"]["line"], 1);
+
+    // 2. Runtime error returns DS4003 in result diagnostics AND publishes it as an LSP diagnostic.
+    let rt_uri = client.uri("overflow.ds");
+    client
+        .open(
+            &rt_uri,
+            "from 'big.csv' | extend y = x * 1000000000000000\n",
+        )
+        .await;
+    assert_eq!(
+        client.diagnostics(&rt_uri).await.codes(),
+        Vec::<&str>::new()
+    );
+    let rt = client
+        .request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": rt_uri }, "format": "arrow" }),
+        )
+        .await;
+    assert_eq!(rt["failed"], true);
+    assert_eq!(rt["results"][0]["diagnostics"][0]["code"], "DS4003");
+    assert_eq!(client.diagnostics(&rt_uri).await.codes(), ["DS4003"]);
+
+    // 3. `.dsnb` notebook executes in arrow format and maps DS1001/DS4060 spans to `.dsnb` lines.
+    let nb_uri = client.uri("nb.dsnb");
+    client
+        .open_notebook(
+            &nb_uri,
+            "# Notebook\n\n```ds\nfrom 'orders.csv' | sort by order_id asc\n```\n",
+        )
+        .await;
+    assert_eq!(
+        client.diagnostics(&nb_uri).await.codes(),
+        Vec::<&str>::new()
+    );
+    let nb = client
+        .request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": nb_uri }, "format": "arrow", "maxRows": 1 }),
+        )
+        .await;
+    assert_eq!(nb["failed"], false);
+    assert_eq!(nb["results"][0]["rows"], 1);
+    assert_eq!(nb["results"][0]["truncated"], true);
+    assert_eq!(nb["results"][0]["diagnostics"][0]["code"], "DS4060");
+    assert_eq!(
+        nb["results"][0]["diagnostics"][0]["primary"]["span"]["line"],
+        4
+    );
+
+    let bad_nb_uri = client.uri("bad-nb.dsnb");
+    client
+        .open_notebook(
+            &bad_nb_uri,
+            "# Bad\n\n```ds\nfrom 'orders.csv' | project amout\n```\n",
+        )
+        .await;
+    assert_eq!(client.diagnostics(&bad_nb_uri).await.codes(), ["DS1001"]);
+    let bad_nb = client
+        .request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": bad_nb_uri }, "format": "arrow" }),
+        )
+        .await;
+    assert_eq!(bad_nb["failed"], true);
+    assert_eq!(bad_nb["diagnostics"][0]["code"], "DS1001");
+    assert_eq!(bad_nb["diagnostics"][0]["primary"]["span"]["line"], 4);
+
+    // 4. 0-row result returns valid empty Arrow IPC stream with schema intact, and out-of-range
+    //    `statement` indices (`0` and `> queries`) are refused with RequestFailed (-32803).
+    let empty_uri = client.uri("empty.ds");
+    client
+        .open(&empty_uri, "from 'orders.csv' | where order_id < 0\n")
+        .await;
+    assert_eq!(
+        client.diagnostics(&empty_uri).await.codes(),
+        Vec::<&str>::new()
+    );
+    let empty = client
+        .request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": empty_uri }, "format": "arrow" }),
+        )
+        .await;
+    assert_eq!(empty["failed"], false);
+    assert_eq!(empty["results"][0]["rows"], 0);
+    let (empty_schema, empty_batches) =
+        decode_ipc_batches(empty["results"][0]["arrowIpc"].as_str().unwrap());
+    assert_eq!(empty_schema.fields().len(), 3);
+    assert!(empty_batches.is_empty());
+
+    for bad_stmt in [0usize, 2] {
+        let refused = client
+            .request_response(
+                "datascript/run",
+                json!({
+                    "textDocument": { "uri": empty_uri },
+                    "statement": bad_stmt,
+                    "format": "arrow"
+                }),
+            )
+            .await;
+        assert_eq!(refused["error"]["code"], -32803, "statement={bad_stmt}");
+    }
+
+    client.shutdown().await;
+
+    // 5. Syntax-only server refuses `format: "arrow"`.
+    let mut restricted = Client::start_with(
+        Arc::new(NoReads(DataFusionEngine::default())),
+        one_publish(20),
+        false,
+        json!({ "syntaxOnly": true }),
+    )
+    .await;
+    let uri = restricted.uri("untrusted.ds");
+    restricted.open(&uri, "from 'orders.csv' | count\n").await;
+    let _ = restricted.diagnostics(&uri).await;
+    let err = restricted
+        .request_response(
+            "datascript/run",
+            json!({ "textDocument": { "uri": uri }, "format": "arrow" }),
+        )
+        .await;
+    assert_eq!(err["error"]["code"], -32803);
+    restricted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_an_arrow_run_stops_the_query() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let engine = Arc::new(Endless {
+        inner: DataFusionEngine::default(),
+        started: Arc::clone(&started),
+        dropped: Arc::clone(&dropped),
+    });
+    let mut client = Client::start(engine, one_publish(20), false).await;
+    client.write("orders.csv", ORDERS);
+    let uri = client.uri("slow-arrow.ds");
+    client.open(&uri, "from 'orders.csv' | count\n").await;
+    client.diagnostics(&uri).await;
+
+    let id = client
+        .send_request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": uri }, "format": "arrow" }),
+        )
+        .await;
+    tokio::time::timeout(TIMEOUT, started.notified())
+        .await
+        .expect("the arrow query started");
+    assert!(!dropped.load(std::sync::atomic::Ordering::SeqCst));
+    client.notify("$/cancelRequest", json!({ "id": id })).await;
+    let response = client.response(id).await;
+    assert_eq!(response["error"]["code"], -32800, "{response}");
+    let deadline = Instant::now() + TIMEOUT;
+    while !dropped.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the arrow query kept running");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    client.shutdown().await;
+}

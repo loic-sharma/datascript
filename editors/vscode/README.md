@@ -8,13 +8,16 @@ language for CSV, Parquet and JSON files.
   errors and warnings, each linked to its error code.
 - **Snippets** for common operators (`from`, `where`, `summarize`, `join`, `render`, …).
 - **Run** a query from the "▶ Run" CodeLens above it (or "▶ Run file"), or with
-  **DataScript: Run Statement at Cursor** and **DataScript: Run File**. The result prints in a
-  terminal named "DataScript" exactly as `ds run` prints it, unsaved edits included. Runtime
-  errors also show in the editor until the next edit. Press Ctrl+C in the terminal to stop a run.
+  **DataScript: Run Statement at Cursor** and **DataScript: Run File**. Results open in an
+  interactive **DataScript Results** panel with a virtualized grid, ECharts visualizations for
+  `render` queries, compact sub-tabs for multi-statement files, and diagnostic cards — unsaved
+  edits included. Set `datascript.run.output` to `"terminal"` to print CLI-style tables in a
+  "DataScript" terminal instead (like `ds run`). Runtime errors also show in the editor until the
+  next edit. Cancel a running query from the panel's **Cancel** button, **DataScript: Cancel
+  Running Query**, closing the panel, or pressing Ctrl+C in the terminal.
 
   Relative paths resolve against the script's folder. An untitled script resolves them against
-  the workspace folder, or your home directory when no folder is open. Charts print as tables for
-  now, as on the command line.
+  the workspace folder, or your home directory when no folder is open.
 
 ## Requirements
 
@@ -27,7 +30,9 @@ the executable. Without it, highlighting and snippets still work.
 |---|---|---|
 | `datascript.server.path` | `ds` | The `ds` executable. A bare name is looked up on `PATH`; a relative path resolves against the first workspace folder. |
 | `datascript.server.extraArgs` | `[]` | Extra arguments passed to `ds` before `lsp`. |
-| `datascript.run.maxRows` | `100` | Rows shown per table when running, like `ds run --max-rows`. 0 shows every row. |
+| `datascript.run.output` | `"panel"` | Where to show Run results: `"panel"` (interactive grid and charts) or `"terminal"` (CLI-style text tables like `ds run`). |
+| `datascript.run.panelMaxRows` | `10000` | Maximum rows displayed per result in the results panel before truncating. |
+| `datascript.run.maxRows` | `100` | Rows shown per table in terminal mode, like `ds run --max-rows`. 0 shows every row. |
 | `datascript.trace.server` | `off` | Logs the messages between VS Code and the server to the DataScript output channel. |
 
 Run **DataScript: Restart Language Server** after replacing the `ds` binary.
@@ -47,9 +52,12 @@ When you trust the workspace, the server restarts with the full check.
 
 ## Development
 
+The results panel reuses `web/src/components/results/`, so install dependencies in `web/` first:
+
 ```bash
+(cd ../../web && npm ci)
 npm ci
-npm run build          # bundle src/ into dist/extension.js
+npm run build          # bundle webview (dist/webview/) and extension (dist/extension.js)
 npm run test:grammar   # the grammar against the lexer's tokens (no VS Code needed)
 npm run test:e2e       # the extension in VS Code, trusted and untrusted (needs target/debug/ds)
 npm run package        # build datascript-<version>.vsix

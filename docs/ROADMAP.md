@@ -84,7 +84,7 @@ written up (M7-04) but waits for a consumer.
 
 ## M8 — Desktop app
 
-A Tauri 2 desktop app for macOS and Windows (Linux later) that wraps the same `web/` UI (D-078).
+A Tauri 2 desktop app for macOS and Windows (Linux later) that wraps the same `web/` UI (D-080).
 Phase 1 runs `datascript-server` inside the app and loads the UI through `ServerRuntime`; it adds a
 folder picker, recent workspaces, native menus, `.dsnb`/`.ds` file associations and installers.
 Signing and auto-update come last. A full IPC `TauriRuntime` (no loopback port) is optional.

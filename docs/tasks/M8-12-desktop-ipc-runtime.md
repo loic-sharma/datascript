@@ -6,7 +6,7 @@
 **Diagnostic codes:** none
 
 ## Goal
-D-078's optional second phase: talk to the engine through Tauri IPC instead of the loopback HTTP
+D-080's optional second phase: talk to the engine through Tauri IPC instead of the loopback HTTP
 server, so the app opens no network port. Do this only if the maintainer decides the port is not
 acceptable (security review, corporate endpoint tools, or the storage/capability issues of M8-01).
 
@@ -20,7 +20,7 @@ acceptable (security review, corporate endpoint tools, or the storage/capability
   server go away in desktop builds; keep the server for `ds ui`.
 - Sandbox, path checks, versioned saves and cancellation behave exactly as over HTTP; run the
   service-level tests from M8-02 and the M8-11 smoke test against the IPC path.
-- Update D-078 (Phase 2 taken) and WEB_UI.md §6.
+- Update D-080 (Phase 2 taken) and WEB_UI.md §6.
 
 ## Acceptance criteria
 - [ ] The desktop app works with no listening socket (checked in the smoke test).

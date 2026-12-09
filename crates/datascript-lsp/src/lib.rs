@@ -28,5 +28,8 @@ mod ide;
 mod run;
 mod server;
 
-pub use run::{RUN_FILE_COMMAND, RUN_METHOD, RUN_STATEMENT_COMMAND, RunParams, RunResult};
+pub use run::{
+    ArrowColumn, ArrowQueryResult, RUN_FILE_COMMAND, RUN_METHOD, RUN_STATEMENT_COMMAND, RunFormat,
+    RunParams, RunResult,
+};
 pub use server::{Backend, Config, serve, serve_stdio, service};

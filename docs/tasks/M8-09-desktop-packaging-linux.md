@@ -6,7 +6,7 @@
 **Diagnostic codes:** none
 
 ## Goal
-Add Linux desktop builds. Lower priority than macOS and Windows (D-078).
+Add Linux desktop builds. Lower priority than macOS and Windows (D-080).
 
 ## Scope
 - Build on Ubuntu 22.04 (not `ubuntu-latest`) so the binaries run on older glibc.

@@ -68,7 +68,7 @@ describe("reloadTabFromDisk", () => {
     const busyEvents: Array<ConflictResolutionAction | null> = [];
     const showToast = vi.fn();
 
-    await reloadTabFromDisk("tab-1", {
+    const reloaded = await reloadTabFromDisk("tab-1", {
       runtime: {
         readFile: vi.fn(
           async (): Promise<FileDocument> => ({
@@ -91,6 +91,7 @@ describe("reloadTabFromDisk", () => {
       showToast,
     });
 
+    expect(reloaded).toBe(true);
     expect(busyEvents).toEqual(["reload", null]);
     expect(editorStateCache.size).toBe(0);
     expect(tabs[0]!.cells).toHaveLength(1);
@@ -202,7 +203,7 @@ describe("reloadTabFromDisk", () => {
     const busyEvents: Array<ConflictResolutionAction | null> = [];
     const showToast = vi.fn();
 
-    await reloadTabFromDisk("tab-1", {
+    const reloaded = await reloadTabFromDisk("tab-1", {
       runtime: {
         readFile: vi.fn(async () => {
           throw new Error("ENOENT");
@@ -220,6 +221,7 @@ describe("reloadTabFromDisk", () => {
       showToast,
     });
 
+    expect(reloaded).toBe(false);
     expect(busyEvents).toEqual(["reload", null]);
     expect(showToast).toHaveBeenCalledWith(
       "Could not reload sales.dsnb: ENOENT",

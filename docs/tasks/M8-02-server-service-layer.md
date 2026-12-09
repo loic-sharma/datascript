@@ -10,7 +10,7 @@ Pull the logic of `datascript-server` out of its axum handlers into a layer that
 about HTTP, so the same functions can later back Tauri IPC commands (M8-12) as well as the HTTP and
 WebSocket routes. This is a refactor with no change in behaviour: every existing server test,
 `web/` E2E test and the HTTP wire format (WEB_UI_WIRE.md) stay as they are. It is optional for the
-desktop app's first phase (D-078) but makes a later switch to IPC a single task.
+desktop app's first phase (D-080) but makes a later switch to IPC a single task.
 
 ## Scope
 - Today the handlers mix logic with axum types: `files.rs` (`get_file`, `put_file`, `patch_file`,

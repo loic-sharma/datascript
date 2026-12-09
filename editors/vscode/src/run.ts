@@ -1,11 +1,13 @@
-// Run (M3-05, D-054): runs a DataScript document, or one of its query statements, through the
-// server's `datascript/run` request and prints what `ds run` would print in a terminal named
-// "DataScript".
+// Run (M3-05, M3-06, D-054): runs a DataScript document, or one of its query statements, through
+// the server's `datascript/run` request and displays results either in the interactive results
+// panel (`format: "arrow"`, default) or in a CLI-style terminal (`format: "text"`), controlled by
+// `datascript.run.output`.
 //
 // The server runs its own copy of the document, which the client keeps in sync as the user
 // types, so unsaved edits run without saving. A run is cancelled (`$/cancelRequest`, which stops
-// the query on the server) when the user presses Ctrl+C in the terminal, closes it, or runs the
-// same document again.
+// the query on the server) when the user clicks Cancel in the panel, presses Ctrl+C in the
+// terminal, closes the panel/terminal, invokes `datascript.cancelRun`, or runs the same document
+// again.
 
 import * as vscode from 'vscode';
 import {
@@ -14,6 +16,14 @@ import {
   LSPErrorCodes,
   ResponseError,
 } from 'vscode-languageclient/node';
+import {
+  ArrowRunResultPayload,
+  ResultsPanelManager,
+  WebviewRenderSummary,
+} from './resultsPanel';
+
+/** Output destination configured by `datascript.run.output`. */
+export type RunOutputTarget = 'panel' | 'terminal';
 
 /** The params of `datascript/run` (crates/datascript-lsp/src/run.rs). */
 export interface RunParams {
@@ -22,11 +32,13 @@ export interface RunParams {
   statement?: number;
   maxRows?: number;
   color?: boolean;
+  /** `"text"` (default, M3-05) or `"arrow"` (M3-06). */
+  format?: 'text' | 'arrow';
 }
 
 /** The result of `datascript/run`. */
-export interface RunResult {
-  /** What `ds run --format table` prints for the run, `\n` line ends. */
+export interface RunResult extends ArrowRunResultPayload {
+  /** What `ds run --format table` prints for the run, `\n` line ends (empty for `arrow`). */
   output: string;
   /** Errors from checking, or a runtime error. */
   failed: boolean;
@@ -34,22 +46,29 @@ export interface RunResult {
 
 /** How a run ended, as the API reports it to tests. */
 export interface RunRecord {
+  runId: string;
+  target: RunOutputTarget;
   uri: string;
   statement?: number;
   /** `ok`, `failed` (errors in the program), `cancelled`, or `refused` (the server said no). */
   outcome: 'ok' | 'failed' | 'cancelled' | 'refused';
-  /** The server's output, or the reason it refused. */
+  /** The server's text output (for terminal runs), or the reason it refused. */
   output: string;
-  /** Everything this run wrote to the terminal: header, output and footer, `\n` line ends. */
+  /** Everything this run wrote to the terminal (for terminal runs), `\n` line ends. */
   terminalText: string;
+  /** Structured Arrow result payload (for panel runs). */
+  arrowResult?: RunResult;
 }
 
 const RUN_METHOD = 'datascript/run';
 const TERMINAL_NAME = 'DataScript';
+const DEFAULT_PANEL_MAX_ROWS = 10_000;
+const MAX_PANEL_MAX_ROWS = 1_000_000;
 
 /** The commands the server's CodeLenses invoke (crates/datascript-lsp/src/run.rs). */
 export const RUN_STATEMENT_COMMAND = 'datascript.runStatement';
 export const RUN_FILE_COMMAND = 'datascript.runFile';
+export const CANCEL_RUN_COMMAND = 'datascript.cancelRun';
 
 /** A terminal that shows run output and turns Ctrl+C into a cancellation. */
 class RunTerminal implements vscode.Pseudoterminal {
@@ -103,18 +122,65 @@ class RunTerminal implements vscode.Pseudoterminal {
   }
 }
 
-/** Runs documents and keeps the terminal. */
+interface ActiveRun {
+  runId: string;
+  target: RunOutputTarget;
+  source: CancellationTokenSource;
+}
+
+/** Runs documents and owns both the results webview panel and the optional CLI-style terminal. */
 export class Runner implements vscode.Disposable {
   private terminal: RunTerminal | undefined;
+  private readonly panel: ResultsPanelManager;
   /** The running request of each document, by URI. */
-  private readonly running = new Map<string, CancellationTokenSource>();
+  private readonly running = new Map<string, ActiveRun>();
+  private nextRunId = 0;
+  private activePanelRunId: string | undefined;
   private last: RunRecord | undefined;
 
-  constructor(private readonly client: () => LanguageClient | undefined) {}
+  constructor(
+    private readonly client: () => LanguageClient | undefined,
+    extensionUri: vscode.Uri,
+  ) {
+    this.panel = new ResultsPanelManager(extensionUri, {
+      onCancel: (runId) => this.cancelById(runId),
+      onClosed: () => {
+        this.activePanelRunId = undefined;
+        this.cancelPanelRuns();
+      },
+      onChangeRowLimit: (rowLimit) => void this.updatePanelRowLimit(rowLimit),
+      onJumpToSpan: (uri, line, column, endLine, endColumn) =>
+        void this.jumpToSpan(uri, line, column, endLine, endColumn),
+    });
+  }
 
   /** The latest finished run. */
   lastRun(): RunRecord | undefined {
     return this.last;
+  }
+
+  /** Whether the results webview panel is currently open. */
+  isPanelOpen(): boolean {
+    return this.panel.isOpen();
+  }
+
+  /** Latest rendered DOM summary reported by the results panel. */
+  lastPanelRender(): WebviewRenderSummary | undefined {
+    return this.panel.lastRendered();
+  }
+
+  /** Waits for the results panel to render `runId` matching optional `predicate`. */
+  waitForPanelRender(
+    runId: string,
+    predicate?: (summary: WebviewRenderSummary) => boolean,
+    timeoutMs?: number,
+  ): Promise<WebviewRenderSummary> {
+    return this.panel.waitForRendered(runId, predicate, timeoutMs);
+  }
+
+  /** Closes the results panel if open. */
+  closePanel(): void {
+    this.panel.close();
   }
 
   /** `datascript.runStatement`: from a CodeLens (URI and statement), or at the cursor. */
@@ -160,17 +226,114 @@ export class Runner implements vscode.Disposable {
     return this.run(client, editor.document.uri);
   }
 
-  /** Cancels every run. */
+  /** Cancels every active run. */
   cancelAll(): void {
-    for (const source of this.running.values()) {
-      source.cancel();
+    for (const active of this.running.values()) {
+      active.source.cancel();
     }
+  }
+
+  /** Cancels a specific run by id. */
+  cancelById(runId: string): void {
+    for (const active of this.running.values()) {
+      if (active.runId === runId) {
+        active.source.cancel();
+      }
+    }
+  }
+
+  /** Notifies the panel when `datascript.run.panelMaxRows` changes externally. */
+  syncRowLimitConfig(): void {
+    const limit = this.configuredPanelMaxRows();
+    this.panel.notifyRowLimitChanged(limit);
   }
 
   dispose(): void {
     this.cancelAll();
+    this.panel.dispose();
     this.terminal?.dispose();
     this.terminal = undefined;
+  }
+
+  private cancelPanelRuns(): void {
+    for (const active of this.running.values()) {
+      if (active.target === 'panel') {
+        active.source.cancel();
+      }
+    }
+  }
+
+  private cancelTerminalRuns(): void {
+    for (const active of this.running.values()) {
+      if (active.target === 'terminal') {
+        active.source.cancel();
+      }
+    }
+  }
+
+  private configuredOutputTarget(): RunOutputTarget {
+    const raw = vscode.workspace
+      .getConfiguration('datascript.run')
+      .get<string>('output', 'panel');
+    return raw === 'terminal' ? 'terminal' : 'panel';
+  }
+
+  private configuredPanelMaxRows(): number {
+    const raw = vscode.workspace
+      .getConfiguration('datascript.run')
+      .get<number>('panelMaxRows', DEFAULT_PANEL_MAX_ROWS);
+    if (!Number.isInteger(raw) || raw < 1) {
+      return DEFAULT_PANEL_MAX_ROWS;
+    }
+    return Math.min(raw, MAX_PANEL_MAX_ROWS);
+  }
+
+  private async updatePanelRowLimit(rowLimit: number): Promise<void> {
+    const clamped = Math.min(Math.max(1, Math.trunc(rowLimit)), MAX_PANEL_MAX_ROWS);
+    const config = vscode.workspace.getConfiguration('datascript.run');
+    try {
+      // Store in User settings rather than Workspace settings so picking a row limit in the grid
+      // footer never creates or edits `.vscode/settings.json` inside the user's repo (D-066).
+      await config.update('panelMaxRows', clamped, vscode.ConfigurationTarget.Global);
+      void vscode.window.showInformationMessage(
+        `DataScript: panel row limit updated to ${clamped.toLocaleString('en-US')} rows. Re-run to apply.`,
+      );
+    } catch (error) {
+      this.syncRowLimitConfig();
+      const reason = error instanceof Error ? error.message : String(error);
+      void vscode.window.showErrorMessage(
+        `DataScript: could not update datascript.run.panelMaxRows: ${reason}`,
+      );
+    }
+  }
+
+  private async jumpToSpan(
+    documentUri: string,
+    line: number,
+    column: number,
+    endLine: number,
+    endColumn: number,
+  ): Promise<void> {
+    try {
+      const parsed = vscode.Uri.parse(documentUri);
+      const doc = await vscode.workspace.openTextDocument(parsed);
+      const start = new vscode.Position(Math.max(0, line - 1), Math.max(0, column - 1));
+      const end = new vscode.Position(Math.max(0, endLine - 1), Math.max(0, endColumn - 1));
+      const range = new vscode.Range(start, end);
+      const existingColumn = vscode.window.visibleTextEditors.find(
+        (e) => e.document.uri.toString() === documentUri,
+      )?.viewColumn;
+      const editor = await vscode.window.showTextDocument(doc, {
+        viewColumn: existingColumn ?? vscode.ViewColumn.One,
+        selection: range,
+      });
+      editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      void vscode.window.showWarningMessage(
+        `DataScript: could not open source location: ${reason}`,
+      );
+    }
   }
 
   /**
@@ -225,12 +388,143 @@ export class Runner implements vscode.Disposable {
     statement?: number,
   ): Promise<RunRecord | undefined> {
     // The server runs documents it has open; opening is a no-op when the editor has it already.
-    await vscode.workspace.openTextDocument(uri);
+    const document = await vscode.workspace.openTextDocument(uri);
+    const target = this.configuredOutputTarget();
+    const runId = String(++this.nextRunId);
     const key = uri.toString();
-    this.running.get(key)?.cancel();
+    // In panel mode there is a single shared results panel, so starting a new panel run cancels
+    // any in-flight panel run (even on another document) rather than leaving an orphaned query.
+    if (target === 'panel') {
+      this.activePanelRunId = runId;
+      this.cancelPanelRuns();
+    }
+    this.running.get(key)?.source.cancel();
     const source = new CancellationTokenSource();
-    this.running.set(key, source);
+    const active: ActiveRun = { runId, target, source };
+    this.running.set(key, active);
 
+    if (target === 'terminal') {
+      return this.runInTerminal(client, uri, key, runId, statement, active);
+    }
+    return this.runInPanel(client, document, key, runId, statement, active);
+  }
+
+  private async runInPanel(
+    client: LanguageClient,
+    document: vscode.TextDocument,
+    key: string,
+    runId: string,
+    statement: number | undefined,
+    active: ActiveRun,
+  ): Promise<RunRecord> {
+    const what = statement === undefined ? 'whole file' : `statement ${statement}`;
+    const title = `${vscode.workspace.asRelativePath(document.uri)} (${what})`;
+    const documentText = document.getText();
+    const rowLimit = this.configuredPanelMaxRows();
+
+    this.panel.showRunStarted({
+      type: 'runStarted',
+      runId,
+      title,
+      statement,
+      documentText,
+      rowLimit,
+    });
+
+    const params: RunParams = {
+      textDocument: { uri: key },
+      statement,
+      maxRows: rowLimit,
+      format: 'arrow',
+    };
+
+    const started = Date.now();
+    let record: RunRecord;
+    try {
+      const result = (await client.sendRequest(
+        RUN_METHOD,
+        params,
+        active.source.token,
+      )) as RunResult;
+      if (this.activePanelRunId === runId) {
+        this.panel.showRunCompleted(key, {
+          type: 'runCompleted',
+          runId,
+          title,
+          statement,
+          documentText,
+          result,
+        });
+      }
+      record = {
+        runId,
+        target: 'panel',
+        uri: key,
+        statement,
+        outcome: result.failed ? 'failed' : 'ok',
+        output: '',
+        terminalText: '',
+        arrowResult: result,
+      };
+    } catch (error) {
+      if (active.source.token.isCancellationRequested || isCancelled(error)) {
+        if (this.activePanelRunId === runId) {
+          this.panel.showRunCancelled({
+            type: 'runCancelled',
+            runId,
+            title,
+            statement,
+            durationMs: Date.now() - started,
+          });
+        }
+        record = {
+          runId,
+          target: 'panel',
+          uri: key,
+          statement,
+          outcome: 'cancelled',
+          output: '',
+          terminalText: '',
+        };
+      } else {
+        const reason = error instanceof Error ? error.message : String(error);
+        if (this.activePanelRunId === runId) {
+          this.panel.showRunRefused({
+            type: 'runRefused',
+            runId,
+            title,
+            statement,
+            message: reason,
+          });
+        }
+        record = {
+          runId,
+          target: 'panel',
+          uri: key,
+          statement,
+          outcome: 'refused',
+          output: reason,
+          terminalText: '',
+        };
+      }
+    } finally {
+      if (this.running.get(key) === active) {
+        this.running.delete(key);
+      }
+      active.source.dispose();
+    }
+    this.recordLast(record);
+    return record;
+  }
+
+  private async runInTerminal(
+    client: LanguageClient,
+    uri: vscode.Uri,
+    key: string,
+    runId: string,
+    statement: number | undefined,
+    active: ActiveRun,
+  ): Promise<RunRecord> {
     const terminal = this.ensureTerminal();
     terminal.terminal.show(true);
     let text = '';
@@ -246,12 +540,17 @@ export class Runner implements vscode.Disposable {
       statement,
       maxRows: vscode.workspace.getConfiguration('datascript.run').get<number>('maxRows', 100),
       color: true,
+      format: 'text',
     };
     const started = Date.now();
     const took = () => `${((Date.now() - started) / 1000).toFixed(2)} s`;
     let record: RunRecord;
     try {
-      const result = (await client.sendRequest(RUN_METHOD, params, source.token)) as RunResult;
+      const result = (await client.sendRequest(
+        RUN_METHOD,
+        params,
+        active.source.token,
+      )) as RunResult;
       write(result.output);
       write(
         result.failed
@@ -259,6 +558,8 @@ export class Runner implements vscode.Disposable {
           : `\x1b[2mDone in ${took()}.\x1b[0m\n\n`,
       );
       record = {
+        runId,
+        target: 'terminal',
         uri: key,
         statement,
         outcome: result.failed ? 'failed' : 'ok',
@@ -266,34 +567,57 @@ export class Runner implements vscode.Disposable {
         terminalText: '',
       };
     } catch (error) {
-      if (source.token.isCancellationRequested || isCancelled(error)) {
+      if (active.source.token.isCancellationRequested || isCancelled(error)) {
         write(`\x1b[2mCancelled after ${took()}.\x1b[0m\n\n`);
-        record = { uri: key, statement, outcome: 'cancelled', output: '', terminalText: '' };
+        record = {
+          runId,
+          target: 'terminal',
+          uri: key,
+          statement,
+          outcome: 'cancelled',
+          output: '',
+          terminalText: '',
+        };
       } else {
         const reason = error instanceof Error ? error.message : String(error);
         write(`\x1b[31merror:\x1b[0m ${reason}\n\n`);
-        record = { uri: key, statement, outcome: 'refused', output: reason, terminalText: '' };
+        record = {
+          runId,
+          target: 'terminal',
+          uri: key,
+          statement,
+          outcome: 'refused',
+          output: reason,
+          terminalText: '',
+        };
       }
     } finally {
-      if (this.running.get(key) === source) {
+      if (this.running.get(key) === active) {
         this.running.delete(key);
       }
-      source.dispose();
+      active.source.dispose();
     }
     record.terminalText = text;
-    this.last = record;
+    this.recordLast(record);
     return record;
+  }
+
+  /** Keeps `this.last` monotonic so an earlier cancelled run settling late never overwrites a newer run. */
+  private recordLast(record: RunRecord): void {
+    if (!this.last || Number(record.runId) >= Number(this.last.runId)) {
+      this.last = record;
+    }
   }
 
   private ensureTerminal(): RunTerminal {
     if (!this.terminal) {
       const created: RunTerminal = new RunTerminal(
-        () => this.cancelAll(),
+        () => this.cancelTerminalRuns(),
         () => {
           if (this.terminal === created) {
             this.terminal = undefined;
           }
-          this.cancelAll();
+          this.cancelTerminalRuns();
         },
       );
       this.terminal = created;
