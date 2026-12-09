@@ -24,13 +24,21 @@ What works today (`FileTreePane.tsx`):
   not virtualized.
 - `WorkspaceShell` renders `FileTreePane` only while the left sidebar is open, so the pane unmounts on
   `Cmd/Ctrl+B`.
+- Opening a file (click or `Enter`) never moves focus: `handleOpenFile` / `fetchIntoTab` in
+  `useOpenTabs.ts` activate or load the tab and focus stays on the row.
+- There is always an active tab: the workspace starts with a Scratchpad and creates a new one when
+  the last tab closes.
+- The Insert and Actions buttons are `<button>`s inside the `role="treeitem"` row, and rows that
+  have no menu sit in a bare `<div>` wrapper directly inside `role="tree"`.
 
 ## Scope
 - **One `Tab` stop (roving `tabindex`)**: the tree is a single `Tab` stop. Exactly one row has
   `tabIndex={0}`: the last focused row, else the active document's row, else the first row. All
-  other rows have `tabIndex={-1}`. The hover buttons get `tabIndex={-1}`; the keyboard reaches their
-  actions through the keys below. Keep the last focused path in `WorkspaceShell` (or
-  `useWorkspaceTree`), not in the pane, so it survives the pane unmounting.
+  other rows have `tabIndex={-1}`. The keyboard reaches the hover buttons' actions through the keys
+  below. Keep the last focused row in `WorkspaceShell` (or `useWorkspaceTree`), not in the pane, so
+  it survives the pane unmounting. Store it as a namespaced key (`file:<path>` / `table:<name>`, like
+  `recentItemKeys` in `WorkspaceShell.tsx`) so a folder and an attached table with the same name
+  don't collide.
 - **Moving focus** (moves focus only; it opens nothing and doesn't change the selection):
   - `ArrowDown` / `ArrowUp`: next / previous visible row. No wrap-around at the ends.
   - `Home` / `End`: first / last visible row.
@@ -41,9 +49,9 @@ What works today (`FileTreePane.tsx`):
     (the global cheat sheet takes it first) and keys owned by global shortcuts. `Space` adds to the
     text only while a type-ahead is in progress; otherwise it acts on the row (below).
   - The focused row scrolls into view (`block: "nearest"`).
-  - Tooltips: the row tooltip (Radix, opens on focus) must not pop up on every arrow press. Show it
-    on keyboard focus only after the usual delay, or not at all for keyboard focus; pick one and
-    note it.
+  - Tooltips: Radix opens the row tooltip immediately on keyboard focus (it ignores
+    `delayDuration` for focus), so it would pop up on every arrow press. Don't show row tooltips on
+    keyboard focus (or control the open state with your own delay); pick one and note it.
 - **Folders**:
   - `ArrowRight` on a collapsed folder expands it. On an expanded folder it moves focus to the
     first child. If the folder is still loading, focus stays where it is and doesn't move when
@@ -52,11 +60,21 @@ What works today (`FileTreePane.tsx`):
     the parent folder (nothing at the top level).
   - `Enter` / `Space` on a folder toggles it (as today).
 - **Files** (the keys call the same handlers as the mouse, so a new file kind needs one change):
-  - `Enter` on a `.dsnb`/`.ds` file opens it (or focuses its open tab) and moves focus into the
-    document, as a click does. `Space` opens it too but keeps focus in the tree.
-  - `Enter` on a data file inserts it, as today (the double-click action; with no notebook open
-    this creates a preview cell, see `useSnippetInsertion.ts`). Focus goes wherever the insert puts
-    it (the editor).
+  - **New:** `Enter` on a `.dsnb`/`.ds` file opens it (or focuses its open tab) and moves focus into
+    the document. Nothing moves focus on open today, so build a focus-on-open path in
+    `useOpenTabs.ts`. It runs right away for an already open tab and after `fetchIntoTab` resolves for
+    a new one, and does nothing if the user has moved focus elsewhere in the meantime or the load
+    fails. Where focus lands:
+    - Notebook: the tab's last focused cell, else the first cell, as a cell frame in Command Mode
+      (`focusCellFrame`). An empty notebook focuses its empty canvas.
+    - `.ds` script: its editor (`requestEditorFocus`).
+    - A tab still loading or showing a load error: the tab's content area, never `<body>`.
+  - `Space` on a `.dsnb`/`.ds` file opens it but keeps focus in the tree. A mouse click keeps
+    today's behavior (focus stays on the row, like `Space`).
+  - `Enter` on a data file inserts it, as today (the double-click action, `handleInsertDataFile` in
+    `useSnippetInsertion.ts`). It inserts into the active cell, or appends a DataScript cell
+    containing `from '<rel>'` when the notebook or Scratchpad has none, or inserts into the script
+    editor in a `.ds` tab. Focus goes to the editor it inserted into.
   - **Behavior change:** `Space` on a data file now selects it and shows its Source Schema in the
     Inspector (the single-click action), keeping focus in the tree. Today it inserts.
 - **File actions** (only where M4-16 allows them, i.e. `.dsnb`/`.ds` files and safe folders):
@@ -64,16 +82,23 @@ What works today (`FileTreePane.tsx`):
     with tests.
   - `Delete` (and `Cmd+Backspace` on macOS): open the existing delete confirmation dialog. Never
     delete without the dialog.
-  - **New:** after a delete, focus goes to the next row (or the previous one if the deleted row was
-    last), not `<body>`.
-  - Actions menu: `Shift+F10` and the `ContextMenu` key already fire `contextmenu` in Chromium and
-    Firefox on Windows/Linux, which opens the menu. Add a key handler only where no `contextmenu`
-    event fires (e.g. macOS), and make sure the menu never opens twice. When opened from the keyboard,
-    the first menu item gets focus. `Esc` closes it and focus returns to the row (as today).
+  - **New:** after a delete, focus goes to the next visible row (or the previous one if the deleted
+    row was last), not `<body>`. Deleting an expanded folder skips its removed children to the next
+    row outside it. Deleting the last remaining row focuses the filter box (or the empty state's
+    button).
+  - Actions menu: handle `Shift+F10` and the `ContextMenu` key in the row's `onKeyDown` on every
+    platform and call `preventDefault()`, which stops the browser's own `contextmenu` event (synthetic
+    key presses in Playwright don't reliably fire it). Keep `preventDefault()` in `onContextMenu` so
+    the menu opens once either way. When opened from the keyboard, the first menu item gets focus
+    (`MenuContent` in `components/ui/Menu.tsx` doesn't forward `onOpenAutoFocus` yet; add it if
+    needed). `Esc` closes it and focus returns to the row (as today).
 - **Filter box**: `ArrowDown` in the filter box moves focus to the first visible row. `Esc` in the
-  filter box clears it (if it has text). While filtering, arrow keys move over the filtered rows;
-  folders don't toggle (as today), so `ArrowRight`/`ArrowLeft` only move focus.
-- **Attached Tables section**: its rows join the same arrow, `Home`/`End` and type-ahead sequence
+  filter box clears it (if it has text). While filtering, arrow keys move over the filtered rows and
+  folders don't toggle (as today). `ArrowRight` on a folder moves to its first visible child (else
+  does nothing) and `ArrowLeft` moves to the visible parent folder (else does nothing). Neither
+  changes which folders are expanded.
+- **Attached Tables section**: its rows join the same arrow, `Home`/`End`, `PageUp`/`PageDown` and
+  type-ahead sequence
   after the files. `Enter` inserts the table (as today). **Behavior change:** `Space` selects it and
   shows its Source Schema (today it inserts), matching data files.
 - **Getting to and from the tree**:
@@ -82,12 +107,13 @@ What works today (`FileTreePane.tsx`):
     opens the left sidebar if it is collapsed, waits for the pane to mount (e.g. a pending-focus
     request the pane consumes in an effect), and focuses the current row. With no rows (empty
     workspace, no filter matches, still loading, error) it focuses the filter box, or the empty
-    state's button. Add **Focus File Explorer** to the Command Palette too. Known conflict: in
+    state's button. Add **Focus File Explorer** to the Command Palette too (`workspaceCommands.ts`,
+    with `managesFocus: true` so the palette doesn't pull focus back when it closes). Known conflict: in
     Firefox, `Ctrl+Shift+E` opens the developer tools' Network panel. Check whether the page can
     `preventDefault` it in Chromium and Firefox, and note the result in WEB_UI.md §5; the Command
     Palette entry is the fallback.
-  - `Esc` on a tree row moves focus back to the active document (the place it was in before, if
-    known). With no open document it does nothing. Make sure no other `Esc` handler also runs.
+  - `Esc` on a tree row moves focus back to the active tab (the place it was in before, if known,
+    else the same target as `Enter` above). Make sure no other `Esc` handler also runs.
   - When the left sidebar is collapsed (`Cmd/Ctrl+B`) while the tree has focus, focus moves to the
     active document instead of being lost on `<body>`.
 - **Keeping focus stable**: when the tree changes under the focused row (a file watcher update, a
@@ -95,10 +121,21 @@ What works today (`FileTreePane.tsx`):
   path if it is still visible. Otherwise move it to the nearest visible ancestor, else the nearest
   row by position. Never let focus fall to `<body>`.
 - **Accessibility**: keep the flat list of `role="treeitem"` rows with `aria-level`, `aria-expanded`
-  and `aria-selected`, and add `aria-setsize` / `aria-posinset` (counted among siblings). Move
-  non-row content out of `role="tree"`: the "Attached tables" heading and the notices (unavailable
-  runtime, filter-truncated) go outside it or into a labelled `role="group"`. When workspace files
-  are disabled and only Attached Tables rows exist, the tree is still one `Tab` stop. The focus ring
+  and `aria-selected`, and add `aria-setsize` / `aria-posinset` (counted among siblings). The axe
+  check fails on today's DOM in two ways, so fix both:
+  - *Buttons inside rows* (`nested-interactive`; `tabIndex={-1}` alone doesn't fix it): move the
+    Insert and Actions buttons out of the `role="treeitem"` element into a non-interactive row
+    wrapper (positioned over the row so it looks the same), or hide them from assistive tech
+    (`aria-hidden="true"`, `tabIndex={-1}`) since the keyboard uses `Enter` and `Shift+F10`. Either
+    way they don't add to the row's accessible name.
+  - *Non-row children of `role="tree"`* (`aria-required-children`): move the notices (unavailable
+    runtime, filter-truncated) above the tree. Drop the bare `<div>` wrapper around rows with no
+    menu (or give it `role="none"`). The "Attached tables" heading sits between the file rows and
+    the table rows, so wrap the table rows in `role="group"` with `aria-labelledby` pointing at a
+    label, and keep the visible heading out of the tree's children (or split into two trees that
+    share one roving focus). Pick one and note it.
+  - When workspace files are disabled and only Attached Tables rows exist, the tree is still one
+    `Tab` stop. The focus ring
   stays visible (DESIGN.md focus style) and looks different from the selected/active styling.
 - Keep the key handling in a small, pure helper (e.g. `web/src/workspace/treeKeyboard.ts` that
   takes the flat visible-row list and the focused path and returns the next focus target or action)
@@ -121,8 +158,8 @@ What works today (`FileTreePane.tsx`):
       type-ahead (prefix, cycling one letter, timeout reset, no match, `Space` inside a type-ahead,
       ignored `?`), filter mode, and the Attached Tables section.
 - [ ] Component tests (`FileTreePane`):
-  - [ ] Exactly one row has `tabIndex={0}`, it follows focus, and the hover buttons have
-        `tabIndex={-1}`.
+  - [ ] Exactly one row has `tabIndex={0}`, it follows focus, and the hover buttons are out of the
+        `Tab` order and not inside a `role="treeitem"` (or are `aria-hidden`).
   - [ ] `aria-setsize` / `aria-posinset` values are right for nested folders.
   - [ ] When a watcher update removes the focused file, focus goes to a neighbor, not `<body>`.
   - [ ] Focus stays on the same row after a hidden-files toggle and after a rescan.
@@ -131,8 +168,11 @@ What works today (`FileTreePane.tsx`):
         Palette's **Focus File Explorer** does the same.
   - [ ] One `Tab` enters the tree and one `Tab` leaves it. Tabbing back lands on the same row, also
         after collapsing and reopening the sidebar.
-  - [ ] `ArrowDown`/`ArrowRight` move into a nested folder, `Enter` opens a `.dsnb`, and focus lands
-        in the notebook.
+  - [ ] `ArrowDown`/`ArrowRight` move into a nested folder, `Enter` opens a `.dsnb` that wasn't
+        open, and focus lands on its first cell frame once it loads. `Enter` on an already open
+        `.dsnb` and on a `.ds` file moves focus too (cell frame / script editor). `Space` opens a
+        file and focus stays on the row. A mouse click opens it and focus stays on the row.
+  - [ ] Deleting an expanded folder moves focus to the next row outside it.
   - [ ] `Home`/`End` and `PageDown`/`PageUp` move to the expected rows.
   - [ ] `ArrowLeft` collapses a folder, then moves to the parent.
   - [ ] Type-ahead jumps to a file by name.
