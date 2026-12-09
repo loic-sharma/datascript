@@ -219,11 +219,11 @@ Two shared files are touched by many tasks:
 | [M8-03](M8-03-desktop-scaffold.md) | `datascript-desktop` scaffold | M8-01 | todo |
 | [M8-05](M8-05-desktop-workspace-lifecycle.md) | Desktop: welcome screen, folder picker and recent workspaces | M8-03 | todo |
 | [M8-04](M8-04-desktop-window-state.md) | Desktop: remember window size and position | M8-05 | todo |
-| [M8-06](M8-06-desktop-native-bridge-menus.md) | Desktop: native bridge, downloads and external links | M8-05, M4-14 | todo |
+| [M8-06](M8-06-desktop-native-bridge.md) | Desktop: native bridge, downloads and external links | M8-05, M4-14 | todo |
 | [M8-07](M8-07-desktop-file-associations.md) | Desktop: open `.dsnb` and `.ds` files from the OS | M8-05, M8-06 | todo |
 | [M8-08](M8-08-desktop-packaging-macos-windows.md) | Desktop packaging: macOS and Windows (unsigned) | M8-05 | todo |
 | [M8-09](M8-09-desktop-packaging-linux.md) | Desktop packaging: Linux (AppImage and `.deb`) | M8-08 | todo |
-| [M8-10](M8-10-desktop-signing-updates.md) | Desktop: code signing, notarization and final icons | M8-07, M8-08, M6-02 | todo |
+| [M8-10](M8-10-desktop-signing.md) | Desktop: code signing, notarization and final icons | M8-07, M8-08, M6-02 | todo |
 | [M8-11](M8-11-desktop-tests.md) | Desktop tests | M8-05 | todo |
 | [M8-12](M8-12-desktop-ipc-runtime.md) | Desktop: `TauriRuntime` over IPC *(optional)* | M8-02, M8-15, M8-06, M8-07, M8-11 | todo |
 | [M8-13](M8-13-desktop-webview2-install.md) | Desktop: WebView2 install mode on Windows | M8-08 | todo |
@@ -239,7 +239,7 @@ refactor) can run in parallel; M8-02 and M8-15 (its second half) must not run al
 tasks that edit `datascript-server` handlers (M4-14, M4-35). M8-05 and M8-07 both route windows and files, so run
 them one after the other (M8-07 also waits for M8-06's open-file event). M8-06, M8-14 (the close-requested hook) and M8-16 edit `web/` wiring (`WorkspaceShell.tsx`), so run
 them one at a time and not alongside M4 UI tasks that edit the same file. macOS and Windows come first; Linux packaging
-(M8-09) is lower priority, and signing (M8-10) is deliberately last.
+(M8-09) is lower priority, and signing (M8-10) and auto-update (M8-17) are deliberately last.
 
 **Guardrails that keep a later switch to IPC cheap** (every M8 task, and any `web/` or
 `datascript-server` task, follows these):
