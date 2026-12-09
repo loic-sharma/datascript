@@ -1,7 +1,7 @@
 import type { CellKind, FileEntry } from "../runtime/types.ts";
 import type { SaveQueueState } from "../runtime/saveQueue.ts";
 
-export type TabKind = "notebook" | "script" | "scratchpad";
+export type TabKind = "notebook" | "script" | "text" | "scratchpad";
 
 export interface EditableCell {
   /** Stable client-side key for React reconciliation and CodeMirror state persistence. */
@@ -18,7 +18,8 @@ export type TabSaveStatus =
   | "conflict"
   | "error"
   | "load_error"
-  | "unsaved";
+  | "unsaved"
+  | "read_only";
 
 export interface OpenTab {
   readonly id: string;
@@ -33,11 +34,13 @@ export interface OpenTab {
   readonly loadError: string | null;
   /** Error message if a newly created file exists on disk but auto-save queue init failed. */
   readonly autoSaveInitError?: string | null;
+  /** True when the server marks this text file read-only (hidden/clutter path or Unix executable). */
+  readonly readOnly?: boolean;
   /** Cells for `notebook` and `scratchpad` tabs. */
   readonly cells: readonly EditableCell[];
-  /** Script text for `script` (`.ds`) tabs. */
+  /** Text content for single-editor tabs (`script` `.ds` files and plain `text` files). */
   readonly scriptText: string;
-  /** Stable CodeMirror state key for `.ds` scripts (changes on Reload from disk). */
+  /** Stable CodeMirror state key for single-editor tabs (changes on Reload from disk). */
   readonly scriptEditorId: string;
   /** Currently focused cell ID (for notebook/scratchpad tabs). */
   readonly activeCellId: string | null;
@@ -45,13 +48,72 @@ export interface OpenTab {
   readonly quickPreviewDismissed: boolean;
   /** Whether this tab is pinned to the left of the tab bar (M4-17). */
   readonly pinned?: boolean;
-  /** Snapshot of the tab's `FileSaveQueue` state (`null` for unsaved Scratchpads). */
+  /** Snapshot of the tab's `FileSaveQueue` state (`null` for unsaved Scratchpads and read-only files). */
   readonly saveState: SaveQueueState | null;
 }
 
 export type SelectedSource =
   | { readonly kind: "file"; readonly entry: FileEntry }
   | { readonly kind: "table"; readonly name: string };
+
+/** Returns `true` when `tab` is a cell-based notebook or Scratchpad. */
+export function isNotebookTab(tab: Pick<OpenTab, "kind">): boolean {
+  return tab.kind === "notebook" || tab.kind === "scratchpad";
+}
+
+/** Returns `true` when `tab` is a single-editor text document (`.ds` script or plain text file). */
+export function isTextDocTab(tab: Pick<OpenTab, "kind">): boolean {
+  return tab.kind === "script" || tab.kind === "text";
+}
+
+function isMarkdownFilename(name: string): boolean {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && name.slice(dot + 1).toLowerCase() === "md";
+}
+
+/**
+ * Returns `true` when clicking or pressing `Enter`/`Space` on `entry` in the File Explorer should
+ * open it in a tab. Includes `.dsnb` notebooks, `.ds` scripts, plain `text` files, and unprobed
+ * non-`.md` `other` entries (`probed === false`, e.g. macOS `SF_DATALESS` cloud placeholders or
+ * files past `MAX_TEXT_PROBES_PER_LISTING`) so `GET /api/file` can validate/download on demand.
+ */
+export function canOpenFileEntry(entry: FileEntry): boolean {
+  if (
+    entry.kind === "notebook" ||
+    entry.kind === "script" ||
+    entry.kind === "text"
+  ) {
+    return true;
+  }
+  return (
+    entry.kind === "other" &&
+    entry.probed === false &&
+    !isMarkdownFilename(entry.name)
+  );
+}
+
+/**
+ * Returns `true` when any segment of `relPath` is hidden or default workspace clutter
+ * (dotfiles, `node_modules`, `target`, or OS clutter), matching `path_guard::is_hidden_or_clutter`.
+ */
+export function isHiddenOrClutterPath(relPath: string | null): boolean {
+  if (!relPath) {
+    return false;
+  }
+  return relPath.split("/").some((seg) => {
+    if (seg.length === 0) {
+      return false;
+    }
+    const lower = seg.toLowerCase();
+    return (
+      seg.startsWith(".") ||
+      seg === "node_modules" ||
+      seg === "target" ||
+      lower === "thumbs.db" ||
+      lower === "desktop.ini"
+    );
+  });
+}
 
 /** Maps a tab's `FileSaveQueue` state to its simplified visual status for the tab bar. */
 export function getTabSaveStatus(tab: OpenTab): TabSaveStatus {
@@ -60,6 +122,9 @@ export function getTabSaveStatus(tab: OpenTab): TabSaveStatus {
   }
   if (tab.loadError !== null) {
     return "load_error";
+  }
+  if (tab.readOnly) {
+    return "read_only";
   }
   const state = tab.saveState;
   if (!state) {
@@ -96,5 +161,7 @@ export function getTabSaveStatusLabel(status: TabSaveStatus): string {
       return "Could not open";
     case "unsaved":
       return "Unsaved";
+    case "read_only":
+      return "Read-only";
   }
 }

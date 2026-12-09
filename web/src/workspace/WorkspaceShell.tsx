@@ -63,7 +63,7 @@ import {
   getClosableOtherTabIds,
   getClosableUnpinnedTabIds,
 } from "./tabHelpers.ts";
-import type { SelectedSource } from "./types.ts";
+import { isNotebookTab, type SelectedSource } from "./types.ts";
 import {
   SCRIPT_OUTPUT_KEY,
   useCellExecution,
@@ -188,13 +188,25 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     [],
   );
 
+  const recordRecentItem = useCallback((key: string) => {
+    setRecentItemKeys((prev) => [key, ...prev.filter((k) => k !== key)].slice(0, 30));
+  }, []);
+
   // Domain hooks: workspace tree, open tabs & save queues, snippet insertion,
   // file creation, and 409 conflict resolution
   const tree = useWorkspaceTree({ runtime, showToast });
 
+  const handleFileOpened = useCallback(
+    (path: string) => {
+      recordRecentItem(`file:${path}`);
+    },
+    [recordRecentItem],
+  );
+
   const tabsState = useOpenTabs({
     runtime,
     showToast,
+    onFileOpened: handleFileOpened,
   });
 
   const defaultRowLimit =
@@ -332,7 +344,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleApplyFix = useCallback(
     (tabId: string, suggestion: CellSuggestion, originCellIndex?: number) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || suggestion.edits.length === 0) {
+      if (!tab || tab.kind === "text" || suggestion.edits.length === 0) {
         return;
       }
       const tabCheck = checkByTabIdRef.current[tabId];
@@ -395,7 +407,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const jumpToSpanUnchecked = useCallback(
     (tabId: string, span: CellUtf16Span) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab) {
+      if (!tab || tab.kind === "text") {
         return;
       }
 
@@ -435,7 +447,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleJumpToSpanFromRun = useCallback(
     (tabId: string, span: CellUtf16Span, runDocumentSignature?: string) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab) {
+      if (!tab || tab.kind === "text") {
         return;
       }
       if (
@@ -454,7 +466,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleJumpToSpan = useCallback(
     (tabId: string, span: CellUtf16Span) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab) {
+      if (!tab || tab.kind === "text") {
         return;
       }
       if (!canApplySuggestionForTab(tab, checkByTabIdRef.current[tabId])) {
@@ -509,7 +521,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleJumpToHeading = useCallback(
     (item: NotebookHeadingOutlineItem) => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab || tab.kind === "script") {
+      if (!tab || !isNotebookTab(tab)) {
         return;
       }
       const targetCell = tab.cells.find((c) => c.id === item.cellId);
@@ -549,7 +561,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleJumpToOutlineCell = useCallback(
     (item: NotebookCellOutlineItem) => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab || tab.kind === "script") {
+      if (!tab || !isNotebookTab(tab)) {
         return;
       }
       const targetCell = tab.cells.find((c) => c.id === item.cellId);
@@ -586,7 +598,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleJumpToLet = useCallback(
     (letSummary: LetSummary) => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab) {
+      if (!tab || tab.kind === "text") {
         return;
       }
       // Reject stale jumps whose cell indices predate a reorder, insert, delete, or failed check.
@@ -650,7 +662,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       runStatementIndex?: number,
     ) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab) {
+      if (!tab || tab.kind === "text") {
         return;
       }
 
@@ -750,7 +762,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       runStatementIndex?: number,
     ) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab) {
+      if (!tab || tab.kind === "text") {
         return;
       }
 
@@ -1064,17 +1076,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     }
   }, [treeScanTruncated, scanFoldersForPicker]);
 
-  const recordRecentItem = useCallback((key: string) => {
-    setRecentItemKeys((prev) => [key, ...prev.filter((k) => k !== key)].slice(0, 30));
-  }, []);
-
   const handleOpenFileTracked = useCallback(
     (entry: FileEntry) => {
       inspector.clearFocusedColumn();
-      recordRecentItem(`file:${entry.path}`);
       tabsState.handleOpenFile(entry);
     },
-    [inspector, recordRecentItem, tabsState],
+    [inspector, tabsState],
   );
 
   const handleSelectSourceTracked = useCallback(
@@ -1359,7 +1366,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     execution.outputsByTabId[activeTabForInspector.id];
 
   const activeCellIndex = useMemo(() => {
-    if (activeTabForInspector.kind === "script") {
+    if (!isNotebookTab(activeTabForInspector)) {
       return -1;
     }
     if (activeTabForInspector.activeCellId) {
@@ -1382,7 +1389,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     if (
       !inspector.rightOpen ||
       inspector.inspectorTab !== "outline" ||
-      activeTabForInspector.kind === "script"
+      !isNotebookTab(activeTabForInspector)
     ) {
       return [];
     }
@@ -1447,13 +1454,18 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   ]);
 
   const scopeContextLabel =
-    activeTabForInspector.kind === "script"
-      ? "script"
-      : activeCellIndex >= 0
-        ? `cell ${activeCellIndex + 1}`
-        : "notebook";
+    activeTabForInspector.kind === "text"
+      ? "text file"
+      : activeTabForInspector.kind === "script"
+        ? "script"
+        : activeCellIndex >= 0
+          ? `cell ${activeCellIndex + 1}`
+          : "notebook";
 
   const scopeLets = useMemo(() => {
+    if (activeTabForInspector.kind === "text") {
+      return [];
+    }
     if (activeTabForInspector.kind === "script") {
       return activeTabCheckState.scriptInScopeLets;
     }
@@ -1464,6 +1476,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   }, [activeTabForInspector.kind, activeTabCheckState, activeCell]);
 
   const scopeCheckStale =
+    activeTabForInspector.kind !== "text" &&
     !activeTabForInspector.loading &&
     activeTabForInspector.loadError === null &&
     !canApplySuggestionForTab(activeTabForInspector, activeTabCheckState);
@@ -1509,7 +1522,11 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   }, [tree.entriesByDir]);
 
   const activeFileEntry = useMemo(() => {
-    if (!activeTabForInspector.path) {
+    if (
+      !activeTabForInspector.path ||
+      (activeTabForInspector.kind !== "notebook" &&
+        activeTabForInspector.kind !== "script")
+    ) {
       return null;
     }
     const found = manageableEntries.find(
@@ -1654,6 +1671,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           }
         },
         onRunActiveCellOrScript: () => {
+          if (activeTabForInspector.kind === "text") {
+            return;
+          }
           if (activeTabForInspector.kind === "script") {
             inspector.handleRunScriptWithInspector(activeTabForInspector.id);
           } else if (activeCell) {
@@ -1701,6 +1721,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           }
         },
         onRunStatementAtCursor: () => {
+          if (activeTabForInspector.kind === "text") {
+            return;
+          }
           if (activeTabForInspector.kind === "script") {
             handleRunStatementAtCursorWithExpand(
               activeTabForInspector.id,
@@ -2074,7 +2097,11 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             tabsState.handleNewScratchpad();
           }}
           onSaveScratchpad={openSaveScratchpadDialog}
-          onRunAll={() => handleRunAllWithExpand(activeTab.id)}
+          onRunAll={
+            activeTab.kind === "text"
+              ? undefined
+              : () => handleRunAllWithExpand(activeTab.id)
+          }
           onCancelActiveTab={() => execution.cancelTabRuns(activeTab.id)}
           onToggleLeft={() => setLeftOpen((v) => !v)}
           onToggleRight={inspector.handleToggleRightPane}
@@ -2196,7 +2223,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             activeTabLoading={activeTab.loading}
             activeTabLoadError={activeTab.loadError}
             activeTabActionsDisabled={
-              activeTab.loading || activeTab.loadError !== null
+              activeTab.loading ||
+              activeTab.loadError !== null ||
+              activeTab.kind === "text"
             }
             notebookOutlineItems={notebookOutlineItems}
             scriptOutlineItems={scriptOutlineItems}

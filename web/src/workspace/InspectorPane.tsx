@@ -59,6 +59,7 @@ export type ProfileEmptyReason =
   | "running"
   | "let_only"
   | "markdown"
+  | "text_file"
   | "error"
   | "cancelled"
   | "no_results"
@@ -471,7 +472,13 @@ export function InspectorPane({
         >
           <OutlineView
             tabKey={activeTabId}
-            mode={activeTabKind === "script" ? "script" : "notebook"}
+            mode={
+              activeTabKind === "script"
+                ? "script"
+                : activeTabKind === "text"
+                  ? "text"
+                  : "notebook"
+            }
             notebookItems={notebookOutlineItems}
             scriptItems={scriptOutlineItems}
             activeCellId={activeCellId}
@@ -659,6 +666,12 @@ export function InspectorPane({
                   icon={PanelRight}
                   title="Markdown cell"
                   description="Focus a DataScript cell with query results to profile its output, or select a data file in the left tree to inspect its schema."
+                />
+              ) : activeProfileContext?.emptyReason === "text_file" ? (
+                <EmptyState
+                  icon={PanelRight}
+                  title="Plain text file"
+                  description="Open a notebook or DataScript script to profile query results, or select a data file in the left tree to inspect its schema."
                 />
               ) : activeProfileContext?.emptyReason === "no_results" ? (
                 <EmptyState

@@ -126,9 +126,9 @@ function HighlightedText({
 }
 
 /**
- * Collects all actionable workspace files (`.dsnb`, `.ds`, and supported data files) plus attached
- * host tables from `entriesByDir` and `hostTables`. Non-openable (`other`, and unimplemented
- * `text`/`markdown` until M4-26/M4-27) files are excluded so every result is actionable.
+ * Collects all actionable workspace files (`.dsnb`, `.ds`, plain `text`, and supported data files)
+ * plus attached host tables from `entriesByDir` and `hostTables`. Non-openable (`other`, and
+ * unimplemented `markdown` until M4-27) files are excluded so every result is actionable.
  */
 export function collectQuickOpenItems(
   entriesByDir: Readonly<Record<string, readonly FileEntry[]>>,
@@ -151,6 +151,7 @@ export function collectQuickOpenItems(
       } else if (
         entry.kind === "notebook" ||
         entry.kind === "script" ||
+        entry.kind === "text" ||
         entry.kind === "data"
       ) {
         if (!seenPaths.has(entry.path)) {
@@ -483,8 +484,8 @@ export function QuickOpenModal({
             Quick Open
           </DialogPrimitive.Title>
           <DialogPrimitive.Description className="sr-only">
-            Search workspace notebooks, scripts, data files, and attached
-            tables.
+            Search workspace notebooks, scripts, text files, data files, and
+            attached tables.
           </DialogPrimitive.Description>
 
           {/* 44px search input row (DESIGN.md §6, mock screen g) */}
@@ -550,8 +551,8 @@ export function QuickOpenModal({
                   </>
                 ) : (
                   <p className="m-0">
-                    No notebooks, scripts, or data files found in this
-                    workspace.
+                    No notebooks, scripts, text files, or data files found in
+                    this workspace.
                   </p>
                 )}
               </div>

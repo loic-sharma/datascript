@@ -1,6 +1,7 @@
 import type { EditorState } from "@codemirror/state";
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -39,7 +40,13 @@ import {
   type PendingDiscardTab,
   type ShowToast,
 } from "./tabHelpers.ts";
-import type { EditableCell, OpenTab } from "./types.ts";
+import {
+  canOpenFileEntry,
+  isNotebookTab,
+  isTextDocTab,
+  type EditableCell,
+  type OpenTab,
+} from "./types.ts";
 import { useSaveQueues, type SaveQueuesHandle } from "./useSaveQueues.ts";
 
 export interface RequestTabCloseDeps {
@@ -221,6 +228,8 @@ export async function requestBatchCloseTabs(
 export interface UseOpenTabsOptions {
   readonly runtime: Runtime;
   readonly showToast: ShowToast;
+  /** Optional callback invoked when a workspace file is successfully opened or focused. */
+  readonly onFileOpened?: (path: string) => void;
 }
 
 export interface SaveActiveTabOptions {
@@ -341,7 +350,19 @@ export interface OpenTabsState {
 export function useOpenTabs({
   runtime,
   showToast,
+  onFileOpened,
 }: UseOpenTabsOptions): OpenTabsState {
+  const onFileOpenedRef = useRef(onFileOpened);
+  onFileOpenedRef.current = onFileOpened;
+  const unmountedRef = useRef(false);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
+  // Paths with an in-flight pre-open `readFile` (text / unprobed entries) to dedupe rapid clicks.
+  const openingPathsRef = useRef<Set<string>>(new Set());
   // Open tabs state (starts with a Scratchpad per WEB_UI.md §2)
   const initialScratchpad = useMemo(() => createScratchpadTab(), []);
   const [tabs, setTabs] = useState<OpenTab[]>(() => [initialScratchpad]);
@@ -415,7 +436,7 @@ export function useOpenTabs({
       }
       const tab = tabsRef.current.find((t) => t.id === tabId);
       const stack = cellUndoByTabRef.current.get(tabId);
-      if (!tab || tab.kind === "script" || !stack || stack.length === 0) {
+      if (!tab || !isNotebookTab(tab) || !stack || stack.length === 0) {
         return false;
       }
       return stack.some(
@@ -564,6 +585,7 @@ export function useOpenTabs({
                     kind: "notebook",
                     loading: false,
                     loadError: null,
+                    readOnly: false,
                     cells,
                     activeCellId: cells[0]?.id ?? null,
                   }
@@ -571,7 +593,7 @@ export function useOpenTabs({
             ),
           );
           saveQueues.attach(tabId, doc.path, doc.version);
-        } else {
+        } else if (doc.kind === "script") {
           const scriptEditorId = nextClientId("script");
           updateTabs((prev) =>
             prev.map((t) =>
@@ -581,6 +603,7 @@ export function useOpenTabs({
                     kind: "script",
                     loading: false,
                     loadError: null,
+                    readOnly: false,
                     scriptText: doc.text,
                     scriptEditorId,
                   }
@@ -588,6 +611,44 @@ export function useOpenTabs({
             ),
           );
           saveQueues.attach(tabId, doc.path, doc.version);
+        } else if (doc.kind === "text") {
+          const textEditorId = nextClientId("text");
+          const readOnly = Boolean(doc.readOnly);
+          if (readOnly) {
+            saveQueues.dispose(tabId);
+          }
+          updateTabs((prev) =>
+            prev.map((t) =>
+              t.id === tabId
+                ? {
+                    ...t,
+                    kind: "text",
+                    loading: false,
+                    loadError: null,
+                    readOnly,
+                    scriptText: doc.text,
+                    scriptEditorId: textEditorId,
+                    ...(readOnly ? { saveState: null } : {}),
+                  }
+                : t,
+            ),
+          );
+          if (!readOnly) {
+            saveQueues.attach(tabId, doc.path, doc.version);
+          }
+        } else {
+          // Markdown file tabs land in M4-27.
+          updateTabs((prev) =>
+            prev.map((t) =>
+              t.id === tabId
+                ? {
+                    ...t,
+                    loading: false,
+                    loadError: "Markdown file tabs are not yet supported.",
+                  }
+                : t,
+            ),
+          );
         }
       } catch (err: unknown) {
         if (loadGenByTabRef.current.get(tabId) !== loadGen) {
@@ -629,7 +690,7 @@ export function useOpenTabs({
 
   const handleOpenFile = useCallback(
     (entry: FileEntry) => {
-      if (entry.kind !== "notebook" && entry.kind !== "script") {
+      if (!canOpenFileEntry(entry)) {
         return;
       }
       const existing = tabsRef.current.find((t) => t.path === entry.path);
@@ -637,6 +698,84 @@ export function useOpenTabs({
         // Reopening a tab whose close flush is still in flight cancels the pending close.
         closingTabIdsRef.current.delete(existing.id);
         activateTab(existing.id);
+        onFileOpenedRef.current?.(existing.path ?? entry.path);
+        return;
+      }
+
+      // Text files (and unprobed `other` entries, M4-31) validate whole-file UTF-8/no-NUL on
+      // `GET /api/file`. Fetch before opening a tab so a `422` binary refusal shows its message
+      // without opening an editor or leaving a broken tab in the tab bar (M4-26).
+      if (entry.kind === "text" || entry.kind === "other") {
+        if (openingPathsRef.current.has(entry.path)) {
+          return;
+        }
+        openingPathsRef.current.add(entry.path);
+        void runtime
+          .readFile(entry.path)
+          .then((doc) => {
+            if (unmountedRef.current) {
+              return;
+            }
+            if (doc.kind !== "text") {
+              return;
+            }
+            const alreadyOpen = tabsRef.current.find(
+              (t) => t.path === doc.path || t.path === entry.path,
+            );
+            if (alreadyOpen) {
+              closingTabIdsRef.current.delete(alreadyOpen.id);
+              activateTab(alreadyOpen.id);
+              onFileOpenedRef.current?.(alreadyOpen.path ?? doc.path);
+              return;
+            }
+
+            const readOnly = Boolean(doc.readOnly);
+            const newTab: OpenTab = {
+              id: nextClientId("tab"),
+              kind: "text",
+              path: doc.path,
+              title: entry.name || basenamePosix(doc.path),
+              loading: false,
+              loadError: null,
+              readOnly,
+              cells: [],
+              scriptText: doc.text,
+              scriptEditorId: nextClientId("text"),
+              activeCellId: null,
+              quickPreviewDismissed: true,
+              pinned: false,
+              saveState: null,
+            };
+
+            const onlyPristineScratchpad = canReplaceInitialScratchpad(
+              tabsRef.current,
+            );
+            if (onlyPristineScratchpad) {
+              disposeTabResources(tabsRef.current[0]!);
+              updateTabs(() => [newTab]);
+            } else {
+              updateTabs((prev) => [...prev, newTab]);
+            }
+            activateTab(newTab.id);
+            if (!readOnly) {
+              saveQueues.attach(newTab.id, doc.path, doc.version);
+            }
+            onFileOpenedRef.current?.(doc.path);
+          })
+          .catch((err: unknown) => {
+            if (unmountedRef.current) {
+              return;
+            }
+            const message = err instanceof Error ? err.message : String(err);
+            showToast(message, "error");
+          })
+          .finally(() => {
+            openingPathsRef.current.delete(entry.path);
+          });
+        return;
+      }
+
+      if (entry.kind !== "notebook" && entry.kind !== "script") {
         return;
       }
 
@@ -668,9 +807,18 @@ export function useOpenTabs({
         updateTabs((prev) => [...prev, newTab]);
       }
       activateTab(newTab.id);
+      onFileOpenedRef.current?.(entry.path);
       void fetchIntoTab(newTab.id, entry.path);
     },
-    [disposeTabResources, updateTabs, activateTab, fetchIntoTab],
+    [
+      runtime,
+      disposeTabResources,
+      updateTabs,
+      activateTab,
+      saveQueues,
+      showToast,
+      fetchIntoTab,
+    ],
   );
 
   const handleNewScratchpad = useCallback(() => {
@@ -755,7 +903,12 @@ export function useOpenTabs({
         return;
       }
 
-      const nextKind = renamedEntry.kind === "script" ? "script" : "notebook";
+      const nextKind =
+        renamedEntry.kind === "script"
+          ? "script"
+          : renamedEntry.kind === "text"
+            ? "text"
+            : "notebook";
       const toDispose: OpenTab[] = [];
       const retargetOps: Array<{
         tabId: string;
@@ -811,15 +964,14 @@ export function useOpenTabs({
           if (queue && queue.getState().version !== op.diskVersion) {
             const latestTab =
               tabsRef.current.find((t) => t.id === op.tabId) ?? op.fallbackTab;
-            const currentDoc: FileDocumentInput =
-              latestTab.kind === "script"
-                ? { text: latestTab.scriptText }
-                : {
-                    cells: latestTab.cells.map(({ kind, text }) => ({
-                      kind,
-                      text,
-                    })),
-                  };
+            const currentDoc: FileDocumentInput = isTextDocTab(latestTab)
+              ? { text: latestTab.scriptText }
+              : {
+                  cells: latestTab.cells.map(({ kind, text }) => ({
+                    kind,
+                    text,
+                  })),
+                };
             queue.markExternalConflict(currentDoc, op.diskVersion);
           }
         }
@@ -904,6 +1056,10 @@ export function useOpenTabs({
 
   const handleScriptChange = useCallback(
     (tabId: string, nextText: string) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab || tab.readOnly) {
+        return;
+      }
       updateTabs((prev) =>
         prev.map((t) =>
           t.id === tabId ? { ...t, scriptText: nextText } : t,
@@ -1107,7 +1263,7 @@ export function useOpenTabs({
     ): string | null => {
       const clip = cellClipboardRef.current;
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!clip || !tab || tab.kind === "script") {
+      if (!clip || !tab || !isNotebookTab(tab)) {
         return null;
       }
       const newCell: EditableCell = {
@@ -1155,7 +1311,7 @@ export function useOpenTabs({
       readonly announcement: string;
     } | null => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.kind === "script") {
+      if (!tab || !isNotebookTab(tab)) {
         return null;
       }
       const stack = cellUndoByTabRef.current.get(tabId);
@@ -1260,7 +1416,7 @@ export function useOpenTabs({
   const handleSaveActiveTab = useCallback(
     ({ canSaveScratchpad, onOpenSaveScratchpad }: SaveActiveTabOptions) => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab) {
+      if (!tab || tab.readOnly) {
         return;
       }
       if (tab.path === null) {

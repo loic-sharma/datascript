@@ -937,4 +937,270 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       "v1",
     );
   });
+
+  it("opens plain text files, auto-saves edits, focuses already-open tabs, and ignores snippet insertion", async () => {
+    const writeFile = vi.fn(
+      async (
+        _path: string,
+        _doc: FileDocumentInput,
+        _expectedVersion: string,
+      ): Promise<WriteResult> => ({ version: "v2" }),
+    );
+    const readFile = vi.fn(
+      async (path: string): Promise<FileDocument> => ({
+        kind: "text",
+        path,
+        version: "v1",
+        text: "hello: world\n",
+      }),
+    );
+    const runtime = createMockRuntime({ readFile, writeFile });
+    const showToast = vi.fn<ShowToast>();
+
+    const { result } = renderHook(() => useTabsWithSnippets(runtime, showToast), {
+      reactStrictMode: true,
+    });
+
+    const yamlEntry: FileEntry = {
+      name: "config.yaml",
+      path: "config.yaml",
+      kind: "text",
+      isHidden: false,
+    };
+
+    await act(async () => {
+      result.current.handleOpenFile(yamlEntry);
+      await Promise.resolve();
+    });
+
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.path).toBe("config.yaml");
+    expect(result.current.activeTab.scriptText).toBe("hello: world\n");
+    expect(result.current.activeTab.readOnly).toBe(false);
+    expect(result.current.activeTab.saveState?.status).toBe("idle");
+
+    const textTabId = result.current.activeTab.id;
+
+    // Opening a second tab then clicking config.yaml again focuses the existing tab.
+    act(() => {
+      result.current.handleNewScratchpad();
+    });
+    expect(result.current.tabs).toHaveLength(2);
+    expect(result.current.activeTabId).not.toBe(textTabId);
+
+    act(() => {
+      result.current.handleOpenFile(yamlEntry);
+    });
+    expect(result.current.tabs).toHaveLength(2);
+    expect(result.current.activeTabId).toBe(textTabId);
+    expect(readFile).toHaveBeenCalledTimes(1);
+
+    // Snippet insertion does not mutate a plain text tab.
+    act(() => {
+      result.current.handleInsertDataFile(dataEntry("data/orders.csv"));
+    });
+    expect(result.current.activeTab.scriptText).toBe("hello: world\n");
+
+    // Editing queues a debounced save, and closing before the debounce fires flushes it.
+    act(() => {
+      result.current.handleScriptChange(textTabId, "hello: updated\n");
+    });
+    expect(writeFile).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.handleCloseTab(textTabId);
+    });
+
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(writeFile).toHaveBeenCalledWith(
+      "config.yaml",
+      { text: "hello: updated\n" },
+      "v1",
+    );
+    expect(result.current.tabs.some((t) => t.id === textTabId)).toBe(false);
+  });
+
+  it("opens read-only hidden text files without attaching a save queue and ignores edits", async () => {
+    const writeFile = vi.fn();
+    const readFile = vi.fn(
+      async (path: string): Promise<FileDocument> => ({
+        kind: "text",
+        path,
+        version: "v1",
+        text: "SECRET=1\n",
+        readOnly: true,
+      }),
+    );
+    const runtime = createMockRuntime({ readFile, writeFile });
+
+    const { result } = renderHook(() => useTabsWithSnippets(runtime), {
+      reactStrictMode: true,
+    });
+
+    const envEntry: FileEntry = {
+      name: ".env",
+      path: ".env",
+      kind: "text",
+      isHidden: true,
+    };
+
+    await act(async () => {
+      result.current.handleOpenFile(envEntry);
+      await Promise.resolve();
+    });
+
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.saveState).toBeNull();
+    expect(result.current.saveQueues.has(result.current.activeTab.id)).toBe(
+      false,
+    );
+
+    act(() => {
+      result.current.handleScriptChange(
+        result.current.activeTab.id,
+        "SECRET=2\n",
+      );
+      result.current.handleSaveActiveTab({
+        canSaveScratchpad: true,
+        onOpenSaveScratchpad: vi.fn(),
+      });
+      vi.advanceTimersByTime(1000);
+    });
+
+    expect(result.current.activeTab.scriptText).toBe("SECRET=1\n");
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it("shows toast and does not open an editor when GET /api/file returns 422, and supports unprobed other entries", async () => {
+    const readFile = vi.fn(async (path: string): Promise<FileDocument> => {
+      if (path === "late-nul.txt" || path === "evicted.bin") {
+        throw new RuntimeError(
+          "bad_request",
+          `file \`${path}\` contains NUL bytes and cannot be opened as text`,
+          { status: 422 },
+        );
+      }
+      return {
+        kind: "text",
+        path,
+        version: "v1",
+        text: "downloaded on demand\n",
+      };
+    });
+    const runtime = createMockRuntime({ readFile });
+    const showToast = vi.fn<ShowToast>();
+
+    const { result } = renderHook(
+      () => useTabsWithSnippets(runtime, showToast),
+      { reactStrictMode: true },
+    );
+
+    // 1. Probed binary `other` entry does nothing (no readFile call).
+    act(() => {
+      result.current.handleOpenFile({
+        name: "binary.dat",
+        path: "binary.dat",
+        kind: "other",
+        isHidden: false,
+      });
+    });
+    expect(readFile).not.toHaveBeenCalled();
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("scratchpad");
+
+    // 2. Text file that turns out to be binary (422) shows toast and keeps Scratchpad untouched.
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "late-nul.txt",
+        path: "late-nul.txt",
+        kind: "text",
+        isHidden: false,
+      });
+      await Promise.resolve();
+    });
+    expect(showToast).toHaveBeenCalledWith(
+      "file `late-nul.txt` contains NUL bytes and cannot be opened as text",
+      "error",
+    );
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("scratchpad");
+
+    // 3. Unprobed `other` (`probed: false`) that is binary (422) shows toast without opening a tab.
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "evicted.bin",
+        path: "evicted.bin",
+        kind: "other",
+        probed: false,
+        isHidden: false,
+      });
+      await Promise.resolve();
+    });
+    expect(showToast).toHaveBeenCalledWith(
+      "file `evicted.bin` contains NUL bytes and cannot be opened as text",
+      "error",
+    );
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("scratchpad");
+
+    // 4. Unprobed `other` (`probed: false`) that is valid text opens in a text tab.
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "evicted.txt",
+        path: "evicted.txt",
+        kind: "other",
+        probed: false,
+        isHidden: false,
+      });
+      await Promise.resolve();
+    });
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.path).toBe("evicted.txt");
+    expect(result.current.activeTab.scriptText).toBe("downloaded on demand\n");
+  });
+
+  it("deduplicates concurrent clicks on the same text file while GET /api/file is in flight", async () => {
+    let resolveRead!: (doc: FileDocument) => void;
+    const readFile = vi.fn(
+      () =>
+        new Promise<FileDocument>((resolve) => {
+          resolveRead = resolve;
+        }),
+    );
+    const runtime = createMockRuntime({ readFile });
+    const { result } = renderHook(() => useTabsWithSnippets(runtime), {
+      reactStrictMode: true,
+    });
+
+    const entry: FileEntry = {
+      name: "slow.txt",
+      path: "slow.txt",
+      kind: "text",
+      isHidden: false,
+    };
+
+    act(() => {
+      result.current.handleOpenFile(entry);
+      result.current.handleOpenFile(entry);
+    });
+    expect(readFile).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveRead({
+        kind: "text",
+        path: "slow.txt",
+        version: "v1",
+        text: "loaded once\n",
+      });
+      await Promise.resolve();
+    });
+
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.path).toBe("slow.txt");
+    expect(result.current.activeTab.scriptText).toBe("loaded once\n");
+  });
 });

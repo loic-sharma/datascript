@@ -188,6 +188,56 @@ describe("buildWorkspaceCommands", () => {
     expect(byId.get("cell.toggle-collapse-output")?.disabled).toBe(true);
     expect(byId.get("cell.clear-output")?.disabled).toBe(false);
   });
+
+  it("disables Run, cell, and active-file Rename/Delete commands for plain text tabs, and disables Save for read-only text tabs", () => {
+    const base = makeInput();
+    const writableTextTab: OpenTab = {
+      ...base.activeTab,
+      id: "tab-text",
+      kind: "text",
+      path: "notes.txt",
+      title: "notes.txt",
+      cells: [],
+      scriptText: "hello",
+      readOnly: false,
+    };
+    const writableCmds = new Map(
+      buildWorkspaceCommands({
+        ...base,
+        activeTab: writableTextTab,
+        tabs: [writableTextTab],
+        activeCell: null,
+        activeCellIndex: -1,
+      }).map((c) => [c.id, c]),
+    );
+
+    expect(writableCmds.get("file.save")?.disabled).toBeFalsy();
+    expect(writableCmds.get("file.rename-active")?.disabled).toBe(true);
+    expect(writableCmds.get("file.delete-active")?.disabled).toBe(true);
+    expect(writableCmds.get("run.cell-or-script")?.disabled).toBe(true);
+    expect(writableCmds.get("run.statement-at-cursor")?.disabled).toBe(true);
+    expect(writableCmds.get("run.all")?.disabled).toBe(true);
+    expect(writableCmds.get("cell.insert-ds-below")?.disabled).toBe(true);
+
+    const readOnlyTextTab: OpenTab = {
+      ...writableTextTab,
+      path: ".env",
+      title: ".env",
+      readOnly: true,
+    };
+    const readOnlyCmds = new Map(
+      buildWorkspaceCommands({
+        ...base,
+        activeTab: readOnlyTextTab,
+        tabs: [readOnlyTextTab],
+        activeCell: null,
+        activeCellIndex: -1,
+      }).map((c) => [c.id, c]),
+    );
+
+    expect(readOnlyCmds.get("file.save")?.disabled).toBe(true);
+    expect(readOnlyCmds.get("run.all")?.disabled).toBe(true);
+  });
 });
 
 describe("hasCollapsibleCellOutput", () => {

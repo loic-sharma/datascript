@@ -123,10 +123,16 @@ export function buildWorkspaceCommands(
   const { activeTab, tabs, activeCell, activeCellIndex } = input;
   const isNotebookLike =
     activeTab.kind === "notebook" || activeTab.kind === "scratchpad";
+  const isTextTab = activeTab.kind === "text";
   const docReady = !activeTab.loading && activeTab.loadError === null;
   const isSavedFile = activeTab.path !== null;
+  const isManageableActiveKind =
+    activeTab.kind === "notebook" || activeTab.kind === "script";
   const canManageActiveFile =
-    input.workspaceFilesEnabled && input.fileManagementEnabled && isSavedFile;
+    input.workspaceFilesEnabled &&
+    input.fileManagementEnabled &&
+    isSavedFile &&
+    isManageableActiveKind;
   const canManageAny =
     input.workspaceFilesEnabled &&
     input.fileManagementEnabled &&
@@ -234,6 +240,7 @@ export function buildWorkspaceCommands(
       shortcut: mod("S"),
       disabled:
         !docReady ||
+        Boolean(activeTab.readOnly) ||
         (activeTab.path === null && !input.workspaceFilesEnabled),
       managesFocus: activeTab.path === null,
       run: input.onSave,
@@ -326,7 +333,7 @@ export function buildWorkspaceCommands(
       keywords: ["execute", "query", "play"],
       icon: Play,
       shortcut: mod("↵"),
-      disabled: !docReady || (isNotebookLike && !hasActiveCell),
+      disabled: !docReady || isTextTab || (isNotebookLike && !hasActiveCell),
       run: input.onRunActiveCellOrScript,
     },
     {
@@ -348,8 +355,7 @@ export function buildWorkspaceCommands(
       icon: StepForward,
       shortcut: mod("↵", { alt: true }),
       disabled:
-        !docReady ||
-        (isNotebookLike && !isActiveDataScriptCell),
+        !docReady || isTextTab || (isNotebookLike && !isActiveDataScriptCell),
       run: input.onRunStatementAtCursor,
     },
     {
@@ -368,7 +374,7 @@ export function buildWorkspaceCommands(
       keywords: ["execute", "all", "notebook"],
       icon: Play,
       shortcut: mod("↵", { shift: true }),
-      disabled: !docReady,
+      disabled: !docReady || isTextTab,
       run: input.onRunAll,
     },
     {

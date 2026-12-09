@@ -18,7 +18,7 @@ function entry(
 }
 
 describe("collectQuickOpenItems", () => {
-  it("collects notebooks, scripts, data files, and host tables while excluding non-actionable files", () => {
+  it("collects notebooks, scripts, text files, data files, and host tables while excluding non-actionable files", () => {
     const entriesByDir: Readonly<Record<string, readonly FileEntry[]>> = {
       "": [
         entry("notebooks", "directory"),
@@ -50,8 +50,10 @@ describe("collectQuickOpenItems", () => {
     expect(ids).toEqual([
       "file:data/events.parquet",
       "file:data/orders.csv",
+      "file:data/readme.txt",
       "file:notebooks/overview.dsnb",
       "file:notebooks/sales.dsnb",
+      "file:notes.txt",
       "file:root_query.ds",
       "table:alpha_table",
       "table:live_metrics",

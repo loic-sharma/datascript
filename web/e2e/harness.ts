@@ -25,7 +25,7 @@ export interface StartDsUiOptions {
   /** Optional workspace folder name (becomes `WorkspaceInfo.rootName`). */
   rootName?: string;
   /** Optional initial workspace files keyed by workspace-relative POSIX path. */
-  files?: Record<string, string>;
+  files?: Record<string, string | Uint8Array>;
   /** Optional host table mappings passed as `--table name=path`. */
   tables?: Record<string, string>;
   /** Optional override for `DATASCRIPT_CONFIG_DIR` (defaults to an isolated temp dir per instance). */
@@ -126,7 +126,11 @@ export async function startDsUi(
     for (const [relPosix, contents] of Object.entries(options.files)) {
       const fullPath = path.join(workspaceDir, ...relPosix.split("/"));
       fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-      fs.writeFileSync(fullPath, contents, "utf8");
+      if (typeof contents === "string") {
+        fs.writeFileSync(fullPath, contents, "utf8");
+      } else {
+        fs.writeFileSync(fullPath, contents);
+      }
     }
   }
 

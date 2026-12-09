@@ -28,8 +28,8 @@ import type {
 export interface OutlineViewProps {
   /** Stable key identifying the active tab (resets search filter on tab switch). */
   readonly tabKey: string;
-  /** `"notebook" | "scratchpad"` renders notebook headings & cells; `"script"` renders statements. */
-  readonly mode: "notebook" | "script";
+  /** `"notebook"` renders notebook headings & cells; `"script"` renders statements; `"text"` shows plain-text empty state. */
+  readonly mode: "notebook" | "script" | "text";
   /** Notebook outline items (used when `mode === "notebook"`). */
   readonly notebookItems: readonly NotebookOutlineItem[];
   /** Script outline items (used when `mode === "script"`). */
@@ -160,11 +160,17 @@ export function OutlineView({
   }, [mode, scriptItems, normalizedFilter]);
 
   const totalCount =
-    mode === "notebook" ? notebookItems.length : scriptItems.length;
+    mode === "notebook"
+      ? notebookItems.length
+      : mode === "script"
+        ? scriptItems.length
+        : 0;
   const visibleCount =
     mode === "notebook"
       ? visibleNotebookItems.length
-      : visibleScriptItems.length;
+      : mode === "script"
+        ? visibleScriptItems.length
+        : 0;
 
   const headingCount = useMemo(
     () =>
@@ -221,11 +227,19 @@ export function OutlineView({
           <div className="p-3 h-full flex flex-col justify-center">
             <EmptyState
               icon={ListTree}
-              title={mode === "script" ? "No statements yet" : "Outline is empty"}
+              title={
+                mode === "text"
+                  ? "No outline for plain text"
+                  : mode === "script"
+                    ? "No statements yet"
+                    : "Outline is empty"
+              }
               description={
-                mode === "script"
-                  ? "Write a let binding or query in this script to jump between statements here."
-                  : "Add Markdown headings (#, ##, ###) or DataScript cells to navigate this notebook."
+                mode === "text"
+                  ? "Switch to a notebook or DataScript script to browse headings, cells, and statements."
+                  : mode === "script"
+                    ? "Write a let binding or query in this script to jump between statements here."
+                    : "Add Markdown headings (#, ##, ###) or DataScript cells to navigate this notebook."
               }
             />
           </div>
@@ -426,9 +440,11 @@ export function OutlineView({
             ? "Loading…"
             : loadError
               ? "Unavailable"
-              : mode === "script"
-                ? `${scriptItems.length} ${scriptItems.length === 1 ? "statement" : "statements"}`
-                : `${headingCount} ${headingCount === 1 ? "heading" : "headings"} · ${cellCount} ${cellCount === 1 ? "cell" : "cells"}`}
+              : mode === "text"
+                ? "Plain text file"
+                : mode === "script"
+                  ? `${scriptItems.length} ${scriptItems.length === 1 ? "statement" : "statements"}`
+                  : `${headingCount} ${headingCount === 1 ? "heading" : "headings"} · ${cellCount} ${cellCount === 1 ? "cell" : "cells"}`}
         </span>
         {!loading && !loadError && trimmedFilter.length > 0 && (
           <span className="shrink-0">

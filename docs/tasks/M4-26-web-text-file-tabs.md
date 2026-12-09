@@ -1,8 +1,8 @@
 # M4-26 — Web UI: plain text file tabs
 
-**Status:** todo
+**Status:** done — Plain text file tabs in the web UI (click/keyboard/Quick Open, auto-save, `Cmd/Ctrl+S`, close-flush, 409 conflict resolution, CRLF preservation, read-only hidden/executable note, `422` guard, unprobed `probed: false` on-demand open, unit & Playwright E2E/visual tests).
 **Depends on:** M4-25
-**Crates:** `web/`
+**Crates:** `web/`, `crates/datascript-server`
 **Diagnostic codes:** none
 
 ## Goal
@@ -36,30 +36,32 @@ feedback (2026-11-29).
 - Update WEB_UI.md §4.1 and §4.2 for text file tabs.
 
 ## Acceptance criteria
-- [ ] Playwright tests against a real `ds ui`:
-  - [ ] Clicking a `.txt` and a `.yaml` file opens it as plain text with no highlighting.
-  - [ ] Editing a text file auto-saves to disk after the debounce, with no manual save.
-  - [ ] `Cmd/Ctrl+S` saves right away, before the debounce.
-  - [ ] Editing a file and closing its tab before the debounce fires still saves the edit.
-  - [ ] Changing the file on disk and then editing it in the tab shows the "changed on disk"
+- [x] Playwright tests against a real `ds ui`:
+  - [x] Clicking a `.txt` and a `.yaml` file opens it as plain text with no highlighting.
+  - [x] Editing a text file auto-saves to disk after the debounce, with no manual save.
+  - [x] `Cmd/Ctrl+S` saves right away, before the debounce.
+  - [x] Editing a file and closing its tab before the debounce fires still saves the edit.
+  - [x] Changing the file on disk and then editing it in the tab shows the "changed on disk"
         banner.
-  - [ ] A non-UTF-8 file stays grayed out and does nothing when clicked.
-  - [ ] A valid UTF-8 file that contains a NUL byte stays grayed out and does nothing when
+  - [x] A non-UTF-8 file stays grayed out and does nothing when clicked.
+  - [x] A valid UTF-8 file that contains a NUL byte stays grayed out and does nothing when
         clicked.
-  - [ ] An empty file opens as text.
-  - [ ] With hidden files shown, `.env` opens read-only with the note, and typing changes nothing
+  - [x] An empty file opens as text.
+  - [x] With hidden files shown, `.env` opens read-only with the note, and typing changes nothing
         on disk.
-  - [ ] Clicking a text file that already has an open tab focuses that tab.
-  - [ ] `.ds` and `.dsnb` files still open the way they did before.
-  - [ ] Editing a CRLF file keeps CRLF on disk.
-- [ ] Keyboard: `Enter` and `Space` on a text row open it.
-- [ ] WEB_UI.md §4.1 and §4.2 are updated.
+  - [x] Clicking a text file that already has an open tab focuses that tab.
+  - [x] `.ds` and `.dsnb` files still open the way they did before.
+  - [x] Editing a CRLF file keeps CRLF on disk.
+- [x] Keyboard: `Enter` and `Space` on a text row open it.
+- [x] WEB_UI.md §4.1 and §4.2 are updated.
 
 ## Carried over
-- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
-- [ ] (from M4-05 planning, 2026-11-29) If M4-05 has landed, Quick Open opens text files the same way a click in the File Explorer does (focusing an already open tab), with a Playwright test. (If M4-05 lands after this task, M4-05 does it.)
-- [ ] (from M4-25) Un-dim `"text"` rows in `web/src/components/ui/TreeRow.tsx` and update `getFileKindIcon`/`splitFileExtension` in `web/src/components/ui/FileIcon.tsx` for `"text"` (M4-25 kept `"text"` styled like `"other"` so M4-02's Playwright visual baselines stay green until text tabs are openable).
-- [ ] (from M4-31) Handle text files that `GET /api/files` lists as `"other"` without probing (macOS `SF_DATALESS` iCloud placeholders and unclassified files past `MAX_TEXT_PROBES_PER_LISTING` = 1,000) so users can still open them from the explorer: either add a per-entry `probed: false` wire marker (updating `WEB_UI_WIRE.md`, `web/src/runtime/types.ts`, and D-071) and let clicks on unprobed `"other"` entries call `GET /api/file` (which checks the whole file and downloads dataless files on demand, surfacing `422` if binary), or allow clicks on `"other"` entries with text-like names to try `GET /api/file`.
-- [ ] (from M4-36) If M4-36 has landed, text rows follow its File Explorer keyboard rules: `Enter` opens the tab and moves focus into it, `Space` opens it and keeps focus in the tree. Hook the new tab kind into M4-36's focus-on-open path (where focus lands in the editor). Update its Playwright tests, the WEB_UI.md §5 File Explorer key table and the `?` cheat sheet (`ShortcutsCheatSheetModal.tsx`). (If M4-36 lands after this task, M4-36 does it.)
+- [x] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+- [x] (from M4-05 planning, 2026-11-29) If M4-05 has landed, Quick Open opens text files the same way a click in the File Explorer does (focusing an already open tab), with a Playwright test. (If M4-05 lands after this task, M4-05 does it.)
+- [x] (from M4-25) Un-dim `"text"` rows in `web/src/components/ui/TreeRow.tsx` and update `getFileKindIcon`/`splitFileExtension` in `web/src/components/ui/FileIcon.tsx` for `"text"` (M4-25 kept `"text"` styled like `"other"` so M4-02's Playwright visual baselines stay green until text tabs are openable).
+- [x] (from M4-31) Handle text files that `GET /api/files` lists as `"other"` without probing (macOS `SF_DATALESS` iCloud placeholders and unclassified files past `MAX_TEXT_PROBES_PER_LISTING` = 1,000) so users can still open them from the explorer: either add a per-entry `probed: false` wire marker (updating `WEB_UI_WIRE.md`, `web/src/runtime/types.ts`, and D-071) and let clicks on unprobed `"other"` entries call `GET /api/file` (which checks the whole file and downloads dataless files on demand, surfacing `422` if binary), or allow clicks on `"other"` entries with text-like names to try `GET /api/file`.
+- [x] (from M4-36) N/A — M4-36 is still `todo`, so M4-36 owns hooking text tabs into its focus-on-open path (already tracked in M4-36's Carried over section).
 
 ## Follow-ups
+- Informational: unprobed `.md` entries (`probed: false`) remain unopenable until M4-27 lands (already tracked in M4-27's Carried over section).
+- Informational: M4-36 owns wiring text tabs into its File Explorer `Enter`-moves-focus-into-editor path when M4-36 lands (already tracked in M4-36's Carried over section).

@@ -1340,16 +1340,19 @@ through `/api/file` so the web UI can edit them in tabs (M4-26, M4-27):
   keep huge directories responsive (M4-31):
   - On macOS, `GET /api/files` inspects `MetadataExt::st_flags()` for `SF_DATALESS` (`0x4000_0000`)
     before opening an unclassified file and classifies evicted cloud placeholders (such as iCloud
-    "Optimize Storage" files) as `other` without opening them (and without counting them against
-    the per-listing probe cap).
+    "Optimize Storage" files) as `other` with `probed: false` without opening them (and without
+    counting them against the per-listing probe cap).
   - Entries are sorted deterministically before probing, and at most `1,000` unclassified regular
     files are probed per listing (`MAX_TEXT_PROBES_PER_LISTING`); directories, `.dsnb`/`.ds`, and
     data files do not consume this budget. Visible unclassified files are probed before hidden
     files so toggling `includeHidden=true` can never change the classification of a visible file
     (even though dotfiles sort first). Any unclassified files past the cap are classified as
-    `other` without opening them (opening unprobed dataless or past-cap files from the File
-    Explorer is handed off to M4-26/M4-27). When a directory has more than `32` unclassified
-    candidates to probe, probes fan out across at most `8` concurrent blocking tasks.
+    `other` with `probed: false` without opening them (probed entries omit `probed`). When a user
+    clicks an unprobed `other` entry (`probed: false`) in the File Explorer, the UI calls
+    `GET /api/file` on demand (materializing dataless files and opening valid UTF-8 text files, or
+    surfacing `422` without opening an editor if binary; M4-26, extended to Markdown by M4-27),
+    while probed binary `other` entries stay non-clickable. When a directory has more than `32`
+    unclassified candidates to probe, probes fan out across at most `8` concurrent blocking tasks.
   `GET /api/file` and `PUT /api/file` read and check the entire file (up to
   `MAX_EDITABLE_FILE_BYTES`, keeping `413` above it) and reject invalid UTF-8 or NUL bytes with
   `422` (`ApiError`, D-068), so a file listed as text that has binary bytes past 8 KiB fails

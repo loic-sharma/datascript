@@ -35,6 +35,12 @@ export interface FileEntry {
   isHidden: boolean;
   /** Present on `POST /api/file` responses; omitted on `GET /api/files`. */
   version?: string;
+  /**
+   * Set to `false` when `GET /api/files` classified an unclassified file as `other` without
+   * probing its bytes (macOS `SF_DATALESS` cloud placeholder or beyond
+   * `MAX_TEXT_PROBES_PER_LISTING`, D-071); omitted otherwise.
+   */
+  probed?: boolean;
 }
 
 export interface FileListResponse {

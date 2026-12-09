@@ -439,8 +439,11 @@ export function ScopeView({
     [filteredLets],
   );
 
+  const isTextFile = activeTabKind === "text";
   const isMarkdownCell =
-    activeTabKind !== "script" && activeCellKind === "markdown";
+    activeTabKind !== "script" &&
+    activeTabKind !== "text" &&
+    activeCellKind === "markdown";
 
   return (
     <div
@@ -448,7 +451,7 @@ export function ScopeView({
       className="flex-1 min-h-0 flex flex-col"
     >
       {/* Filter input (shown when bindings exist) */}
-      {!isMarkdownCell && lets.length > 0 && (
+      {!isTextFile && !isMarkdownCell && lets.length > 0 && (
         <div className="px-3 py-2 border-b border-border-subtle shrink-0">
           <TextInput
             aria-label="Filter bindings in scope"
@@ -479,6 +482,14 @@ export function ScopeView({
               severity="error"
               title="Could not open file."
               description={loadError}
+            />
+          </div>
+        ) : isTextFile ? (
+          <div className="p-3 h-full flex flex-col justify-center">
+            <EmptyState
+              icon={Braces}
+              title="Plain text file"
+              description="Switch to a notebook or DataScript script to inspect let bindings in scope."
             />
           </div>
         ) : isMarkdownCell ? (
@@ -668,12 +679,14 @@ export function ScopeView({
               ? "Loading…"
               : loadError
                 ? "Unavailable"
-                : checking
-                  ? "Updating scope…"
-                  : `Visible in ${contextLabel}`}
+                : isTextFile
+                  ? "Plain text file"
+                  : checking
+                    ? "Updating scope…"
+                    : `Visible in ${contextLabel}`}
           </span>
         </span>
-        {!loading && !loadError && !isMarkdownCell && (
+        {!loading && !loadError && !isTextFile && !isMarkdownCell && (
           <span className="shrink-0">
             {trimmedFilter.length > 0
               ? `${filteredLets.length} of ${lets.length}`

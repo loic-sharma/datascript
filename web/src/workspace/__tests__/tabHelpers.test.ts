@@ -18,7 +18,11 @@ import {
   removeTabOnClose,
   resolveDragMove,
 } from "../tabHelpers.ts";
-import type { OpenTab } from "../types.ts";
+import {
+  canOpenFileEntry,
+  isHiddenOrClutterPath,
+  type OpenTab,
+} from "../types.ts";
 
 function makeNotebookTab(overrides: Partial<OpenTab> = {}): OpenTab {
   return {
@@ -285,5 +289,93 @@ describe("tabHelpers", () => {
     expect(
       canReplaceInitialScratchpad([scratch, makeNotebookTab({ id: "t2" })]),
     ).toBe(false);
+  });
+
+  it("classifies openable explorer entries including text and unprobed non-.md other files", () => {
+    expect(
+      canOpenFileEntry({ name: "a.dsnb", path: "a.dsnb", kind: "notebook", isHidden: false }),
+    ).toBe(true);
+    expect(
+      canOpenFileEntry({ name: "a.ds", path: "a.ds", kind: "script", isHidden: false }),
+    ).toBe(true);
+    expect(
+      canOpenFileEntry({ name: "notes.txt", path: "notes.txt", kind: "text", isHidden: false }),
+    ).toBe(true);
+    expect(
+      canOpenFileEntry({ name: ".env", path: ".env", kind: "text", isHidden: true }),
+    ).toBe(true);
+    expect(
+      canOpenFileEntry({ name: "README.md", path: "README.md", kind: "markdown", isHidden: false }),
+    ).toBe(false);
+    expect(
+      canOpenFileEntry({ name: "orders.csv", path: "orders.csv", kind: "data", isHidden: false }),
+    ).toBe(false);
+    expect(
+      canOpenFileEntry({ name: "sub", path: "sub", kind: "directory", isHidden: false }),
+    ).toBe(false);
+    // Probed `other` entries stay unopenable.
+    expect(
+      canOpenFileEntry({ name: "blob.bin", path: "blob.bin", kind: "other", isHidden: false }),
+    ).toBe(false);
+    expect(
+      canOpenFileEntry({
+        name: "blob.bin",
+        path: "blob.bin",
+        kind: "other",
+        probed: true,
+        isHidden: false,
+      }),
+    ).toBe(false);
+    // Unprobed `other` (`probed: false`) opens on demand unless `.md` (M4-27).
+    expect(
+      canOpenFileEntry({
+        name: "cloud.txt",
+        path: "cloud.txt",
+        kind: "other",
+        probed: false,
+        isHidden: false,
+      }),
+    ).toBe(true);
+    expect(
+      canOpenFileEntry({
+        name: "README.md",
+        path: "README.md",
+        kind: "other",
+        probed: false,
+        isHidden: false,
+      }),
+    ).toBe(false);
+    expect(
+      canOpenFileEntry({
+        name: "NOTES.MD",
+        path: "NOTES.MD",
+        kind: "other",
+        probed: false,
+        isHidden: false,
+      }),
+    ).toBe(false);
+    // A bare `.md` dotfile is NOT a Markdown extension (matches server logic).
+    expect(
+      canOpenFileEntry({
+        name: ".md",
+        path: ".md",
+        kind: "other",
+        probed: false,
+        isHidden: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("identifies hidden and clutter workspace paths", () => {
+    expect(isHiddenOrClutterPath(".env")).toBe(true);
+    expect(isHiddenOrClutterPath("dir/.gitignore")).toBe(true);
+    expect(isHiddenOrClutterPath(".git/hooks/pre-commit")).toBe(true);
+    expect(isHiddenOrClutterPath("node_modules/pkg/index.js")).toBe(true);
+    expect(isHiddenOrClutterPath("target/debug/out.txt")).toBe(true);
+    expect(isHiddenOrClutterPath("dir/Thumbs.db")).toBe(true);
+    expect(isHiddenOrClutterPath("desktop.ini")).toBe(true);
+    expect(isHiddenOrClutterPath("notes.txt")).toBe(false);
+    expect(isHiddenOrClutterPath("scripts/deploy.sh")).toBe(false);
+    expect(isHiddenOrClutterPath(null)).toBe(false);
   });
 });

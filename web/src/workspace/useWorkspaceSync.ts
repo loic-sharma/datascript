@@ -6,7 +6,7 @@ import {
   type WorkspaceEvent,
   type WorkspaceFileChange,
 } from "../runtime/index.ts";
-import type { OpenTab } from "./types.ts";
+import { isTextDocTab, type OpenTab } from "./types.ts";
 import type { SaveQueuesHandle } from "./useSaveQueues.ts";
 
 export interface UseWorkspaceSyncOptions {
@@ -49,7 +49,7 @@ export interface UseWorkspaceSyncOptions {
 }
 
 function tabToDocInput(tab: OpenTab): FileDocumentInput {
-  if (tab.kind === "script") {
+  if (isTextDocTab(tab)) {
     return { text: tab.scriptText };
   }
   return {

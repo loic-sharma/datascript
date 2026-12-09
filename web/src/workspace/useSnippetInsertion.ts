@@ -83,7 +83,7 @@ export function useSnippetInsertion({
       ) => string,
     ) => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab || tab.loading || tab.loadError) {
+      if (!tab || tab.loading || tab.loadError || tab.kind === "text") {
         return;
       }
 
@@ -181,7 +181,7 @@ export function useSnippetInsertion({
   const runSourceQuery = useCallback(
     (source: SelectedSource, mode: "preview" | "describe") => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab || tab.loading || tab.loadError) {
+      if (!tab || tab.loading || tab.loadError || tab.kind === "text") {
         return;
       }
 

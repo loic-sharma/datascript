@@ -199,6 +199,7 @@ const languageCompartment = new Compartment();
 const keymapCompartment = new Compartment();
 const lintCompartment = new Compartment();
 const ideCompartment = new Compartment();
+const readOnlyCompartment = new Compartment();
 
 function languageExtensionFor(language: EditorLanguage): Extension {
   switch (language) {
@@ -246,6 +247,7 @@ export function createPlainEditorState(
       keymapCompartment.of([]),
       lintCompartment.of([]),
       ideCompartment.of([]),
+      readOnlyCompartment.of([]),
       listenerCompartment.of([]),
     ],
   });
@@ -298,6 +300,8 @@ export interface CodeMirrorEditorProps {
   ariaLabel: string;
   /** Syntax highlighting mode (`"datascript"`, `"markdown"`, or `"plain"`). */
   language?: EditorLanguage;
+  /** When `true`, blocks all document edits while still allowing text selection and copying. */
+  readOnly?: boolean;
   /** Optional placeholder shown when empty. */
   placeholder?: string;
   /** Live diagnostics for this cell/script, rendered as inline squiggles + hover tooltips. */
@@ -338,6 +342,7 @@ export function CodeMirrorEditor({
   diagnosticsCache,
   ariaLabel,
   language = "plain",
+  readOnly = false,
   placeholder,
   diagnostics,
   onApplySuggestion,
@@ -481,12 +486,20 @@ export function CodeMirrorEditor({
           placeholder ? cmPlaceholder(placeholder) : [],
         ),
         ariaCompartment.reconfigure(
-          EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
+          EditorView.contentAttributes.of({
+            "aria-label": ariaLabel,
+            ...(readOnly ? { "aria-readonly": "true", tabindex: "0" } : {}),
+          }),
         ),
         keymapCompartment.reconfigure(customKeymap),
         lintCompartment.reconfigure(lintTooltipFilter),
         ideCompartment.reconfigure(
           createDsIdeExtensions(ideProviderRef, ideEnabled),
+        ),
+        readOnlyCompartment.reconfigure(
+          readOnly
+            ? [EditorState.readOnly.of(true), EditorView.editable.of(false)]
+            : [],
         ),
       ],
     });
@@ -608,7 +621,7 @@ export function CodeMirrorEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editorId, stateCache]);
 
-  // Keep language, placeholder, and ariaLabel synchronized without recreating the EditorView.
+  // Keep language, placeholder, readOnly, and ariaLabel synchronized without recreating the EditorView.
   useEffect(() => {
     const view = viewRef.current;
     if (!view) {
@@ -621,11 +634,19 @@ export function CodeMirrorEditor({
           placeholder ? cmPlaceholder(placeholder) : [],
         ),
         ariaCompartment.reconfigure(
-          EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
+          EditorView.contentAttributes.of({
+            "aria-label": ariaLabel,
+            ...(readOnly ? { "aria-readonly": "true", tabindex: "0" } : {}),
+          }),
+        ),
+        readOnlyCompartment.reconfigure(
+          readOnly
+            ? [EditorState.readOnly.of(true), EditorView.editable.of(false)]
+            : [],
         ),
       ],
     });
-  }, [language, placeholder, ariaLabel]);
+  }, [language, placeholder, ariaLabel, readOnly]);
 
   // Toggle active vs inert IDE extensions when switching between DataScript and Markdown cells.
   useEffect(() => {

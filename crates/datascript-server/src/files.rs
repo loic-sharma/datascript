@@ -101,6 +101,11 @@ pub struct FileEntry {
     /// Initial version token returned on `POST /api/file` (omitted on `GET /api/files`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Set to `false` when `GET /api/files` classified an unclassified regular file as `other`
+    /// without probing its bytes (macOS `SF_DATALESS` cloud placeholder or beyond
+    /// `MAX_TEXT_PROBES_PER_LISTING`, D-071); omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probed: Option<bool>,
 }
 
 /// Response body for `GET /api/files?dir=&includeHidden=`.
@@ -723,16 +728,16 @@ async fn list_directory_impl(
             if !is_dir && !meta.is_file() {
                 continue;
             }
-            let (kind, probe_path) = if let Some(kind) = classify_entry_kind_by_name(&name, is_dir)
-            {
-                (kind, None)
-            } else if dataless_check(&meta) {
-                // D-071: never open macOS iCloud/FileProvider dataless placeholders during
-                // listing, because opening them forces macOS to download their bytes.
-                (FileEntryKind::Other, None)
-            } else {
-                (FileEntryKind::Other, Some(entry.path()))
-            };
+            let (kind, probe_path, probed) =
+                if let Some(kind) = classify_entry_kind_by_name(&name, is_dir) {
+                    (kind, None, None)
+                } else if dataless_check(&meta) {
+                    // D-071: never open macOS iCloud/FileProvider dataless placeholders during
+                    // listing, because opening them forces macOS to download their bytes.
+                    (FileEntryKind::Other, None, Some(false))
+                } else {
+                    (FileEntryKind::Other, Some(entry.path()), None)
+                };
             let rel_path = if resolved.rel_posix.is_empty() {
                 name.clone()
             } else {
@@ -746,6 +751,7 @@ async fn list_directory_impl(
                     size_bytes: if is_dir { None } else { Some(meta.len()) },
                     is_hidden,
                     version: None,
+                    probed,
                 },
                 probe_path,
             });
@@ -774,21 +780,29 @@ async fn list_directory_impl(
         let mut entries = Vec::with_capacity(pending.len());
         let mut to_probe = Vec::new();
         let mut hidden_probes = Vec::new();
-        for (idx, item) in pending.into_iter().enumerate() {
+        for (idx, mut item) in pending.into_iter().enumerate() {
             if let Some(path) = item.probe_path {
                 if !item.entry.is_hidden {
                     if to_probe.len() < max_probes {
                         to_probe.push((idx, item.entry.name.clone(), path));
+                    } else {
+                        item.entry.probed = Some(false);
                     }
                 } else if hidden_probes.len() < max_probes {
                     hidden_probes.push((idx, item.entry.name.clone(), path));
+                } else {
+                    item.entry.probed = Some(false);
                 }
             }
             entries.push(item.entry);
         }
         let remaining = max_probes.saturating_sub(to_probe.len());
-        if remaining > 0 {
-            to_probe.extend(hidden_probes.into_iter().take(remaining));
+        for (i, probe) in hidden_probes.into_iter().enumerate() {
+            if i < remaining {
+                to_probe.push(probe);
+            } else {
+                entries[probe.0].probed = Some(false);
+            }
         }
 
         if to_probe.len() <= INLINE_LISTING_PROBE_THRESHOLD {
@@ -1036,6 +1050,7 @@ pub(crate) async fn post_file(
             size_bytes: Some(meta.len()),
             is_hidden,
             version: Some(version),
+            probed: None,
         };
         // Broadcast while still holding the tree and per-path locks so WS events stay strictly
         // ordered with disk commits.
@@ -1235,6 +1250,7 @@ pub(crate) async fn post_dir(
             size_bytes: None,
             is_hidden,
             version: None,
+            probed: None,
         };
         broadcast_server_changes(
             &state_clone,
@@ -1528,6 +1544,7 @@ fn rename_regular_file_under_lock(
         size_bytes: Some(to_meta.len()),
         is_hidden,
         version: final_version,
+        probed: None,
     };
     Ok((entry, changes))
 }
@@ -1683,6 +1700,7 @@ fn rename_folder_under_lock(
         size_bytes: None,
         is_hidden,
         version: None,
+        probed: None,
     };
     Ok((entry, changes))
 }
@@ -2567,6 +2585,7 @@ mod tests {
             },
             is_hidden: false,
             version: None,
+            probed: None,
         };
         let entries = vec![
             make("dir", FileEntryKind::Directory),
@@ -2637,27 +2656,34 @@ mod tests {
         .await
         .unwrap();
 
-        let kinds: Vec<(&str, FileEntryKind)> = res
+        let kinds: Vec<(&str, FileEntryKind, Option<bool>)> = res
             .entries
             .iter()
-            .map(|e| (e.name.as_str(), e.kind))
+            .map(|e| (e.name.as_str(), e.kind, e.probed))
             .collect();
         assert_eq!(
             kinds,
             vec![
-                ("alpha_dir", FileEntryKind::Directory),
-                ("01_nb.dsnb", FileEntryKind::Notebook),
-                ("02_data.csv", FileEntryKind::Data),
-                // Dataless files are classified as `Other` without opening or consuming budget.
-                ("a_cloud.txt", FileEntryKind::Other),
-                ("b_cloud.md", FileEntryKind::Other),
-                // First 2 non-dataless unclassified files in sorted order are probed.
-                ("c_first.md", FileEntryKind::Markdown),
-                ("d_second.txt", FileEntryKind::Text),
-                // Beyond `max_probes = 2`: left as `Other` without opening.
-                ("e_third.txt", FileEntryKind::Other),
+                ("alpha_dir", FileEntryKind::Directory, None),
+                ("01_nb.dsnb", FileEntryKind::Notebook, None),
+                ("02_data.csv", FileEntryKind::Data, None),
+                // Dataless files are classified as `Other` with `probed: false` without opening or consuming budget.
+                ("a_cloud.txt", FileEntryKind::Other, Some(false)),
+                ("b_cloud.md", FileEntryKind::Other, Some(false)),
+                // First 2 non-dataless unclassified files in sorted order are probed (`probed` omitted).
+                ("c_first.md", FileEntryKind::Markdown, None),
+                ("d_second.txt", FileEntryKind::Text, None),
+                // Beyond `max_probes = 2`: left as `Other` with `probed: false` without opening.
+                ("e_third.txt", FileEntryKind::Other, Some(false)),
             ]
         );
+        // Verify JSON wire format: `probed: false` appears only on unprobed entries.
+        let json = serde_json::to_value(&res).unwrap();
+        let entries_json = json["entries"].as_array().unwrap();
+        assert_eq!(entries_json[3]["probed"], serde_json::json!(false));
+        assert_eq!(entries_json[7]["probed"], serde_json::json!(false));
+        assert!(entries_json[0].get("probed").is_none());
+        assert!(entries_json[6].get("probed").is_none());
     }
 
     #[tokio::test]
@@ -2748,23 +2774,23 @@ mod tests {
         )
         .await
         .unwrap();
-        let kinds_two: Vec<(&str, FileEntryKind)> = res_two
+        let kinds_two: Vec<(&str, FileEntryKind, Option<bool>)> = res_two
             .entries
             .iter()
-            .map(|e| (e.name.as_str(), e.kind))
+            .map(|e| (e.name.as_str(), e.kind, e.probed))
             .collect();
         assert_eq!(
             kinds_two,
             vec![
-                (".a_env", FileEntryKind::Other),
-                (".b_secret.md", FileEntryKind::Other),
-                ("notes.txt", FileEntryKind::Text),
-                ("README.md", FileEntryKind::Markdown),
+                (".a_env", FileEntryKind::Other, Some(false)),
+                (".b_secret.md", FileEntryKind::Other, Some(false)),
+                ("notes.txt", FileEntryKind::Text, None),
+                ("README.md", FileEntryKind::Markdown, None),
             ]
         );
 
         // With `max_probes = 3`, the remaining 1 probe goes to the first hidden file in sorted
-        // order (`.a_env`), while `.b_secret.md` stays `Other`.
+        // order (`.a_env`), while `.b_secret.md` stays `Other` with `probed: false`.
         let res_three = list_directory_impl(
             root,
             resolved,
@@ -2775,18 +2801,18 @@ mod tests {
         )
         .await
         .unwrap();
-        let kinds_three: Vec<(&str, FileEntryKind)> = res_three
+        let kinds_three: Vec<(&str, FileEntryKind, Option<bool>)> = res_three
             .entries
             .iter()
-            .map(|e| (e.name.as_str(), e.kind))
+            .map(|e| (e.name.as_str(), e.kind, e.probed))
             .collect();
         assert_eq!(
             kinds_three,
             vec![
-                (".a_env", FileEntryKind::Text),
-                (".b_secret.md", FileEntryKind::Other),
-                ("notes.txt", FileEntryKind::Text),
-                ("README.md", FileEntryKind::Markdown),
+                (".a_env", FileEntryKind::Text, None),
+                (".b_secret.md", FileEntryKind::Other, Some(false)),
+                ("notes.txt", FileEntryKind::Text, None),
+                ("README.md", FileEntryKind::Markdown, None),
             ]
         );
     }
