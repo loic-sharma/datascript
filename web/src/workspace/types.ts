@@ -1,4 +1,8 @@
-import type { CellKind, FileEntry } from "../runtime/types.ts";
+import type {
+  CellKind,
+  FileEntry,
+  ReadOnlyReason,
+} from "../runtime/types.ts";
 import type { SaveQueueState } from "../runtime/saveQueue.ts";
 
 export type TabKind = "notebook" | "script" | "text" | "scratchpad";
@@ -36,6 +40,8 @@ export interface OpenTab {
   readonly autoSaveInitError?: string | null;
   /** True when the server marks this text file read-only (hidden/clutter path or Unix executable). */
   readonly readOnly?: boolean;
+  /** Server-supplied reason why this tab is read-only; omitted when writable. */
+  readonly readOnlyReason?: ReadOnlyReason;
   /** Cells for `notebook` and `scratchpad` tabs. */
   readonly cells: readonly EditableCell[];
   /** Text content for single-editor tabs (`script` `.ds` files and plain `text` files). */
@@ -90,29 +96,6 @@ export function canOpenFileEntry(entry: FileEntry): boolean {
     entry.probed === false &&
     !isMarkdownFilename(entry.name)
   );
-}
-
-/**
- * Returns `true` when any segment of `relPath` is hidden or default workspace clutter
- * (dotfiles, `node_modules`, `target`, or OS clutter), matching `path_guard::is_hidden_or_clutter`.
- */
-export function isHiddenOrClutterPath(relPath: string | null): boolean {
-  if (!relPath) {
-    return false;
-  }
-  return relPath.split("/").some((seg) => {
-    if (seg.length === 0) {
-      return false;
-    }
-    const lower = seg.toLowerCase();
-    return (
-      seg.startsWith(".") ||
-      seg === "node_modules" ||
-      seg === "target" ||
-      lower === "thumbs.db" ||
-      lower === "desktop.ini"
-    );
-  });
 }
 
 /** Maps a tab's `FileSaveQueue` state to its simplified visual status for the tab bar. */

@@ -453,6 +453,17 @@ test.describe("M4-26 plain text file tabs (real ds ui)", () => {
       ).toBe("API_KEY=do-not-edit\n");
       expect(putCount).toBe(0);
 
+      // 4a. External modification and deletion of `.env` update the read-only viewer automatically.
+      const envDiskPath = path.join(instance.workspaceDir, ".env");
+      fs.writeFileSync(envDiskPath, "API_KEY=updated-on-disk\n");
+      await expect(
+        page.getByTestId("cm-editor").locator(".cm-content"),
+      ).toContainText("API_KEY=updated-on-disk");
+
+      fs.unlinkSync(envDiskPath);
+      await expect(page.getByText(/Could not open \.env/i)).toBeVisible();
+      await expect(page.getByText(/removed from disk/i)).toBeVisible();
+
       // 4b. On POSIX, executable text files also open read-only with the executable note.
       if (process.platform !== "win32") {
         const execPath = path.join(instance.workspaceDir, "deploy.sh");

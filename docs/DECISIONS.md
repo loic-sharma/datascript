@@ -1382,8 +1382,9 @@ through `/api/file` so the web UI can edit them in tabs (M4-26, M4-27):
   clutter (`is_hidden_or_clutter`: dotfiles such as `.git/hooks/pre-commit`, `.git/config`, `.env`,
   `.hidden/notes.txt`, plus `node_modules`, `target`, and OS clutter) or, on Unix, when any
   executable bit is set (`mode & 0o111 != 0`, e.g. `scripts/deploy.sh`). `GET /api/file` still
-  reads these files and returns `readOnly: true` (omitted when `false`) so the UI shows them
-  read-only without duplicating the rule. `.ds` and `.dsnb` files remain writable in those folders
+  reads these files and returns `readOnly: true` with `readOnlyReason: "hiddenPath" | "executable"`
+  (both omitted when writable) so the UI shows them read-only with the right explanation without
+  duplicating the rule. `.ds` and `.dsnb` files remain writable in those folders
   (and when executable) as before.
   - **Why reads are wider than writes:** the read boundary of `ds ui` is the D-016 workspace root
     — the query engine already reads any file under `root` (including hidden files via

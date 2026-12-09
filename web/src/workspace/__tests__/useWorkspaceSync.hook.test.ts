@@ -678,4 +678,92 @@ describe("useWorkspaceSync — rescan during rename vs real deletion (M4-16)", (
     expect(queue.getState().status).toBe("conflict");
     queue.dispose();
   });
+
+  it("syncs open read-only text tabs on modified, removed, parent-folder removed, and rescan events (M4-26)", () => {
+    let capturedOnEvent: ((ev: WorkspaceEvent) => void) | undefined;
+    const subscribeWorkspace = vi.fn((onEvent: (ev: WorkspaceEvent) => void) => {
+      capturedOnEvent = onEvent;
+      return () => {};
+    });
+
+    const readOnlyEnv: OpenTab = {
+      ...makeOpenNotebookTab("t-env", ".env"),
+      kind: "text",
+      cells: [],
+      scriptText: "FOO=1\n",
+      readOnly: true,
+      readOnlyReason: "hiddenPath",
+    };
+    const readOnlyNested: OpenTab = {
+      ...makeOpenNotebookTab("t-nested", ".cfg/app.env"),
+      kind: "text",
+      cells: [],
+      scriptText: "BAR=1\n",
+      readOnly: true,
+      readOnlyReason: "hiddenPath",
+    };
+    const tabsRef = { current: [readOnlyEnv, readOnlyNested] };
+    const activeTabIdRef = { current: "t-env" };
+    const syncReadOnlyTabFromDisk = vi.fn(async () => {});
+    const markReadOnlyTabRemoved = vi.fn();
+
+    renderHook(() =>
+      useWorkspaceSync({
+        runtime: { subscribeWorkspace, readFile: vi.fn() },
+        enabled: true,
+        tabsRef,
+        activeTabIdRef,
+        saveQueues: { get: () => undefined },
+        scanWorkspaceTree: vi.fn(async () => {}),
+        refreshDirsForChanges: vi.fn(async () => {}),
+        triggerImmediateCheck: vi.fn(),
+        syncReadOnlyTabFromDisk,
+        markReadOnlyTabRemoved,
+      }),
+    );
+
+    // 1. External modification on `.env` triggers quiet re-fetch.
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [{ path: ".env", kind: "modified" }],
+      });
+    });
+    expect(syncReadOnlyTabFromDisk).toHaveBeenCalledTimes(1);
+    expect(syncReadOnlyTabFromDisk).toHaveBeenCalledWith("t-env", ".env");
+
+    // 2. Direct removal of `.env` and ancestor folder removal of `.cfg` both mark removed.
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [
+          { path: ".env", kind: "removed" },
+          { path: ".cfg", kind: "removed" },
+        ],
+      });
+    });
+    expect(markReadOnlyTabRemoved).toHaveBeenCalledWith("t-env", ".env");
+    expect(markReadOnlyTabRemoved).toHaveBeenCalledWith(
+      "t-nested",
+      ".cfg/app.env",
+    );
+
+    // 3. Rescan verifies all open read-only tabs while ignoring transient errors.
+    syncReadOnlyTabFromDisk.mockClear();
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        rescan: true,
+        changes: [],
+      });
+    });
+    expect(syncReadOnlyTabFromDisk).toHaveBeenCalledWith("t-env", ".env", {
+      ignoreTransientErrors: true,
+    });
+    expect(syncReadOnlyTabFromDisk).toHaveBeenCalledWith(
+      "t-nested",
+      ".cfg/app.env",
+      { ignoreTransientErrors: true },
+    );
+  });
 });

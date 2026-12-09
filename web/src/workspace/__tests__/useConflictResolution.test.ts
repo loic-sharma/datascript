@@ -257,6 +257,7 @@ describe("reloadTabFromDisk", () => {
             version: "v2",
             text: "#!/bin/sh\necho new\n",
             readOnly: true,
+            readOnlyReason: "executable",
           }),
         ),
       },
@@ -277,6 +278,7 @@ describe("reloadTabFromDisk", () => {
     expect(dispose).toHaveBeenCalledWith("tab-1");
     expect(attach).not.toHaveBeenCalled();
     expect(tabs[0]!.readOnly).toBe(true);
+    expect(tabs[0]!.readOnlyReason).toBe("executable");
     expect(tabs[0]!.saveState).toBeNull();
     expect(tabs[0]!.scriptText).toBe("#!/bin/sh\necho new\n");
     expect(showToast).toHaveBeenCalledWith("Reloaded run.sh from disk.");
@@ -480,6 +482,65 @@ describe("overwriteTabOnDisk", () => {
     );
     queue.dispose();
   });
+
+  it("refuses to overwrite and preserves conflict state when a text file became read-only on disk", async () => {
+    const writeFile = vi.fn(async (): Promise<WriteResult> => {
+      throw new RuntimeError("conflict", "409");
+    });
+    const queue = new FileSaveQueue({
+      runtime: { writeFile },
+      path: "run.sh",
+      initialVersion: "v1",
+      debounceMs: 500,
+    });
+    queue.enqueue({ text: "local edit\n" });
+    await queue.flush();
+    expect(queue.getState().status).toBe("conflict");
+
+    const tabs: OpenTab[] = [
+      makeTab({
+        kind: "text",
+        path: "run.sh",
+        title: "run.sh",
+        cells: [],
+        scriptText: "local edit\n",
+        readOnly: false,
+      }),
+    ];
+    const showToast = vi.fn();
+
+    await overwriteTabOnDisk("tab-1", {
+      runtime: {
+        readFile: vi.fn(
+          async (): Promise<FileDocument> => ({
+            kind: "text",
+            path: "run.sh",
+            version: "v2",
+            text: "#!/bin/sh\necho exec\n",
+            readOnly: true,
+            readOnlyReason: "executable",
+          }),
+        ),
+      },
+      getTabs: () => tabs,
+      saveQueues: {
+        get: () => queue,
+        has: () => true,
+        attach: vi.fn(),
+      },
+      setTabConflictBusy: vi.fn(),
+      showToast,
+    });
+
+    // Must NOT issue a doomed second PUT or replace conflict with error.
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(queue.getState().status).toBe("conflict");
+    expect(showToast).toHaveBeenCalledWith(
+      "Could not overwrite run.sh: this file is now read-only on disk. Reload from disk to view the latest version.",
+      "error",
+    );
+    queue.dispose();
+  });
 });
 
 describe("retryTabSave", () => {
@@ -640,68 +701,5 @@ describe("retryTabSave", () => {
       },
     });
     expect(attach).toHaveBeenCalledTimes(1);
-  });
-
-  it("refuses to overwrite and preserves conflict state when a text file became read-only on disk", async () => {
-    vi.useFakeTimers();
-    try {
-      const writeFile = vi.fn(async (): Promise<WriteResult> => {
-        throw new RuntimeError("conflict", "409");
-      });
-      const queue = new FileSaveQueue({
-        runtime: { writeFile },
-        path: "run.sh",
-        initialVersion: "v1",
-        debounceMs: 500,
-      });
-      queue.enqueue({ text: "local edit\n" });
-      await queue.flush();
-      expect(queue.getState().status).toBe("conflict");
-
-      const tabs: OpenTab[] = [
-        makeTab({
-          kind: "text",
-          path: "run.sh",
-          title: "run.sh",
-          cells: [],
-          scriptText: "local edit\n",
-          readOnly: false,
-        }),
-      ];
-      const showToast = vi.fn();
-
-      await overwriteTabOnDisk("tab-1", {
-        runtime: {
-          readFile: vi.fn(
-            async (): Promise<FileDocument> => ({
-              kind: "text",
-              path: "run.sh",
-              version: "v2",
-              text: "#!/bin/sh\necho exec\n",
-              readOnly: true,
-            }),
-          ),
-        },
-        getTabs: () => tabs,
-        saveQueues: {
-          get: () => queue,
-          has: () => true,
-          attach: vi.fn(),
-        },
-        setTabConflictBusy: vi.fn(),
-        showToast,
-      });
-
-      // Must NOT issue a doomed second PUT or replace conflict with error.
-      expect(writeFile).toHaveBeenCalledTimes(1);
-      expect(queue.getState().status).toBe("conflict");
-      expect(showToast).toHaveBeenCalledWith(
-        "Could not overwrite run.sh: this file is now read-only on disk. Reload from disk to view the latest version.",
-        "error",
-      );
-      queue.dispose();
-    } finally {
-      vi.useRealTimers();
-    }
   });
 });

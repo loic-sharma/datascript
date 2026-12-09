@@ -67,6 +67,8 @@ export interface ScriptFileDocument {
   text: string;
 }
 
+export type ReadOnlyReason = "hiddenPath" | "executable";
+
 export interface TextFileDocument {
   path: string;
   kind: "text";
@@ -74,6 +76,8 @@ export interface TextFileDocument {
   text: string;
   /** `true` when `PUT /api/file` refuses saves (hidden/clutter path or Unix executable file). */
   readOnly?: boolean;
+  /** Why `PUT /api/file` refuses saves; omitted when writable. */
+  readOnlyReason?: ReadOnlyReason;
 }
 
 export interface MarkdownFileDocument {
@@ -83,6 +87,8 @@ export interface MarkdownFileDocument {
   text: string;
   /** `true` when `PUT /api/file` refuses saves (hidden/clutter path or Unix executable file). */
   readOnly?: boolean;
+  /** Why `PUT /api/file` refuses saves; omitted when writable. */
+  readOnlyReason?: ReadOnlyReason;
 }
 
 export type FileDocument =

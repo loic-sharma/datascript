@@ -149,6 +149,9 @@ export function collectQuickOpenItems(
       if (entry.kind === "directory") {
         visit(entry.path);
       } else if (
+        // Intentionally excludes `other` (including unprobed `probed: false` entries) so large
+        // unprobed directories of binary assets do not flood Quick Open; those stay openable on
+        // demand from the File Explorer (M4-26, M4-31).
         entry.kind === "notebook" ||
         entry.kind === "script" ||
         entry.kind === "text" ||

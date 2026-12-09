@@ -1187,6 +1187,9 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       result.current.handleOpenFile(entry);
     });
     expect(readFile).toHaveBeenCalledTimes(1);
+    // Loading tab appears immediately so slow downloads give instant feedback.
+    expect(result.current.activeTab.path).toBe("slow.txt");
+    expect(result.current.activeTab.loading).toBe(true);
 
     await act(async () => {
       resolveRead({
@@ -1201,6 +1204,182 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     expect(result.current.tabs).toHaveLength(1);
     expect(result.current.activeTab.kind).toBe("text");
     expect(result.current.activeTab.path).toBe("slow.txt");
+    expect(result.current.activeTab.loading).toBe(false);
     expect(result.current.activeTab.scriptText).toBe("loaded once\n");
+  });
+
+  it("keeps focus on a switched-to tab when a slow text file finishes loading, and removes failed loading tabs without stealing focus", async () => {
+    let resolveSlow!: (doc: FileDocument) => void;
+    let rejectBinary!: (err: unknown) => void;
+    const readFile = vi.fn((path: string) => {
+      if (path === "cloud.txt") {
+        return new Promise<FileDocument>((resolve) => {
+          resolveSlow = resolve;
+        });
+      }
+      if (path === "cloud.bin") {
+        return new Promise<FileDocument>((_resolve, reject) => {
+          rejectBinary = reject;
+        });
+      }
+      return Promise.resolve<FileDocument>({
+        kind: "text",
+        path,
+        version: "v1",
+        text: "fast\n",
+      });
+    });
+    const showToast = vi.fn();
+    const runtime = createMockRuntime({ readFile });
+    const { result } = renderHook(() => useTabsWithSnippets(runtime, showToast), {
+      reactStrictMode: true,
+    });
+
+    const scratchpadId = result.current.activeTabId;
+
+    // 1. Open slow `cloud.txt` -> loading tab appears immediately, then user switches back to Scratchpad.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "cloud.txt",
+        path: "cloud.txt",
+        kind: "other",
+        probed: false,
+        isHidden: false,
+      });
+    });
+    const cloudTabId = result.current.activeTabId;
+    expect(result.current.activeTab.loading).toBe(true);
+    expect(result.current.tabs).toHaveLength(2);
+
+    act(() => {
+      result.current.handleSelectTab(scratchpadId);
+    });
+    expect(result.current.activeTabId).toBe(scratchpadId);
+
+    await act(async () => {
+      resolveSlow({
+        kind: "text",
+        path: "cloud.txt",
+        version: "v1",
+        text: "downloaded\n",
+      });
+      await Promise.resolve();
+    });
+
+    // Focus stays on Scratchpad (not stolen), Scratchpad wasn't replaced, and `cloud.txt` is ready.
+    expect(result.current.activeTabId).toBe(scratchpadId);
+    const cloudTab = result.current.tabs.find((t) => t.id === cloudTabId);
+    expect(cloudTab?.loading).toBe(false);
+    expect(cloudTab?.scriptText).toBe("downloaded\n");
+
+    // 2. Open slow `cloud.bin`, switch back to Scratchpad, and reject with 422 -> loading tab is removed without stealing focus.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "cloud.bin",
+        path: "cloud.bin",
+        kind: "other",
+        probed: false,
+        isHidden: false,
+      });
+    });
+    expect(result.current.tabs).toHaveLength(3);
+    act(() => {
+      result.current.handleSelectTab(scratchpadId);
+    });
+
+    await act(async () => {
+      rejectBinary(
+        new RuntimeError("bad_request", "file `cloud.bin` contains NUL bytes"),
+      );
+      await Promise.resolve();
+    });
+
+    expect(result.current.tabs).toHaveLength(2);
+    expect(result.current.activeTabId).toBe(scratchpadId);
+    expect(showToast).toHaveBeenCalledWith(
+      "file `cloud.bin` contains NUL bytes",
+      "error",
+    );
+  });
+
+  it("quietly refreshes read-only text tabs on disk modification, attaches a save queue if writable, and sets loadError on removal", async () => {
+    let call = 0;
+    const readFile = vi.fn(async (path: string): Promise<FileDocument> => {
+      call += 1;
+      if (call === 1) {
+        return {
+          kind: "text",
+          path,
+          version: "v1",
+          text: "FOO=1\n",
+          readOnly: true,
+          readOnlyReason: "hiddenPath",
+        };
+      }
+      if (call === 2) {
+        return {
+          kind: "text",
+          path,
+          version: "v2",
+          text: "FOO=2\n",
+          readOnly: true,
+          readOnlyReason: "hiddenPath",
+        };
+      }
+      return {
+        kind: "text",
+        path,
+        version: "v3",
+        text: "FOO=3\n",
+        readOnly: false,
+      };
+    });
+    const showToast = vi.fn();
+    const runtime = createMockRuntime({ readFile });
+    const { result } = renderHook(() => useTabsWithSnippets(runtime, showToast), {
+      reactStrictMode: true,
+    });
+
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: ".env",
+        path: ".env",
+        kind: "text",
+        isHidden: true,
+      });
+      await Promise.resolve();
+    });
+
+    const tabId = result.current.activeTab.id;
+    const initialEditorId = result.current.activeTab.scriptEditorId;
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("hiddenPath");
+
+    // 1. Quiet refresh on disk modification updates text & rotates editor key without a toast.
+    await act(async () => {
+      await result.current.syncReadOnlyTabFromDisk(tabId, ".env");
+    });
+    expect(result.current.activeTab.scriptText).toBe("FOO=2\n");
+    expect(result.current.activeTab.scriptEditorId).not.toBe(initialEditorId);
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(showToast).not.toHaveBeenCalled();
+
+    // 2. Removal on disk sets loadError on the read-only tab.
+    act(() => {
+      result.current.markReadOnlyTabRemoved(tabId, ".env");
+    });
+    expect(result.current.activeTab.loadError).toBe(
+      "This file was removed from disk.",
+    );
+
+    // 3. Subsequent refresh when file is recreated and writable clears loadError and attaches a save queue.
+    await act(async () => {
+      await result.current.syncReadOnlyTabFromDisk(tabId, ".env");
+    });
+    expect(result.current.activeTab.loadError).toBeNull();
+    expect(result.current.activeTab.readOnly).toBe(false);
+    expect(result.current.activeTab.readOnlyReason).toBeUndefined();
+    expect(result.current.activeTab.scriptText).toBe("FOO=3\n");
+    expect(result.current.saveQueues.has(tabId)).toBe(true);
   });
 });

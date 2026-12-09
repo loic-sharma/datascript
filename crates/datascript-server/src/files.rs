@@ -140,9 +140,14 @@ pub struct FileDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// Set to `true` when `PUT /api/file` refuses saves to this path (for example, a text or
-    /// Markdown file under a hidden path such as `.env` or `.git/config`); omitted when `false`.
+    /// Markdown file under a hidden path such as `.env` or `.git/config`, or a Unix executable
+    /// file); omitted when `false`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub read_only: bool,
+    /// Why `PUT /api/file` refuses saves (`"hiddenPath"` or `"executable"`); omitted when
+    /// writable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_reason: Option<ReadOnlyReason>,
 }
 
 /// Request body for `POST /api/file`.
@@ -933,7 +938,8 @@ pub(crate) async fn get_file(
         let reject_nul = matches!(kind, WorkspaceFileKind::Text | WorkspaceFileKind::Markdown);
         let raw_text = read_bounded_utf8(file, &meta, &canonical.rel_posix, reject_nul)?;
         let version = compute_file_version(&meta, raw_text.as_bytes());
-        let read_only = read_only_file_reason(kind, &canonical.rel_path, &meta).is_some();
+        let read_only_reason = read_only_file_reason(kind, &canonical.rel_path, &meta);
+        let read_only = read_only_reason.is_some();
         Ok(match kind {
             WorkspaceFileKind::Notebook => {
                 let nb = notebook::parse(&raw_text);
@@ -945,6 +951,7 @@ pub(crate) async fn get_file(
                     frontmatter: nb.frontmatter.map(|fm| fm.raw),
                     text: None,
                     read_only: false,
+                    read_only_reason: None,
                 }
             }
             WorkspaceFileKind::Script => FileDocument {
@@ -955,6 +962,7 @@ pub(crate) async fn get_file(
                 frontmatter: None,
                 text: Some(raw_text),
                 read_only: false,
+                read_only_reason: None,
             },
             WorkspaceFileKind::Text | WorkspaceFileKind::Markdown => {
                 let (body, _) = strip_utf8_bom(&raw_text);
@@ -966,6 +974,7 @@ pub(crate) async fn get_file(
                     frontmatter: None,
                     text: Some(body.to_owned()),
                     read_only,
+                    read_only_reason,
                 }
             }
         })

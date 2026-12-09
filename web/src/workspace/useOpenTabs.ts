@@ -7,13 +7,14 @@ import {
   useState,
   type RefObject,
 } from "react";
-import type {
-  CellDiagnostic,
-  CellKind,
-  FileDocumentInput,
-  FileEntry,
-  Runtime,
-  SaveQueueState,
+import {
+  isRuntimeError,
+  type CellDiagnostic,
+  type CellKind,
+  type FileDocumentInput,
+  type FileEntry,
+  type Runtime,
+  type SaveQueueState,
 } from "../runtime/index.ts";
 import type { CodeMirrorHandle } from "./CodeMirrorEditor.tsx";
 import {
@@ -276,6 +277,25 @@ export interface OpenTabsState {
   readonly disposeTabResources: (tab: OpenTab) => void;
   readonly clearCellUndoHistory: (tabId: string) => void;
   readonly fetchIntoTab: (tabId: string, filePath: string) => Promise<void>;
+  /**
+   * Quietly refreshes an open read-only text tab (or a clean text tab after a folder rename) from
+   * disk without showing a manual-reload toast (M4-26).
+   */
+  readonly syncReadOnlyTabFromDisk: (
+    tabId: string,
+    expectedPath: string,
+    options?: {
+      readonly ignoreTransientErrors?: boolean;
+      readonly allowWritable?: boolean;
+    },
+  ) => Promise<void>;
+  /**
+   * Marks an open read-only tab as removed from disk by setting its `loadError` state (M4-26).
+   */
+  readonly markReadOnlyTabRemoved: (
+    tabId: string,
+    expectedPath: string,
+  ) => void;
   readonly requestEditorFocus: (editorId: string) => void;
   readonly scrollTabToTop: (tabId: string) => void;
   readonly handleSelectTab: (tabId: string) => void;
@@ -361,8 +381,6 @@ export function useOpenTabs({
       unmountedRef.current = true;
     };
   }, []);
-  // Paths with an in-flight pre-open `readFile` (text / unprobed entries) to dedupe rapid clicks.
-  const openingPathsRef = useRef<Set<string>>(new Set());
   // Open tabs state (starts with a Scratchpad per WEB_UI.md §2)
   const initialScratchpad = useMemo(() => createScratchpadTab(), []);
   const [tabs, setTabs] = useState<OpenTab[]>(() => [initialScratchpad]);
@@ -604,6 +622,7 @@ export function useOpenTabs({
                     loading: false,
                     loadError: null,
                     readOnly: false,
+                    readOnlyReason: undefined,
                     scriptText: doc.text,
                     scriptEditorId,
                   }
@@ -614,6 +633,7 @@ export function useOpenTabs({
         } else if (doc.kind === "text") {
           const textEditorId = nextClientId("text");
           const readOnly = Boolean(doc.readOnly);
+          const readOnlyReason = readOnly ? doc.readOnlyReason : undefined;
           if (readOnly) {
             saveQueues.dispose(tabId);
           }
@@ -626,6 +646,7 @@ export function useOpenTabs({
                     loading: false,
                     loadError: null,
                     readOnly,
+                    readOnlyReason,
                     scriptText: doc.text,
                     scriptEditorId: textEditorId,
                     ...(readOnly ? { saveState: null } : {}),
@@ -679,6 +700,156 @@ export function useOpenTabs({
     [runtime, updateTabs, saveQueues, clearCellUndoHistory],
   );
 
+  const syncReadOnlyTabFromDisk = useCallback(
+    async (
+      tabId: string,
+      expectedPath: string,
+      options?: {
+        readonly ignoreTransientErrors?: boolean;
+        readonly allowWritable?: boolean;
+      },
+    ) => {
+      const loadGen = (loadGenByTabRef.current.get(tabId) ?? 0) + 1;
+      loadGenByTabRef.current.set(tabId, loadGen);
+      try {
+        const doc = await runtime.readFile(expectedPath);
+        if (
+          unmountedRef.current ||
+          loadGenByTabRef.current.get(tabId) !== loadGen
+        ) {
+          return;
+        }
+        const latest = tabsRef.current.find((t) => t.id === tabId);
+        if (
+          !latest ||
+          latest.path !== expectedPath ||
+          (!latest.readOnly && !options?.allowWritable)
+        ) {
+          return;
+        }
+        if (doc.kind !== "text") {
+          updateTabs((prev) =>
+            prev.map((t) =>
+              t.id === tabId
+                ? {
+                    ...t,
+                    loading: false,
+                    loadError:
+                      doc.kind === "markdown"
+                        ? "Markdown file tabs are not yet supported."
+                        : `Could not open ${t.title} as plain text.`,
+                  }
+                : t,
+            ),
+          );
+          return;
+        }
+        const isReadOnly = Boolean(doc.readOnly);
+        const readOnlyReason = isReadOnly ? doc.readOnlyReason : undefined;
+        if (
+          doc.text === latest.scriptText &&
+          isReadOnly === Boolean(latest.readOnly) &&
+          readOnlyReason === latest.readOnlyReason &&
+          !latest.loadError
+        ) {
+          return;
+        }
+        if (isReadOnly) {
+          saveQueues.dispose(tabId);
+        }
+        editorStateCacheRef.current.delete(latest.scriptEditorId);
+        editorDiagnosticsCacheRef.current.delete(latest.scriptEditorId);
+        const freshEditorId = nextClientId("text");
+        updateTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  loading: false,
+                  loadError: null,
+                  readOnly: isReadOnly,
+                  readOnlyReason,
+                  scriptText: doc.text,
+                  scriptEditorId: freshEditorId,
+                  ...(isReadOnly ? { saveState: null } : {}),
+                }
+              : t,
+          ),
+        );
+        if (!isReadOnly && !saveQueues.has(tabId)) {
+          saveQueues.attach(tabId, doc.path, doc.version);
+        }
+      } catch (err: unknown) {
+        if (
+          unmountedRef.current ||
+          loadGenByTabRef.current.get(tabId) !== loadGen
+        ) {
+          return;
+        }
+        if (
+          isRuntimeError(err) &&
+          (err.kind === "aborted" || err.kind === "disposed")
+        ) {
+          return;
+        }
+        if (
+          options?.ignoreTransientErrors &&
+          (!isRuntimeError(err) ||
+            (err.kind !== "not_found" &&
+              err.kind !== "bad_request" &&
+              err.kind !== "forbidden"))
+        ) {
+          return;
+        }
+        const latest = tabsRef.current.find((t) => t.id === tabId);
+        if (
+          !latest ||
+          latest.path !== expectedPath ||
+          (!latest.readOnly && !options?.allowWritable)
+        ) {
+          return;
+        }
+        const message =
+          isRuntimeError(err) && err.kind === "not_found"
+            ? "This file was removed from disk."
+            : err instanceof Error
+              ? err.message
+              : String(err);
+        updateTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  loading: false,
+                  loadError: message,
+                }
+              : t,
+          ),
+        );
+      }
+    },
+    [runtime, updateTabs, saveQueues],
+  );
+
+  const markReadOnlyTabRemoved = useCallback(
+    (tabId: string, expectedPath: string) => {
+      const loadGen = (loadGenByTabRef.current.get(tabId) ?? 0) + 1;
+      loadGenByTabRef.current.set(tabId, loadGen);
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId && t.path === expectedPath && t.readOnly
+            ? {
+                ...t,
+                loading: false,
+                loadError: "This file was removed from disk.",
+              }
+            : t,
+        ),
+      );
+    },
+    [updateTabs],
+  );
+
   const handleSelectTab = useCallback(
     (tabId: string) => {
       // Selecting a tab while its close flush is in flight cancels the pending close.
@@ -703,74 +874,146 @@ export function useOpenTabs({
       }
 
       // Text files (and unprobed `other` entries, M4-31) validate whole-file UTF-8/no-NUL on
-      // `GET /api/file`. Fetch before opening a tab so a `422` binary refusal shows its message
-      // without opening an editor or leaving a broken tab in the tab bar (M4-26).
+      // `GET /api/file`. Open a `loading: true` tab right away for immediate feedback (e.g. slow
+      // cloud downloads) without replacing a pristine Scratchpad until the fetch succeeds; if the
+      // user switches tabs while loading, keep their focus; if `GET /api/file` fails (e.g. `422`
+      // binary refusal), remove the loading tab and show the error toast so no editor or broken
+      // tab is ever left behind (M4-26).
       if (entry.kind === "text" || entry.kind === "other") {
-        if (openingPathsRef.current.has(entry.path)) {
-          return;
-        }
-        openingPathsRef.current.add(entry.path);
+        const previousActiveTabId = activeTabIdRef.current;
+        const scratchpadToReplaceId = canReplaceInitialScratchpad(
+          tabsRef.current,
+        )
+          ? tabsRef.current[0]!.id
+          : null;
+        const newTab: OpenTab = {
+          id: nextClientId("tab"),
+          kind: "text",
+          path: entry.path,
+          title: entry.name || basenamePosix(entry.path),
+          loading: true,
+          loadError: null,
+          readOnly: false,
+          cells: [],
+          scriptText: "",
+          scriptEditorId: nextClientId("text"),
+          activeCellId: null,
+          quickPreviewDismissed: true,
+          pinned: false,
+          saveState: null,
+        };
+        const loadGen = (loadGenByTabRef.current.get(newTab.id) ?? 0) + 1;
+        loadGenByTabRef.current.set(newTab.id, loadGen);
+
+        updateTabs((prev) => [...prev, newTab]);
+        activateTab(newTab.id);
+
+        const removeLoadingTabWithError = (message: string) => {
+          const current = tabsRef.current.find((t) => t.id === newTab.id);
+          if (!current) {
+            return;
+          }
+          const wasActive = activeTabIdRef.current === newTab.id;
+          disposeTabResources(current);
+          const remaining = tabsRef.current.filter((t) => t.id !== newTab.id);
+          if (remaining.length === 0) {
+            const fresh = createScratchpadTab();
+            updateTabs(() => [fresh]);
+            activateTab(fresh.id);
+          } else {
+            updateTabs(() => remaining);
+            if (wasActive) {
+              const fallback =
+                remaining.find((t) => t.id === previousActiveTabId) ??
+                remaining[0]!;
+              activateTab(fallback.id);
+            }
+          }
+          showToast(message, "error");
+        };
+
         void runtime
           .readFile(entry.path)
           .then((doc) => {
-            if (unmountedRef.current) {
+            if (
+              unmountedRef.current ||
+              loadGenByTabRef.current.get(newTab.id) !== loadGen
+            ) {
+              return;
+            }
+            const stillOpen = tabsRef.current.find((t) => t.id === newTab.id);
+            if (!stillOpen) {
               return;
             }
             if (doc.kind !== "text") {
+              removeLoadingTabWithError(
+                doc.kind === "markdown"
+                  ? "Markdown file tabs are not yet supported."
+                  : `Could not open ${newTab.title} as plain text.`,
+              );
               return;
             }
-            const alreadyOpen = tabsRef.current.find(
-              (t) => t.path === doc.path || t.path === entry.path,
+            const duplicate = tabsRef.current.find(
+              (t) => t.id !== newTab.id && t.path === doc.path,
             );
-            if (alreadyOpen) {
-              closingTabIdsRef.current.delete(alreadyOpen.id);
-              activateTab(alreadyOpen.id);
-              onFileOpenedRef.current?.(alreadyOpen.path ?? doc.path);
+            if (duplicate) {
+              const wasActive = activeTabIdRef.current === newTab.id;
+              disposeTabResources(stillOpen);
+              updateTabs((prev) => prev.filter((t) => t.id !== newTab.id));
+              closingTabIdsRef.current.delete(duplicate.id);
+              if (wasActive) {
+                activateTab(duplicate.id);
+              }
+              onFileOpenedRef.current?.(duplicate.path ?? doc.path);
               return;
             }
 
             const readOnly = Boolean(doc.readOnly);
-            const newTab: OpenTab = {
-              id: nextClientId("tab"),
-              kind: "text",
-              path: doc.path,
-              title: entry.name || basenamePosix(doc.path),
-              loading: false,
-              loadError: null,
-              readOnly,
-              cells: [],
-              scriptText: doc.text,
-              scriptEditorId: nextClientId("text"),
-              activeCellId: null,
-              quickPreviewDismissed: true,
-              pinned: false,
-              saveState: null,
-            };
-
-            const onlyPristineScratchpad = canReplaceInitialScratchpad(
-              tabsRef.current,
-            );
-            if (onlyPristineScratchpad) {
-              disposeTabResources(tabsRef.current[0]!);
-              updateTabs(() => [newTab]);
-            } else {
-              updateTabs((prev) => [...prev, newTab]);
+            const readOnlyReason = readOnly ? doc.readOnlyReason : undefined;
+            const scratchpadTab =
+              scratchpadToReplaceId !== null &&
+              activeTabIdRef.current === newTab.id
+                ? tabsRef.current.find(
+                    (t) =>
+                      t.id === scratchpadToReplaceId && isPristineScratchpad(t),
+                  )
+                : undefined;
+            if (scratchpadTab) {
+              disposeTabResources(scratchpadTab);
             }
-            activateTab(newTab.id);
+            updateTabs((prev) =>
+              prev
+                .filter((t) => !scratchpadTab || t.id !== scratchpadTab.id)
+                .map((t) =>
+                  t.id === newTab.id
+                    ? {
+                        ...t,
+                        path: doc.path,
+                        loading: false,
+                        loadError: null,
+                        readOnly,
+                        readOnlyReason,
+                        scriptText: doc.text,
+                        scriptEditorId: nextClientId("text"),
+                        saveState: null,
+                      }
+                    : t,
+                ),
+            );
             if (!readOnly) {
               saveQueues.attach(newTab.id, doc.path, doc.version);
             }
             onFileOpenedRef.current?.(doc.path);
           })
           .catch((err: unknown) => {
-            if (unmountedRef.current) {
+            if (
+              unmountedRef.current ||
+              loadGenByTabRef.current.get(newTab.id) !== loadGen
+            ) {
               return;
             }
             const message = err instanceof Error ? err.message : String(err);
-            showToast(message, "error");
-          })
-          .finally(() => {
-            openingPathsRef.current.delete(entry.path);
+            removeLoadingTabWithError(message);
           });
         return;
       }
@@ -883,7 +1126,11 @@ export function useOpenTabs({
   const retargetTabsForRename = useCallback(
     (oldPath: string, renamedEntry: FileEntry) => {
       if (renamedEntry.kind === "directory") {
-        const retargetOps: Array<{ tabId: string; nextPath: string }> = [];
+        const retargetOps: Array<{
+          tabId: string;
+          nextPath: string;
+          isText: boolean;
+        }> = [];
         const prefix = `${oldPath}/`;
         updateTabs((prev) =>
           prev.map((tab) => {
@@ -891,7 +1138,11 @@ export function useOpenTabs({
               return tab;
             }
             const nextPath = `${renamedEntry.path}${tab.path.slice(oldPath.length)}`;
-            retargetOps.push({ tabId: tab.id, nextPath });
+            retargetOps.push({
+              tabId: tab.id,
+              nextPath,
+              isText: tab.kind === "text",
+            });
             return { ...tab, path: nextPath };
           }),
         );
@@ -899,6 +1150,15 @@ export function useOpenTabs({
         // notifications are never overwritten by the outer `updateTabs` commit.
         for (const op of retargetOps) {
           saveQueues.retarget(op.tabId, op.nextPath);
+          if (
+            op.isText &&
+            !saveQueues.get(op.tabId)?.getState().hasUnsavedChanges
+          ) {
+            void syncReadOnlyTabFromDisk(op.tabId, op.nextPath, {
+              ignoreTransientErrors: true,
+              allowWritable: true,
+            });
+          }
         }
         return;
       }
@@ -980,7 +1240,13 @@ export function useOpenTabs({
         void fetchIntoTab(item.tabId, item.newPath);
       }
     },
-    [updateTabs, saveQueues, disposeTabResources, fetchIntoTab],
+    [
+      updateTabs,
+      saveQueues,
+      disposeTabResources,
+      fetchIntoTab,
+      syncReadOnlyTabFromDisk,
+    ],
   );
 
   const handleTogglePinTab = useCallback(
@@ -1460,6 +1726,8 @@ export function useOpenTabs({
     disposeTabResources,
     clearCellUndoHistory,
     fetchIntoTab,
+    syncReadOnlyTabFromDisk,
+    markReadOnlyTabRemoved,
     requestEditorFocus,
     scrollTabToTop,
     handleSelectTab,

@@ -93,7 +93,7 @@ import {
 } from "./platform.ts";
 import { computeAllCellRunFingerprints } from "./statementAnalysis.ts";
 import { resolveDragMove } from "./tabHelpers.ts";
-import { isHiddenOrClutterPath, type OpenTab } from "./types.ts";
+import type { OpenTab } from "./types.ts";
 import type { CellExportHandle } from "./useCellExport.ts";
 import type { AddCellOptions, ConvertCellKindOptions } from "./useOpenTabs.ts";
 import {
@@ -1226,9 +1226,12 @@ export function NotebookCanvas({
             /* Plain text file editor (M4-26: no highlighting, no DataScript check, no Run controls) */
             (() => {
               const isReadOnly = Boolean(tab.readOnly);
-              const readOnlyNote = isHiddenOrClutterPath(tab.path)
-                ? "Files under hidden or system paths cannot be edited in the web UI."
-                : "Executable files cannot be edited in the web UI.";
+              const readOnlyNote =
+                tab.readOnlyReason === "executable"
+                  ? "Executable files cannot be edited in the web UI."
+                  : tab.readOnlyReason === "hiddenPath"
+                    ? "Files under hidden or system paths cannot be edited in the web UI."
+                    : "This file cannot be edited in the web UI.";
               return (
                 <div
                   data-testid="text-editor-card"

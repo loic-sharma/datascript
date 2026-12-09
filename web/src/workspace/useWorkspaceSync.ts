@@ -46,6 +46,23 @@ export interface UseWorkspaceSyncOptions {
   ) => () => void;
   /** Optional listener invoked on every `workspaceChanged` event (e.g. to refresh Source Schema). */
   readonly onWorkspaceChanged?: (ev: WorkspaceEvent) => void;
+  /**
+   * Quietly refreshes an open read-only text tab when its file changes on disk or after a rescan
+   * (M4-26). Read-only tabs have no save queue, so they are synced directly without a conflict banner.
+   */
+  readonly syncReadOnlyTabFromDisk?: (
+    tabId: string,
+    expectedPath: string,
+    options?: { readonly ignoreTransientErrors?: boolean },
+  ) => Promise<void>;
+  /**
+   * Marks an open read-only tab as removed when its file or parent folder is deleted on disk
+   * (M4-26).
+   */
+  readonly markReadOnlyTabRemoved?: (
+    tabId: string,
+    expectedPath: string,
+  ) => void;
 }
 
 function tabToDocInput(tab: OpenTab): FileDocumentInput {
@@ -80,6 +97,8 @@ export function useWorkspaceSync({
   getInitialScanListedDirs,
   onInitialScanFinish,
   onWorkspaceChanged,
+  syncReadOnlyTabFromDisk,
+  markReadOnlyTabRemoved,
 }: UseWorkspaceSyncOptions): void {
   const callbacksRef = useRef({
     scanWorkspaceTree,
@@ -90,6 +109,8 @@ export function useWorkspaceSync({
     getInitialScanListedDirs,
     onInitialScanFinish,
     onWorkspaceChanged,
+    syncReadOnlyTabFromDisk,
+    markReadOnlyTabRemoved,
   });
   callbacksRef.current = {
     scanWorkspaceTree,
@@ -100,6 +121,8 @@ export function useWorkspaceSync({
     getInitialScanListedDirs,
     onInitialScanFinish,
     onWorkspaceChanged,
+    syncReadOnlyTabFromDisk,
+    markReadOnlyTabRemoved,
   };
 
   useEffect(() => {
@@ -163,6 +186,16 @@ export function useWorkspaceSync({
         // Verify every open disk-backed tab's on-disk version after a watcher overflow/reconnect.
         for (const tab of tabsRef.current) {
           if (!tab.path || tab.loading) {
+            continue;
+          }
+          if (tab.readOnly) {
+            if (!renamingTabIdsRef?.current.has(tab.id)) {
+              void callbacksRef.current.syncReadOnlyTabFromDisk?.(
+                tab.id,
+                tab.path,
+                { ignoreTransientErrors: true },
+              );
+            }
             continue;
           }
           const queue = saveQueues.get(tab.id);
@@ -250,6 +283,20 @@ export function useWorkspaceSync({
             (c) => c.kind === "removed" && tab.path!.startsWith(`${c.path}/`),
           );
         if (!match || tab.loading) {
+          continue;
+        }
+        if (tab.readOnly) {
+          if (renamingTabIdsRef?.current.has(tab.id)) {
+            continue;
+          }
+          if (match.kind === "removed") {
+            callbacksRef.current.markReadOnlyTabRemoved?.(tab.id, tab.path);
+          } else {
+            void callbacksRef.current.syncReadOnlyTabFromDisk?.(
+              tab.id,
+              tab.path,
+            );
+          }
           continue;
         }
         const queue = saveQueues.get(tab.id);

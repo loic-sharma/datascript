@@ -320,6 +320,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     hasInitialScanCompleted: tree.hasInitialScanCompleted,
     getInitialScanListedDirs: tree.getInitialScanListedDirs,
     onInitialScanFinish: tree.onInitialScanFinish,
+    syncReadOnlyTabFromDisk: tabsState.syncReadOnlyTabFromDisk,
+    markReadOnlyTabRemoved: tabsState.markReadOnlyTabRemoved,
     onWorkspaceChanged: inspector.handleWorkspaceChanged,
   });
 

@@ -52,6 +52,7 @@ export async function reloadTabFromDisk(
     deps.editorDiagnosticsCache?.delete(latestTab.scriptEditorId);
 
     const isReadOnly = freshDoc.kind === "text" && Boolean(freshDoc.readOnly);
+    const readOnlyReason = isReadOnly ? freshDoc.readOnlyReason : undefined;
     if (freshDoc.kind === "notebook") {
       const freshCells: EditableCell[] = freshDoc.cells.map((c) => ({
         id: nextClientId("cell"),
@@ -64,6 +65,7 @@ export async function reloadTabFromDisk(
             ? {
                 ...t,
                 readOnly: false,
+                readOnlyReason: undefined,
                 cells: freshCells,
                 activeCellId: freshCells[0]?.id ?? null,
               }
@@ -83,6 +85,7 @@ export async function reloadTabFromDisk(
             ? {
                 ...t,
                 readOnly: isReadOnly,
+                readOnlyReason,
                 scriptText: freshDoc.text,
                 scriptEditorId: freshScriptEditorId,
                 ...(isReadOnly ? { saveState: null } : {}),

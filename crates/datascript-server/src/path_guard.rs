@@ -94,12 +94,14 @@ pub(crate) struct ResolvedEditableFile {
 }
 
 /// Why a text or Markdown file is read-only through `/api/file` (D-071).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReadOnlyReason {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReadOnlyReason {
     /// At least one path segment is hidden or default workspace clutter (dotfiles, `node_modules`,
     /// `target`, or OS clutter).
+    #[serde(rename = "hiddenPath")]
     HiddenOrClutterPath,
     /// On Unix, the file has an executable permission bit set (`mode & 0o111 != 0`).
+    #[serde(rename = "executable")]
     #[cfg_attr(not(unix), allow(dead_code))]
     Executable,
 }

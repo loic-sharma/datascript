@@ -18,11 +18,7 @@ import {
   removeTabOnClose,
   resolveDragMove,
 } from "../tabHelpers.ts";
-import {
-  canOpenFileEntry,
-  isHiddenOrClutterPath,
-  type OpenTab,
-} from "../types.ts";
+import { canOpenFileEntry, type OpenTab } from "../types.ts";
 
 function makeNotebookTab(overrides: Partial<OpenTab> = {}): OpenTab {
   return {
@@ -364,18 +360,5 @@ describe("tabHelpers", () => {
         isHidden: true,
       }),
     ).toBe(true);
-  });
-
-  it("identifies hidden and clutter workspace paths", () => {
-    expect(isHiddenOrClutterPath(".env")).toBe(true);
-    expect(isHiddenOrClutterPath("dir/.gitignore")).toBe(true);
-    expect(isHiddenOrClutterPath(".git/hooks/pre-commit")).toBe(true);
-    expect(isHiddenOrClutterPath("node_modules/pkg/index.js")).toBe(true);
-    expect(isHiddenOrClutterPath("target/debug/out.txt")).toBe(true);
-    expect(isHiddenOrClutterPath("dir/Thumbs.db")).toBe(true);
-    expect(isHiddenOrClutterPath("desktop.ini")).toBe(true);
-    expect(isHiddenOrClutterPath("notes.txt")).toBe(false);
-    expect(isHiddenOrClutterPath("scripts/deploy.sh")).toBe(false);
-    expect(isHiddenOrClutterPath(null)).toBe(false);
   });
 });

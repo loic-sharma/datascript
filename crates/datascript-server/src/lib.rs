@@ -54,7 +54,7 @@ pub use ide::{
     CompletionItem, CompletionItemKind, CompletionResponse, HoverResponse, IdeRequest,
     SignatureHelpResponse, SignatureInfo, SignatureParameter,
 };
-pub use path_guard::{FileEntryKind, WorkspaceFileKind};
+pub use path_guard::{FileEntryKind, ReadOnlyReason, WorkspaceFileKind};
 pub use prefs::{DEFAULT_ROW_LIMIT, PrefsPatch, Theme, WorkspacePrefs};
 pub use watcher::{CLIENT_ID_HEADER, FileChangeKind, WorkspaceChangedEvent, WorkspaceFileChange};
 pub use ws::{
