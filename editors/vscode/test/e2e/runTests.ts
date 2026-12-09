@@ -9,14 +9,45 @@
 
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { downloadAndUnzipVSCode } from '@vscode/test-electron';
 
 const extensionRoot = path.resolve(__dirname, '../../..');
 const repoRoot = path.resolve(extensionRoot, '../..');
 
+const RETRY_DELAYS_MS = [2_000, 5_000];
+
 export type Mode = 'trusted' | 'untrusted';
+
+export async function downloadVSCodeWithRetry(
+  download: () => Promise<string> = () => {
+    // Node 22's 250 ms Happy Eyeballs timeout falls back to IPv6 (ENETUNREACH on Ubuntu runners).
+    net.setDefaultAutoSelectFamilyAttemptTimeout?.(5_000);
+    return downloadAndUnzipVSCode('stable');
+  },
+  delaysMs: readonly number[] = RETRY_DELAYS_MS,
+): Promise<string> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await download();
+    } catch (error) {
+      if (attempt >= delaysMs.length) {
+        throw error;
+      }
+      const delayMs = delaysMs[attempt];
+      console.error(
+        `VS Code download attempt ${attempt + 1}/${delaysMs.length + 1} failed; retrying in ${delayMs}ms:`,
+        error,
+      );
+      if (delayMs > 0) {
+        await delay(delayMs);
+      }
+    }
+  }
+}
 
 function dsPath(): string {
   const exe = process.platform === 'win32' ? 'ds.exe' : 'ds';
@@ -118,7 +149,7 @@ function launch(
 
 async function main(): Promise<void> {
   const ds = dsPath();
-  const executable = process.env.VSCODE_EXECUTABLE_PATH ?? (await downloadAndUnzipVSCode('stable'));
+  const executable = process.env.VSCODE_EXECUTABLE_PATH ?? (await downloadVSCodeWithRetry());
   const failed: Mode[] = [];
   for (const mode of ['trusted', 'untrusted'] as const) {
     if ((await run(executable, mode, ds)) !== 0) {
@@ -131,7 +162,9 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}

@@ -278,8 +278,9 @@
     "typecheck": "tsc -p . --noEmit",
     "compile-tests": "tsc -p tsconfig.test.json",
     "test:grammar": "npm run compile-tests && mocha out/test/grammar/grammar.test.js",
+    "test:unit": "npm run compile-tests && mocha out/test/e2e/runTests.test.js",
     "test:e2e": "npm run build && npm run compile-tests && node out/test/e2e/runTests.js",
-    "test": "npm run typecheck && npm run test:grammar && npm run test:e2e",
+    "test": "npm run typecheck && npm run test:grammar && npm run test:unit && npm run test:e2e",
     "package": "node scripts/copy-licenses.mjs && vsce package --no-dependencies",
     "vscode:prepublish": "npm run build -- --production"
   },
