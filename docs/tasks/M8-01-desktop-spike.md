@@ -53,9 +53,8 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
       window (WebView2 pops one up) rather than navigating. Record what each webview does, and
       make sure the guard still allows the initial `about:blank` load and same-origin `#fragment`
       links.
-  - **Downloads:** M4-14 may not have landed yet; if not, add a stand-in streaming route to the
-    spike that sends a large file with `Content-Disposition: attachment`. Check whether
-    `<a download>` of `/api/export/<ticket>`-style URLs (M4-14) works in
+  - **Downloads:** use the real export route (M4-14: `POST /api/export`, then `<a download>` of
+    `/api/export/<ticket>`). Check whether it works in
     each webview, and whether `WebviewWindowBuilder::on_download` can show a native save dialog and
     set the destination, keeping the server streaming straight to disk. `on_download` is a synchronous
     callback that must set `destination` before it returns, so check whether a blocking save

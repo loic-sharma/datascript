@@ -28,13 +28,14 @@ workspaces open at once, each in its own window with its own server.
   the file watcher scan everything. Show a plain warning that suggests a subfolder, and let the
   user continue.
 - **One window and one server per workspace.** Opening a folder that is already open focuses its
-  window. Closing a workspace window stops its server (M8-14 later makes that wait for pending
+  window. Each new workspace window gets a fresh, never-reused label (M8-03's capability rule). Closing a workspace window stops its server (M8-14 later makes that wait for pending
   saves); closing the last one returns to the welcome
   window (Windows/Linux) or keeps the app running with no window (macOS convention). On macOS,
   handle `RunEvent::Reopen` (clicking the Dock icon) by showing the welcome window when no window
   is visible (`!has_visible_windows`), so the user is never left with no window and, before M8-16,
   no menu to open one. Keeping the app alive with no window needs `api.prevent_exit()` on
-  `RunEvent::ExitRequested` when `code` is `None` (macOS only).
+  `RunEvent::ExitRequested` when `code` is `None` (macOS only). That path only keeps the app
+  alive; it never runs a quit (M8-14 owns quitting).
 - Reopen the last workspaces on launch (on by default; a setting to turn it off can come later).
   Not when the app was launched with an explicit folder argument (M8-03, used by M8-11's tests).
   On macOS a double-clicked file arrives as `RunEvent::Opened` after `setup()`, not in the

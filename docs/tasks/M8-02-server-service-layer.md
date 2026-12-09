@@ -10,8 +10,8 @@ Pull the logic of `datascript-server` out of its axum handlers into a layer that
 about HTTP, so the same functions can later back Tauri IPC commands (M8-12) as well as the HTTP and
 WebSocket routes. This is a refactor with no change in behaviour: every existing server test,
 `web/` E2E test and the HTTP wire format (WEB_UI_WIRE.md) stay as they are. It is optional for the
-desktop app's first phase (D-080) but keeps a later switch to IPC (M8-12) small. Streaming runs
-are split out to M8-15, which builds on this task.
+desktop app's first phase (D-080) but keeps a later switch to IPC (M8-12) small. Streaming runs and
+exports are split out to M8-15, which builds on this task.
 
 ## Scope
 - Today the handlers mix logic with axum types: `files.rs` (`get_file`, `put_file`, `patch_file`,
@@ -35,13 +35,13 @@ are split out to M8-15, which builds on this task.
 
 ## Constraints
 - Do not run in parallel with other tasks that edit `datascript-server` handlers or `ws.rs`
-  (today M4-07, M4-14, M4-35, M3-11, and M8-03, M8-06, M8-07, which also change it).
+  (today M4-07 and M3-11, and M8-03, M8-06, M8-07, which also change it).
 - If this turns out too large for one session, split it at the start (e.g. `files.rs` first, then
   `api.rs` and `ide.rs`) and add the new task to the index.
 - No behaviour change. If a test has to change, explain why in the PR.
 
 ## Acceptance criteria
-- [ ] No module outside the HTTP layer imports `axum`, apart from `ws.rs` (M8-15).
+- [ ] No module outside the HTTP layer imports `axum`, apart from `ws.rs` and `export.rs` (M8-15).
 - [ ] `cargo test -p datascript-server` and the `web/` E2E suite pass unchanged.
 - [ ] Unit tests call the service directly for at least: list, read, save with version conflict,
       rename, delete, check, completion, schema lookup and a watcher subscription.

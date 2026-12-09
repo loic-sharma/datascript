@@ -13,20 +13,29 @@ without changing how the UI talks to the engine. Native menus are M8-16.
 ## Scope
 - **`runtime.host`**: an optional object on the runtime (absent in `ds ui` and the WASM
   playground) with `openFolder()`, `revealInFileManager(path)`, `openExternal(url)`,
-  `saveChartFile(file)` (the existing `ChartExportFile`, `{ filename, mimeType, base64 }`), plus, for M8-07, an open-file event for windows already open and a mount-time
+  `chooseExportDestination(suggestedName)`, `saveChartFile(file)` (the existing `ChartExportFile`, `{ filename, mimeType, base64 }`), plus, for M8-07, an open-file event for windows already open and a mount-time
   `takePendingOpenFile()` call.
   M8-14 adds a close-requested hook to the same object. Components check for it and hide or fall back when
   it is missing.
   It is separate from the engine-facing `Runtime` methods (guardrail 2, README § M8).
-- **Export** (M4-14): if M4-14 has not landed, skip this item and add it as a "Carried over" item
-  to M4-14 instead (so this task doesn't wait for it). Keep M4-14's flow unchanged. The SPA still
-  triggers `<a download>` on the one-shot `/api/export/<ticket>` URL and the server streams
-  straight to disk with no JS buffering (D-066). The desktop side intercepts it in
-  `WebviewWindowBuilder::on_download`, which is synchronous and must set the destination before
-  it returns. Implement the flow M8-01 found safe: a blocking dialog inside the callback only if it
-  didn't deadlock on any OS; otherwise choose the path in Rust before the download starts and keep
-  it in Rust state for `on_download`. Report cancel or failure. Only accept downloads whose URL is
-  the window's own `http://127.0.0.1:<port>/api/export/…`. Do not hand an OS path to the
+- **Export** (M4-14): the server still streams straight to disk with no JS buffering (D-066).
+  Today `ServerRuntime.exportResult()` (`serverRuntime.ts`) calls `POST /api/export`, which starts
+  the query and a ticket that expires after 60 s (`DEFAULT_EXPORT_TICKET_TTL`, `export.rs`), then
+  triggers `<a download>` on `/api/export/<ticket>` and resolves at once. In the desktop app:
+  - **Choose the destination first.** When `runtime.host` exists, `exportResult()` first calls
+    `runtime.host.chooseExportDestination(suggestedName)`. Rust shows the save dialog and keeps
+    the path in its own state; the page only learns "chosen" or "cancelled", never the path.
+    Cancel ends the export with no `POST`. Choosing first keeps a slow dialog from eating the 60 s
+    ticket and avoids blocking inside `on_download`. Suggest the same filename the server derives
+    (share the derivation, or approximate it client-side).
+  - Then `POST` and `<a download>` as today. `WebviewWindowBuilder::on_download` (synchronous)
+    sets the destination from Rust state. Only accept downloads whose URL is the window's own
+    `http://127.0.0.1:<port>/api/export/…` and that match a pending chosen destination.
+  - **Reporting:** `useCellExport.ts` only hears mid-stream `exportFailed` events today. Rust
+    sends a `runtime.host` event on `DownloadEvent::Finished` (saved, or failed with a plain
+    reason such as a disk error), and `useCellExport` shows it.
+  - If M8-01 found a blocking dialog inside `on_download` safe on every OS, still prefer the flow
+    above because of the ticket TTL. Do not hand an OS path to the
   page or to an HTTP endpoint (it would break guardrail 2 and the D-016 sandbox). Use what M8-01
   found about downloads in each webview.
 - **Chart PNG/SVG downloads** are `blob:` URLs revoked after 1 s (`ChartResultsView.tsx`), which
@@ -36,7 +45,9 @@ without changing how the UI talks to the engine. Native menus are M8-16.
   chosen path is never returned to the page.
 - **External links** in Markdown cells and docs open in the default browser, never in the app
   window. M8-03's navigation lockdown already denies them in the app; here, denied `http:`/`https:`
-  navigations and `target="_blank"` popups are handed to `openExternal` instead of dropped.
+  navigations and `target="_blank"` popups, and `mailto:` navigations (Markdown `mailto:` links
+  have no `target`, so they arrive in `on_navigation`), are handed to `openExternal` instead of
+  dropped.
 - **Security of the bridge** (a `.dsnb` file is untrusted content):
   - `saveChartFile(file)`: Rust reduces `filename` to a plain base name, allows only `.png` and
     `.svg` (matching `mimeType`), and caps the decoded size.

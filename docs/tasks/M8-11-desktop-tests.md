@@ -15,6 +15,8 @@ the server, `web/` or Tauri does not break the app silently.
   Windows only; run it there in CI. On macOS, run a lifecycle test without the webview plus the
   existing Playwright suite against the same embedded server setup. Linux CI needs `xvfb-run` and
   `webkit2gtk-driver`; Windows CI needs an `msedgedriver` matching the installed WebView2.
+- Set M8-07's single-instance opt-out, so a test run never hands its folder to an open copy of the
+  app (one test keeps single-instance on, with no other copy running, to cover it).
 - Point `DATASCRIPT_CONFIG_DIR` at a temporary folder so tests never read or write a developer's
   real recent workspaces, window state or prefs.
 - Run the smoke test on every PR that touches `crates/datascript-desktop`, `crates/datascript-server`

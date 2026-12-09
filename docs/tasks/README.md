@@ -229,7 +229,7 @@ Two shared files are touched by many tasks:
 | [M8-12](M8-12-desktop-ipc-runtime.md) | Desktop: `TauriRuntime` over IPC *(optional)* | M8-02, M8-15, M8-06, M8-07, M8-11, M4-14 | todo |
 | [M8-13](M8-13-desktop-webview2-install.md) | Desktop: WebView2 install mode on Windows | M8-08 | todo |
 | [M8-14](M8-14-desktop-graceful-close.md) | Desktop: closing windows without losing unsaved work | M8-06 | todo |
-| [M8-15](M8-15-server-transport-neutral-runs.md) | Server: transport-neutral streaming runs *(optional for Phase 1)* | M8-02 | todo |
+| [M8-15](M8-15-server-transport-neutral-runs.md) | Server: transport-neutral streaming runs and exports *(optional for Phase 1)* | M8-02 | todo |
 | [M8-16](M8-16-desktop-menus.md) | Desktop: native menus and shortcuts | M8-06, M8-14, M4-05 | todo |
 | [M8-17](M8-17-desktop-auto-update.md) | Desktop: auto-update | M8-10, M8-14, M8-16, M6-02 | todo |
 
@@ -237,7 +237,7 @@ The desktop app (D-080) is a Tauri 2 shell that runs `datascript-server` in-proc
 existing `web/` UI through `ServerRuntime` (Phase 1). A full IPC `TauriRuntime` (M8-12) is optional
 and comes later only if the loopback port is judged unacceptable. M8-01 (spike) and M8-02 (server
 refactor) can run in parallel; M8-02 and M8-15 (its second half) must not run alongside other
-tasks that edit `datascript-server` handlers or `ws.rs` (today M4-07, M4-14, M4-35, M3-11; within M8, M8-03, M8-06 and M8-07 also change the server). M8-05 and M8-07 both route windows and files, so run
+tasks that edit `datascript-server` handlers or `ws.rs` (today M4-07 and M3-11; within M8, M8-03, M8-06 and M8-07 also change the server). M8-05 and M8-07 both route windows and files, so run
 them one after the other (M8-07 also waits for M8-06's open-file event). M8-06, M8-07, M8-14 (the close-requested hook) and M8-16 edit `web/` wiring (`WorkspaceShell.tsx`), so run
 them one at a time and not alongside M4 UI tasks that edit the same file. macOS and Windows come first; Linux packaging
 (M8-09) is lower priority, and signing (M8-10) and auto-update (M8-17) are deliberately last.

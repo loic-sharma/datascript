@@ -30,7 +30,10 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
   `handle_socket` (`ws.rs`) only ends when the client closes the socket. Pass a shutdown signal into
   `handle_socket` so server shutdown cancels the connection's active runs, closes the socket and
   lets `serve_with_shutdown` return, which drops the watcher. The connection's `writer_task` also
-  selects on the shutdown signal, so a client that stopped reading can't block shutdown. Use what
+  selects on the shutdown signal, so a client that stopped reading can't block shutdown. An
+  export download in progress (`GET /api/export/{ticket}`, `export.rs`) holds the connection open
+  the same way: end its body stream on the same shutdown signal (the download is marked failed),
+  so a long export can't keep the server alive. Use what
   M8-01 found.
 - **Navigation lockdown** (security; before any IPC is exposed): workspace windows deny by default,
   in `on_navigation` and `on_new_window`, anything that isn't the window's own
@@ -38,13 +41,18 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
   ever runs with the window's native access (the initial `about:blank` and same-origin `#fragment`
   links stay allowed). M8-06 later opens denied `http:`/`https:` links in the default browser.
 - **Capability lockdown** (security; Tauri 2 ACL):
-  - Register the app's commands in `build.rs` with `tauri_build::AppManifest::new().commands(&[...])`,
-    so every command needs an explicit `app:allow-*` permission.
+  - Register the app's commands in `build.rs` with
+    `tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
+    tauri_build::AppManifest::new().commands(&[...])))` (plain `tauri_build::build()` takes no
+    manifest), so every command needs an explicit `app:allow-*` permission.
   - Static files in `capabilities/` name windows explicitly (the welcome window is `"welcome"`),
     never `"*"`.
   - Each workspace window gets a runtime capability (`CapabilityBuilder`, `.local(false)`,
     `.remote("http://127.0.0.1:<port>/*")`) added before the window is created, granting only the
-    workspace commands.
+    workspace commands. Tauri can add a runtime capability but not remove one, so **every workspace
+    window gets a fresh label that is never reused** in the process (e.g. `ws-1`, `ws-2`, …), never
+    one derived from the folder: a reopened workspace on a new port must not inherit the old
+    port's capability.
   - Plugins (`dialog`, `opener`, …) are called from Rust only, never exposed to JS, so script
     injected by an untrusted `.dsnb` can't bypass the bridge's checks (M8-06).
 - Add `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` so Windows release
@@ -61,11 +69,13 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
   `tauri::generate_context!()` fails to compile when `frontendDist` is missing, which would break
   `cargo clippy/test --workspace` on a fresh checkout. Point it at a gitignored directory
   (`web/dist-welcome/`, filled by M8-05's build; add `/web/dist-welcome/` to `.gitignore`) and have
-  `build.rs`, before calling `tauri_build::build()`, write a minimal placeholder
-  `web/dist-welcome/index.html` only when that file is missing (never overwrite a real build). The placeholder carries a marker comment
-  (e.g. `<!-- datascript-desktop placeholder -->`) that M8-08 checks for, and `build.rs` emits
-  `cargo::rerun-if-changed=` for the directory so a later welcome build replaces the embedded
-  placeholder. Never commit files into it: the Vite build empties it.
+  `build.rs`, before calling `tauri_build::try_build`, write a minimal placeholder
+  `web/dist-welcome/index.html` only when that file is missing, opening it with `create_new` so
+  concurrent builds don't race and a real build is never overwritten. The placeholder carries a
+  marker comment (e.g. `<!-- datascript-desktop placeholder -->`) that M8-08 checks for.
+  `build.rs` emits `cargo::rerun-if-changed=` for both the directory and `index.html` (a directory
+  alone only notices entries added or removed, not an overwritten file), so a later welcome build
+  replaces the embedded placeholder. Never commit files into it: the Vite build empties it.
 - Release builds need `web/dist` built first (same rule as M6-02's carried-over item). Check that in
   the packaging workflow (M8-08), not in `build.rs`, so ordinary workspace builds never fail on it.
 - Apply what M8-01 found (port choice, capabilities, CSP) and the guardrails in

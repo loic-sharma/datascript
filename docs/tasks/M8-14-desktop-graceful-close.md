@@ -28,11 +28,19 @@ window that closes and stops its server straight away can skip both.
   prompt. Don't call `preventDefault()` in `beforeunload` when `runtime.host` exists, and close the
   window with `destroy()` once the user has confirmed, so WebView2/WebKitGTK never show a second
   "Leave site?" dialog.
-- **Quitting the app** (Cmd+Q, the last window on Windows/Linux, OS shutdown where Tauri reports
-  it): intercept `RunEvent::ExitRequested` with `api.prevent_exit()`, run the handshake for every
-  workspace window (focusing any window that shows a dialog), and call `app.exit(0)` only if none
-  was cancelled. M8-16 uses a custom Quit menu item for this, because Tauri's predefined Quit
-  calls the native terminate and can skip the handshake.
+- **Quitting the app** goes through one shared `request_quit()` flow: run the handshake for every
+  workspace window (focusing any window that shows a dialog); if none is cancelled, set an
+  `approved_exit` flag and call `app.exit(0)`. Callers: M8-16's custom Quit menu item (Tauri's
+  predefined Quit calls the native terminate and can skip the handshake), and, on Windows/Linux,
+  `RunEvent::ExitRequested` while workspace windows remain (prevent it, then call
+  `request_quit()`).
+- **`ExitRequested` rules**, so this doesn't fight M8-05's macOS keep-alive or loop on itself:
+  - let it through whenever `approved_exit` is set (the `app.exit(0)` above raises it again with
+    `code: Some(0)`);
+  - on macOS with `code: None` (the last window closed), only keep the app alive, as M8-05 does;
+    never call `app.exit` from there.
+  - Note in the task file what M8-01 or manual testing finds for macOS Dock-menu Quit and OS
+    shutdown (`applicationShouldTerminate:`), which don't always reach `ExitRequested` in Tauri 2.
 - The dirty-Scratchpad dialog is an in-app dialog built from M4-22's components and meets
   [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes.
 - `ds ui` keeps its `pagehide`/`beforeunload` behaviour unchanged.
@@ -42,6 +50,8 @@ window that closes and stops its server straight away can skip both.
       manual check written up).
 - [ ] Closing with a dirty Scratchpad, or with a file in `conflict` or `error`, asks first; Cancel
       keeps the window open, Discard closes it. Only one dialog appears.
+- [ ] On macOS, closing the last window keeps the app running; Quit with no unsaved work exits
+      once, without a loop.
 - [ ] A page that never answers is closed after the timeout, and its server stops; a page showing
       the confirmation dialog is never closed by the timeout.
 - [ ] Unit tests in `web/` for the close hook, with and without `runtime.host`.
