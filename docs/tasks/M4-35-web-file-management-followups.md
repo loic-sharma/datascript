@@ -52,6 +52,10 @@ reporting.
 - [x] (from M4-16) In `collect_remaining_dir_entries` (`crates/datascript-server/src/files.rs`), count only newly discovered entries toward `MAX_REMAINING_REPORT_ENTRIES` so folders with >1,000 files still include the newly appeared blocking file in `remaining`.
 
 ## Follow-ups
+- Carried over to [M4-37](M4-37-web-multi-window-rename-sync.md): cross-window rename provenance so
+  open tabs in other windows remap paths on file/folder rename instead of showing as deleted, and
+  file-identity (`(dev, ino)` / Windows file index) comparison in `is_case_only_same_entry` for
+  Linux casefold ext4 and APFS NFC/NFD normalization.
 - *Design note (no follow-up required):* `runWorkspaceTreeScan` intentionally reports `""` only via
   `onDirListed("")` after the root `listFiles("")` resolves rather than via `onDirStarted("")` while
   in flight. On normal cold startup, `listFiles("")` and the `WS /api/ws` upgrade race concurrently,

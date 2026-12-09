@@ -1891,14 +1891,14 @@ connected client *except* the originating client, rather than being dropped glob
   dropped the resulting watch events for *all* clients (`WEB_UI.md §2`). With two browser windows
   open on the same `ds ui` workspace, a rename, delete, or save in window A left window B with a
   stale file tree and caused `404`/`409` surprises on its next edit.
-- **How.** Each web UI runtime instance generates a session-scoped `clientId`, passes it as
-  `?clientId=<id>` on `WS /api/ws` and as `X-DataScript-Client-Id` on mutating HTTP requests. The OS
-  watcher continues suppressing the server's own filesystem events (preventing duplicate echoes),
-  while each mutating handler broadcasts a `ServerMutation` event while its workspace/per-path lock
-  is still held; each WebSocket connection skips events whose `origin_client_id` matches its own
-  `clientId`. Requests without `X-DataScript-Client-Id` (e.g. external `curl` callers) broadcast to
-  all connected windows with a `clientId`, while legacy clients without `?clientId=` continue to
-  have headerless server writes suppressed.
+- **How.** Each web UI runtime instance generates a `clientId` per window (regenerated on each page
+  load), passes it as `?clientId=<id>` on `WS /api/ws`, and sends it as `X-DataScript-Client-Id` on
+  mutating HTTP requests. The OS watcher continues suppressing the server's own filesystem events
+  (preventing duplicate echoes), while each mutating handler broadcasts a `ServerMutation` event
+  while its workspace/per-path lock is still held; each WebSocket connection skips events only when
+  both `origin_client_id` and its own `clientId` are present and equal. Requests without
+  `X-DataScript-Client-Id` (e.g. external `curl`/script callers) broadcast to every connected
+  WebSocket client, whether or not the socket supplied `?clientId=`.
 *(M4-35, 2026-12-08.)*
 
 ## Proposed (open questions)

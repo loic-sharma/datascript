@@ -1496,8 +1496,9 @@ async fn file_watcher_invalidates_schema_cache_and_suppresses_server_own_saves()
 
     let server = TestServer::start(&root, tmp.path().join("cfg")).await;
     let (cookie, client) = server.sign_in().await;
+    let client_id = "win-own-saves";
     let mut ws = server
-        .connect_ws(Some(&cookie), Some(&server.origin()))
+        .connect_ws_with_client_id(Some(&cookie), Some(&server.origin()), Some(client_id))
         .await
         .unwrap();
 
@@ -1586,6 +1587,7 @@ async fn file_watcher_invalidates_schema_cache_and_suppresses_server_own_saves()
     let put_resp = client
         .put(server.url("/api/file"))
         .header(ORIGIN, server.origin())
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({
             "path": "notebooks/auto.dsnb",
             "expectedVersion": doc.version,
@@ -1667,6 +1669,7 @@ async fn file_watcher_invalidates_schema_cache_and_suppresses_server_own_saves()
     let post_resp = client
         .post(server.url("/api/file"))
         .header(ORIGIN, server.origin())
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({
             "path": "notebooks/created.dsnb",
             "cells": [Cell::datascript("let x = 1;")],
@@ -1770,6 +1773,7 @@ async fn file_watcher_invalidates_schema_cache_and_suppresses_server_own_saves()
     let txt_put = client
         .put(server.url("/api/file"))
         .header(ORIGIN, server.origin())
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({
             "path": "sentinel.txt",
             "expectedVersion": txt_doc.version,
@@ -1867,8 +1871,9 @@ async fn workspace_watcher_filters_venv_and_skips_hashing_readonly_text_files() 
 
     let server = TestServer::start(&root, tmp.path().join("cfg")).await;
     let (cookie, client) = server.sign_in().await;
+    let client_id = "win-venv-test";
     let mut ws = server
-        .connect_ws(Some(&cookie), Some(&server.origin()))
+        .connect_ws_with_client_id(Some(&cookie), Some(&server.origin()), Some(client_id))
         .await
         .unwrap();
 
@@ -1993,6 +1998,7 @@ async fn workspace_watcher_filters_venv_and_skips_hashing_readonly_text_files() 
     let put_resp = client
         .put(server.url("/api/file"))
         .header(ORIGIN, server.origin())
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({
             "path": "README.md",
             "expectedVersion": md_doc.version,
@@ -2588,8 +2594,9 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
     let server = TestServer::start(&root, tmp.path().join("cfg")).await;
     let (cookie, client) = server.sign_in().await;
     let origin = server.origin();
+    let client_id = "win-m4-16";
     let mut ws = server
-        .connect_ws(Some(&cookie), Some(&origin))
+        .connect_ws_with_client_id(Some(&cookie), Some(&origin), Some(client_id))
         .await
         .expect("connect ws");
 
@@ -2601,6 +2608,7 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
     let mk = client
         .post(server.url("/api/dir"))
         .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({ "path": "own_dir" }))
         .send()
         .await
@@ -2610,6 +2618,7 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
     let mk_file = client
         .post(server.url("/api/file"))
         .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({
             "path": "own_dir/draft.dsnb",
             "cells": [{ "kind": "datascript", "text": "let a = 1;" }]
@@ -2622,6 +2631,7 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
     let mv_file = client
         .patch(server.url("/api/file"))
         .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({ "from": "own_dir/draft.dsnb", "to": "own_dir/final.dsnb" }))
         .send()
         .await
@@ -2631,6 +2641,7 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
     let mv_dir = client
         .patch(server.url("/api/file"))
         .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, client_id)
         .json(&json!({ "from": "own_dir", "to": "own_dir_renamed" }))
         .send()
         .await
@@ -2640,6 +2651,7 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
     let rm_dir = client
         .delete(server.url("/api/file"))
         .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, client_id)
         .query(&[("path", "own_dir_renamed")])
         .send()
         .await
@@ -2918,6 +2930,42 @@ async fn m4_35_multi_window_broadcasts_mutations_to_other_clients_only() {
             }
         }
     }
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn m4_35_headerless_mutation_broadcasts_to_unnamed_ws_client() {
+    let (tmp, root) = setup_workspace();
+    std::fs::write(root.join("script_target.dsnb"), "```ds\nprint 1\n```\n").unwrap();
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, client) = server.sign_in().await;
+    let origin = server.origin();
+
+    // Connect a WebSocket without `?clientId=`.
+    let mut ws = server
+        .connect_ws(Some(&cookie), Some(&origin))
+        .await
+        .expect("connect unnamed ws");
+
+    // Send a DELETE without `X-DataScript-Client-Id` (e.g. an external script/curl caller).
+    let rm = client
+        .delete(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .query(&[("path", "script_target.dsnb")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rm.status(), StatusCode::OK);
+
+    // The unnamed socket must still receive the `removed` event (None != None for suppression).
+    let ev = match recv_frame(&mut ws, Duration::from_secs(3)).await {
+        Frame::Json(WsServerMessage::WorkspaceChanged(ev)) => ev,
+        other => panic!("expected WorkspaceChanged on unnamed ws, got {other:?}"),
+    };
+    assert_eq!(ev.changes.len(), 1);
+    assert_eq!(ev.changes[0].path, "script_target.dsnb");
+    assert_eq!(ev.changes[0].kind, FileChangeKind::Removed);
 
     server.stop().await;
 }

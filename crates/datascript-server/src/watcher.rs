@@ -156,13 +156,16 @@ impl BroadcastWorkspaceEvent {
         })
     }
 
-    /// Filters this broadcast for one WebSocket client (`ws_client_id`), returning `None` when the
-    /// event originated from that same client.
+    /// Filters this broadcast for one WebSocket client (`ws_client_id`), returning `None` only when
+    /// both the mutation and the socket carry the same client ID.
     pub(crate) fn for_client(&self, ws_client_id: Option<&str>) -> Option<WorkspaceChangedEvent> {
         match &self.origin {
             BroadcastOrigin::External => Some(self.event.clone()),
             BroadcastOrigin::ServerMutation { origin_client_id } => {
-                if origin_client_id.as_deref() == ws_client_id {
+                if matches!(
+                    (origin_client_id.as_deref(), ws_client_id),
+                    (Some(origin), Some(client)) if origin == client
+                ) {
                     None
                 } else {
                     Some(self.event.clone())
@@ -1450,10 +1453,10 @@ mod tests {
         assert!(from_a.for_client(Some("win-b")).is_some());
         assert!(from_a.for_client(None).is_some());
 
-        // Headerless server mutation (`origin = None`) stays suppressed for unnamed sockets
-        // (preserving legacy single-client tests) while notifying named browser windows.
+        // Headerless server mutation (`origin = None`) is delivered to every socket, including
+        // sockets that connected without `?clientId=`.
         let unnamed = BroadcastWorkspaceEvent::server_mutation(vec![change], None).unwrap();
-        assert!(unnamed.for_client(None).is_none());
+        assert!(unnamed.for_client(None).is_some());
         assert!(unnamed.for_client(Some("win-a")).is_some());
 
         // Large server mutations exceeding `MAX_BATCH_PATHS` collapse to `rescan: true` while

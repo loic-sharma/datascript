@@ -472,10 +472,11 @@ externally. The server automatically invalidates `Session`'s schema cache before
   matches the server's last written version under the per-path lock, and server-recorded directory
   creations and removals) are suppressed so the OS watcher never emits duplicate or external events
   for them. Instead, when a mutating file/dir request commits, the server broadcasts the resulting
-  `workspaceChanged` update to every connected `WS /api/ws` client whose `?clientId=` differs from
-  the request's `X-DataScript-Client-Id` header (suppressing the originating client, or all unnamed
-  clients when neither header nor query param is sent). External disk changes are always broadcast
-  to every connected client.
+  `workspaceChanged` update to every connected `WS /api/ws` client whose `?clientId=` does not
+  match the request's `X-DataScript-Client-Id` header (suppressing only the originating client when
+  both header and query param carry the same `clientId`; requests without `X-DataScript-Client-Id`
+  broadcast to every connected client). External disk changes are always broadcast to every
+  connected client.
 
 #### `exportFailed`
 
