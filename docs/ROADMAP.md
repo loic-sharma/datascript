@@ -82,10 +82,20 @@ written up (M7-04) but waits for a consumer.
 **Done when:** `from 's3://bucket/logs/*.parquet'` runs from the CLI, and
 `datascript.run(...).df()` works in a notebook with the same diagnostics as the CLI.
 
+## M8 — Desktop app
+
+A Tauri 2 desktop app for macOS and Windows (Linux later) that wraps the same `web/` UI (D-080).
+Phase 1 runs `datascript-server` inside the app and loads the UI through `ServerRuntime`; it adds a
+folder picker, recent workspaces, native menus, `.dsnb`/`.ds` file associations and installers.
+Signing and auto-update come last. A full IPC `TauriRuntime` (no loopback port) is optional.
+
+**Done when:** a user installs DataScript on macOS or Windows, opens a folder from the welcome
+screen or by double-clicking a `.dsnb` file, runs cells with results and charts, and gets updates,
+with no terminal involved.
+
 ## Explicitly later / unscheduled
 
-Hive-partitioned directories, reading and writing (Q-006), query parameters, Tauri desktop app
-packaging (reusing `web/` over a native `TauriRuntime`), **materialized / cached `let` results**
+Hive-partitioned directories, reading and writing (Q-006), query parameters, **materialized / cached `let` results**
 (now higher priority once `.dsnb` notebooks land, since downstream cells currently re-scan upstream
 sources on each run), additional engines beyond the SQL emitter, and localization of error
 messages.
