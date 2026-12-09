@@ -12,7 +12,8 @@ M8-10), so the app can be tried outside a dev checkout.
 ## Scope
 - CI workflow (`tauri-apps/tauri-action` or `cargo tauri build`) that runs `npm run build` and the
   welcome screen's build (M8-05) in `web/`, checks that both `web/dist/index.html` and
-  `web/dist-welcome/index.html` exist (so a release never ships `build.rs`'s placeholder), then
+  `web/dist-welcome/index.html` exist and that the welcome page doesn't contain M8-03's
+  placeholder marker (an existence check alone passes if `build.rs` ran earlier), then
   builds:
   - macOS: universal (or separate arm64 and x86_64) `.app` in a `.dmg`.
   - Windows: NSIS `.exe` installer and/or `.msi` (pick one primary and say why). Keep Tauri's

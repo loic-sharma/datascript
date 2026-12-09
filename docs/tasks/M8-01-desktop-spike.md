@@ -13,7 +13,8 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
 
 ## Scope
 - A minimal Tauri 2 app under `spikes/tauri-desktop/` (like `spikes/datafusion-wasm/`), path-depending
-  on `datascript-server` and `datascript-engine`. Hard-coded workspace folder is fine.
+  on `datascript-server`, `datascript-engine` and `datascript-datafusion` (the engine `ds ui`
+  builds its `Session` with; `datascript-server` only has it as a dev-dependency). Hard-coded workspace folder is fine.
 - Check, on each OS, and record pass/fail with notes:
   - **Sign-in:** the `?token=` exchange sets the `HttpOnly; SameSite=Strict` `ds_session_<port>`
     cookie and later requests carry it.
@@ -49,14 +50,24 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
     set the destination, keeping the server streaming straight to disk. `on_download` is a synchronous
     callback that must set `destination` before it returns, so check whether a blocking save
     dialog inside `DownloadEvent::Requested` works on each OS without deadlocking the UI thread. If
-    it doesn't, record the fallback (e.g. ask for the destination before starting the download, or
-    have Rust stream the export to the chosen file). Also check whether the `Content-Disposition` filename is available there
+    it doesn't, record the fallback (e.g. ask for the destination before starting the download and keep
+    it in Rust state for `on_download` to use, never returning the path to the page, or have Rust
+    stream the export to the chosen file). Check whether `<a download>` requests send
+    `Sec-Fetch-Site` in each webview (M4-14 verifies it when present). Also check whether the `Content-Disposition` filename is available there
     (the URL itself is an opaque ticket). Also try chart PNG/SVG downloads, which are `blob:` URLs
     revoked after 1 s (`ChartResultsView.tsx`). Input for M8-06.
   - **DNS rebinding:** the server does not check the `Host` header. From a normal browser, show
     whether a rebinding page can do anything without the token and cookie. If it can, add a task
     for a `Host` check (owner: `datascript-server`).
   - **Shutdown:** closing the window stops the server and frees the port; no orphan process.
+    Test it **with `WS /api/ws` open and a query running**: `serve_with_shutdown` uses axum's
+    graceful shutdown, which waits for open connections, and `handle_socket` (`ws.rs`) has no
+    shutdown signal, so it may hang with the watcher and the query still alive. Input for M8-03.
+  - **Cookies across many workspaces:** every workspace sets `ds_session_<port>` on host
+    `127.0.0.1` (cookies ignore the port), and on macOS the app keeps running with no window, so
+    stale cookies pile up over days. Check whether each workspace window can use an ephemeral data
+    store (Tauri's `incognito` window option), which would also enforce D-080's storage rule, or
+    whether the cookie should be cleared on close. Input for M8-05.
   - **Closing with unsaved edits:** the UI flushes debounced auto-saves on `pagehide` with
     `fetch(…, { keepalive: true })` and warns about a dirty Scratchpad on `beforeunload`
     (`useSaveQueues.ts`). Check whether either runs when a native window closes, and whether a
@@ -67,7 +78,9 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
 - Linux needs `libwebkit2gtk-4.1-dev` and friends; write down the exact package list used, for M8-03.
 - **Running the checks on three OSes:** an agent session usually has one OS (Linux). Build the
   spike on the macOS/Windows/Linux matrix in its own manually triggered workflow
-  (`workflow_dispatch`, e.g. `.github/workflows/tauri-spike.yml`; not in `ci.yml`) to get build results and installer sizes; for the
+  (`workflow_dispatch`, e.g. `.github/workflows/tauri-spike.yml`; not in `ci.yml`), also triggered
+  on `pull_request` for `paths: ['spikes/tauri-desktop/**', '.github/workflows/tauri-spike.yml']`
+  (a workflow can't be dispatched by hand until it exists on `main`) to get build results and installer sizes; for the
   interactive checks (WKWebView, WebView2) write a short manual checklist in the spike doc and ask
   the maintainer to run it. The table marks each result as CI, manual, or not yet run.
 - If a check fails in a way that sinks Phase 1, say so plainly and propose the alternative (e.g.

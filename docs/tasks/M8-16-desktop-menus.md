@@ -18,6 +18,9 @@ don't clash with the editor's.
 - "Open folder…" uses M8-06's `runtime.host.openFolder()` path (or the Rust side directly).
 - File → Close window and Quit go through M8-14's close handshake, never a direct window destroy
   or process exit.
+- **Shortcuts already promised by WEB_UI.md §5:** in the desktop shell `Cmd/Ctrl+W` is **Close
+  active tab** and `Cmd/Ctrl+Shift+N` is **New Scratchpad notebook**. Don't use Tauri's predefined
+  close-window item, which binds `Cmd/Ctrl+W`; use `Cmd/Ctrl+Shift+W` for Close window.
 - Audit every accelerator against WEB_UI.md §5 and record the final table there.
 
 ## Acceptance criteria

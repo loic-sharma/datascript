@@ -1,7 +1,7 @@
 # M8-06 — Desktop: native bridge, downloads and external links
 
 **Status:** todo
-**Depends on:** M8-05, M4-14
+**Depends on:** M8-05
 **Crates:** `datascript-desktop`, `datascript-server` (a public path check), `web/`
 **Diagnostic codes:** none
 
@@ -13,12 +13,13 @@ without changing how the UI talks to the engine. Native menus are M8-16.
 ## Scope
 - **`runtime.host`**: an optional object on the runtime (absent in `ds ui` and the WASM
   playground) with `openFolder()`, `revealInFileManager(path)`, `openExternal(url)`,
-  `saveChartFile(name, bytes)`, plus an event for files the OS asks to open (used by M8-07).
+  `saveChartFile(file)` (the existing `ChartExportFile`, `{ filename, mimeType, base64 }`), plus an event for files the OS asks to open (used by M8-07).
   M8-14 adds a close-requested hook to the same object. Components check for it and hide or fall back when
   it is missing.
   It is separate from the engine-facing `Runtime` methods (guardrail 2, README § M8).
-- **Export** (M4-14): keep M4-14's flow unchanged. The SPA still triggers `<a download>` on the
-  one-shot `/api/export/<ticket>` URL and the server streams straight to disk with no JS buffering
+- **Export** (M4-14): if M4-14 has not landed, skip this item and add it as a "Carried over" item
+  to M4-14 instead (so this task doesn't wait for it). Keep M4-14's flow unchanged. The SPA still
+  triggers `<a download>` on the one-shot `/api/export/<ticket>` URL and the server streams straight to disk with no JS buffering
   (D-066). The desktop side intercepts it in `WebviewWindowBuilder::on_download`: show the native
   save dialog, set the destination, and report cancel or failure. Do not hand an OS path to the
   page or to an HTTP endpoint (it would break guardrail 2 and the D-016 sandbox). Use what M8-01
@@ -28,9 +29,11 @@ without changing how the UI talks to the engine. Native menus are M8-16.
   in M3-06) to `runtime.host.saveChartFile`: Rust shows the save dialog and writes the bytes. The
   chosen path is never returned to the page.
 - **External links** in Markdown cells and docs open in the default browser, never in the app
-  window. Handle both `on_navigation` and `on_new_window` (rendered links have `target="_blank"`):
-  open the URL externally and deny the in-app navigation or popup.
+  window. M8-03's navigation lockdown already denies them in the app; here, denied `http:`/`https:`
+  navigations and `target="_blank"` popups are handed to `openExternal` instead of dropped.
 - **Security of the bridge** (a `.dsnb` file is untrusted content):
+  - `saveChartFile(file)`: Rust reduces `filename` to a plain base name, allows only `.png` and
+    `.svg` (matching `mimeType`), and caps the decoded size.
   - `openExternal(url)`: Rust parses the URL and allows only `http:` and `https:`, so a Markdown
     cell can't launch `file://`, `smb://` or custom OS URL handlers.
   - `revealInFileManager(path)`: `path` is workspace-relative (POSIX). Rust resolves it against the

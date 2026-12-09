@@ -219,15 +219,15 @@ Two shared files are touched by many tasks:
 | [M8-03](M8-03-desktop-scaffold.md) | `datascript-desktop` scaffold | M8-01 | todo |
 | [M8-05](M8-05-desktop-workspace-lifecycle.md) | Desktop: welcome screen, folder picker and recent workspaces | M8-03 | todo |
 | [M8-04](M8-04-desktop-window-state.md) | Desktop: remember window size and position | M8-05 | todo |
-| [M8-06](M8-06-desktop-native-bridge.md) | Desktop: native bridge, downloads and external links | M8-05, M4-14 | todo |
+| [M8-06](M8-06-desktop-native-bridge.md) | Desktop: native bridge, downloads and external links | M8-05 | todo |
 | [M8-07](M8-07-desktop-file-associations.md) | Desktop: open `.dsnb` and `.ds` files from the OS | M8-05, M8-06 | todo |
 | [M8-08](M8-08-desktop-packaging-macos-windows.md) | Desktop packaging: macOS and Windows (unsigned) | M8-05 | todo |
 | [M8-09](M8-09-desktop-packaging-linux.md) | Desktop packaging: Linux (AppImage and `.deb`) | M8-08 | todo |
 | [M8-10](M8-10-desktop-signing.md) | Desktop: code signing, notarization and final icons | M8-07, M8-08, M6-02 | todo |
 | [M8-11](M8-11-desktop-tests.md) | Desktop tests | M8-05 | todo |
-| [M8-12](M8-12-desktop-ipc-runtime.md) | Desktop: `TauriRuntime` over IPC *(optional)* | M8-02, M8-15, M8-06, M8-07, M8-11 | todo |
+| [M8-12](M8-12-desktop-ipc-runtime.md) | Desktop: `TauriRuntime` over IPC *(optional)* | M8-02, M8-15, M8-06, M8-07, M8-11, M4-14 | todo |
 | [M8-13](M8-13-desktop-webview2-install.md) | Desktop: WebView2 install mode on Windows | M8-08 | todo |
-| [M8-14](M8-14-desktop-graceful-close.md) | Desktop: closing windows without losing unsaved work | M8-05 | todo |
+| [M8-14](M8-14-desktop-graceful-close.md) | Desktop: closing windows without losing unsaved work | M8-06 | todo |
 | [M8-15](M8-15-server-transport-neutral-runs.md) | Server: transport-neutral streaming runs *(optional for Phase 1)* | M8-02 | todo |
 | [M8-16](M8-16-desktop-menus.md) | Desktop: native menus and shortcuts | M8-06, M8-14, M4-05 | todo |
 | [M8-17](M8-17-desktop-auto-update.md) | Desktop: auto-update | M8-10, M8-14, M8-16, M6-02 | todo |
@@ -255,7 +255,7 @@ them one at a time and not alongside M4 UI tasks that edit the same file. macOS 
 The editor (M3) and the local web UI (M4) are being done before language breadth (M2). Where an M2
 task adds something the editor or web UI must show, its "Carried over" section says so.
 
-After M1, milestones M2–M7 are largely independent tracks (language, editor, web, wasm) that can
+After M1, milestones M2–M8 are largely independent tracks (language, editor, web, wasm, desktop) that can
 proceed in parallel. Keep wasm32 compatibility (checked in CI) intact on every track so M5 doesn't
 turn into a big-bang port.
 

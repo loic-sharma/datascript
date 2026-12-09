@@ -15,6 +15,10 @@ the file's folder.
   M8-10).
 - **Single instance** (`tauri-plugin-single-instance`): a second launch hands its arguments to the
   running app and exits. macOS delivers files through the "opened" run event; handle both paths.
+  On Windows and Linux a cold start from a double-click passes a *file* path (not a folder) in
+  `std::env::args()`, so M8-03's "first argument is the folder" rule must tell the two apart. On
+  macOS, `RunEvent::Opened` delivers percent-encoded `file://` URLs; convert with
+  `Url::to_file_path()`.
 - **Picking the workspace:** resolve the file's real path first (a double-clicked symlink points
   somewhere else, and the workspace sandbox refuses symlinks inside it). Then pick the deepest open
   workspace that contains it; else open its parent folder as a new workspace, with M8-05's warning

@@ -2,8 +2,8 @@
 
 **Status:** todo
 **Depends on:** M8-01
-**Crates:** `datascript-desktop` (new), `datascript-server` (public prefs getter; a `ServerConfig`
-field if M8-01 says the CSP needs one), CI
+**Crates:** `datascript-desktop` (new), `datascript-server` (public prefs getter, shutdown of open
+WebSocket connections, and a `ServerConfig` field if M8-01 says the CSP needs one), CI
 **Diagnostic codes:** none
 
 ## Goal
@@ -15,6 +15,8 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
 - `crates/datascript-desktop/` (picked up by `members = ["crates/*"]`), product name "DataScript",
   binary `datascript-desktop`. `tauri.conf.json` and `capabilities/` live in the crate. Pin Tauri 2
   in `[workspace.dependencies]`.
+- Depends on `datascript-datafusion` as well as `datascript-server` and `datascript-engine`: `ds ui`
+  builds its `Session` on a `DataFusionEngine`, and the server only has it as a dev-dependency.
 - On start: build a `Session` and `BoundServer` the way `ds ui` does (`crates/datascript-cli/src/main.rs`,
   `ui`), on Tauri's tokio runtime (`tauri::async_runtime`; no second runtime), then open a window at `launch_url()`. For now the folder
   comes from the first command-line argument, or the current directory; the folder picker is M8-05.
@@ -24,6 +26,15 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
   the prefs file directly. The welcome window (M8-05) follows the OS setting.
 - On window close: `serve_with_shutdown` finishes and the process exits. No orphan server. (M8-14
   makes closing wait for pending saves.)
+- **Shutdown with open WebSockets:** axum's graceful shutdown waits for open connections, and
+  `handle_socket` (`ws.rs`) only ends when the client closes the socket. Pass a shutdown signal into
+  `handle_socket` so server shutdown cancels the connection's active runs, closes the socket and
+  lets `serve_with_shutdown` return, which drops the watcher. Use what M8-01 found.
+- **Navigation lockdown** (security; before any IPC is exposed): workspace windows deny by default,
+  in `on_navigation` and `on_new_window`, anything that isn't the window's own
+  `http://127.0.0.1:<port>` origin, so no other page (another local server, a link in a notebook)
+  ever runs with the window's native access. M8-06 later opens denied `http:`/`https:` links in the
+  default browser.
 - **Placeholder icons:** commit a placeholder icon set (`cargo tauri icon` output) in the crate's
   `icons/`. Tauri's build needs them from the first build (on Windows `tauri-build` fails without
   `icons/icon.ico`). M8-10 replaces them with the final set.
@@ -36,8 +47,10 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
   `tauri::generate_context!()` fails to compile when `frontendDist` is missing, which would break
   `cargo clippy/test --workspace` on a fresh checkout. Point it at a gitignored directory
   (`web/dist-welcome/`, filled by M8-05's build) and have `build.rs` create it with a minimal
-  placeholder `index.html` when it is missing. Never commit files into it: the Vite build empties
-  it.
+  placeholder `index.html` when it is missing. The placeholder carries a marker comment
+  (e.g. `<!-- datascript-desktop placeholder -->`) that M8-08 checks for, and `build.rs` emits
+  `cargo::rerun-if-changed=` for the directory so a later welcome build replaces the embedded
+  placeholder. Never commit files into it: the Vite build empties it.
 - Release builds need `web/dist` built first (same rule as M6-02's carried-over item). Check that in
   the packaging workflow (M8-08), not in `build.rs`, so ordinary workspace builds never fail on it.
 - Apply what M8-01 found (port choice, capabilities, CSP) and the guardrails in
@@ -58,7 +71,10 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
 ## Acceptance criteria
 - [ ] `cargo run -p datascript-desktop -- examples` opens a working workspace on macOS and Windows,
       and on Linux with the documented packages.
-- [ ] A test that starting and stopping the app's server lifecycle (without a window) frees the port.
+- [ ] A test that starting and stopping the app's server lifecycle (without a window) frees the port,
+      including while a WebSocket client is connected and a query is running.
+- [ ] Navigation to another origin and `target="_blank"` popups are refused (test or manual check
+      written up).
 - [ ] CI is green on all three OSes with the new crate; AGENTS.md lists the Linux packages.
 - [ ] WEB_UI.md §6 desktop row and ARCHITECTURE.md's Frontends row describe what landed, and the
       crate graph in ARCHITECTURE.md includes `datascript-desktop`.

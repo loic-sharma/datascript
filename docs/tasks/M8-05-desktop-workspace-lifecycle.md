@@ -33,6 +33,10 @@ workspaces open at once, each in its own window with its own server.
   never left with no window and, before M8-16, no menu to open one.
 - Reopen the last workspaces on launch (on by default; a setting to turn it off can come later).
   Not when the app was launched to open a file (M8-07): then only that file's workspace opens.
+  A folder that no longer exists is skipped (and marked in the recent list), not treated as a
+  fatal startup error; if none remain, show the welcome window.
+- **Session cookies:** apply M8-01's finding on stale `ds_session_<port>` cookies (an ephemeral
+  data store per workspace window, or clearing the cookie on close).
 - **The welcome window closes** once a workspace window has opened from it. It comes back when the
   last workspace window closes (Windows/Linux), from the Dock (macOS, above), and later from
   File → Open Folder… (M8-16).

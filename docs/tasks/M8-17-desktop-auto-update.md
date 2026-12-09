@@ -13,7 +13,9 @@ Let installed desktop apps update themselves, with the user's agreement. Comes a
 - **Auto-update** (`tauri-plugin-updater`): generate the updater signing key once, store the
   private key as a CI secret and the public key in `tauri.conf.json`. Every installed app trusts the
   key it shipped with, so this must happen before the first build that includes the updater. Update
-  manifest hosted with the releases. Check for updates on launch and from Help → Check for updates;
+  manifest hosted with the releases. Check for updates on launch and from Help → Check for updates.
+  The launch check fails silently when offline, and a setting turns automatic checks off (for
+  air-gapped or managed machines);
   never install without the user agreeing. Linux updates only for AppImage: if M8-09 has landed,
   include it here; otherwise add a "Carried over" item to M8-09.
   (Help → Check for updates is a new item in M8-16's Help menu.)

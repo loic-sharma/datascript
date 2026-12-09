@@ -16,7 +16,8 @@ are split out to M8-15, which builds on this task.
 ## Scope
 - Today the handlers mix logic with axum types: `files.rs` (`get_file`, `put_file`, `patch_file`,
   `delete_file`, …) builds `Response`s inline (`read_only_response`, `file_too_large_response`,
-  `join_error_response`), and `api.rs` and `ide.rs` do the same. Move the logic into plain
+  `join_error_response`), and `api.rs` and `ide.rs` do the same. `path_guard.rs` also imports axum,
+  for `PathError`'s `IntoResponse`; move that mapping into the HTTP layer. Move the logic into plain
   functions on a service type (e.g. `WorkspaceService` holding what `AppState` holds minus HTTP
   concerns) that take typed requests and return `Result<T, ServiceError>`.
 - `ServiceError` carries what the HTTP layer needs to pick a status code (not found, conflict with

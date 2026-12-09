@@ -1,7 +1,7 @@
 # M8-12 — Desktop: `TauriRuntime` over IPC (optional)
 
 **Status:** todo
-**Depends on:** M8-02, M8-15, M8-06, M8-07, M8-11
+**Depends on:** M8-02, M8-15, M8-06, M8-07, M8-11, M4-14
 **Crates:** `datascript-desktop`, `web/`
 **Diagnostic codes:** none
 
