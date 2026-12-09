@@ -10,8 +10,10 @@ Produce installable desktop builds for macOS and Windows from CI, unsigned for n
 M8-10), so the app can be tried outside a dev checkout.
 
 ## Scope
-- CI workflow (`tauri-apps/tauri-action` or `cargo tauri build`) that runs `npm run build` in
-  `web/`, then builds:
+- CI workflow (`tauri-apps/tauri-action` or `cargo tauri build`) that runs `npm run build` and the
+  welcome screen's build (M8-05) in `web/`, checks that both `web/dist/index.html` and
+  `web/dist-welcome/index.html` exist (so a release never ships `build.rs`'s placeholder), then
+  builds:
   - macOS: universal (or separate arm64 and x86_64) `.app` in a `.dmg`.
   - Windows: NSIS `.exe` installer and/or `.msi` (pick one primary and say why). Keep Tauri's
     default WebView2 install mode (download it during install if missing); choosing the final mode

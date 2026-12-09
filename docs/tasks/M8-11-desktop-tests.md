@@ -14,6 +14,8 @@ the server, `web/` or Tauri does not break the app silently.
   check rows render, close, check the port is freed. `tauri-driver` (WebDriver) works on Linux and
   Windows only; run it there in CI. On macOS, run a lifecycle test without the webview plus the
   existing Playwright suite against the same embedded server setup.
+- Point `DATASCRIPT_CONFIG_DIR` at a temporary folder so tests never read or write a developer's
+  real recent workspaces, window state or prefs.
 - Run the smoke test on every PR that touches `crates/datascript-desktop`, `crates/datascript-server`
   or `web/`.
 - Document how to run the desktop tests in TESTING.md.

@@ -33,19 +33,32 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
     - Invoke the command **with the server's `CONTENT_SECURITY_POLICY` active** (`connect-src
       'self'`). Tauri only rewrites CSP for its own asset protocol, not for responses from axum,
       and its IPC uses custom-protocol requests (`ipc://localhost` / `http://ipc.localhost`) on
-      some platforms. Say whether the CSP has to allow the IPC origin, and add it in the desktop
-      build only if so.
+      some platforms. Say whether the CSP has to allow the IPC origin. If it does, pass the extra
+      source at runtime (a field on `ServerConfig`), not through a Cargo feature: workspace
+      commands unify features, so a feature would relax `ds ui`'s CSP too.
     - Scope the capability to the window's exact origin (`http://127.0.0.1:<port>/*`) with Tauri's
       per-window runtime capabilities, not a static `http://127.0.0.1:*` wildcard, and add an
       `on_navigation` guard so a workspace window cannot navigate off its own origin (another local
-      server on `127.0.0.1` would otherwise inherit native access).
+      server on `127.0.0.1` would otherwise inherit native access). Also check `on_new_window`:
+      rendered Markdown links have `target="_blank"` (`sanitizeMarkdown.ts`), which opens a new
+      window (WebView2 pops one up) rather than navigating. Record what each webview does.
   - **Downloads:** check whether `<a download>` of `/api/export/<ticket>`-style URLs (M4-14) works in
     each webview, and whether `WebviewWindowBuilder::on_download` can show a native save dialog and
-    set the destination, keeping the server streaming straight to disk. Input for M8-06.
+    set the destination, keeping the server streaming straight to disk. Check that showing the
+    dialog inside `DownloadEvent::Requested` does not deadlock the UI thread (use the async dialog
+    API, not the blocking one), and whether the `Content-Disposition` filename is available there
+    (the URL itself is an opaque ticket). Also try chart PNG/SVG downloads, which are `blob:` URLs
+    revoked after 1 s (`ChartResultsView.tsx`). Input for M8-06.
   - **DNS rebinding:** the server does not check the `Host` header. From a normal browser, show
     whether a rebinding page can do anything without the token and cookie. If it can, add a task
     for a `Host` check (owner: `datascript-server`).
   - **Shutdown:** closing the window stops the server and frees the port; no orphan process.
+  - **Closing with unsaved edits:** the UI flushes debounced auto-saves on `pagehide` with
+    `fetch(…, { keepalive: true })` and warns about a dirty Scratchpad on `beforeunload`
+    (`useSaveQueues.ts`). Check whether either runs when a native window closes, and whether a
+    flush still reaches the server before it shuts down. Input for M8-05.
+  - **Tokio runtime:** run `BoundServer` on Tauri's own runtime (`tauri::async_runtime`) rather
+    than a second one, and confirm that works; say so if it doesn't.
   - **Size:** installer and installed size per OS, and cold start time to first paint.
 - Linux needs `libwebkit2gtk-4.1-dev` and friends; write down the exact package list used, for M8-03.
 - **Running the checks on three OSes:** an agent session usually has one OS (Linux). Build the

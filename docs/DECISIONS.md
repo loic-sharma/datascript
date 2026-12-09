@@ -1885,8 +1885,8 @@ them with hyphens, as KQL does. *(Maintainer, 2026-12-05, before M2-43 started.)
 ### D-080 — Desktop app: Tauri 2 over the in-process server first, as a workspace member (M8)
 **Accepted** (maintainer, 2026-12-05; M8-01's spike confirms or amends it). Refines D-063's
 "`TauriRuntime` via Tauri IPC" plan.
-- **Phase 1:** the desktop app (`datascript-desktop`) runs `datascript_server::BoundServer` on its
-  own tokio runtime, bound to `127.0.0.1`, and opens a Tauri 2 window at `launch_url()`. The UI uses
+- **Phase 1:** the desktop app (`datascript-desktop`) runs `datascript_server::BoundServer` on
+  Tauri's tokio runtime (`tauri::async_runtime`, so there is one thread pool), bound to `127.0.0.1`, and opens a Tauri 2 window at `launch_url()`. The UI uses
   `ServerRuntime` unchanged, so sign-in, CSP, origin checks, the D-016 sandbox, streaming runs and
   the file watcher are reused as they are. Native features (folder picker, menus, save dialog,
   reveal in file manager, opening files from the OS) go through an optional `runtime.host` bridge.

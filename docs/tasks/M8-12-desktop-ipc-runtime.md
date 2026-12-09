@@ -1,7 +1,7 @@
 # M8-12 — Desktop: `TauriRuntime` over IPC (optional)
 
 **Status:** todo
-**Depends on:** M8-02, M8-11
+**Depends on:** M8-02, M8-06, M8-07, M8-11
 **Crates:** `datascript-desktop`, `web/`
 **Diagnostic codes:** none
 
@@ -16,6 +16,10 @@ acceptable (security review, corporate endpoint tools, or the storage/capability
   the WebSocket, so the client decoding is shared. Workspace events through a Channel too.
 - **Web:** `web/src/runtime/tauriRuntime.ts` implementing `Runtime` with the same JSON shapes as
   `ServerRuntime`, so `types.ts` and components do not change. Pick the runtime at start-up.
+- **Export:** with no HTTP server, M4-14's ticket download and M8-06's `on_download` hook no longer
+  apply. `TauriRuntime.exportResult` asks Rust to show the save dialog and stream the result from
+  the engine's writers straight to the chosen file, with no bytes passing through the page (D-066).
+  Chart downloads keep using `runtime.host.saveChartFile`.
 - The page is loaded from bundled assets, so the `remote.urls` capability and the in-process
   server go away in desktop builds; keep the server for `ds ui`.
 - Sandbox, path checks, versioned saves and cancellation behave exactly as over HTTP; run the

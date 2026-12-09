@@ -13,6 +13,7 @@ state. Desktop users expect this, and `ds ui` has no equivalent.
 - Store window state per workspace in the OS config dir, next to M8-05's recent-workspaces file,
   not in browser storage (D-080: the page's origin changes with the port). Consider
   `tauri-plugin-window-state`; if it can't key state by workspace, write a small store instead.
+  Honour `DATASCRIPT_CONFIG_DIR` like M8-05's store.
 - Restore on open, clamped to a monitor that still exists (a window saved on a disconnected
   second display must open on screen).
 - Out of scope: in-page UI state (open tabs, pane sizes). Those belong to `web/` tasks and must

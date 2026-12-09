@@ -15,15 +15,17 @@ the file's folder.
   M8-10).
 - **Single instance** (`tauri-plugin-single-instance`): a second launch hands its arguments to the
   running app and exits. macOS delivers files through the "opened" run event; handle both paths.
-- **Picking the workspace:** the deepest open workspace that contains the file; else open the
-  file's parent folder as a new workspace.
+- **Picking the workspace:** resolve the file's real path first (a double-clicked symlink points
+  somewhere else, and the workspace sandbox refuses symlinks inside it). Then pick the deepest open
+  workspace that contains it; else open its parent folder as a new workspace, with M8-05's warning
+  if that folder is the home folder or a filesystem root.
+- **Cold start from a file:** only that file's workspace opens; M8-05's "reopen the last
+  workspaces" is skipped.
 - **Opening the tab:** the UI needs a way to be told "open this file", without a new desktop-only
   HTTP endpoint (guardrail 2). Do not use a query parameter on `launch_url()`: `auth.rs` answers
   `GET /?token=` with a `302` to a bare `/`, which drops it. Instead, on mount the page asks
   `runtime.host` for any pending file to open (the desktop side keeps it until asked), and windows
   already open get M8-06's open-file event.
-- A file outside any folder the user could open (e.g. a home directory root) follows the same
-  folder rules as `ds ui` and M8-05.
 
 ## Acceptance criteria
 - [ ] Rust tests for the workspace-picking rule (nested workspaces, no match, path normalisation
