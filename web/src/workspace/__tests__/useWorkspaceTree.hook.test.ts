@@ -264,21 +264,50 @@ describe("useWorkspaceTree (renderHook)", () => {
     expect(result.current.entriesByDir["shared_dir/sub"]).toBeUndefined();
   });
 
-  it("evicts cached dirs in refreshDirs only on not_found errors and keeps them on transient errors", async () => {
-    let mode: "ok" | "timeout" | "not_found" = "ok";
+  it("evicts cached dirs in refreshDirs on not_found, forbidden, and bad_request errors while keeping them on transient errors", async () => {
+    const dirModes: Record<string, "ok" | "timeout" | "server_error" | "not_found" | "forbidden" | "bad_request"> = {
+      notebooks: "ok",
+      symlinked: "ok",
+      replaced_by_file: "ok",
+    };
     const listFiles = vi.fn(async (dir = ""): Promise<FileEntry[]> => {
-      if (dir === "") return [dirEntry("notebooks")];
-      if (dir === "notebooks") {
-        if (mode === "timeout") {
-          throw new RuntimeError("timeout", "Request timed out");
-        }
-        if (mode === "not_found") {
-          throw new RuntimeError("not_found", "directory `notebooks` does not exist", {
-            status: 404,
-          });
-        }
-        return [dataEntry("notebooks/a.csv")];
+      if (dir === "") {
+        return [
+          dirEntry("notebooks"),
+          dirEntry("symlinked"),
+          dirEntry("replaced_by_file"),
+        ];
       }
+      if (dir === "symlinked/nested") {
+        return [dataEntry("symlinked/nested/b.csv")];
+      }
+      const mode = dirModes[dir];
+      if (mode === "timeout") {
+        throw new RuntimeError("timeout", "Request timed out");
+      }
+      if (mode === "server_error") {
+        throw new RuntimeError("server_error", "Internal server error", {
+          status: 500,
+        });
+      }
+      if (mode === "not_found") {
+        throw new RuntimeError("not_found", `directory \`${dir}\` does not exist`, {
+          status: 404,
+        });
+      }
+      if (mode === "forbidden") {
+        throw new RuntimeError("forbidden", `symlinks are not allowed: \`${dir}\``, {
+          status: 403,
+        });
+      }
+      if (mode === "bad_request") {
+        throw new RuntimeError("bad_request", `path \`${dir}\` is not a directory`, {
+          status: 400,
+        });
+      }
+      if (dir === "notebooks") return [dataEntry("notebooks/a.csv")];
+      if (dir === "symlinked") return [dirEntry("symlinked/nested")];
+      if (dir === "replaced_by_file") return [dataEntry("replaced_by_file/c.csv")];
       return [];
     });
 
@@ -294,9 +323,15 @@ describe("useWorkspaceTree (renderHook)", () => {
     expect(result.current.entriesByDir["notebooks"]?.map((e) => e.path)).toEqual([
       "notebooks/a.csv",
     ]);
+    expect(result.current.entriesByDir["symlinked/nested"]?.map((e) => e.path)).toEqual([
+      "symlinked/nested/b.csv",
+    ]);
+    expect(result.current.entriesByDir["replaced_by_file"]?.map((e) => e.path)).toEqual([
+      "replaced_by_file/c.csv",
+    ]);
 
-    // Transient timeout must keep the existing cached listing intact.
-    mode = "timeout";
+    // Transient timeout and 5xx errors must keep the existing cached listing intact.
+    dirModes.notebooks = "timeout";
     await act(async () => {
       await result.current.refreshDirs(["notebooks"]);
     });
@@ -304,11 +339,25 @@ describe("useWorkspaceTree (renderHook)", () => {
       "notebooks/a.csv",
     ]);
 
-    // Genuine 404 not_found must evict the removed directory from cache.
-    mode = "not_found";
+    dirModes.notebooks = "server_error";
     await act(async () => {
       await result.current.refreshDirs(["notebooks"]);
     });
+    expect(result.current.entriesByDir["notebooks"]?.map((e) => e.path)).toEqual([
+      "notebooks/a.csv",
+    ]);
+
+    // Genuine 404 not_found, 403 forbidden (e.g. symlink), and 400 bad_request (e.g. replaced
+    // by a regular file) must evict the directory and any cached descendants.
+    dirModes.notebooks = "not_found";
+    dirModes.symlinked = "forbidden";
+    dirModes.replaced_by_file = "bad_request";
+    await act(async () => {
+      await result.current.refreshDirs(["notebooks", "symlinked", "replaced_by_file"]);
+    });
     expect(result.current.entriesByDir["notebooks"]).toBeUndefined();
+    expect(result.current.entriesByDir["symlinked"]).toBeUndefined();
+    expect(result.current.entriesByDir["symlinked/nested"]).toBeUndefined();
+    expect(result.current.entriesByDir["replaced_by_file"]).toBeUndefined();
   });
 });

@@ -52,4 +52,10 @@ reporting.
 - [x] (from M4-16) In `collect_remaining_dir_entries` (`crates/datascript-server/src/files.rs`), count only newly discovered entries toward `MAX_REMAINING_REPORT_ENTRIES` so folders with >1,000 files still include the newly appeared blocking file in `remaining`.
 
 ## Follow-ups
-None.
+- *Design note (no follow-up required):* `runWorkspaceTreeScan` intentionally reports `""` only via
+  `onDirListed("")` after the root `listFiles("")` resolves rather than via `onDirStarted("")` while
+  in flight. On normal cold startup, `listFiles("")` and the `WS /api/ws` upgrade race concurrently,
+  so reporting an in-flight root would trigger a redundant second root fetch on most normal startups.
+  If `listFiles("")` finishes before WS opens, the root *is* caught up (Case 1 when there are no
+  subdirectories, or Case 2 via `listedDirs = [""]` when subdirectories exist); only the
+  sub-millisecond localhost transit window of the initial root response is left uncovered by design.

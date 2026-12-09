@@ -130,6 +130,9 @@ export async function runWorkspaceTreeScan(
     concurrency = DEFAULT_SCAN_CONCURRENCY,
   } = options;
 
+  // Intentionally do not report `""` via `onDirStarted`: on normal cold startup, `listFiles("")`
+  // and `WS /api/ws` open concurrently, so counting an in-flight root would double-fetch `""` on
+  // most normal startups. Once `listFiles("")` resolves, `onDirListed("")` records it for catch-up.
   const rootEntries = await listFiles("", { includeHidden });
   if (isStale()) {
     return null;
@@ -789,22 +792,36 @@ export function useWorkspaceTree({
               }
               setEntriesByDir((prev) => ({ ...prev, [dir]: entries }));
             } catch (err: unknown) {
-              // Only evict the cached directory when the server reports it no longer exists;
-              // preserve existing entries on transient network/timeout/5xx errors.
+              // Evict the cached directory (and its cached descendants) when the server reports
+              // it no longer exists (404), is no longer accessible/allowed (403, e.g. replaced by
+              // a symlink), or is no longer a directory (400, e.g. replaced by a regular file).
+              // Preserve existing entries on transient network/timeout/abort/5xx errors.
               if (
                 dir !== "" &&
                 scanGen === treeScanGenRef.current &&
                 isRuntimeError(err) &&
-                err.kind === "not_found"
+                (err.kind === "not_found" ||
+                  err.kind === "forbidden" ||
+                  err.kind === "bad_request")
               ) {
-                delete scanGenExtraDirsRef.current.entries[dir];
-                setEntriesByDir((prev) => {
-                  if (!(dir in prev)) {
-                    return prev;
+                const prefix = `${dir}/`;
+                if (scanGenExtraDirsRef.current.gen === scanGen) {
+                  for (const key of Object.keys(scanGenExtraDirsRef.current.entries)) {
+                    if (key === dir || key.startsWith(prefix)) {
+                      delete scanGenExtraDirsRef.current.entries[key];
+                    }
                   }
+                }
+                setEntriesByDir((prev) => {
+                  let changed = false;
                   const next = { ...prev };
-                  delete next[dir];
-                  return next;
+                  for (const key of Object.keys(next)) {
+                    if (key === dir || key.startsWith(prefix)) {
+                      delete next[key];
+                      changed = true;
+                    }
+                  }
+                  return changed ? next : prev;
                 });
               }
             }

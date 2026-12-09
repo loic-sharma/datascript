@@ -1188,11 +1188,20 @@ pub(crate) fn is_case_only_same_entry(
 /// Formats the user-facing error message when a case-only rename cannot run directly under atomic
 /// no-replace semantics on a case-insensitive filesystem.
 pub(crate) fn format_case_only_rename_error(from_rel: &str, to_rel: &str) -> String {
-    let from_leaf = Path::new(from_rel).file_name();
-    let to_leaf = Path::new(to_rel).file_name();
-    if from_leaf == to_leaf {
+    let from_path = Path::new(from_rel);
+    let to_path = Path::new(to_rel);
+    let from_parent = from_path.parent();
+    let to_parent = to_path.parent();
+    let from_leaf = from_path.file_name();
+    let to_leaf = to_path.file_name();
+    if from_parent != to_parent {
+        if from_leaf == to_leaf {
+            return format!(
+                "cannot rename `{from_rel}` to `{to_rel}` because both refer to the same path on a case-insensitive filesystem (only a parent folder's letter case differs); rename the parent folder instead"
+            );
+        }
         return format!(
-            "cannot rename `{from_rel}` to `{to_rel}` because both refer to the same path on a case-insensitive filesystem (only a parent folder's letter case differs); rename the parent folder instead"
+            "cannot rename `{from_rel}` to `{to_rel}` because both refer to the same path on a case-insensitive filesystem (a parent folder's letter case differs); rename the parent folder first, then rename the item via an intermediate name"
         );
     }
     format!(
@@ -1841,12 +1850,24 @@ mod tests {
         assert!(parent_msg.contains("parent folder"), "{parent_msg}");
         assert!(!parent_msg.contains("intermediate name"), "{parent_msg}");
 
+        // When both a parent folder's letter case and the leaf name's letter case differ, still
+        // advise renaming the parent folder first (an intermediate file name alone cannot change
+        // the parent folder's case).
+        let both_msg = format_case_only_rename_error("reports/q1.ds", "Reports/Q1.ds");
+        assert!(both_msg.contains("parent folder"), "{both_msg}");
+        assert!(both_msg.contains("`reports/q1.ds`"), "{both_msg}");
+        assert!(both_msg.contains("`Reports/Q1.ds`"), "{both_msg}");
+
         let dir = tempfile::tempdir().unwrap();
         let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
 
         std::fs::write(root.join("sales.dsnb"), "# sales\n").unwrap();
+        std::fs::create_dir(root.join("reports")).unwrap();
+        std::fs::write(root.join("reports/q1.ds"), "print 1\n").unwrap();
         let from = parse_workspace_path(&root, "sales.dsnb", false).unwrap();
         let to_case_only = parse_workspace_path(&root, "Sales.dsnb", false).unwrap();
+        let from_nested = parse_workspace_path(&root, "reports/q1.ds", false).unwrap();
+        let to_nested_both = parse_workspace_path(&root, "Reports/Q1.ds", false).unwrap();
 
         // Identical path string is never classified as a case-only rename.
         assert!(!is_case_only_same_entry(
@@ -1869,6 +1890,15 @@ mod tests {
             match err {
                 PathError::AlreadyExists(text) => {
                     assert!(text.contains("intermediate name"), "{text}");
+                    assert!(text.contains("case-insensitive"), "{text}");
+                }
+                other => panic!("expected AlreadyExists, got {other:?}"),
+            }
+
+            let nested_err = verify_rename_dest_absent(&from_nested, &to_nested_both).unwrap_err();
+            match nested_err {
+                PathError::AlreadyExists(text) => {
+                    assert!(text.contains("parent folder"), "{text}");
                     assert!(text.contains("case-insensitive"), "{text}");
                 }
                 other => panic!("expected AlreadyExists, got {other:?}"),
