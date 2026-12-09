@@ -1,6 +1,6 @@
 # M8-01 — Spike: Tauri 2 window over the in-process `ds ui` server
 
-**Status:** done — Tauri 2.13 spike over in-process `BoundServer` confirmed D-080 Phase 1 (`docs/spikes/tauri-desktop.md`); macOS `.dmg` is 28.65 MiB, cold start ~330 ms, and adjustments handed to M8-03…M8-14.
+**Status:** done — Tauri 2.13 spike over in-process `BoundServer` confirmed D-080 Phase 1 (`docs/spikes/tauri-desktop.md`); macOS `.dmg` 28.64 MiB, cold start 317–370 ms `DOMContentLoaded` / 322–375 ms `#root` mounted (median 330 ms, 3 runs on one macOS machine), and adjustments handed to M8-03…M8-14.
 **Depends on:** M4-09, M4-14
 **Crates:** `spikes/tauri-desktop` (throwaway; not a workspace member)
 **Diagnostic codes:** none

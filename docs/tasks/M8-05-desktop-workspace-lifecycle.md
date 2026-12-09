@@ -75,7 +75,7 @@ workspaces open at once, each in its own window with its own server.
 - [ ] Manual check on macOS and Windows written up in the PR.
 
 ## Carried over
-- [ ] (from M8-01) Create every workspace window with `.incognito(true)` so `ds_session_<port>` cookies do not accumulate or leak across ports on `127.0.0.1`. Do **not** call `clear_all_browsing_data()` when closing a single workspace window: on Windows WebView2, open incognito windows share one InPrivate profile until all close.
-- [ ] (from M8-01) Buffer `RunEvent::Opened` URLs received **before** `RunEvent::Ready` on macOS (empirically observed: `Opened` arrived at `+75 ms`, `Ready` at `+179 ms` on cold LaunchServices launch), and also allow a brief post-`Ready` grace window before reopening last workspaces.
+- [ ] (from M8-01) Create every workspace window with `.incognito(true)` so `ds_session_<port>` cookies do not persist or accumulate across launches on `127.0.0.1`. On Windows WebView2, open incognito windows share one InPrivate profile (so concurrent windows still send each other's cookies on `127.0.0.1`, which is acceptable because both servers belong to this process, ignore mismatched `ds_session_<port>` names, write nothing to disk, and clear when all windows close); do **not** call `clear_all_browsing_data()` when closing a single workspace window.
+- [ ] (from M8-01) Buffer `RunEvent::Opened` URLs received **before** `RunEvent::Ready` on macOS (observed on a single cold LaunchServices launch: `Opened` at `+75 ms`, `Ready` at `+179 ms`). Any brief post-`Ready` grace window (e.g. ~100–200 ms) before reopening last workspaces is an unmeasured heuristic, not a tested bound.
 
 ## Follow-ups

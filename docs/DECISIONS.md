@@ -1916,8 +1916,9 @@ separate `desktop/` workspace, which would let DataFusion/Arrow versions drift, 
 `datascript-server` changes from workspace commands, and build DataFusion twice.
 
 *Spike confirmation (M8-01, 2026-12-09):* Phase 1 works on Tauri 2.13.0 with `BoundServer` running
-on `tauri::async_runtime` and the existing `web/` SPA unchanged (macOS `.dmg` 28.65 MiB, cold start
-<500 ms). Refinements carried into M8-03…M8-14: (1) `ServerConfig` needs a typed runtime option
+on `tauri::async_runtime` and the existing `web/` SPA unchanged (macOS `.dmg` 28.64 MiB, Windows
+NSIS 18.29 MB, Linux `.deb` 33.86 MB; macOS cold start 317–370 ms to `DOMContentLoaded` and
+322–375 ms to `#root` mounted across 3 runs on one machine, including the first IPC CSP retry). Refinements carried into M8-03…M8-14: (1) `ServerConfig` needs a typed runtime option
 (default off so `ds ui` stays `connect-src 'self'`) to allow Tauri's custom-protocol IPC origin
 (`ipc://localhost` / `http://ipc.localhost`) without a CSP violation on first IPC call; (2)
 workspace windows use `.incognito(true)` to isolate `ds_session_<port>` cookies and enforce the

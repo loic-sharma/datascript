@@ -1,3 +1,5 @@
+use std::io::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +16,18 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 fn data_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/data")
+}
+
+/// Writes a multi-megabyte CSV (~12 MB, 250k rows) so a streaming HTTP export cannot fit inside the
+/// OS TCP send/receive buffers and stays genuinely in flight when the client pauses reading.
+fn write_large_csv(dir: &Path, rows: usize) {
+    let file = std::fs::File::create(dir.join("big.csv")).expect("create big.csv");
+    let mut w = std::io::BufWriter::new(file);
+    writeln!(w, "id,amount,payload").expect("write header");
+    for i in 0..rows {
+        writeln!(w, "{i},{}.5,abcdefghijklmnopqrstuvwxyz0123456789", i % 1000).expect("write row");
+    }
+    w.flush().expect("flush big.csv");
 }
 
 async fn send_raw_http(port: u16, raw_request: &str) -> String {
@@ -100,17 +114,21 @@ async fn dns_rebinding_probe() {
     let _ = tokio::time::timeout(Duration::from_secs(2), srv_handle).await;
 }
 
-/// Probes what happens when `BoundServer::serve_with_shutdown` is signalled while:
-/// 1. `WS /api/ws` is still open (upgraded connections are detached from axum's graceful shutdown,
-///    so `serve_with_shutdown` returns, freeing the port and dropping the watcher, BUT
-///    `handle_socket` stays alive and STILL serves queries on the open socket!).
-/// 2. An HTTP export download (`GET /api/export/{ticket}`) is still open (non-upgraded streaming
-///    response keeps axum's graceful shutdown waiting until the response finishes or closes!).
+/// Probes what happens when `BoundServer::serve_with_shutdown` is signalled while `WS /api/ws` is
+/// open **and a query is actively running**:
+/// - axum 0.8 detaches upgraded WebSocket connections from `serve_with_shutdown`, so
+///   `serve_with_shutdown` returns promptly and closes the listening port;
+/// - however, `handle_socket` has no shutdown signal: the in-flight query is NOT aborted (it runs
+///   to completion after shutdown returned) AND subsequent queries sent on the same socket still
+///   execute.
 #[tokio::test]
 async fn shutdown_with_open_websocket_probe() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write_large_csv(tmp.path(), 250_000);
+
     let engine = DataFusionEngine::default();
     let session = Arc::new(Session::new(Arc::new(engine), Arc::new(SystemClock)));
-    let server = BoundServer::bind(session, ServerConfig::new(data_dir()))
+    let server = BoundServer::bind(session, ServerConfig::new(tmp.path()))
         .await
         .expect("bind");
     let port = server.port();
@@ -158,13 +176,14 @@ async fn shutdown_with_open_websocket_probe() {
         .await
         .expect("ws connect");
 
-    // Start a real query before shutdown.
+    // Start a heavier query over the 250k-row CSV and signal shutdown as soon as `started`
+    // arrives (before `done`), while the query is actively running.
     ws_stream
         .send(Message::Text(
             serde_json::json!({
                 "type": "run",
-                "runId": "pre-shutdown",
-                "cells": [{ "kind": "datascript", "text": "from 'orders.csv' | take 5" }],
+                "runId": "in-flight-during-shutdown",
+                "cells": [{ "kind": "datascript", "text": "from 'big.csv' | sort by amount desc, id desc | take 100" }],
                 "targetCellIndex": 0,
                 "mode": "cell"
             })
@@ -174,25 +193,33 @@ async fn shutdown_with_open_websocket_probe() {
         .await
         .expect("send run");
 
-    let mut saw_done = false;
+    let mut saw_started = false;
+    let mut already_done = false;
     while let Ok(Some(Ok(msg))) =
-        tokio::time::timeout(Duration::from_secs(5), ws_stream.next()).await
+        tokio::time::timeout(Duration::from_secs(10), ws_stream.next()).await
     {
-        if let Message::Text(t) = msg
-            && t.contains("\"type\":\"done\"")
-        {
-            saw_done = true;
-            break;
+        if let Message::Text(t) = msg {
+            if t.contains("\"type\":\"started\"") {
+                saw_started = true;
+                break;
+            }
+            if t.contains("\"type\":\"done\"") {
+                already_done = true;
+                break;
+            }
         }
     }
-    assert!(saw_done, "pre-shutdown query should succeed");
+    assert!(
+        saw_started && !already_done,
+        "query should have started and still be running"
+    );
 
-    // Signal shutdown WHILE ws_stream is STILL OPEN!
+    // Signal shutdown WHILE the query is actively executing on the open WebSocket.
     let _ = tx.send(());
 
     let res = tokio::time::timeout(Duration::from_secs(2), &mut srv_handle).await;
     eprintln!(
-        "[shutdown-probe] serve_with_shutdown returned with WS open: {:?}",
+        "[shutdown-probe] serve_with_shutdown returned with WS open & query running: {:?}",
         res.is_ok()
     );
     assert!(
@@ -200,18 +227,39 @@ async fn shutdown_with_open_websocket_probe() {
         "axum 0.8 detached the upgraded WS connection, so serve_with_shutdown returned"
     );
 
-    // Confirm port is now freed (new TCP connect refused)
+    // Confirm listening port is closed for new TCP connections.
     let port_refused = TcpStream::connect(("127.0.0.1", port)).await.is_err();
     eprintln!("[shutdown-probe] port {port} closed for new connections: {port_refused}");
     assert!(port_refused);
 
-    // NOW PROBE THE LEAK: send a NEW query over the STILL-OPEN WebSocket AFTER shutdown returned!
+    // Confirm the in-flight query was NOT aborted by shutdown and still finishes.
+    let mut in_flight_completed = false;
+    while let Ok(Some(Ok(msg))) =
+        tokio::time::timeout(Duration::from_secs(15), ws_stream.next()).await
+    {
+        if let Message::Text(t) = msg
+            && t.contains("\"type\":\"done\"")
+            && t.contains("\"in-flight-during-shutdown\"")
+        {
+            in_flight_completed = true;
+            break;
+        }
+    }
+    eprintln!(
+        "[shutdown-probe] IN-FLIGHT QUERY KEPT RUNNING AND FINISHED AFTER SHUTDOWN: {in_flight_completed}"
+    );
+    assert!(
+        in_flight_completed,
+        "confirmed: in-flight WS query was not aborted when serve_with_shutdown returned"
+    );
+
+    // Confirm a brand-new query sent AFTER shutdown STILL executes on the zombie socket.
     ws_stream
         .send(Message::Text(
             serde_json::json!({
                 "type": "run",
                 "runId": "post-shutdown-zombie",
-                "cells": [{ "kind": "datascript", "text": "from 'orders.csv' | take 1" }],
+                "cells": [{ "kind": "datascript", "text": "from 'big.csv' | take 1" }],
                 "targetCellIndex": 0,
                 "mode": "cell"
             })
@@ -223,17 +271,18 @@ async fn shutdown_with_open_websocket_probe() {
 
     let mut post_shutdown_succeeded = false;
     while let Ok(Some(Ok(msg))) =
-        tokio::time::timeout(Duration::from_secs(3), ws_stream.next()).await
+        tokio::time::timeout(Duration::from_secs(10), ws_stream.next()).await
     {
         if let Message::Text(t) = msg
             && t.contains("\"type\":\"done\"")
+            && t.contains("\"post-shutdown-zombie\"")
         {
             post_shutdown_succeeded = true;
             break;
         }
     }
     eprintln!(
-        "[shutdown-probe] ZOMBIE WS STILL SERVING QUERIES AFTER serve_with_shutdown RETURNED: {post_shutdown_succeeded}"
+        "[shutdown-probe] ZOMBIE WS STILL SERVING NEW QUERIES AFTER SHUTDOWN: {post_shutdown_succeeded}"
     );
     assert!(
         post_shutdown_succeeded,
@@ -241,17 +290,22 @@ async fn shutdown_with_open_websocket_probe() {
     );
 }
 
-/// Probes that an active HTTP keep-alive or slow-reading streaming export (`GET /api/export/{ticket}`)
-/// blocks `serve_with_shutdown` until the response stream finishes or the client disconnects.
+/// Probes that an active, genuinely in-flight streaming HTTP export (`GET /api/export/{ticket}`
+/// over a ~12 MB CSV that exceeds socket buffers when the client pauses reading) keeps
+/// `serve_with_shutdown` blocked until the client disconnects or drains the response.
 #[tokio::test]
 async fn shutdown_with_in_flight_http_export_probe() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    write_large_csv(tmp.path(), 250_000);
+
     let engine = DataFusionEngine::default();
     let session = Arc::new(Session::new(Arc::new(engine), Arc::new(SystemClock)));
-    let server = BoundServer::bind(session, ServerConfig::new(data_dir()))
+    let server = BoundServer::bind(session, ServerConfig::new(tmp.path()))
         .await
         .expect("bind");
     let port = server.port();
     let launch_url = server.launch_url();
+    let cookie_name = server.cookie_name().to_string();
 
     let (tx, rx) = oneshot::channel();
     let mut srv_handle = tokio::spawn(async move {
@@ -262,18 +316,31 @@ async fn shutdown_with_in_flight_http_export_probe() {
             .await
     });
 
+    // Sign in and capture cookie + export ticket.
     let client = reqwest::Client::builder()
-        .cookie_store(true)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
-    let r = client.get(&launch_url).send().await.expect("sign-in");
-    assert!(r.status().is_success());
+    let signin = client.get(&launch_url).send().await.expect("sign-in");
+    assert_eq!(signin.status(), 302);
+    let cookie_pair = signin
+        .headers()
+        .get("set-cookie")
+        .expect("set-cookie")
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(cookie_pair.starts_with(&format!("{cookie_name}=")));
 
     let exp = client
         .post(format!("http://127.0.0.1:{port}/api/export"))
+        .header("Cookie", &cookie_pair)
         .header("Origin", format!("http://127.0.0.1:{port}"))
         .json(&serde_json::json!({
-            "cells": [{ "kind": "datascript", "text": "from 'orders.csv'" }],
+            "cells": [{ "kind": "datascript", "text": "from 'big.csv'" }],
             "targetCellIndex": 0,
             "statementIndex": 0,
             "format": "csv"
@@ -285,34 +352,55 @@ async fn shutdown_with_in_flight_http_export_probe() {
     let body: serde_json::Value = exp.json().await.unwrap();
     let dl_path = body["url"].as_str().unwrap().to_string();
 
-    // Start GET /api/export/{ticket} without draining the response body yet.
-    let dl_resp = client
-        .get(format!("http://127.0.0.1:{port}{dl_path}"))
-        .send()
+    // Open GET /api/export/{ticket} over a raw TCP stream, read only the response headers (not the
+    // ~12 MB body), and keep the socket open so the server's streaming body stalls on backpressure.
+    let mut raw_dl = TcpStream::connect(("127.0.0.1", port))
         .await
-        .expect("get export");
-    assert_eq!(dl_resp.status(), 200);
+        .expect("connect raw download");
+    let req = format!(
+        "GET {dl_path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie_pair}\r\nConnection: close\r\n\r\n"
+    );
+    raw_dl
+        .write_all(req.as_bytes())
+        .await
+        .expect("write raw export GET");
+    let mut head_buf = [0u8; 256];
+    let n = tokio::time::timeout(Duration::from_secs(5), raw_dl.read(&mut head_buf))
+        .await
+        .expect("read export headers timeout")
+        .expect("read export headers");
+    let head = String::from_utf8_lossy(&head_buf[..n]);
+    assert!(
+        head.starts_with("HTTP/1.1 200 "),
+        "expected 200 OK for streaming export, got: {head}"
+    );
 
-    // Signal shutdown while response is still held open.
+    // Signal shutdown WHILE the ~12 MB export stream is paused mid-flight.
     let _ = tx.send(());
 
-    let blocked = tokio::time::timeout(Duration::from_millis(600), &mut srv_handle)
+    let blocked = tokio::time::timeout(Duration::from_millis(800), &mut srv_handle)
         .await
         .is_err();
     eprintln!(
-        "[export-shutdown-probe] serve_with_shutdown blocked while HTTP export body undrained: {blocked}"
+        "[export-shutdown-probe] serve_with_shutdown blocked while 12 MB HTTP export in flight: {blocked}"
     );
-    drop(dl_resp);
-    drop(client);
-    if blocked {
-        let stopped_after_drop = tokio::time::timeout(Duration::from_secs(2), &mut srv_handle)
-            .await
-            .is_ok();
-        eprintln!(
-            "[export-shutdown-probe] serve_with_shutdown exited after response dropped: {stopped_after_drop}"
-        );
-        assert!(stopped_after_drop);
-    }
+    assert!(
+        blocked,
+        "in-flight streaming HTTP export must hold axum::serve(...).with_graceful_shutdown(...) open"
+    );
+
+    // Closing the paused client socket lets the server finish shutting down promptly.
+    drop(raw_dl);
+    let stopped_after_drop = tokio::time::timeout(Duration::from_secs(3), &mut srv_handle)
+        .await
+        .is_ok();
+    eprintln!(
+        "[export-shutdown-probe] serve_with_shutdown exited after export client dropped: {stopped_after_drop}"
+    );
+    assert!(
+        stopped_after_drop,
+        "server should finish shutting down once the in-flight export closes"
+    );
 }
 
 /// Probes that `BoundServer` binds and serves cleanly on `tauri::async_runtime` without a second

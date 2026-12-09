@@ -3,11 +3,12 @@
 **Date:** 2026-12-09 · **Verdict:** **D-080 Phase 1 works.** `datascript_server::BoundServer` runs
 cleanly on Tauri's Tokio runtime (`tauri::async_runtime`), the existing `web/` SPA and
 `ServerRuntime` run unchanged inside WKWebView with zero SPA CSP violations, and the macOS `.dmg`
-installer is **28.65 MiB** (cold start ~320–470 ms to `DOMContentLoaded`). Proceed to M8-03…M8-07
-with the concrete adjustments recorded below (CSP option for Tauri IPC, unprefixed `allow-*`
-command permissions, WebSocket/export shutdown signal, `incognito(true)` workspace windows,
-handling `target="_blank"` in both `on_navigation` and `on_new_window`, and M8-06's
-pre-choose-destination export flow).
+installer is **28.64 MiB** (cold start **317–370 ms** to `DOMContentLoaded` and **322–375 ms** to
+`#root` mounted, median **330 ms** across 3 runs on one macOS arm64 machine; includes the first
+IPC call's CSP retry). Proceed to M8-03…M8-07 with the concrete adjustments recorded below (CSP
+option for Tauri IPC, unprefixed `allow-*` command permissions, WebSocket/export shutdown signal,
+`incognito(true)` workspace windows, handling `target="_blank"` in both `on_navigation` and
+`on_new_window`, and M8-06's pre-choose-destination export flow).
 
 Code: [`spikes/tauri-desktop/`](../../spikes/tauri-desktop/). Throwaway, not a workspace member,
 and not maintained after M8-01. Built and tested with **Tauri 2.13.0** (`tauri-build` 2.8.0, `wry`
@@ -30,15 +31,15 @@ OS (see [Manual checklist](#manual-checklist)).
 | Origin checks (`POST /api/check`, `PATCH /api/prefs`) | ✅ live (200) | ⏳ manual | ⏳ manual | WKWebView sends `Origin: http://127.0.0.1:<port>`; mutating routes return `200`. |
 | Streaming runs (`WS /api/ws` Arrow frames, cancel, watcher) | ✅ live | ⏳ manual | ⏳ manual | Binary Arrow IPC frames (`1246 B`, 10 rows), `cancel` → `cancelled`, and `workspaceChanged` all arrived. Large-grid scroll & visual ECharts check in manual checklist. |
 | Browser storage & theme persistence | ✅ live | ⏳ manual | ⏳ manual | `data-theme-pref` survives relaunch via server prefs; origin-keyed `localStorage` resets per port. Keep random port (see below). |
-| Native IPC from `http://127.0.0.1:<port>` under server CSP | ⚠️ live (**CSP violation**) | ⚠️ code (same `ipc-protocol.js`) | ⚠️ code (same `ipc-protocol.js`) | `connect-src 'self'` blocks `fetch('ipc://localhost/...')` / `http://ipc.localhost/...`, firing 1 CSP violation + console warning before falling back to `postMessage`. **Fix in M8-03:** typed `ServerConfig` option adding Tauri IPC origin to `connect-src`. `script-src 'self'` does not break IPC callbacks. |
-| Native IPC from bundled assets (`tauri://` / `http://tauri.localhost`) & ACL isolation | ✅ live | ✅ code / ⏳ manual | ✅ code / ⏳ manual | `AppManifest::new().commands(&[...])` generates **unprefixed** `allow-<cmd>` (not `app:allow-<cmd>`). Welcome cannot call workspace commands and vice versa. |
-| Navigation & popup lockdown (`on_navigation`, `on_new_window`) | ✅ live | ✅ code / ⏳ manual | ✅ code / ⏳ manual | `about:blank` and `#fragment` allowed; off-origin blocked. **Surprising on WKWebView:** `<a target="_blank" rel="noopener noreferrer">` hits `on_navigation` first, while `window.open()` hits `on_new_window` and `mailto:` hits `on_navigation`. Handle external links in **both** hooks (M8-03, M8-06). |
-| Real export download (`POST /api/export` + `<a download>`, `on_download`) | ✅ live (`238 B` CSV) | ✅ code / ⏳ manual | ✅ code / ⏳ manual | `destination` already carries `Content-Disposition` filename (`result.csv`) on all 3 OSes (`wry 0.58`). WKWebView omits `Sec-Fetch-Site` (accepted by M4-14). **`DownloadEvent::Finished.path` is always `None` on macOS** (`wry` hardcodes `None`). |
+| Native IPC from `http://127.0.0.1:<port>` under server CSP | ⚠️ live (**CSP violation**) | ⏳ manual | ⏳ manual | `connect-src 'self'` blocks `fetch('ipc://localhost/...')` / `http://ipc.localhost/...` (`tauri 2.13` `ipc-protocol.js` on all desktop OSes), firing 1 CSP violation + console warning before falling back to `postMessage`. **Fix in M8-03:** typed `ServerConfig` option adding Tauri IPC origin to `connect-src`. `script-src 'self'` does not break IPC callbacks. |
+| Native IPC from bundled assets (`tauri://` / `http://tauri.localhost`) & ACL isolation | ✅ live | ⏳ manual | ⏳ manual | `AppManifest::new().commands(&[...])` generates **unprefixed** `allow-<cmd>` (not `app:allow-<cmd>`). Live on macOS (and shared Tauri 2 ACL logic): welcome cannot call workspace commands and vice versa. |
+| Navigation & popup lockdown (`on_navigation`, `on_new_window`) | ✅ live | ⏳ manual | ⏳ manual | `about:blank` and `#fragment` allowed; off-origin blocked. **Surprising on WKWebView:** `<a target="_blank" rel="noopener noreferrer">` hits `on_navigation` first, while `window.open()` hits `on_new_window` and `mailto:` hits `on_navigation`. Handle external links in **both** hooks (M8-03, M8-06). |
+| Real export download (`POST /api/export` + `<a download>`, `on_download`) | ✅ live (`238 B` CSV) | ⏳ manual | ⏳ manual | `wry 0.58` populates `destination` with the `Content-Disposition` filename (`result.csv` live on macOS; `ResultFilePath` / `decide-destination` in `wry` on Windows/Linux). WKWebView omits `Sec-Fetch-Site` (accepted by M4-14). **`DownloadEvent::Finished.path` is always `None` on macOS** (`wry` hardcodes `None`). |
 | Blocking save dialog inside `on_download` | ❌ code (**deadlocks**) | ❌ code (**deadlocks**) | ❌ code (**deadlocks**) | `blocking_save_file()` dispatches via `run_on_main_thread` and waits on `sync_channel::recv()`; `on_download` runs on the main thread → guaranteed deadlock. **Use M8-06's pre-choose-destination reservation flow.** |
 | Chart `blob:` PNG/SVG download (revoked after 1 s) | ✅ live (`41 B` SVG) | ⏳ manual | ⏳ manual | Arrives in `on_download` as `blob:http://127.0.0.1:<port>/...`; incompatible with M8-06's export-URL allowlist. Confirms routing charts via `onExportChartFile` → `runtime.host.saveChartFile`. |
-| DNS rebinding (`Host: evil.example:<port>`, no token/cookie) | ✅ CI (`401` on all routes) | ✅ CI | ✅ CI | Every route (`/`, `/?token=`, assets, `/api/*`, `/api/ws`) returns `401`. No data or API is exposed. No `Host` check task required. |
-| Shutdown with open `WS /api/ws` & active export | ⚠️ live + CI (**zombie WS**) | ⚠️ CI (**zombie WS**) | ⚠️ CI (**zombie WS**) | `serve_with_shutdown` returns and frees the port + drops `_watcher`, **but** axum 0.8 detaches upgraded WS connections, so `handle_socket` stays alive and keeps running queries! Large/slow HTTP exports hold `serve_with_shutdown` open. **Fix in M8-03:** shutdown signal into `handle_socket` (`ws.rs`) and export body stream (`export.rs`). |
-| Cookies across two workspace windows (`incognito(true)`) | ✅ live | ⚠️ code (shared InPrivate profile) | ✅ code (fresh ephemeral) | Default store leaks `ds_session_<port>` across ports (observed on port 50749 sending port 50747's cookie). `incognito(true)` isolates per window on macOS & Linux; WebView2 shares one InPrivate profile until all close (safe with port-scoped cookies; do **not** call `clear_all_browsing_data` on single-window close). |
+| DNS rebinding (`Host: evil.example:<port>`, no token/cookie) | ✅ CI (`401` on all routes) | ✅ CI | ✅ CI | Raw HTTP probe against `BoundServer`: every route (`/`, `/?token=`, assets, `/api/*`, `/api/ws`) returns `401` (not tested from a real browser, where the auth model gives the same result). No `Host` check task required. |
+| Shutdown with open `WS /api/ws` (query running) & active export | ⚠️ live + CI (**zombie WS + blocked export**) | ⚠️ CI (**zombie WS + blocked export**) | ⚠️ CI (**zombie WS + blocked export**) | `serve_with_shutdown` returns and frees the port + drops `_watcher`, **but** axum 0.8 detaches upgraded WS connections so an actively running query finishes and new queries still run on the zombie socket! A paused 12 MB HTTP export keeps `serve_with_shutdown` blocked until dropped. **Fix in M8-03:** shutdown signal into `handle_socket` (`ws.rs`) and export body stream (`export.rs`). |
+| Cookies across two workspace windows (`incognito(true)`) | ✅ live | ⏳ manual | ⏳ manual | Default store leaks `ds_session_<port>` across ports on macOS (port 50749 sent port 50747's cookie). `incognito(true)` isolates per window on macOS & Linux (`wry`); WebView2 shares one InPrivate profile until all close (acceptable here — see §7; do **not** call `clear_all_browsing_data` on single-window close). |
 | Clipboard & undo in CodeMirror (minimal Edit menu) | ⏳ manual | ⏳ manual | ⏳ manual | Edit menu built via `PredefinedMenuItem::{undo,redo,cut,copy,paste,select_all}`. Verify interactive CodeMirror Cmd/Ctrl+C/V/Z behavior in manual checklist (input for M8-16). |
 | macOS cold-launch `RunEvent::Opened` vs `RunEvent::Ready` | ✅ live (`Opened` **before** `Ready`) | n/a | n/a | Cold `open -n -a ... test.dsnb`: `RunEvent::Opened` fired at `+75 ms`, `RunEvent::Ready` at `+179 ms`, with `file:///private/tmp/ds_spike_test.dsnb`. Buffer `Opened` before `Ready` and still handle late `Opened` (M8-05, M8-07). |
 | Closing with unsaved edits (`beforeunload` / `pagehide`) | ❌ live (**neither fires**) | ⏳ manual | ⏳ manual | Neither `beforeunload` nor `pagehide` (`fetch(..., { keepalive: true })`) ran on `window.close()` or `window.destroy()`; `prefs.json` was untouched. Confirms M8-14's `CloseRequested` handshake is mandatory. |
@@ -144,24 +145,29 @@ OS (see [Manual checklist](#manual-checklist)).
   queries. No `Host`-check task is required for Phase 1 security.
 
 ### 6. Shutdown with open WebSockets and exports
-- Tested against `BoundServer::serve_with_shutdown` (`tests/server_probes.rs`):
-  - **Open `WS /api/ws`:** In axum 0.8, upgraded WebSocket connections are detached from hyper's
-    graceful shutdown tracker. Signalling shutdown causes `serve_with_shutdown` to return promptly
-    (closing the listening socket and dropping `_watcher`), **but `handle_socket` stays alive as a
-    zombie task** holding `Arc<AppState>` and continuing to accept and execute queries on the open
-    socket until the client disconnects!
-  - **Active HTTP export (`GET /api/export/{ticket}`):** Non-upgraded streaming responses stay
-    tracked by hyper's graceful shutdown, so a slow/large export holds `serve_with_shutdown` open
-    until the body ends or the client drops the connection.
+- Tested against `BoundServer::serve_with_shutdown` (`tests/server_probes.rs`, run in CI on all 3 OSes):
+  - **Open `WS /api/ws` with a query running (`shutdown_with_open_websocket_probe`):** In axum 0.8,
+    upgraded WebSocket connections are detached from hyper's graceful shutdown tracker. Signalling
+    shutdown while a 250k-row `sort` query is actively running causes `serve_with_shutdown` to
+    return promptly (closing the listening socket and dropping `_watcher`), **but `handle_socket`
+    stays alive as a zombie task**: the in-flight query is **not** aborted and runs to completion
+    after shutdown returned, and a brand-new query sent afterwards on the same socket still
+    executes!
+  - **In-flight HTTP export (`shutdown_with_in_flight_http_export_probe`):** Non-upgraded streaming
+    responses stay tracked by hyper's graceful shutdown. When a client pauses reading a ~12 MB
+    streaming CSV export (`GET /api/export/{ticket}`, exceeding socket buffers),
+    `serve_with_shutdown` remains **blocked** until the client disconnects or drains the response.
 - **Action for M8-03:** Thread a `tokio::sync::watch` (or `CancellationToken`) shutdown signal
   into `handle_socket` (selecting on it in both the inbound loop and `writer_task`, aborting active
   runs and sending a WS Close frame) and into `export.rs`'s `body_stream` (ending the stream so
-  the download is marked failed and `serve_with_shutdown` finishes immediately).
+  the download is marked failed and `serve_with_shutdown` finishes immediately). Test the M8-03 fix
+  both while a WS query is actively running and while an HTTP export is actively streaming.
 
 ### 7. Cookies across multiple workspaces & browser storage
 - **Default store leaks cookies across ports:** In the live macOS probe, a non-incognito window on
   port `50749` sent `Cookie: ds_session_50747=...` from `ws-1` (non-incognito on port `50747`),
-  confirming stale cookies accumulate across launches on `127.0.0.1`.
+  confirming stale cookies accumulate across launches on `127.0.0.1` (browsers ignore the port when
+  sending cookies on a host; only the cookie *name* `ds_session_<port>` contains the port).
 - **`incognito(true)` works well:** `ws-2` used `.incognito(true)` (`WKWebsiteDataStore::nonPersistentDataStore()`)
   and its `ds_session_50748` cookie did **not** appear in the default store. Per `wry 0.58.2`:
   - **macOS (WKWebView):** fresh `WKWebsiteDataStore::nonPersistentDataStore()` per window —
@@ -170,31 +176,35 @@ OS (see [Manual checklist](#manual-checklist)).
     isolation, nothing persisted to disk.
   - **Windows (WebView2):** `controller_opts.SetIsInPrivateModeEnabled(true)` on the default
     `ICoreWebView2Environment`. Open incognito windows share one in-memory InPrivate profile until
-    all incognito windows close. Because cookies are port-scoped (`ds_session_<port>`), concurrent
-    windows do not collide, and everything clears when all workspace windows close. **Caveat for
-    M8-05:** do **not** call `clear_all_browsing_data()` when closing a single workspace window on
-    Windows, or it will wipe cookies for other still-open workspace windows in the shared InPrivate
-    profile.
+    all incognito windows close. Because browsers ignore the port when attaching cookies, two open
+    WebView2 workspace windows **do** send each other's `ds_session_<port>` cookies on requests to
+    `127.0.0.1`. That is acceptable here because: (a) both servers belong to the same DataScript
+    process and trust boundary, (b) each server ignores any cookie whose name does not match its
+    own `ds_session_<port>`, (c) nothing is written to disk, and (d) the InPrivate profile clears
+    completely once all workspace windows close, preventing unbounded multi-day accumulation.
+    **Caveat for M8-05:** do **not** call `clear_all_browsing_data()` when closing a single
+    workspace window on Windows, or it will wipe cookies for other still-open workspace windows in
+    the shared InPrivate profile.
 - **Random port vs stable port:** Keep the OS-assigned random port (`port: 0`). Theme survives
   relaunch via server prefs (`data-theme-pref`), `incognito(true)` already discards browser storage
   by design, and a stable port would still need random fallback on collision and complicate
   multi-window workspaces.
 
 ### 8. macOS cold-launch `RunEvent::Opened` vs `RunEvent::Ready`
-- Tested empirically by building `DataScript Spike.app` (with `.dsnb`/`.ds` `fileAssociations`)
-  and cold-launching via `open -n -a "DataScript Spike.app" /tmp/ds_spike_test.dsnb`:
+- Tested empirically on a single cold launch on one macOS machine by building `DataScript Spike.app`
+  (with `.dsnb`/`.ds` `fileAssociations`) and launching via
+  `open -n -a "DataScript Spike.app" /tmp/ds_spike_test.dsnb`:
   ```text
   [spike +75ms] RunEvent::Opened urls=["file:///private/tmp/ds_spike_test.dsnb"]
   [spike +179ms] RunEvent::Ready
   ```
 - `tao 0.38.0` dispatches `Event::Opened` directly from `application:openURLs:` and `RunEvent::Ready`
-  from `applicationDidFinishLaunching:`. On a cold launch from Finder/`open`, `Opened` arrives
-  **before** `Ready` (though under slower Apple Event delivery it can also arrive shortly after
-  `Ready`).
+  from `applicationDidFinishLaunching:`. On this cold launch `Opened` arrived **before** `Ready`
+  (though under slower Apple Event delivery it can also arrive shortly after `Ready`).
 - **Action for M8-05 and M8-07:** Record any `RunEvent::Opened` URLs arriving before `Ready` in a
   startup buffer; on `Ready`, if the buffer is non-empty, open those files and skip reopening last
-  workspaces; if empty, wait a brief grace window (~100–200 ms) before reopening last workspaces so
-  a late `Opened` can still win.
+  workspaces; if empty, consider waiting a brief grace window (e.g. ~100–200 ms — an unmeasured
+  heuristic, not a tested bound) before reopening last workspaces so a late `Opened` can still win.
 
 ### 9. Closing with unsaved edits (`beforeunload` & `pagehide`)
 - Tested empirically on macOS WKWebView: listeners for both `beforeunload` and `pagehide`
@@ -225,7 +235,8 @@ sudo apt-get update && sudo apt-get install -y \
 
 Notes for M8-03 / M8-09:
 - For **compile/test only** (M8-03 workspace CI without AppImage bundling), `patchelf` is only
-  needed for AppImage packaging (M8-09); keeping one shared list in `AGENTS.md` is simplest.
+  needed for AppImage packaging (M8-09); M8-03 deliberately installs and documents the full list
+  including `patchelf` so CI and `AGENTS.md` keep one shared list across M8-03 and M8-09.
 - On Ubuntu 24.04, Tauri's bundled `linuxdeploy` `strip` fails on `DT_RELR` (`.relr.dyn`) sections;
   set `NO_STRIP=true` when building `.AppImage` on Ubuntu 24.04 (M8-09 targets Ubuntu 22.04 for
   glibc compatibility, where this also avoids surprises).
@@ -240,10 +251,14 @@ SPA, ~2.34 MB JS + 53 KB CSS; MB = 10⁶ bytes, MiB = 2²⁰ bytes):
 
 | Platform | Release binary | Stripped binary | Installed / bundle | Installer | Cold start (to `DOMContentLoaded` / `#root` mount) | Source |
 |---|---|---|---|---|---|---|
-| macOS (arm64, local) | 110.68 MB (105.55 MiB) | 81.13 MB (77.38 MiB, `strip -x`) | `.app`: 105.55 MiB | `.dmg`: **28.65 MiB** (30.04 MB) | **317–370 ms** `DOMContentLoaded`, **322–375 ms** `#root` mounted (median 330 ms, 3 runs) | local release build |
+| macOS (arm64, local) | 110.68 MB (105.55 MiB) | 81.13 MB (77.38 MiB, `strip -x`) | `.app`: 105.55 MiB | `.dmg`: **28.65 MiB** (30.04 MB) | **317–370 ms** `DOMContentLoaded`, **322–375 ms** `#root` mounted (median 330 ms, 3 runs on one machine)* | local release build |
 | macOS (`macos-latest`, arm64) | 110.65 MB (105.53 MiB) | — | `.app`: 105.53 MiB | `.dmg`: **28.64 MiB** (30.03 MB) | — | CI (`48259016000`) |
 | Windows (`windows-latest`, x64) | 101.46 MB (96.76 MiB) | — | `.exe`: 101.46 MB | NSIS `.exe`: **18.29 MB** (17.44 MiB) · `.msi`: **29.54 MB** (28.17 MiB) | ⏳ manual | CI (`48259016000`) |
 | Linux (`ubuntu-latest`, x64) | 131.28 MB (125.20 MiB) | — | binary: 131.28 MB | `.deb`: **33.86 MB** (32.29 MiB) · `.AppImage`: **112.95 MB** (107.72 MiB) | ⏳ manual | CI (`48259016000`) |
+
+\*Cold-start timings are 3 runs on one macOS arm64 machine and are reported via the spike's first
+IPC call (`spike_report_probe`), which currently hits the `connect-src` CSP violation and retries
+over `postMessage`; timings will shift slightly once M8-03's CSP option lands.
 
 Packaging notes:
 - **macOS DMG in headless shells (M8-08):** Running `npx @tauri-apps/cli build` without `CI=true`
