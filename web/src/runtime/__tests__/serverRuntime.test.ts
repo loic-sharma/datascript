@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  CLIENT_ID_HEADER,
   MAX_KEEPALIVE_BODY_BYTES,
   RuntimeError,
   ServerRuntime,
@@ -1179,7 +1180,9 @@ describe("ServerRuntime — WS /api/ws streaming runs & workspace sync (M4-09)",
       (ev) => events1.push(ev),
     );
     expect(sockets).toHaveLength(1);
-    expect(sockets[0]!.url).toBe("ws://127.0.0.1:7777/api/ws");
+    expect(sockets[0]!.url).toBe(
+      `ws://127.0.0.1:7777/api/ws?clientId=${encodeURIComponent(runtime.clientId)}`,
+    );
     expect(sockets[0]!.binaryType).toBe("arraybuffer");
     expect(sockets[0]!.sent).toHaveLength(0);
 
@@ -1731,5 +1734,87 @@ describe("ServerRuntime — WS /api/ws streaming runs & workspace sync (M4-09)",
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("sends a consistent per-instance clientId on WS /api/ws and mutating file/dir HTTP requests (M4-35)", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (init?.method === "POST" && url.endsWith("/api/dir")) {
+        return jsonResponse(
+          { name: "sub", path: "sub", kind: "directory", isHidden: false },
+          201,
+        );
+      }
+      if (init?.method === "POST" && url.endsWith("/api/file")) {
+        return jsonResponse(
+          {
+            name: "a.dsnb",
+            path: "sub/a.dsnb",
+            kind: "notebook",
+            sizeBytes: 10,
+            isHidden: false,
+            version: "v1",
+          },
+          201,
+        );
+      }
+      if (init?.method === "PUT") {
+        return jsonResponse({ version: "v2" });
+      }
+      if (init?.method === "PATCH") {
+        return jsonResponse({
+          name: "b.dsnb",
+          path: "sub/b.dsnb",
+          kind: "notebook",
+          sizeBytes: 10,
+          isHidden: false,
+          version: "v2",
+        });
+      }
+      if (init?.method === "DELETE") {
+        return jsonResponse({ deleted: ["sub/b.dsnb"] });
+      }
+      return jsonResponse({ dir: "", entries: [] });
+    });
+
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      clientId: "win-test-42",
+      fetch: mockFetch,
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const unsub = runtime.subscribeWorkspace(() => {});
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]!.url).toBe("ws://127.0.0.1:7777/api/ws?clientId=win-test-42");
+
+    await runtime.createDir("sub");
+    await runtime.createFile("sub/a.dsnb", { cells: [] });
+    await runtime.writeFile("sub/a.dsnb", { cells: [] }, "v1");
+    await runtime.renameFile("sub/a.dsnb", "sub/b.dsnb");
+    await runtime.deleteFile("sub/b.dsnb");
+    await runtime.listFiles();
+
+    // All 5 mutating file/dir requests carry `X-DataScript-Client-Id: win-test-42`; GET /api/files does not.
+    for (let i = 0; i < 5; i += 1) {
+      const headers = mockFetch.mock.calls[i]![1]?.headers as Record<
+        string,
+        string
+      >;
+      expect(headers[CLIENT_ID_HEADER]).toBe("win-test-42");
+    }
+    const listHeaders = mockFetch.mock.calls[5]![1]?.headers as Record<
+      string,
+      string
+    >;
+    expect(listHeaders[CLIENT_ID_HEADER]).toBeUndefined();
+
+    unsub();
+    runtime.dispose();
   });
 });

@@ -1,6 +1,6 @@
 # M4-35 — Web UI & server: file management follow-ups
 
-**Status:** todo
+**Status:** done — Closed mid-scan cold-start sync gap with scoped folder catch-up, added per-client `clientId` WebSocket/HTTP watcher suppression for multi-window sync, improved case-only rename errors on case-insensitive filesystems, returned non-partial `409` errors when folder delete removes zero entries, and counted only newly discovered entries toward `MAX_REMAINING_REPORT_ENTRIES`.
 **Depends on:** M4-16
 **Crates:** `datascript-server`, `web/`
 **Diagnostic codes:** none
@@ -32,23 +32,24 @@ reporting.
   appeared blocking file in `remaining`.
 
 ## Acceptance criteria
-- [ ] Unit tests in `web/` covering a WebSocket opening mid-initial-scan after a directory was
+- [x] Unit tests in `web/` covering a WebSocket opening mid-initial-scan after a directory was
       already listed (verifying the catch-up rescan runs without regressing normal startup).
-- [ ] Server tests in `crates/datascript-server` covering:
-  - [ ] Two connected WebSocket clients where one renames/deletes a file and the other receives the
+- [x] Server tests in `crates/datascript-server` covering:
+  - [x] Two connected WebSocket clients where one renames/deletes a file and the other receives the
         `workspaceChanged` update (with `docs/WEB_UI_WIRE.md` updated).
-  - [ ] Case-only rename on case-insensitive filesystems returning a clear message suggesting an
+  - [x] Case-only rename on case-insensitive filesystems returning a clear message suggesting an
         intermediate name.
-  - [ ] Folder delete failing before any unlink (`deleted.is_empty()`) returning a non-partial error
+  - [x] Folder delete failing before any unlink (`deleted.is_empty()`) returning a non-partial error
         rather than `partial: true`.
-  - [ ] Partial delete on a folder with >1,000 entries still reporting a newly appeared file in
+  - [x] Partial delete on a folder with >1,000 entries still reporting a newly appeared file in
         `remaining`.
 
 ## Carried over
-- [ ] (from M4-16) Close the mid-scan cold-start gap in `web/src/workspace/useWorkspaceSync.ts` (`handleInitialWsOpen`): if `WS /api/ws` opens while the initial scan is still running, trigger a catch-up rescan when the scan finishes (optionally scoped to folders listed before the socket opened).
-- [ ] (from M4-16) Broadcast server-initiated renames and deletes to every connected WebSocket client except the client that made the request (`crates/datascript-server/src/watcher.rs`), and update `docs/WEB_UI_WIRE.md`.
-- [ ] (from M4-16) Return a clearer error message for case-only renames on macOS/Windows (`crates/datascript-server/src/path_guard.rs`) that suggests renaming via an intermediate name.
-- [ ] (from M4-16) When `delete_verified_folder_bottom_up` fails with `deleted.is_empty()` (`crates/datascript-server/src/files.rs`), return a normal error explaining that nothing was deleted and why instead of a `partial: true` response.
-- [ ] (from M4-16) In `collect_remaining_dir_entries` (`crates/datascript-server/src/files.rs`), count only newly discovered entries toward `MAX_REMAINING_REPORT_ENTRIES` so folders with >1,000 files still include the newly appeared blocking file in `remaining`.
+- [x] (from M4-16) Close the mid-scan cold-start gap in `web/src/workspace/useWorkspaceSync.ts` (`handleInitialWsOpen`): if `WS /api/ws` opens while the initial scan is still running, trigger a catch-up rescan when the scan finishes (optionally scoped to folders listed before the socket opened).
+- [x] (from M4-16) Broadcast server-initiated renames and deletes to every connected WebSocket client except the client that made the request (`crates/datascript-server/src/watcher.rs`), and update `docs/WEB_UI_WIRE.md`.
+- [x] (from M4-16) Return a clearer error message for case-only renames on macOS/Windows (`crates/datascript-server/src/path_guard.rs`) that suggests renaming via an intermediate name.
+- [x] (from M4-16) When `delete_verified_folder_bottom_up` fails with `deleted.is_empty()` (`crates/datascript-server/src/files.rs`), return a normal error explaining that nothing was deleted and why instead of a `partial: true` response.
+- [x] (from M4-16) In `collect_remaining_dir_entries` (`crates/datascript-server/src/files.rs`), count only newly discovered entries toward `MAX_REMAINING_REPORT_ENTRIES` so folders with >1,000 files still include the newly appeared blocking file in `remaining`.
 
 ## Follow-ups
+None.

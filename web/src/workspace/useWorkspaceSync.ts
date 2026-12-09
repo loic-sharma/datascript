@@ -18,6 +18,8 @@ export interface UseWorkspaceSyncOptions {
   /** Tab IDs with a UI rename currently in flight (so rescan 404s on old paths do not raise false conflicts). */
   readonly renamingTabIdsRef?: RefObject<ReadonlySet<string>>;
   readonly scanWorkspaceTree: () => Promise<void>;
+  /** Refreshes a specific set of directories (used for scoped mid-scan cold-start catch-up). */
+  readonly refreshDirs?: (dirs: readonly string[]) => Promise<void>;
   readonly refreshDirsForChanges: (
     changes: readonly WorkspaceFileChange[],
   ) => Promise<void>;
@@ -29,6 +31,19 @@ export interface UseWorkspaceSyncOptions {
    * (without double-scanning on normal startup where WS opens first; M4-09 carry-over).
    */
   readonly hasInitialScanCompleted?: () => boolean;
+  /**
+   * Returns directories already listed by an in-flight initial scan (M4-35). When `WS /api/ws`
+   * opens mid-scan after one or more folders were already listed, `useWorkspaceSync` waits for
+   * `onInitialScanFinish` and runs a catch-up refresh for those folders.
+   */
+  readonly getInitialScanListedDirs?: () => readonly string[];
+  /**
+   * Registers a callback invoked when the current in-flight initial scan settles (`true` on
+   * normal completion, `false` if superseded or failed). Returns an unsubscribe function.
+   */
+  readonly onInitialScanFinish?: (
+    listener: (completed: boolean) => void,
+  ) => () => void;
   /** Optional listener invoked on every `workspaceChanged` event (e.g. to refresh Source Schema). */
   readonly onWorkspaceChanged?: (ev: WorkspaceEvent) => void;
 }
@@ -58,23 +73,32 @@ export function useWorkspaceSync({
   saveQueues,
   renamingTabIdsRef,
   scanWorkspaceTree,
+  refreshDirs,
   refreshDirsForChanges,
   triggerImmediateCheck,
   hasInitialScanCompleted,
+  getInitialScanListedDirs,
+  onInitialScanFinish,
   onWorkspaceChanged,
 }: UseWorkspaceSyncOptions): void {
   const callbacksRef = useRef({
     scanWorkspaceTree,
+    refreshDirs,
     refreshDirsForChanges,
     triggerImmediateCheck,
     hasInitialScanCompleted,
+    getInitialScanListedDirs,
+    onInitialScanFinish,
     onWorkspaceChanged,
   });
   callbacksRef.current = {
     scanWorkspaceTree,
+    refreshDirs,
     refreshDirsForChanges,
     triggerImmediateCheck,
     hasInitialScanCompleted,
+    getInitialScanListedDirs,
+    onInitialScanFinish,
     onWorkspaceChanged,
   };
 
@@ -85,18 +109,45 @@ export function useWorkspaceSync({
 
     let active = true;
     let handledInitialOpen = false;
+    let cancelPendingCatchUp: (() => void) | undefined;
 
     const handleInitialWsOpen = () => {
       if (!active || handledInitialOpen) {
         return;
       }
       handledInitialOpen = true;
-      // Only rescan when the initial `GET /api/files` tree scan already completed BEFORE
-      // `WS /api/ws` finished opening, closing the cold-start race without double-scanning on
-      // normal startup (M4-09 carry-over).
+      // Case 1: initial `GET /api/files` tree scan already completed BEFORE `WS /api/ws` finished
+      // opening (M4-09 carry-over) -> trigger one immediate catch-up rescan.
       if (callbacksRef.current.hasInitialScanCompleted?.()) {
         void callbacksRef.current.scanWorkspaceTree();
         callbacksRef.current.triggerImmediateCheck(activeTabIdRef.current);
+        return;
+      }
+      // Case 2: `WS /api/ws` opened mid-initial-scan AFTER one or more directories were already
+      // listed (M4-35) -> wait for the initial scan to finish, then catch up those folders so any
+      // file created between listing them and opening the socket is never missed (without double-
+      // scanning on normal startup where no directory was listed yet).
+      const listedBeforeOpen =
+        callbacksRef.current.getInitialScanListedDirs?.() ?? [];
+      if (
+        listedBeforeOpen.length > 0 &&
+        callbacksRef.current.onInitialScanFinish
+      ) {
+        const dirsSnapshot = [...listedBeforeOpen];
+        cancelPendingCatchUp = callbacksRef.current.onInitialScanFinish(
+          (completed) => {
+            cancelPendingCatchUp = undefined;
+            if (!active || !completed) {
+              return;
+            }
+            if (callbacksRef.current.refreshDirs) {
+              void callbacksRef.current.refreshDirs(dirsSnapshot);
+            } else {
+              void callbacksRef.current.scanWorkspaceTree();
+            }
+            callbacksRef.current.triggerImmediateCheck(activeTabIdRef.current);
+          },
+        );
       }
     };
 
@@ -193,7 +244,11 @@ export function useWorkspaceSync({
           continue;
         }
         openPaths.add(tab.path);
-        const match = changeByPath.get(tab.path);
+        const match =
+          changeByPath.get(tab.path) ??
+          ev.changes.find(
+            (c) => c.kind === "removed" && tab.path!.startsWith(`${c.path}/`),
+          );
         if (!match || tab.loading) {
           continue;
         }
@@ -225,6 +280,8 @@ export function useWorkspaceSync({
     });
     return () => {
       active = false;
+      cancelPendingCatchUp?.();
+      cancelPendingCatchUp = undefined;
       unsubscribe();
     };
   }, [runtime, enabled, tabsRef, activeTabIdRef, saveQueues, renamingTabIdsRef]);

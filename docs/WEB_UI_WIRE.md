@@ -128,6 +128,11 @@ Plain error envelope for HTTP-level errors (`400`, `401`, `403`, `404`, `409`, `
   one).
 - **Every mutating HTTP route** (`POST`, `PUT`, `PATCH`, `DELETE`) and **`WS /api/ws`** also require
   exactly one `Origin` header matching `http://127.0.0.1:<port>` (`403 Forbidden` otherwise).
+- **Per-window client identity (`M4-35`):** browser windows may pass a random per-window ASCII
+  identifier (`[A-Za-z0-9._-]`, up to 128 bytes) as `?clientId=<id>` on `WS /api/ws` and as
+  `X-DataScript-Client-Id: <id>` on mutating `/api/file` and `/api/dir` requests. The server
+  broadcasts those mutations to every connected WebSocket client *except* the originating client so
+  other open browser windows stay synchronized without self-echoes.
 
 | Endpoint | Request | Response (`200` / `201`) |
 |---|---|---|
@@ -140,8 +145,8 @@ Plain error envelope for HTTP-level errors (`400`, `401`, `403`, `404`, `409`, `
 | `POST /api/file` | `{ path, cells? \| text? }` (`.dsnb` or `.ds` only; `403` for all other extensions; JSON body up to `MAX_DOCUMENT_JSON_BODY_BYTES` = 33 MiB and serialized file up to `MAX_EDITABLE_FILE_BYTES` = 16 MiB, `413` JSON `ApiError` above) | `201 Created` with `FileEntry` including initial `version` |
 | `PUT /api/file` | `{ path, expectedVersion, cells? \| text? }` (`.dsnb`, `.ds`, or existing writable UTF-8 text/Markdown file; `403` for data files or hidden/clutter/Unix-executable text/Markdown files, `400` for NUL bytes in body, `413` JSON `ApiError` above `MAX_DOCUMENT_JSON_BODY_BYTES` = 33 MiB or `MAX_EDITABLE_FILE_BYTES` = 16 MiB, `422` if on-disk file is invalid UTF-8 or has NUL bytes, `428` without `expectedVersion`, `409` on external edit, idempotent `200` if disk matches; preserves dominant line ending and leading UTF-8 BOM) | `{ version }` |
 | `POST /api/dir` | `{ path }` (relative path inside workspace root; `403` for symlink/escape, `404` if parent missing, `409` if path already exists; M4-16) | `201 Created` with `FileEntry` (`kind: "directory"`) |
-| `PATCH /api/file` | `{ from, to }` (renames/moves a `.dsnb`/`.ds` file or safe folder containing only `.dsnb`/`.ds`, nested safe subfolders, and OS clutter; atomic no-clobber via `rustix` `RENAME_NOREPLACE`/`RENAME_EXCL` on Unix and `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows, `hard_link` fallback for files only; `400` for identical paths or moving a folder into itself, `403` for symlinks, data/non-`.dsnb`/`.ds` files, or folders containing disallowed files/symlinks, `404` if missing, `409` if `to` exists, `422` if filesystem lacks safe no-replace support; M4-16) | `FileEntry` for `to` (includes `version` for files) |
-| `DELETE /api/file?path=` | query param `path` (deletes a `.dsnb`/`.ds` file or safe folder via two-phase verify-then-delete bottom-up without `remove_dir_all`; `403` for symlinks, non-`.dsnb`/`.ds` files, or folders containing symlinks or files other than `.dsnb`/`.ds` and OS clutter naming the first blocking path, `404` if missing, `409` `PartialDeleteError` `{ error, partial: true, deleted, remaining }` if a concurrent change stops deletion mid-way; M4-16) | `{ deleted: string[] }` |
+| `PATCH /api/file` | `{ from, to }` (renames/moves a `.dsnb`/`.ds` file or safe folder containing only `.dsnb`/`.ds`, nested safe subfolders, and OS clutter; atomic no-clobber via `rustix` `RENAME_NOREPLACE`/`RENAME_EXCL` on Unix and `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows, `hard_link` fallback for files only; `400` for identical paths or moving a folder into itself, `403` for symlinks, data/non-`.dsnb`/`.ds` files, or folders containing disallowed files/symlinks, `404` if missing, `409` if `to` exists — with a dedicated case-only message suggesting an intermediate name on case-insensitive filesystems, `422` if filesystem lacks safe no-replace support; M4-16, M4-35) | `FileEntry` for `to` (includes `version` for files) |
+| `DELETE /api/file?path=` | query param `path` (deletes a `.dsnb`/`.ds` file or safe folder via two-phase verify-then-delete bottom-up without `remove_dir_all`; `403` for symlinks, non-`.dsnb`/`.ds` files, or folders containing symlinks or files other than `.dsnb`/`.ds` and OS clutter naming the first blocking path, `404` if missing, `409` `ApiError` if a concurrent change stops deletion before anything is removed, `409` `PartialDeleteError` `{ error, partial: true, deleted, remaining }` if stopped mid-way after deleting at least one entry; M4-16, M4-35) | `{ deleted: string[] }` |
 | `POST /api/complete` | `{ path?, cells, targetCellIndex, offset }` (`offset` in UTF-16 code units inside the target DataScript cell; JSON body up to `MAX_DOCUMENT_JSON_BODY_BYTES`; `400` if `targetCellIndex` is out of bounds or not DataScript) | `{ from, to, items: [{ label, kind, detail?, documentation?, insertText?, snippet?, retrigger? }] }` (`from`/`to` UTF-16 offsets in the target cell; `kind`: `"column" \| "property" \| "value" \| "table" \| "variable" \| "function" \| "operator" \| "keyword" \| "file" \| "folder"`; files sandboxed to workspace root, D-016) |
 | `POST /api/hover` | `{ path?, cells, targetCellIndex, offset }` | `{ contents, span?: CellUtf16Span } \| null` (`contents` is Markdown) |
 | `POST /api/signature-help` | `{ path?, cells, targetCellIndex, offset }` | `{ signatures: [{ label, documentation?, parameters: [{ label, start, end }], activeParameter? }], activeSignature, activeParameter? } \| null` (`start`/`end` are UTF-16 offsets inside `signature.label`) |
@@ -166,7 +171,9 @@ A single WebSocket connection per browser tab multiplexes:
 
 ### Handshake
 
-- URL: `ws://127.0.0.1:<port>/api/ws`
+- URL: `ws://127.0.0.1:<port>/api/ws` (optional query parameter `?clientId=<id>`, ASCII
+  `[A-Za-z0-9._-]`, up to 128 bytes, matching `X-DataScript-Client-Id` on mutating HTTP requests
+  for per-client suppression in multi-window setups)
 - Required headers:
   - `Cookie: ds_session_<port>=<session_id>` (missing/invalid → `401 Unauthorized`)
   - `Origin: http://127.0.0.1:<port>` (missing/mismatched/duplicate → `403 Forbidden`)
@@ -458,11 +465,16 @@ externally. The server automatically invalidates `Session`'s schema cache before
 - `rescan` *(optional boolean, omitted when `false`)*: `true` when the OS watcher overflowed or a
   slow WebSocket client lagged past the broadcast buffer; clients should refresh their file tree
   and re-check open files.
-- **Server-mutation suppression:** events caused by `PUT /api/file`, `POST /api/file`,
-  `POST /api/dir`, `PATCH /api/file`, and `DELETE /api/file` (temporary `.ds-tmp-*` files, parent
-  directory metadata updates, saved/renamed files whose on-disk `version` matches the server's last
-  written version under the per-path lock, and server-recorded directory creations and removals) are
-  dropped and never broadcast.
+- **Per-client server-mutation suppression (M4-35):** OS file-watcher events caused by `PUT /api/file`,
+  `POST /api/file`, `POST /api/dir`, `PATCH /api/file`, and `DELETE /api/file` (temporary
+  `.ds-tmp-*` files, parent directory metadata updates, saved/renamed files whose on-disk `version`
+  matches the server's last written version under the per-path lock, and server-recorded directory
+  creations and removals) are suppressed so the OS watcher never emits duplicate or external events
+  for them. Instead, when a mutating file/dir request commits, the server broadcasts the resulting
+  `workspaceChanged` update to every connected `WS /api/ws` client whose `?clientId=` differs from
+  the request's `X-DataScript-Client-Id` header (suppressing the originating client, or all unnamed
+  clients when neither header nor query param is sent). External disk changes are always broadcast
+  to every connected client.
 
 #### `exportFailed`
 

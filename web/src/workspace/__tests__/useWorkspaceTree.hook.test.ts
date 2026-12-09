@@ -220,4 +220,43 @@ describe("useWorkspaceTree (renderHook)", () => {
       result.current.entriesByDir["renamed/sub"]?.map((e) => e.path),
     ).toEqual(["renamed/sub/a.csv"]);
   });
+
+  it("does not request removed directories when refreshDirsForChanges receives folder and child removals (M4-35)", async () => {
+    let deleted = false;
+    const listFiles = vi.fn(async (dir = ""): Promise<FileEntry[]> => {
+      if (!deleted) {
+        if (dir === "") return [dirEntry("shared_dir")];
+        if (dir === "shared_dir") return [dirEntry("shared_dir/sub")];
+        if (dir === "shared_dir/sub") return [dataEntry("shared_dir/sub/a.csv")];
+        return [];
+      }
+      if (dir === "") return [];
+      throw new Error(`unexpected listFiles on removed dir: ${dir}`);
+    });
+
+    const runtime = createMockRuntime({ listFiles });
+    const { result } = renderHook(
+      () => useWorkspaceTree({ runtime, showToast: vi.fn() }),
+      { reactStrictMode: true },
+    );
+
+    await act(async () => {
+      await result.current.scanWorkspaceTree();
+    });
+    listFiles.mockClear();
+
+    deleted = true;
+    await act(async () => {
+      await result.current.refreshDirsForChanges([
+        { path: "shared_dir", kind: "removed" },
+        { path: "shared_dir/sub", kind: "removed" },
+        { path: "shared_dir/sub/a.csv", kind: "removed" },
+      ]);
+    });
+
+    expect(listFiles).toHaveBeenCalledTimes(1);
+    expect(listFiles).toHaveBeenCalledWith("", { includeHidden: false });
+    expect(result.current.entriesByDir["shared_dir"]).toBeUndefined();
+    expect(result.current.entriesByDir["shared_dir/sub"]).toBeUndefined();
+  });
 });

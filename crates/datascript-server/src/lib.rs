@@ -56,7 +56,7 @@ pub use ide::{
 };
 pub use path_guard::{FileEntryKind, WorkspaceFileKind};
 pub use prefs::{DEFAULT_ROW_LIMIT, PrefsPatch, Theme, WorkspacePrefs};
-pub use watcher::{FileChangeKind, WorkspaceChangedEvent, WorkspaceFileChange};
+pub use watcher::{CLIENT_ID_HEADER, FileChangeKind, WorkspaceChangedEvent, WorkspaceFileChange};
 pub use ws::{
     MAX_CONCURRENT_RUNS, RunMode, WsBatchHeader, WsClientMessage, WsRunRequest, WsServerMessage,
     decode_batch_frame, encode_batch_frame,
@@ -132,7 +132,7 @@ pub(crate) struct AppState {
     pub(crate) prefs: prefs::PrefsStore,
     pub(crate) files: files::WorkspaceFiles,
     pub(crate) exports: export::ExportStore,
-    pub(crate) workspace_events: broadcast::Sender<WorkspaceChangedEvent>,
+    pub(crate) workspace_events: broadcast::Sender<watcher::BroadcastWorkspaceEvent>,
     pub(crate) export_events: broadcast::Sender<export::RoutedExportFailed>,
 }
 

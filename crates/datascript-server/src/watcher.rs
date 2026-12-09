@@ -1,10 +1,14 @@
-//! Workspace file watcher and schema-cache invalidation (WEB_UI.md §2, §4.1, §6; M4-10).
+//! Workspace file watcher and schema-cache invalidation (WEB_UI.md §2, §4.1, §6; M4-10, M4-35).
 //!
 //! Recursively watches the canonical workspace root with [`notify`], coalesces bursts of OS
 //! events, invalidates [`Session`]'s schema cache on external file changes, and broadcasts
 //! [`WorkspaceChangedEvent`]s to connected `WS /api/ws` clients.
 //!
-//! Server-initiated saves (`PUT /api/file` and `POST /api/file`, M4-20) are suppressed:
+//! OS watcher events caused by server HTTP mutations (`PUT /api/file`, `POST /api/file`,
+//! `POST /api/dir`, `PATCH /api/file`, `DELETE /api/file`) are suppressed here so the OS watcher
+//! never emits duplicate external notifications for them; instead, committed HTTP mutations
+//! broadcast directly via [`BroadcastWorkspaceEvent::server_mutation`] to every connected WS
+//! client whose `?clientId=` differs from the request's `X-DataScript-Client-Id` header:
 //! 1. Temporary `.ds-tmp-*` files created during atomic saves are ignored.
 //! 2. Directory `Modify` events that are not renames (e.g. parent-directory mtime bumps caused by
 //!    temp-file renames) are ignored.
@@ -21,6 +25,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::http::HeaderMap;
 use futures::stream::{self, StreamExt};
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -55,8 +60,111 @@ const MAX_CONCURRENT_WATCH_EVALS: usize = 4;
 /// events from `rm -rf venv` are still suppressed after `pyvenv.cfg` is deleted.
 const VENV_REMOVAL_GRACE: Duration = Duration::from_secs(2);
 
-/// Broadcast channel capacity for [`WorkspaceChangedEvent`]s delivered to WebSocket clients.
+/// Broadcast channel capacity for [`BroadcastWorkspaceEvent`]s delivered to WebSocket clients.
 pub(crate) const WORKSPACE_EVENTS_CAPACITY: usize = 64;
+
+/// HTTP request header identifying the originating browser window/client on mutating `/api/file`
+/// and `/api/dir` routes so `WS /api/ws` suppresses self-echoes for that client while broadcasting
+/// workspace changes to every other connected window (M4-35).
+pub const CLIENT_ID_HEADER: &str = "x-datascript-client-id";
+
+/// Maximum accepted byte length for a client identifier (`?clientId=` / `X-DataScript-Client-Id`).
+const MAX_CLIENT_ID_LEN: usize = 128;
+
+/// Validates and normalizes a client identifier (`?clientId=` on `WS /api/ws` or
+/// `X-DataScript-Client-Id` on mutating file/dir HTTP routes).
+///
+/// Accepts non-empty ASCII identifiers up to 128 bytes composed of `[A-Za-z0-9._-]`; empty or
+/// malformed values are treated as absent (`None`).
+pub(crate) fn normalize_client_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_CLIENT_ID_LEN {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Extracts and validates the optional [`CLIENT_ID_HEADER`] from an HTTP request's headers.
+pub(crate) fn extract_client_id(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(CLIENT_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(normalize_client_id)
+}
+
+/// Origin of a broadcast workspace change, determining which `WS /api/ws` connections receive it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BroadcastOrigin {
+    /// External filesystem change observed by the OS watcher: delivered to every connected client.
+    External,
+    /// Server HTTP mutation initiated by `origin_client_id` (`X-DataScript-Client-Id`, or `None`
+    /// when omitted): suppressed for any WS client with the matching `?clientId=` and delivered to
+    /// every other connected client.
+    ServerMutation { origin_client_id: Option<String> },
+}
+
+/// Internal broadcast envelope carried on `AppState::workspace_events`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BroadcastWorkspaceEvent {
+    pub(crate) event: WorkspaceChangedEvent,
+    pub(crate) origin: BroadcastOrigin,
+}
+
+impl BroadcastWorkspaceEvent {
+    pub(crate) fn external(event: WorkspaceChangedEvent) -> Self {
+        Self {
+            event,
+            origin: BroadcastOrigin::External,
+        }
+    }
+
+    pub(crate) fn server_mutation(
+        mut changes: Vec<WorkspaceFileChange>,
+        origin_client_id: Option<String>,
+    ) -> Option<Self> {
+        if changes.is_empty() {
+            return None;
+        }
+        changes.sort_by(|a, b| a.path.cmp(&b.path));
+        changes.dedup_by(|a, b| a.path == b.path);
+        let event = if changes.len() > MAX_BATCH_PATHS {
+            WorkspaceChangedEvent {
+                changes: Vec::new(),
+                rescan: true,
+            }
+        } else {
+            WorkspaceChangedEvent {
+                changes,
+                rescan: false,
+            }
+        };
+        Some(Self {
+            event,
+            origin: BroadcastOrigin::ServerMutation { origin_client_id },
+        })
+    }
+
+    /// Filters this broadcast for one WebSocket client (`ws_client_id`), returning `None` when the
+    /// event originated from that same client.
+    pub(crate) fn for_client(&self, ws_client_id: Option<&str>) -> Option<WorkspaceChangedEvent> {
+        match &self.origin {
+            BroadcastOrigin::External => Some(self.event.clone()),
+            BroadcastOrigin::ServerMutation { origin_client_id } => {
+                if origin_client_id.as_deref() == ws_client_id {
+                    None
+                } else {
+                    Some(self.event.clone())
+                }
+            }
+        }
+    }
+}
 
 /// What happened to a workspace path on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -86,7 +194,8 @@ pub struct WorkspaceFileChange {
     pub version: Option<String>,
 }
 
-/// Broadcast payload emitted over `WS /api/ws` when workspace files change externally.
+/// Broadcast payload emitted over `WS /api/ws` when workspace files change externally or via
+/// another browser window's server mutation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceChangedEvent {
@@ -483,10 +592,12 @@ async fn flush_batch(
     }
 
     if !changes.is_empty() || was_rescan {
-        let _ = state.workspace_events.send(WorkspaceChangedEvent {
-            changes,
-            rescan: was_rescan,
-        });
+        let _ = state
+            .workspace_events
+            .send(BroadcastWorkspaceEvent::external(WorkspaceChangedEvent {
+                changes,
+                rescan: was_rescan,
+            }));
     }
 }
 
@@ -801,8 +912,8 @@ fn read_editable_version(
     Some(compute_file_version(&meta, &bytes))
 }
 
-/// Creates the shared broadcast channel for [`WorkspaceChangedEvent`]s.
-pub(crate) fn channel() -> broadcast::Sender<WorkspaceChangedEvent> {
+/// Creates the shared broadcast channel for [`BroadcastWorkspaceEvent`]s.
+pub(crate) fn channel() -> broadcast::Sender<BroadcastWorkspaceEvent> {
     let (tx, _) = broadcast::channel(WORKSPACE_EVENTS_CAPACITY);
     tx
 }
@@ -1231,7 +1342,9 @@ mod tests {
         let mut rescan = false;
         flush_batch(&state, &mut pending, &mut rescan).await;
 
-        let event = rx.try_recv().expect("expected WorkspaceChangedEvent");
+        let broadcast = rx.try_recv().expect("expected BroadcastWorkspaceEvent");
+        assert_eq!(broadcast.origin, BroadcastOrigin::External);
+        let event = broadcast.event;
         assert!(!event.rescan);
 
         // Strictly sorted by path.
@@ -1285,5 +1398,72 @@ mod tests {
             );
             assert_eq!(change.version.as_deref(), Some(expected.as_str()), "{rel}");
         }
+    }
+
+    #[test]
+    fn normalize_client_id_validates_format_and_length() {
+        assert_eq!(normalize_client_id("client-1"), Some("client-1".into()));
+        assert_eq!(normalize_client_id("  win_A.01  "), Some("win_A.01".into()));
+        assert_eq!(normalize_client_id(""), None);
+        assert_eq!(normalize_client_id("   "), None);
+        assert_eq!(normalize_client_id("bad id"), None);
+        assert_eq!(normalize_client_id("bad/id"), None);
+        assert_eq!(
+            normalize_client_id(&"a".repeat(MAX_CLIENT_ID_LEN)),
+            Some("a".repeat(MAX_CLIENT_ID_LEN))
+        );
+        assert_eq!(
+            normalize_client_id(&"a".repeat(MAX_CLIENT_ID_LEN + 1)),
+            None
+        );
+    }
+
+    #[test]
+    fn broadcast_workspace_event_filters_only_originating_client() {
+        let change = WorkspaceFileChange {
+            path: "sales.dsnb".into(),
+            kind: FileChangeKind::Removed,
+            version: None,
+        };
+
+        // External disk changes are delivered to every client (named or unnamed).
+        let external = BroadcastWorkspaceEvent::external(WorkspaceChangedEvent {
+            changes: vec![change.clone()],
+            rescan: false,
+        });
+        assert!(external.for_client(Some("win-a")).is_some());
+        assert!(external.for_client(Some("win-b")).is_some());
+        assert!(external.for_client(None).is_some());
+
+        // Server mutation from `win-a` is suppressed only for `win-a`, delivered to `win-b` and
+        // unnamed sockets.
+        let from_a =
+            BroadcastWorkspaceEvent::server_mutation(vec![change.clone()], Some("win-a".into()))
+                .unwrap();
+        assert!(from_a.for_client(Some("win-a")).is_none());
+        assert!(from_a.for_client(Some("win-b")).is_some());
+        assert!(from_a.for_client(None).is_some());
+
+        // Headerless server mutation (`origin = None`) stays suppressed for unnamed sockets
+        // (preserving legacy single-client tests) while notifying named browser windows.
+        let unnamed = BroadcastWorkspaceEvent::server_mutation(vec![change], None).unwrap();
+        assert!(unnamed.for_client(None).is_none());
+        assert!(unnamed.for_client(Some("win-a")).is_some());
+
+        // Large server mutations exceeding `MAX_BATCH_PATHS` collapse to `rescan: true` while
+        // preserving per-client suppression for the originating window.
+        let huge_changes: Vec<WorkspaceFileChange> = (0..=MAX_BATCH_PATHS)
+            .map(|i| WorkspaceFileChange {
+                path: format!("bulk/f_{i:04}.dsnb"),
+                kind: FileChangeKind::Removed,
+                version: None,
+            })
+            .collect();
+        let huge =
+            BroadcastWorkspaceEvent::server_mutation(huge_changes, Some("win-a".into())).unwrap();
+        assert!(huge.for_client(Some("win-a")).is_none());
+        let for_b = huge.for_client(Some("win-b")).unwrap();
+        assert!(for_b.rescan);
+        assert!(for_b.changes.is_empty());
     }
 }
