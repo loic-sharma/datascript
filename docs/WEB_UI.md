@@ -207,7 +207,7 @@ A `.dsnb` file is a sequence of cells parsed from and serialized to UTF-8 Markdo
 - **External-change protection**: Writes carry the last-known file `version` (etag from mtime +
   content hash). If the file changed on disk (e.g. edited in VS Code or switched by `git checkout`),
   auto-save pauses and displays a non-destructive banner (`Reload from disk` / `Overwrite disk`).
-- **Per-client suppression & multi-window sync (D-080)**: every server mutation
+- **Per-client suppression & multi-window sync (D-081)**: every server mutation
   (`PUT`/`POST`/`PATCH`/`DELETE` on `/api/file` and `/api/dir`) fires an OS file-watch event. The
   server remembers the paths and versions it wrote so the OS watcher suppresses duplicate
   filesystem notifications, and broadcasts each committed server mutation directly over `/api/ws` to

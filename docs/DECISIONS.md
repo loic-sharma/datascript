@@ -1882,7 +1882,7 @@ them with hyphens, as KQL does. *(Maintainer, 2026-12-05, before M2-43 started.)
 - **Unchanged from D-077.** The `startswith`/`endswith` old-name errors, function renames, method
   calls, and every name that is not a pipe operator.
 
-### D-080 — Per-client watcher suppression for multi-window Web UI sync (M4-35)
+### D-081 — Per-client watcher suppression for multi-window Web UI sync (M4-35)
 **Accepted.** Committed server-side file and folder mutations (`PUT`/`POST`/`PATCH`/`DELETE` on
 `/api/file` and `/api/dir`) are broadcast over `/api/ws` as `workspaceChanged` events to every
 connected client *except* the originating client, rather than being dropped globally.
