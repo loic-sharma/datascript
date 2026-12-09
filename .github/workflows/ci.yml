@@ -168,9 +168,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack
-      - uses: browser-actions/setup-chrome@v2
-        with:
-          install-chromedriver: true
       - run: sudo apt-get update && sudo apt-get install -y clang llvm brotli
       # Ubuntu 24.04's apt `binaryen` is 108 (2022), too old for Rust 1.94 / wasm-bindgen output.
       - name: Install Binaryen (wasm-opt)
@@ -186,6 +183,8 @@ jobs:
           tar -xzf "$tarball" -C "${RUNNER_TEMP}"
           rm -f "$tarball"
           echo "${RUNNER_TEMP}/binaryen-${BINARYEN_VERSION}/bin" >> "${GITHUB_PATH}"
+      # ubuntu-latest ships a matched Google Chrome + ChromeDriver pair; avoid setup-chrome, which
+      # puts a newer chromedriver on PATH while ChromeDriver still launches /opt/google/chrome/chrome.
       - name: Run headless Chrome tests (datascript-wasm-compiler)
         run: wasm-pack test --headless --chrome crates/datascript-wasm-compiler
       - name: Run headless Chrome tests (datascript-wasm-engine)
