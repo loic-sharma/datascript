@@ -98,9 +98,8 @@ What works today (`FileTreePane.tsx`):
   does nothing) and `ArrowLeft` moves to the visible parent folder (else does nothing). Neither
   changes which folders are expanded.
 - **Attached Tables section**: its rows join the same arrow, `Home`/`End`, `PageUp`/`PageDown` and
-  type-ahead sequence
-  after the files. `Enter` inserts the table (as today). **Behavior change:** `Space` selects it and
-  shows its Source Schema (today it inserts), matching data files.
+  type-ahead sequence after the files. `Enter` inserts the table (as today). **Behavior change:**
+  `Space` selects it and shows its Source Schema (today it inserts), matching data files.
 - **Getting to and from the tree**:
   - A new shortcut, **Focus File Explorer**: `Cmd+Shift+E` / `Ctrl+Shift+E` (VS Code's binding),
     matched with `matchesShortcutLetter(event, "e", "KeyE")` like `Cmd/Ctrl+K` and `Cmd/Ctrl+P`. It
@@ -135,8 +134,9 @@ What works today (`FileTreePane.tsx`):
     label, and keep the visible heading out of the tree's children (or split into two trees that
     share one roving focus). Pick one and note it.
   - When workspace files are disabled and only Attached Tables rows exist, the tree is still one
-    `Tab` stop. The focus ring
-  stays visible (DESIGN.md focus style) and looks different from the selected/active styling.
+    `Tab` stop.
+  - The focus ring stays visible (DESIGN.md focus style) and looks different from the
+    selected/active styling.
 - Keep the key handling in a small, pure helper (e.g. `web/src/workspace/treeKeyboard.ts` that
   takes the flat visible-row list and the focused path and returns the next focus target or action)
   so it can be unit-tested without the DOM.

@@ -256,7 +256,7 @@ parallel with M4-15. M4-26, M4-27 and M4-28 all edit `useOpenTabs.ts` (plus `Wor
 for wiring) and `FileTreePane.tsx`, as do M4-15, M4-32, M4-09 and M4-16 (which also edits
 `useWorkspaceTree.ts`), so run them one at a time with each other and with those. M4-36 (File
 Explorer keyboard navigation, planned 2026-12-08) also edits `FileTreePane.tsx`, `TreeRow.tsx`,
-`WorkspaceShell.tsx` and `useGlobalShortcuts.ts`, so run it one at a time with M4-26, M4-27 and
+`WorkspaceShell.tsx`, `useGlobalShortcuts.ts` and `useOpenTabs.ts`, so run it one at a time with M4-26, M4-27 and
 M4-28. M4-25 and M4-28
 both record a decision; whichever lands second takes the next free D-number.
 
