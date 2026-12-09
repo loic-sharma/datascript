@@ -14,8 +14,11 @@ window that closes and stops its server straight away can skip both.
 ## Scope
 - **Closing with unsaved work:** intercept `WindowEvent::CloseRequested` (and app quit) and don't
   stop the server straight away. Ask the page to flush its pending saves and, for a dirty
-  Scratchpad, to confirm with an in-app dialog; close the window and stop the server once the page
-  answers or a timeout passes. This adds a close-requested event the page answers to `runtime.host`.
+  Scratchpad, to confirm with an in-app dialog. **Two phases:** a short timeout waits only for the
+  page to acknowledge and flush; if the page answers that a confirmation dialog is open, the timeout
+  is cancelled and Rust waits for the user's Cancel or Discard however long it takes. Only a page
+  that never acknowledges (hung or crashed) is closed by the timeout. Then close the window and
+  stop the server. This adds a close-requested event the page answers to `runtime.host`.
   It extends M8-06's `runtime.host` object. Use what M8-01 found about `pagehide` and
   `beforeunload`.
 - **Files that can't be flushed:** `flushPendingSaveQueues` (`useSaveQueues.ts`) skips files in
@@ -25,8 +28,11 @@ window that closes and stops its server straight away can skip both.
   prompt. Don't call `preventDefault()` in `beforeunload` when `runtime.host` exists, and close the
   window with `destroy()` once the user has confirmed, so WebView2/WebKitGTK never show a second
   "Leave site?" dialog.
-- Quitting the app (Cmd+Q, the last window on Windows/Linux, OS shutdown where Tauri reports it)
-  runs the same handshake for every open workspace window.
+- **Quitting the app** (Cmd+Q, the last window on Windows/Linux, OS shutdown where Tauri reports
+  it): intercept `RunEvent::ExitRequested` with `api.prevent_exit()`, run the handshake for every
+  workspace window (focusing any window that shows a dialog), and call `app.exit(0)` only if none
+  was cancelled. M8-16 uses a custom Quit menu item for this, because Tauri's predefined Quit
+  calls the native terminate and can skip the handshake.
 - The dirty-Scratchpad dialog is an in-app dialog built from M4-22's components and meets
   [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes.
 - `ds ui` keeps its `pagehide`/`beforeunload` behaviour unchanged.
@@ -36,7 +42,8 @@ window that closes and stops its server straight away can skip both.
       manual check written up).
 - [ ] Closing with a dirty Scratchpad, or with a file in `conflict` or `error`, asks first; Cancel
       keeps the window open, Discard closes it. Only one dialog appears.
-- [ ] A page that never answers is closed after the timeout, and its server stops.
+- [ ] A page that never answers is closed after the timeout, and its server stops; a page showing
+      the confirmation dialog is never closed by the timeout.
 - [ ] Unit tests in `web/` for the close hook, with and without `runtime.host`.
 
 ## Follow-ups

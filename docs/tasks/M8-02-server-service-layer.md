@@ -30,11 +30,12 @@ are split out to M8-15, which builds on this task.
   the service.
 - Public API: export the service type and its request/response types from `lib.rs` with doc
   comments, so `datascript-desktop` can call them later. Keep the existing `pub use`s.
-- Add a short note to ARCHITECTURE.md (local server section) describing the two layers.
+- Describe the two layers in ARCHITECTURE.md (the local web UI row under "Frontends", or a short
+  new subsection there).
 
 ## Constraints
 - Do not run in parallel with other tasks that edit `datascript-server` handlers or `ws.rs`
-  (today M4-07, M4-14, M4-35, M3-11).
+  (today M4-07, M4-14, M4-35, M3-11, and M8-03, M8-06, M8-07, which also change it).
 - If this turns out too large for one session, split it at the start (e.g. `files.rs` first, then
   `api.rs` and `ide.rs`) and add the new task to the index.
 - No behaviour change. If a test has to change, explain why in the PR.

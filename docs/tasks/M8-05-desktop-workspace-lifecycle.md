@@ -10,7 +10,9 @@ Let a user open the app without a terminal: pick a folder, reopen recent ones, a
 workspaces open at once, each in its own window with its own server.
 
 ## Scope
-- **Welcome window** shown when the app starts with no folder: "Open folder…" (native picker,
+- **Welcome window** (label `welcome`, matching M8-03's capability file) shown when the app starts
+  with no folder. It gets the same navigation lockdown as workspace windows (only its own bundled
+  page; nothing dropped on it can navigate it). Contents: "Open folder…" (native picker,
   `tauri-plugin-dialog`), a recent-workspaces list (name, path, last opened; remove from list), and
   a clear message for a recent folder that no longer exists. Build it as a small separate entry in
   `web/` that follows M4-22's design system, loaded from the app's bundled assets so its native
@@ -29,9 +31,15 @@ workspaces open at once, each in its own window with its own server.
   window. Closing a workspace window stops its server (M8-14 later makes that wait for pending
   saves); closing the last one returns to the welcome
   window (Windows/Linux) or keeps the app running with no window (macOS convention). On macOS,
-  handle `RunEvent::Reopen` (clicking the Dock icon) by showing the welcome window, so the user is
-  never left with no window and, before M8-16, no menu to open one.
+  handle `RunEvent::Reopen` (clicking the Dock icon) by showing the welcome window when no window
+  is visible (`!has_visible_windows`), so the user is never left with no window and, before M8-16,
+  no menu to open one. Keeping the app alive with no window needs `api.prevent_exit()` on
+  `RunEvent::ExitRequested` when `code` is `None` (macOS only).
 - Reopen the last workspaces on launch (on by default; a setting to turn it off can come later).
+  Not when the app was launched with an explicit folder argument (M8-03, used by M8-11's tests).
+  On macOS a double-clicked file arrives as `RunEvent::Opened` after `setup()`, not in the
+  arguments, so decide whether to reopen only once that event has had its chance (e.g. after the
+  first `RunEvent::Ready`/`Resumed`), not inside `setup()`.
   Not when the app was launched to open a file (M8-07): then only that file's workspace opens.
   A folder that no longer exists is skipped (and marked in the recent list), not treated as a
   fatal startup error; if none remain, show the welcome window.

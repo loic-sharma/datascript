@@ -34,15 +34,25 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
     - Invoke the command **with the server's `CONTENT_SECURITY_POLICY` active** (`connect-src
       'self'`). Tauri only rewrites CSP for its own asset protocol, not for responses from axum,
       and its IPC uses custom-protocol requests (`ipc://localhost` / `http://ipc.localhost`) on
-      some platforms. Say whether the CSP has to allow the IPC origin. If it does, pass the extra
-      source at runtime (a field on `ServerConfig`), not through a Cargo feature: workspace
-      commands unify features, so a feature would relax `ds ui`'s CSP too.
+      some platforms. Say whether the CSP has to allow the IPC origin. If it does, pass it at
+      runtime as a typed option on `ServerConfig` (e.g. a `desktop_ipc` flag or enum, not a free
+      CSP string), not through a Cargo feature: workspace commands unify features, so a feature
+      would relax `ds ui`'s CSP too.
+    - How the localhost page reaches IPC: `@tauri-apps/api` vs `withGlobalTauri`; that a runtime
+      capability added before the window is created makes IPC available from document start; and
+      that `script-src 'self'` (no `'unsafe-inline'`/`'unsafe-eval'`) doesn't break IPC callbacks.
+    - Command permissions: register the app's own commands in `build.rs`
+      (`tauri_build::AppManifest::new().commands(&[...])`) so each needs an `app:allow-*`
+      permission; otherwise any window with `core:default` can call any command. Show that the
+      welcome window can't call workspace commands and vice versa.
     - Scope the capability to the window's exact origin (`http://127.0.0.1:<port>/*`) with Tauri's
       per-window runtime capabilities, not a static `http://127.0.0.1:*` wildcard, and add an
       `on_navigation` guard so a workspace window cannot navigate off its own origin (another local
       server on `127.0.0.1` would otherwise inherit native access). Also check `on_new_window`:
       rendered Markdown links have `target="_blank"` (`sanitizeMarkdown.ts`), which opens a new
-      window (WebView2 pops one up) rather than navigating. Record what each webview does.
+      window (WebView2 pops one up) rather than navigating. Record what each webview does, and
+      make sure the guard still allows the initial `about:blank` load and same-origin `#fragment`
+      links.
   - **Downloads:** M4-14 may not have landed yet; if not, add a stand-in streaming route to the
     spike that sends a large file with `Content-Disposition: attachment`. Check whether
     `<a download>` of `/api/export/<ticket>`-style URLs (M4-14) works in
@@ -69,7 +79,8 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
     store (Tauri's `incognito` window option), which would also enforce D-080's storage rule, or
     whether the cookie should be cleared on close. Input for M8-05.
   - **Closing with unsaved edits:** the UI flushes debounced auto-saves on `pagehide` with
-    `fetch(…, { keepalive: true })` and warns about a dirty Scratchpad on `beforeunload`
+    `fetch(…, { keepalive: true })` and warns about any unsaved work (pending saves, conflicted or
+    failed saves, a dirty Scratchpad) on `beforeunload`
     (`useSaveQueues.ts`). Check whether either runs when a native window closes, and whether a
     flush still reaches the server before it shuts down. Input for M8-14.
   - **Tokio runtime:** run `BoundServer` on Tauri's own runtime (`tauri::async_runtime`) rather

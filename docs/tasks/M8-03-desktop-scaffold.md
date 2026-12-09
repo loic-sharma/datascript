@@ -29,12 +29,26 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
 - **Shutdown with open WebSockets:** axum's graceful shutdown waits for open connections, and
   `handle_socket` (`ws.rs`) only ends when the client closes the socket. Pass a shutdown signal into
   `handle_socket` so server shutdown cancels the connection's active runs, closes the socket and
-  lets `serve_with_shutdown` return, which drops the watcher. Use what M8-01 found.
+  lets `serve_with_shutdown` return, which drops the watcher. The connection's `writer_task` also
+  selects on the shutdown signal, so a client that stopped reading can't block shutdown. Use what
+  M8-01 found.
 - **Navigation lockdown** (security; before any IPC is exposed): workspace windows deny by default,
   in `on_navigation` and `on_new_window`, anything that isn't the window's own
   `http://127.0.0.1:<port>` origin, so no other page (another local server, a link in a notebook)
-  ever runs with the window's native access. M8-06 later opens denied `http:`/`https:` links in the
-  default browser.
+  ever runs with the window's native access (the initial `about:blank` and same-origin `#fragment`
+  links stay allowed). M8-06 later opens denied `http:`/`https:` links in the default browser.
+- **Capability lockdown** (security; Tauri 2 ACL):
+  - Register the app's commands in `build.rs` with `tauri_build::AppManifest::new().commands(&[...])`,
+    so every command needs an explicit `app:allow-*` permission.
+  - Static files in `capabilities/` name windows explicitly (the welcome window is `"welcome"`),
+    never `"*"`.
+  - Each workspace window gets a runtime capability (`CapabilityBuilder`, `.local(false)`,
+    `.remote("http://127.0.0.1:<port>/*")`) added before the window is created, granting only the
+    workspace commands.
+  - Plugins (`dialog`, `opener`, …) are called from Rust only, never exposed to JS, so script
+    injected by an untrusted `.dsnb` can't bypass the bridge's checks (M8-06).
+- Add `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` so Windows release
+  builds don't open a console window.
 - **Placeholder icons:** commit a placeholder icon set (`cargo tauri icon` output) in the crate's
   `icons/`. Tauri's build needs them from the first build (on Windows `tauri-build` fails without
   `icons/icon.ico`). M8-10 replaces them with the final set.
@@ -46,8 +60,9 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
   `build.frontendDist` at `web/dist`: that would embed the whole SPA a second time, and
   `tauri::generate_context!()` fails to compile when `frontendDist` is missing, which would break
   `cargo clippy/test --workspace` on a fresh checkout. Point it at a gitignored directory
-  (`web/dist-welcome/`, filled by M8-05's build) and have `build.rs` create it with a minimal
-  placeholder `index.html` when it is missing. The placeholder carries a marker comment
+  (`web/dist-welcome/`, filled by M8-05's build; add `/web/dist-welcome/` to `.gitignore`) and have
+  `build.rs`, before calling `tauri_build::build()`, write a minimal placeholder
+  `web/dist-welcome/index.html` only when that file is missing (never overwrite a real build). The placeholder carries a marker comment
   (e.g. `<!-- datascript-desktop placeholder -->`) that M8-08 checks for, and `build.rs` emits
   `cargo::rerun-if-changed=` for the directory so a later welcome build replaces the embedded
   placeholder. Never commit files into it: the Vite build empties it.
@@ -74,6 +89,8 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
 - [ ] A test that starting and stopping the app's server lifecycle (without a window) frees the port,
       including while a WebSocket client is connected and a query is running.
 - [ ] Navigation to another origin and `target="_blank"` popups are refused (test or manual check
+      written up).
+- [ ] A command not granted to a window is refused when that window calls it (test or manual check
       written up).
 - [ ] CI is green on all three OSes with the new crate; AGENTS.md lists the Linux packages.
 - [ ] WEB_UI.md §6 desktop row and ARCHITECTURE.md's Frontends row describe what landed, and the

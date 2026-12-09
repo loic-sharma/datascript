@@ -13,8 +13,9 @@ the file's folder.
 ## Scope
 - File associations in `tauri.conf.json` for `.dsnb` and `.ds` (M8-03's placeholder icons until
   M8-10).
-- **Single instance** (`tauri-plugin-single-instance`): a second launch hands its arguments to the
-  running app and exits. macOS delivers files through the "opened" run event; handle both paths.
+- **Single instance** (`tauri-plugin-single-instance`; its callback gets `(app, argv, cwd)`, so
+  resolve relative paths in `argv` against that `cwd`, not the running app's): a second
+  launch hands its arguments to the running app and exits. macOS delivers files through the "opened" run event; handle both paths.
   On Windows and Linux a cold start from a double-click passes a *file* path (not a folder) in
   `std::env::args()`, so M8-03's "first argument is the folder" rule must tell the two apart. On
   macOS, `RunEvent::Opened` delivers percent-encoded `file://` URLs; convert with

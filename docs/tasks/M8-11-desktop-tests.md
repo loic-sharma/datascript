@@ -13,7 +13,8 @@ the server, `web/` or Tauri does not break the app silently.
 - **Smoke E2E:** launch the built app against a fixture workspace, wait for the UI, run one cell,
   check rows render, close, check the port is freed. `tauri-driver` (WebDriver) works on Linux and
   Windows only; run it there in CI. On macOS, run a lifecycle test without the webview plus the
-  existing Playwright suite against the same embedded server setup.
+  existing Playwright suite against the same embedded server setup. Linux CI needs `xvfb-run` and
+  `webkit2gtk-driver`; Windows CI needs an `msedgedriver` matching the installed WebView2.
 - Point `DATASCRIPT_CONFIG_DIR` at a temporary folder so tests never read or write a developer's
   real recent workspaces, window state or prefs.
 - Run the smoke test on every PR that touches `crates/datascript-desktop`, `crates/datascript-server`

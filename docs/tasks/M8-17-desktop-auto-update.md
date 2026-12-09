@@ -19,8 +19,12 @@ Let installed desktop apps update themselves, with the user's agreement. Comes a
   never install without the user agreeing. Linux updates only for AppImage: if M8-09 has landed,
   include it here; otherwise add a "Carried over" item to M8-09.
   (Help → Check for updates is a new item in M8-16's Help menu.)
-- Installing an update and relaunching goes through M8-14's close handshake for every open
-  window first, so no pending edit is lost.
+- Run M8-14's close handshake for every open window **before** calling `install()` /
+  `download_and_install()`, not just before relaunch: on Windows the installer ends the app during
+  `install()`, so nothing after it runs.
+- Versions: the workspace is `0.0.0`, and the `.msi` format rejects non-numeric pre-release tags.
+  Say how dry runs set test versions (e.g. `0.1.0` → `0.1.1`) and enable
+  `bundle.createUpdaterArtifacts`.
 - Releases still need the maintainer's approval to publish (M6-02).
 
 ## Acceptance criteria

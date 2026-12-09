@@ -11,16 +11,24 @@ don't clash with the editor's.
 
 ## Scope
 - **Menus** (Tauri menu API), mapped to existing UI commands from M4-05's command registry: File
-  (New notebook, Open folder…, Open recent, Save, Close window), Edit (standard), View (theme,
+  (New notebook, New Scratchpad, Open folder…, Open recent, Save, Close tab, Close window), Edit (standard), View (theme,
   toggle panes), Run (Run cell, Run all, Cancel), Help (docs link, About). Platform conventions for
   the app menu on macOS. Accelerators must not clash with the editor's shortcuts (WEB_UI.md §5).
 - "Open recent" lists M8-05's recent workspaces and updates when that list changes.
 - "Open folder…" uses M8-06's `runtime.host.openFolder()` path (or the Rust side directly).
 - File → Close window and Quit go through M8-14's close handshake, never a direct window destroy
-  or process exit.
+  or process exit. Use a custom Quit item, not Tauri's predefined one (it calls the native
+  terminate and can skip the handshake).
 - **Shortcuts already promised by WEB_UI.md §5:** in the desktop shell `Cmd/Ctrl+W` is **Close
   active tab** and `Cmd/Ctrl+Shift+N` is **New Scratchpad notebook**. Don't use Tauri's predefined
   close-window item, which binds `Cmd/Ctrl+W`; use `Cmd/Ctrl+Shift+W` for Close window.
+- **One path for each command:** a menu accelerator fires before the page's `keydown` handler, so
+  menu commands must go through the same checks as `useGlobalShortcuts.ts` (`isReady`, open modal,
+  active overlay, IME composition) and must not also run from the keyboard handler (no double
+  firing). Today that hook binds `Alt+W`/`Alt+N`; when `runtime.host` exists, the cheat sheet
+  (`ShortcutsCheatSheetModal.tsx`) and Command Palette show the desktop chords instead.
+- **macOS has one menu bar for the whole app:** disable workspace-only items (Save, Run, View,
+  Close tab) when the welcome window or no window is focused.
 - Audit every accelerator against WEB_UI.md §5 and record the final table there.
 
 ## Acceptance criteria

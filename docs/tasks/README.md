@@ -236,8 +236,8 @@ The desktop app (D-080) is a Tauri 2 shell that runs `datascript-server` in-proc
 existing `web/` UI through `ServerRuntime` (Phase 1). A full IPC `TauriRuntime` (M8-12) is optional
 and comes later only if the loopback port is judged unacceptable. M8-01 (spike) and M8-02 (server
 refactor) can run in parallel; M8-02 and M8-15 (its second half) must not run alongside other
-tasks that edit `datascript-server` handlers or `ws.rs` (today M4-07, M4-14, M4-35, M3-11). M8-05 and M8-07 both route windows and files, so run
-them one after the other (M8-07 also waits for M8-06's open-file event). M8-06, M8-14 (the close-requested hook) and M8-16 edit `web/` wiring (`WorkspaceShell.tsx`), so run
+tasks that edit `datascript-server` handlers or `ws.rs` (today M4-07, M4-14, M4-35, M3-11; within M8, M8-03, M8-06 and M8-07 also change the server). M8-05 and M8-07 both route windows and files, so run
+them one after the other (M8-07 also waits for M8-06's open-file event). M8-06, M8-07, M8-14 (the close-requested hook) and M8-16 edit `web/` wiring (`WorkspaceShell.tsx`), so run
 them one at a time and not alongside M4 UI tasks that edit the same file. macOS and Windows come first; Linux packaging
 (M8-09) is lower priority, and signing (M8-10) and auto-update (M8-17) are deliberately last.
 

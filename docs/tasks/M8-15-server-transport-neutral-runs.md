@@ -26,7 +26,7 @@ the desktop app's first phase (D-080), like M8-02.
 
 ## Constraints
 - Do not run in parallel with other tasks that edit `datascript-server` handlers or `ws.rs`
-  (today M4-07, M4-14, M4-35, M3-11).
+  (today M4-07, M4-14, M4-35, M3-11, and M8-03, M8-06, M8-07, which also change it).
 - No behaviour change. If a test has to change, explain why in the PR.
 
 ## Acceptance criteria
