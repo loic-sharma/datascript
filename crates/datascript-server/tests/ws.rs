@@ -2699,7 +2699,11 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
 
 #[tokio::test]
 async fn m4_35_multi_window_broadcasts_mutations_to_other_clients_only() {
-    let (tmp, root) = setup_workspace();
+    // Start with an empty workspace so macOS FSEvents cannot replay pre-watch setup files
+    // (`data/`, `notebooks/`, etc.) onto freshly connected WebSockets ahead of the server events.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("workspace");
+    std::fs::create_dir_all(&root).unwrap();
     let server = TestServer::start(&root, tmp.path().join("cfg")).await;
     let (cookie, client) = server.sign_in().await;
     let origin = server.origin();
@@ -2727,10 +2731,12 @@ async fn m4_35_multi_window_broadcasts_mutations_to_other_clients_only() {
         .unwrap();
     assert_eq!(mk_dir.status(), StatusCode::CREATED);
 
-    let ev_dir = match recv_frame(&mut ws_b, Duration::from_secs(3)).await {
-        Frame::Json(WsServerMessage::WorkspaceChanged(ev)) => ev,
-        other => panic!("expected WorkspaceChanged on ws_b after mkdir, got {other:?}"),
-    };
+    let ev_dir = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.changes.iter().any(|c| c.path == "shared_dir")
+    })
+    .await
+    .pop()
+    .unwrap();
     assert_eq!(ev_dir.changes.len(), 1);
     assert_eq!(ev_dir.changes[0].path, "shared_dir");
     assert_eq!(ev_dir.changes[0].kind, FileChangeKind::Created);
@@ -2751,10 +2757,12 @@ async fn m4_35_multi_window_broadcasts_mutations_to_other_clients_only() {
     let created_entry: serde_json::Value = mk_file.json().await.unwrap();
     let v1 = created_entry["version"].as_str().unwrap().to_owned();
 
-    let ev_create = match recv_frame(&mut ws_b, Duration::from_secs(3)).await {
-        Frame::Json(WsServerMessage::WorkspaceChanged(ev)) => ev,
-        other => panic!("expected WorkspaceChanged on ws_b after post_file, got {other:?}"),
-    };
+    let ev_create = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.changes.iter().any(|c| c.path == "shared_dir/draft.dsnb")
+    })
+    .await
+    .pop()
+    .unwrap();
     assert_eq!(ev_create.changes.len(), 1);
     assert_eq!(ev_create.changes[0].path, "shared_dir/draft.dsnb");
     assert_eq!(ev_create.changes[0].kind, FileChangeKind::Created);
@@ -2776,10 +2784,12 @@ async fn m4_35_multi_window_broadcasts_mutations_to_other_clients_only() {
     assert_eq!(put_file.status(), StatusCode::OK);
     let write_res: WriteResult = put_file.json().await.unwrap();
 
-    let ev_put = match recv_frame(&mut ws_b, Duration::from_secs(3)).await {
-        Frame::Json(WsServerMessage::WorkspaceChanged(ev)) => ev,
-        other => panic!("expected WorkspaceChanged on ws_b after put_file, got {other:?}"),
-    };
+    let ev_put = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.changes.iter().any(|c| c.path == "shared_dir/draft.dsnb")
+    })
+    .await
+    .pop()
+    .unwrap();
     assert_eq!(ev_put.changes.len(), 1);
     assert_eq!(ev_put.changes[0].path, "shared_dir/draft.dsnb");
     assert_eq!(ev_put.changes[0].kind, FileChangeKind::Modified);
@@ -2799,10 +2809,12 @@ async fn m4_35_multi_window_broadcasts_mutations_to_other_clients_only() {
         .unwrap();
     assert_eq!(mv_file.status(), StatusCode::OK);
 
-    let ev_mv_file = match recv_frame(&mut ws_b, Duration::from_secs(3)).await {
-        Frame::Json(WsServerMessage::WorkspaceChanged(ev)) => ev,
-        other => panic!("expected WorkspaceChanged on ws_b after file rename, got {other:?}"),
-    };
+    let ev_mv_file = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.changes.iter().any(|c| c.path == "shared_dir/final.dsnb")
+    })
+    .await
+    .pop()
+    .unwrap();
     let mv_summary: Vec<(&str, FileChangeKind)> = ev_mv_file
         .changes
         .iter()
@@ -2828,10 +2840,12 @@ async fn m4_35_multi_window_broadcasts_mutations_to_other_clients_only() {
         .unwrap();
     assert_eq!(mv_dir.status(), StatusCode::OK);
 
-    let ev_mv_dir = match recv_frame(&mut ws_b, Duration::from_secs(3)).await {
-        Frame::Json(WsServerMessage::WorkspaceChanged(ev)) => ev,
-        other => panic!("expected WorkspaceChanged on ws_b after dir rename, got {other:?}"),
-    };
+    let ev_mv_dir = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.changes.iter().any(|c| c.path == "moved_dir")
+    })
+    .await
+    .pop()
+    .unwrap();
     let dir_mv_summary: Vec<(&str, FileChangeKind)> = ev_mv_dir
         .changes
         .iter()
@@ -2858,10 +2872,14 @@ async fn m4_35_multi_window_broadcasts_mutations_to_other_clients_only() {
         .unwrap();
     assert_eq!(rm_dir.status(), StatusCode::OK);
 
-    let ev_rm_dir = match recv_frame(&mut ws_b, Duration::from_secs(3)).await {
-        Frame::Json(WsServerMessage::WorkspaceChanged(ev)) => ev,
-        other => panic!("expected WorkspaceChanged on ws_b after dir delete, got {other:?}"),
-    };
+    let ev_rm_dir = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.changes
+            .iter()
+            .any(|c| c.path == "moved_dir" && c.kind == FileChangeKind::Removed)
+    })
+    .await
+    .pop()
+    .unwrap();
     let rm_summary: Vec<(&str, FileChangeKind)> = ev_rm_dir
         .changes
         .iter()
@@ -2936,11 +2954,26 @@ async fn m4_35_multi_window_broadcasts_mutations_to_other_clients_only() {
 
 #[tokio::test]
 async fn m4_35_headerless_mutation_broadcasts_to_unnamed_ws_client() {
-    let (tmp, root) = setup_workspace();
-    std::fs::write(root.join("script_target.dsnb"), "```ds\nprint 1\n```\n").unwrap();
+    // Use an empty workspace and create the target file via the server API before connecting the
+    // WebSocket so macOS FSEvents cannot replay pre-watch disk writes ahead of the DELETE event.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("workspace");
+    std::fs::create_dir_all(&root).unwrap();
     let server = TestServer::start(&root, tmp.path().join("cfg")).await;
     let (cookie, client) = server.sign_in().await;
     let origin = server.origin();
+
+    let create = client
+        .post(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .json(&json!({
+            "path": "script_target.dsnb",
+            "cells": [{ "kind": "datascript", "text": "print 1" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create.status(), StatusCode::CREATED);
 
     // Connect a WebSocket without `?clientId=`.
     let mut ws = server
@@ -2959,10 +2992,14 @@ async fn m4_35_headerless_mutation_broadcasts_to_unnamed_ws_client() {
     assert_eq!(rm.status(), StatusCode::OK);
 
     // The unnamed socket must still receive the `removed` event (None != None for suppression).
-    let ev = match recv_frame(&mut ws, Duration::from_secs(3)).await {
-        Frame::Json(WsServerMessage::WorkspaceChanged(ev)) => ev,
-        other => panic!("expected WorkspaceChanged on unnamed ws, got {other:?}"),
-    };
+    let ev = recv_workspace_change_matching(&mut ws, Duration::from_secs(3), |ev| {
+        ev.changes
+            .iter()
+            .any(|c| c.path == "script_target.dsnb" && c.kind == FileChangeKind::Removed)
+    })
+    .await
+    .pop()
+    .unwrap();
     assert_eq!(ev.changes.len(), 1);
     assert_eq!(ev.changes[0].path, "script_target.dsnb");
     assert_eq!(ev.changes[0].kind, FileChangeKind::Removed);
