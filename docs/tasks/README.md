@@ -233,8 +233,8 @@ existing `web/` UI through `ServerRuntime` (Phase 1). A full IPC `TauriRuntime` 
 and comes later only if the loopback port is judged unacceptable. M8-01 (spike) and M8-02 (server
 refactor) can run in parallel; M8-02 must not run alongside other tasks that edit
 `datascript-server` handlers (M4-14, M4-35). M8-05 and M8-07 both route windows and files, so run
-them one after the other (M8-07 also waits for M8-06's open-file event). M8-06 edits `web/` wiring (`WorkspaceShell.tsx`), so don't run it
-alongside M4 UI tasks that edit the same file. macOS and Windows come first; Linux packaging
+them one after the other (M8-07 also waits for M8-06's open-file event). M8-05 (the close-requested hook) and M8-06 edit `web/` wiring (`WorkspaceShell.tsx`), so don't run
+either alongside M4 UI tasks that edit the same file. macOS and Windows come first; Linux packaging
 (M8-09) is lower priority, and signing (M8-10) is deliberately last.
 
 **Guardrails that keep a later switch to IPC cheap** (every M8 task, and any `web/` or

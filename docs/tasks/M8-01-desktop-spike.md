@@ -7,7 +7,7 @@
 
 ## Goal
 Prove that D-080's first phase works before any real desktop code is written: a Tauri 2 app starts
-`datascript_server::BoundServer` on its own tokio runtime and opens a window at `launch_url()`, and
+`datascript_server::BoundServer` on Tauri's tokio runtime (`tauri::async_runtime`) and opens a window at `launch_url()`, and
 the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebView), Windows
 (WebView2) and Linux (WebKitGTK). Write the findings down so M8-03…M8-07 can rely on them.
 
@@ -44,9 +44,11 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
       window (WebView2 pops one up) rather than navigating. Record what each webview does.
   - **Downloads:** check whether `<a download>` of `/api/export/<ticket>`-style URLs (M4-14) works in
     each webview, and whether `WebviewWindowBuilder::on_download` can show a native save dialog and
-    set the destination, keeping the server streaming straight to disk. Check that showing the
-    dialog inside `DownloadEvent::Requested` does not deadlock the UI thread (use the async dialog
-    API, not the blocking one), and whether the `Content-Disposition` filename is available there
+    set the destination, keeping the server streaming straight to disk. `on_download` is a synchronous
+    callback that must set `destination` before it returns, so check whether a blocking save
+    dialog inside `DownloadEvent::Requested` works on each OS without deadlocking the UI thread. If
+    it doesn't, record the fallback (e.g. ask for the destination before starting the download, or
+    have Rust stream the export to the chosen file). Also check whether the `Content-Disposition` filename is available there
     (the URL itself is an opaque ticket). Also try chart PNG/SVG downloads, which are `blob:` URLs
     revoked after 1 s (`ChartResultsView.tsx`). Input for M8-06.
   - **DNS rebinding:** the server does not check the `Host` header. From a normal browser, show
