@@ -12,90 +12,38 @@ import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { downloadAndUnzipVSCode } from '@vscode/test-electron';
 
 const extensionRoot = path.resolve(__dirname, '../../..');
 const repoRoot = path.resolve(extensionRoot, '../..');
 
-// Node 22 enables Happy Eyeballs with a 250 ms attempt timeout, which falls back to IPv6
-// (ENETUNREACH on GitHub-hosted Ubuntu runners) whenever an IPv4 connect exceeds 250 ms.
-export const AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS = 5_000;
-const DEFAULT_DOWNLOAD_ATTEMPTS = 3;
-const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000];
+const RETRY_DELAYS_MS = [2_000, 5_000];
 
 export type Mode = 'trusted' | 'untrusted';
 
-export interface DownloadVSCodeOptions {
-  delaysMs?: readonly number[];
-  download?: () => Promise<string>;
-  sleep?: (ms: number) => Promise<void>;
-  log?: (message: string) => void;
-}
-
-function formatError(error: unknown): string {
-  if (error instanceof AggregateError) {
-    const code = 'code' in error && typeof error.code === 'string' ? ` [${error.code}]` : '';
-    const details = error.errors.map((entry) => formatError(entry)).join('; ');
-    const header = error.message
-      ? `${error.name}${code}: ${error.message}`
-      : `${error.name}${code}`;
-    return details ? `${header} (${details})` : header;
-  }
-  if (error instanceof Error) {
-    return error.message ? `${error.name}: ${error.message}` : error.name;
-  }
-  return String(error);
-}
-
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-export function configureHappyEyeballsTimeout(
-  timeoutMs = AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS,
-): void {
-  if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === 'function') {
-    net.setDefaultAutoSelectFamilyAttemptTimeout(timeoutMs);
-  }
-}
-
-/**
- * Downloads VS Code `'stable'` with bounded retries and backoff to absorb transient network or CDN
- * flakes. `@vscode/test-electron` removes the target directory before each extraction and only
- * writes its `is-complete` sentinel after stream length and SHA-256 verification, so partial
- * downloads are cleaned up automatically on retry.
- */
 export async function downloadVSCodeWithRetry(
-  attempts = DEFAULT_DOWNLOAD_ATTEMPTS,
-  options: DownloadVSCodeOptions = {},
+  download: () => Promise<string> = () => {
+    // Node 22's 250 ms Happy Eyeballs timeout falls back to IPv6 (ENETUNREACH on Ubuntu runners).
+    net.setDefaultAutoSelectFamilyAttemptTimeout?.(5_000);
+    return downloadAndUnzipVSCode('stable');
+  },
+  delaysMs: readonly number[] = RETRY_DELAYS_MS,
 ): Promise<string> {
-  if (!Number.isInteger(attempts) || attempts < 1) {
-    throw new RangeError(`attempts must be a positive integer, got ${attempts}`);
-  }
-  const delaysMs = options.delaysMs ?? DEFAULT_RETRY_DELAYS_MS;
-  const download =
-    options.download ??
-    (() => {
-      configureHappyEyeballsTimeout();
-      return downloadAndUnzipVSCode('stable');
-    });
-  const sleep = options.sleep ?? defaultSleep;
-  const log = options.log ?? ((message: string) => console.error(message));
-
-  for (let attempt = 1; ; attempt++) {
+  for (let attempt = 0; ; attempt++) {
     try {
       return await download();
     } catch (error) {
-      if (attempt >= attempts) {
+      if (attempt >= delaysMs.length) {
         throw error;
       }
-      const delayMs =
-        delaysMs.length > 0 ? delaysMs[Math.min(attempt - 1, delaysMs.length - 1)] : 0;
-      log(
-        `VS Code download attempt ${attempt}/${attempts} failed (${formatError(error)}); retrying in ${delayMs}ms...`,
+      const delayMs = delaysMs[attempt];
+      console.error(
+        `VS Code download attempt ${attempt + 1}/${delaysMs.length + 1} failed; retrying in ${delayMs}ms:`,
+        error,
       );
       if (delayMs > 0) {
-        await sleep(delayMs);
+        await delay(delayMs);
       }
     }
   }
@@ -199,16 +147,9 @@ function launch(
   });
 }
 
-export async function resolveVSCodeExecutable(
-  env: NodeJS.ProcessEnv = process.env,
-  download: () => Promise<string> = () => downloadVSCodeWithRetry(),
-): Promise<string> {
-  return env.VSCODE_EXECUTABLE_PATH ?? (await download());
-}
-
 async function main(): Promise<void> {
   const ds = dsPath();
-  const executable = await resolveVSCodeExecutable();
+  const executable = process.env.VSCODE_EXECUTABLE_PATH ?? (await downloadVSCodeWithRetry());
   const failed: Mode[] = [];
   for (const mode of ['trusted', 'untrusted'] as const) {
     if ((await run(executable, mode, ds)) !== 0) {
