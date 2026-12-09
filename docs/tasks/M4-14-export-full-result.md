@@ -1,6 +1,6 @@
 # M4-14 — Export full result (server & UI)
 
-**Status:** todo
+**Status:** done — implemented two-step zero-buffering streaming export (`POST /api/export` → `GET /api/export/{ticket}`), session-scoped WS `exportFailed` events, `GET /api/info` `exportFormats` (`["csv", "ndjson"]`), immutable run-time export snapshot capture, dynamic **Export full result** menu, and cell-footer export diagnostics across `datascript-server` and `web/`.
 **Depends on:** M4-09
 **Crates:** `datascript-server`, `web/`
 **Diagnostic codes:** none (export failures reuse existing diagnostics)
@@ -42,7 +42,7 @@ to running a cell and seeing a grid.
     never a hard-coded list.
 
 ## Acceptance criteria
-- [ ] API integration tests covering:
+- [x] API integration tests covering:
   - two-step streaming export reusing the run-time snapshot, `nowMicros` (`now()`/`ago()`),
     cell-relative `statementIndex`, cookie + one-shot ticket replay/expiry, and `Sec-Fetch-Site`;
   - an export succeeding while a neighbouring query statement in the target cell has an error;
@@ -53,14 +53,15 @@ to running a cell and seeing a grid.
     carried-over writers land);
   - each v1 format (`csv`, `ndjson`) streaming a multi-batch result larger than
     `row_limit`, read back and compared row for row.
-- [ ] `exportFailed` added to the WebSocket wire contract doc that M4-10 writes.
-- [ ] Vitest tests for run-time export snapshot capture (including after editing a cell into Stale
+- [x] `exportFailed` added to the WebSocket wire contract doc that M4-10 writes.
+- [x] Vitest tests for run-time export snapshot capture (including after editing a cell into Stale
       state), and a Playwright test of a streaming CSV export download with the menu showing exactly
       the server's `exportFormats` (Parquet appears only when the server reports it).
 
 ## Carried over
-- [ ] (from planning, 2026-11-24) D-066's "export the full result" should stream through `datascript_engine::writers`, the same writers the `output` operator uses (M2-25…M2-27, M2-28 for Excel), so the export offers every format they can write. If M2-26 is done (`write_json` streams), add `json` to the export formats with a read-back test (M2-26's note covers it if it lands after this task). If M2-27 is done, add `parquet` likewise (M2-27's "Hosts" note covers it if it lands after this task); likewise `xlsx` for M2-28.
-- [ ] (from M4-08, updated by M4-11) In `POST /api/export`, branch on `stitched.into_run_plan()` (`CellRunPlan::Execute` vs `CellRunPlan::CheckOnly`, D-067, D-076): on `CheckOnly`, run `Session::check` and return `map_cell_diagnostics(&analysis)` with no download ticket; on `Execute`, use `Session::start_cell` so unused broken upstream `let`s do not block export while used ones emit `DS1085`.
-- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+- [x] (from planning, 2026-11-24) D-066's "export the full result" should stream through `datascript_engine::writers`, the same writers the `output` operator uses (M2-25…M2-27, M2-28 for Excel), so the export offers every format they can write. If M2-26 is done (`write_json` streams), add `json` to the export formats with a read-back test (M2-26's note covers it if it lands after this task). If M2-27 is done, add `parquet` likewise (M2-27's "Hosts" note covers it if it lands after this task); likewise `xlsx` for M2-28. *(Verified: M2-26/M2-27/M2-28 are `todo`, so v1 streams `csv` and `ndjson` through `datascript_engine::writers`; their existing notes cover adding `json`/`parquet`/`xlsx` when each lands.)*
+- [x] (from M4-08, updated by M4-11) In `POST /api/export`, branch on `stitched.into_run_plan()` (`CellRunPlan::Execute` vs `CellRunPlan::CheckOnly`, D-067, D-076): on `CheckOnly`, run `Session::check` and return `map_cell_diagnostics(&analysis)` with no download ticket; on `Execute`, use `Session::start_cell` so unused broken upstream `let`s do not block export while used ones emit `DS1085`.
+- [x] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
 
 ## Follow-ups
+- (verified) Independent code & design review subagent audited the branch and screenshots; session-scoped `exportFailed` WS routing, bounded WS-open wait and keep-alive in `ServerRuntime.exportResult`, fullscreen export error visibility, upstream cell snippet slicing for `DiagnosticCard`, `ExportResultMenu` loading/disabled contrast states, strict ticket URL validation, and immediate expiry-timer cancellation on redemption were all addressed and covered by tests.

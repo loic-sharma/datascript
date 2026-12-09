@@ -29,6 +29,8 @@ use tokio::task::JoinHandle;
 
 use crate::AppState;
 use crate::api::{ApiError, SchemaColumn};
+use crate::auth::constant_time_eq;
+use crate::export::ExportFailedEvent;
 use crate::path_guard::{PathError, resolve_notebook_base_dir};
 use crate::watcher::WorkspaceChangedEvent;
 
@@ -163,6 +165,9 @@ pub enum WsServerMessage {
     /// Broadcast when files or directories under the workspace root change externally (excludes
     /// the server's own `PUT`/`POST` saves).
     WorkspaceChanged(WorkspaceChangedEvent),
+    /// Broadcast when a `GET /api/export/<ticket>` download fails mid-stream after `200` headers
+    /// were already sent (WEB_UI.md §6, M4-14).
+    ExportFailed(ExportFailedEvent),
     /// Protocol-level or request-validation error (malformed JSON, out-of-bounds cell/statement,
     /// invalid `rowLimit`, sandbox-violating notebook `path`).
     #[serde(rename_all = "camelCase")]
@@ -259,18 +264,30 @@ pub(crate) async fn ws_handler(
         )
             .into_response();
     }
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+    let Some(session_id) = state.auth.active_cookie_session(&headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(ApiError::new(
+                "authentication required; open the launch URL printed by `ds ui`",
+            )),
+        )
+            .into_response();
+    };
+    ws.on_upgrade(move |socket| handle_socket(socket, state, session_id))
 }
 
-async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
+async fn handle_socket(socket: WebSocket, state: Arc<AppState>, session_id: String) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(OUTBOUND_CHANNEL_CAPACITY);
 
-    // Forward workspace change broadcasts directly inside `writer_task` so full outbound
-    // backpressure from a fast query can never stall the inbound `ws_rx` / `cancel` loop.
+    // Forward workspace change and mid-stream export failure broadcasts directly inside
+    // `writer_task` so full outbound backpressure from a fast query can never stall the inbound
+    // `ws_rx` / `cancel` loop.
     let mut workspace_rx = state.workspace_events.subscribe();
+    let mut export_rx = state.export_events.subscribe();
     let writer_task = tokio::spawn(async move {
         let mut workspace_open = true;
+        let mut export_open = true;
         loop {
             tokio::select! {
                 out = out_rx.recv() => {
@@ -295,6 +312,24 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     };
                     let text = serde_json::to_string(&WsServerMessage::WorkspaceChanged(event))
                         .expect("WorkspaceChanged serializes to JSON");
+                    if ws_tx.send(Message::Text(text.into())).await.is_err() {
+                        break;
+                    }
+                }
+                export_ev = export_rx.recv(), if export_open => {
+                    let routed = match export_ev {
+                        Ok(routed) => routed,
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => {
+                            export_open = false;
+                            continue;
+                        }
+                    };
+                    if !constant_time_eq(routed.session_id.as_bytes(), session_id.as_bytes()) {
+                        continue;
+                    }
+                    let text = serde_json::to_string(&WsServerMessage::ExportFailed(routed.event))
+                        .expect("ExportFailed serializes to JSON");
                     if ws_tx.send(Message::Text(text.into())).await.is_err() {
                         break;
                     }

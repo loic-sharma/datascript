@@ -3,6 +3,7 @@ import {
   appendArrowIpcBatch,
   createEmptyArrowStore,
   type CellRunOutput,
+  type ExportSnapshot,
   type StatementResultState,
 } from "../components/results/index.ts";
 import type {
@@ -330,6 +331,7 @@ export function useCellExecution({
       cellTextSnapshot: string,
       runFingerprint: string,
       documentSignature: string,
+      exportSnapshot: ExportSnapshot,
     ): Promise<boolean> => {
       const compoundKey = `${tabId}\0${targetKey}`;
 
@@ -418,6 +420,7 @@ export function useCellExecution({
           cellTextSnapshot,
           runFingerprint,
           documentSignature,
+          exportSnapshot,
         };
         currentOutput = initialOutput;
         setCellOutput(tabId, targetKey, () => initialOutput);
@@ -478,6 +481,12 @@ export function useCellExecution({
           : {}),
       };
 
+      const exportSnapshot: ExportSnapshot = {
+        path: tab.path ?? null,
+        cells: wireCells.map((c) => ({ kind: c.kind, text: c.text })),
+        targetCellIndex,
+      };
+
       return executeTarget(
         tabId,
         cellId,
@@ -485,6 +494,7 @@ export function useCellExecution({
         targetCell.text,
         fingerprint,
         docSignature,
+        exportSnapshot,
       );
     },
     [tabsRef, executeTarget],
@@ -524,6 +534,12 @@ export function useCellExecution({
           : {}),
       };
 
+      const exportSnapshot: ExportSnapshot = {
+        path: tab.path ?? null,
+        cells: wireCells.map((c) => ({ kind: c.kind, text: c.text })),
+        targetCellIndex: 0,
+      };
+
       return executeTarget(
         tabId,
         SCRIPT_OUTPUT_KEY,
@@ -531,6 +547,7 @@ export function useCellExecution({
         text,
         fingerprint,
         docSignature,
+        exportSnapshot,
       );
     },
     [tabsRef, executeTarget],

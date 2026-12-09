@@ -1198,7 +1198,9 @@ mod tests {
             auth: crate::auth::AuthState::new(0).unwrap(),
             prefs: crate::prefs::PrefsStore::new(root.clone(), Some(cfg_dir)),
             files: crate::files::WorkspaceFiles::new(),
+            exports: crate::export::ExportStore::new(crate::DEFAULT_EXPORT_TICKET_TTL),
             workspace_events: channel(),
+            export_events: crate::export::event_channel(),
         });
 
         let saved_version = compute_file_version(

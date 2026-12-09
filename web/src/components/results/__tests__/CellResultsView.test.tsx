@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { tableFromArrays, tableToIPC } from "apache-arrow";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../ui/index.ts";
 import {
   appendArrowIpcBatch,
@@ -159,5 +159,162 @@ describe("CellResultsView failing sub-tab indicator and focusFailingSubTab", () 
     expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
     expect(tabs[1]?.getAttribute("data-has-error")).toBe("true");
     expect(screen.getByText("division by zero")).toBeTruthy();
+  });
+});
+
+describe("CellResultsView Export full result menu and error footer (M4-14)", () => {
+  function makeExportableOutput(truncated = true): CellRunOutput {
+    const res: StatementResultState = {
+      ...makeResult(0, 1, [10.5, 20.0]),
+      truncated,
+    };
+    return {
+      ...makeOutput([res]),
+      exportSnapshot: {
+        path: "notebooks/sales.dsnb",
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+      },
+    };
+  }
+
+  it("hides the export menu when exportFormats is empty", () => {
+    render(
+      <TooltipProvider>
+        <CellResultsView
+          output={makeExportableOutput(true)}
+          cellIndex={0}
+          exportFormats={[]}
+          onExportResult={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId("export-result-button")).toBeNull();
+  });
+
+  it("renders Export full result button when truncated and surfaces export-error-footer with dismiss", () => {
+    const onDismiss = vi.fn();
+    render(
+      <TooltipProvider>
+        <CellResultsView
+          output={makeExportableOutput(true)}
+          cellIndex={0}
+          exportFormats={["csv", "ndjson"]}
+          onExportResult={vi.fn()}
+          getStatementExportError={() => ({
+            format: "csv",
+            diagnostics: [
+              {
+                code: "DS3001",
+                severity: "error",
+                message: "file not found: `orders.csv`",
+                cellIndex: 0,
+                primary: null,
+                secondary: [],
+                help: [],
+                notes: [],
+              },
+            ],
+            message: null,
+            cellTextSnapshot: "from 'orders.csv'",
+            cellIndex: 0,
+          })}
+          onDismissExportError={onDismiss}
+        />
+      </TooltipProvider>,
+    );
+
+    const btn = screen.getByTestId("export-result-button");
+    expect(btn.textContent).toContain("Export full result");
+
+    const errorFooter = screen.getByTestId("export-error-footer");
+    expect(errorFooter.textContent).toContain("Export failed (CSV)");
+    expect(errorFooter.textContent).toContain("DS3001");
+    expect(errorFooter.textContent).toContain("file not found");
+
+    fireEvent.click(screen.getByTestId("dismiss-export-error"));
+    expect(onDismiss).toHaveBeenCalledWith(0);
+  });
+
+  it("slices upstream cell text from exportSnapshot when an export failure points into an upstream let", () => {
+    const output: CellRunOutput = {
+      ...makeExportableOutput(true),
+      cellTextSnapshot: "from upstream_src | take 5",
+      exportSnapshot: {
+        path: "notebooks/sales.dsnb",
+        cells: [
+          {
+            kind: "datascript",
+            text: "let upstream_src = from 'deleted.csv';",
+          },
+          { kind: "datascript", text: "from upstream_src | take 5" },
+        ],
+        targetCellIndex: 1,
+      },
+    };
+
+    render(
+      <TooltipProvider>
+        <CellResultsView
+          output={output}
+          cellIndex={1}
+          exportFormats={["csv", "ndjson"]}
+          onExportResult={vi.fn()}
+          getStatementExportError={() => ({
+            format: "csv",
+            diagnostics: [
+              {
+                code: "DS3001",
+                severity: "error",
+                message: "file not found: `deleted.csv`",
+                cellIndex: 0,
+                primary: {
+                  span: {
+                    cellIndex: 0,
+                    start: 24,
+                    end: 37,
+                    line: 1,
+                    column: 25,
+                    endLine: 1,
+                    endColumn: 38,
+                  },
+                  message: "not found",
+                },
+                secondary: [],
+                help: [],
+                notes: [],
+              },
+            ],
+            message: null,
+            cellTextSnapshot: "from upstream_src | take 5",
+            cellIndex: 1,
+          })}
+        />
+      </TooltipProvider>,
+    );
+
+    const errorFooter = screen.getByTestId("export-error-footer");
+    expect(errorFooter.textContent).toContain("let upstream_src = from 'deleted.csv';");
+    expect(errorFooter.textContent).not.toContain("from upstream_src | take 5");
+  });
+
+  it("keeps loading button accessible without applying disabled styling while exporting", () => {
+    render(
+      <TooltipProvider>
+        <CellResultsView
+          output={makeExportableOutput(true)}
+          cellIndex={0}
+          exportFormats={["csv", "ndjson"]}
+          isStatementExporting={() => true}
+          onExportResult={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    const btn = screen.getByTestId("export-result-button") as HTMLButtonElement;
+    expect(btn.textContent).toContain("Exporting…");
+    expect(btn.getAttribute("aria-busy")).toBe("true");
+    // Must not use `text-text-disabled` (which drops contrast below WCAG AA 4.5:1).
+    expect(btn.className).not.toContain("text-text-disabled");
   });
 });

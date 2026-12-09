@@ -481,6 +481,31 @@ export interface ExportRequest {
   format: string;
 }
 
+export interface ExportTicketResponse {
+  exportId: string;
+  url: string;
+  format: string;
+  filename: string;
+}
+
+export interface ExportFailedEvent {
+  readonly type: "exportFailed";
+  readonly exportId: string;
+  readonly path?: string | null;
+  readonly cellIndex: number;
+  readonly statementIndex: number;
+  readonly format: string;
+  readonly diagnostic: CellDiagnostic;
+}
+
+export interface ExportResultOptions {
+  /**
+   * Invoked if the streaming download fails mid-stream after HTTP 200 headers were sent
+   * (delivered over `WS /api/ws` as `exportFailed`).
+   */
+  readonly onFailed?: (ev: ExportFailedEvent) => void;
+}
+
 export type FileChangeKind = "created" | "modified" | "removed";
 
 export interface WorkspaceFileChange {
@@ -536,7 +561,7 @@ export interface Runtime {
     options?: IdeRequestOptions,
   ): Promise<SignatureHelpResponse | null>;
   schemaOf(source: string): Promise<SchemaResponse>;
-  exportResult(req: ExportRequest): Promise<void>;
+  exportResult(req: ExportRequest, options?: ExportResultOptions): Promise<void>;
 
   // Workspace files (when capabilities.workspaceFiles is true)
   listFiles(dir?: string, options?: ListFilesOptions): Promise<FileEntry[]>;

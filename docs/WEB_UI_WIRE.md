@@ -145,6 +145,8 @@ Plain error envelope for HTTP-level errors (`400`, `401`, `403`, `404`, `409`, `
 | `POST /api/complete` | `{ path?, cells, targetCellIndex, offset }` (`offset` in UTF-16 code units inside the target DataScript cell; JSON body up to `MAX_DOCUMENT_JSON_BODY_BYTES`; `400` if `targetCellIndex` is out of bounds or not DataScript) | `{ from, to, items: [{ label, kind, detail?, documentation?, insertText?, snippet?, retrigger? }] }` (`from`/`to` UTF-16 offsets in the target cell; `kind`: `"column" \| "property" \| "value" \| "table" \| "variable" \| "function" \| "operator" \| "keyword" \| "file" \| "folder"`; files sandboxed to workspace root, D-016) |
 | `POST /api/hover` | `{ path?, cells, targetCellIndex, offset }` | `{ contents, span?: CellUtf16Span } \| null` (`contents` is Markdown) |
 | `POST /api/signature-help` | `{ path?, cells, targetCellIndex, offset }` | `{ signatures: [{ label, documentation?, parameters: [{ label, start, end }], activeParameter? }], activeSignature, activeParameter? } \| null` (`start`/`end` are UTF-16 offsets inside `signature.label`) |
+| `POST /api/export` | `{ path?, cells, targetCellIndex, statementIndex, nowMicros?, format }` (`statementIndex` is 0-based among the target cell's own query statements; JSON body up to `MAX_DOCUMENT_JSON_BODY_BYTES`; `400` for unsupported `format`, out-of-bounds cell/statement, or invalid `path`; check / `DS1085` / missing-source / query-start failures return `{ version: 1, diagnostics: CellDiagnostic[] }` with status `403` for `DS3007`, `404` for `DS3001`/`DS3004`/`DS1002`, `422` otherwise, and no ticket; M4-14) | `{ exportId, url, format, filename }` (`url` is single-use `/api/export/<ticket>`, expires after 60 s dropping the started stream) |
+| `GET /api/export/<ticket>` | Session cookie required; `Sec-Fetch-Site` must be `"same-origin"` when present (`403` otherwise without consuming the ticket); `404` if unknown, expired, already consumed, or owned by another session (M4-14) | `200 OK` streaming uncapped result (`Content-Type: text/csv; charset=utf-8` or `application/x-ndjson; charset=utf-8`; `Content-Disposition: attachment; filename="..."`; no `Content-Length`). Mid-stream runtime/I/O errors abort the connection (no clean chunked EOF) and broadcast `exportFailed` over `WS /api/ws` |
 
 ---
 
@@ -158,6 +160,9 @@ A single WebSocket connection per browser tab multiplexes:
    rejected with `error`.
 2. **Live workspace file-change notifications** (`workspaceChanged`), broadcast to every connected
    client whenever workspace files change externally.
+3. **Mid-stream export failure notifications** (`exportFailed`, M4-14), delivered to WebSocket
+   connections belonging to the owning session whenever an active `GET /api/export/<ticket>`
+   download fails after `200` headers were already sent.
 
 ### Handshake
 
@@ -459,6 +464,55 @@ externally. The server automatically invalidates `Session`'s schema cache before
   written version under the per-path lock, and server-recorded directory creations and removals) are
   dropped and never broadcast.
 
+#### `exportFailed`
+
+Sent to WebSocket connections belonging to the owning session when an active
+`GET /api/export/<ticket>` download encounters a runtime or I/O error after `200` headers were
+already sent (the server simultaneously aborts the HTTP connection so the browser marks the
+download failed rather than complete; WEB_UI.md §6, M4-14).
+
+```json
+{
+  "type": "exportFailed",
+  "exportId": "9f8c...e1a2",
+  "path": "notebooks/sales.dsnb",
+  "cellIndex": 2,
+  "statementIndex": 0,
+  "format": "csv",
+  "diagnostic": {
+    "code": "DS4003",
+    "severity": "error",
+    "message": "integer division by zero",
+    "cellIndex": 2,
+    "primary": {
+      "span": {
+        "cellIndex": 2,
+        "start": 28,
+        "end": 37,
+        "line": 1,
+        "column": 29,
+        "endLine": 1,
+        "endColumn": 38
+      },
+      "message": "divisor is zero"
+    },
+    "secondary": [],
+    "help": [],
+    "notes": []
+  }
+}
+```
+
+- `exportId`: opaque identifier returned by `POST /api/export` so the originating client routes the
+  diagnostic back to the exact cell and statement without echoing the single-use ticket.
+- `path` *(optional)*: workspace-relative POSIX path from the export snapshot, omitted for unsaved
+  Scratchpads.
+- `cellIndex`: 0-based target cell index from the export snapshot.
+- `statementIndex`: 0-based cell-relative query statement index.
+- `format`: export format (`"csv"`, `"ndjson"`, …).
+- `diagnostic`: cell-mapped UTF-16 `CellDiagnostic` (mapped via `StitchedProgram::map_diagnostics_utf16`
+  so runtime errors pointing into an inlined upstream `let` keep their real diagnostic code).
+
 #### `error`
 
 Sent for protocol-level or request-validation errors (malformed JSON, unexpected binary client
@@ -481,12 +535,6 @@ non-DataScript target cell, or sandbox-violating notebook `path`). Program and q
   `runId` never terminate the healthy active run).
 - An `error` carrying a `runId` is always strictly terminal for that run (no `resultDone` or `done`
   follows), including in the rare case of a fatal mid-stream IPC encoding failure.
-
-### 3.3 Reserved Future Server Events
-
-- **`exportFailed`** *(M4-14)*: will be added to this section when streaming export (`POST /api/export`
-  → `GET /api/export/<ticket>`) lands, carrying the `Diagnostic` for a mid-stream export failure
-  after `200` headers were sent.
 
 ---
 

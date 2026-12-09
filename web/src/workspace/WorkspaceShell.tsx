@@ -68,6 +68,7 @@ import {
   SCRIPT_OUTPUT_KEY,
   useCellExecution,
 } from "./useCellExecution.ts";
+import { useCellExport } from "./useCellExport.ts";
 import { useConflictResolution } from "./useConflictResolution.ts";
 import { useFileCreation } from "./useFileCreation.ts";
 import { useFileManagement } from "./useFileManagement.ts";
@@ -205,6 +206,11 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     tabsRef: tabsState.tabsRef,
     editorHandlesRef: tabsState.editorHandlesRef,
     defaultRowLimit,
+  });
+
+  const cellExport = useCellExport({
+    runtime,
+    outputsByTabId: execution.outputsByTabId,
   });
 
   const inspector = useInspectorState({
@@ -2086,6 +2092,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           }
           activeSubTabByTarget={inspector.activeTabSubTabs}
           workspaceRowLimit={info.prefs.rowLimit}
+          exportFormats={
+            info.capabilities.streamingExport
+              ? info.capabilities.exportFormats
+              : []
+          }
+          cellExport={cellExport}
           editorStateCache={tabsState.editorStateCacheRef.current}
           editorDiagnosticsCache={tabsState.editorDiagnosticsCacheRef.current}
           scrollTopCache={tabsState.scrollTopCacheRef.current}
