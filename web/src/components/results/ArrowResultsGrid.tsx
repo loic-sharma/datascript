@@ -131,7 +131,7 @@ export interface ArrowResultsGridProps {
   /** Invoked when the user picks a format from the **Export full result** menu (M4-14). */
   onExport?: (format: string) => void;
   /** Optional export error panel rendered inside the grid fullscreen overlay as well. */
-  exportErrorFooter?: ReactNode;
+  exportErrorFooter?: ReactNode | ((closeFullscreen: () => void) => ReactNode);
   /** Notifies parent shells when the fullscreen overlay opens/closes (so global shortcuts pause). */
   onFullscreenChange?: (open: boolean) => void;
   /** When true, fills parent flex height without rendering its own fullscreen modal chrome. */
@@ -663,25 +663,29 @@ export function ArrowResultsGrid({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
-  const isFullscreenRef = useRef(false);
+  const lastReportedFullscreenRef = useRef(false);
   const onFullscreenChangeRef = useRef(onFullscreenChange);
   onFullscreenChangeRef.current = onFullscreenChange;
 
-  const setFullscreen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
-    setFullscreenState((prev) => {
-      const resolved = typeof next === "function" ? next(prev) : next;
-      if (resolved !== prev) {
-        isFullscreenRef.current = resolved;
-        onFullscreenChangeRef.current?.(resolved);
-      }
-      return resolved;
-    });
-  }, []);
+  const setFullscreen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setFullscreenState(next);
+    },
+    [],
+  );
+
+  // Notify parent outside state updaters (React StrictMode-safe so parents can update state).
+  useEffect(() => {
+    if (lastReportedFullscreenRef.current !== fullscreen) {
+      lastReportedFullscreenRef.current = fullscreen;
+      onFullscreenChangeRef.current?.(fullscreen);
+    }
+  }, [fullscreen]);
 
   useEffect(() => {
     return () => {
-      if (isFullscreenRef.current) {
-        isFullscreenRef.current = false;
+      if (lastReportedFullscreenRef.current) {
+        lastReportedFullscreenRef.current = false;
         onFullscreenChangeRef.current?.(false);
       }
     };
@@ -1212,7 +1216,9 @@ export function ArrowResultsGrid({
             fullscreen
           />
           {footerBar(true)}
-          {exportErrorFooter}
+          {typeof exportErrorFooter === "function"
+            ? exportErrorFooter(() => setFullscreen(false))
+            : exportErrorFooter}
         </div>
       )}
     </div>

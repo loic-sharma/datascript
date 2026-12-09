@@ -6,6 +6,7 @@ import {
   decodeWsBatchFrame,
   isRuntimeError,
   type CheckResponse,
+  type ExportFailedEvent,
   type FileDocument,
   type FileEntry,
   type JsonReport,
@@ -852,6 +853,180 @@ describe("ServerRuntime — streaming export (POST /api/export + WS exportFailed
       ).rejects.toMatchObject({ kind: "server_error" });
       expect(downloads).toHaveLength(0);
     }
+  });
+
+  it("reopens WS if it drops during POST /api/export and still delivers exportFailed", async () => {
+    let resolvePost!: (res: Response) => void;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvePost = resolve;
+        }),
+    );
+    const sockets: FakeWebSocket[] = [];
+    const downloads: string[] = [];
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: fetchMock,
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      triggerDownload: (url) => downloads.push(url),
+    });
+
+    const failedEvents: ExportFailedEvent[] = [];
+    const exportPromise = runtime.exportResult(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        statementIndex: 0,
+        format: "csv",
+      },
+      { onFailed: (ev) => failedEvents.push(ev) },
+    );
+
+    // First socket warms up before POST, then drops while POST is in flight.
+    expect(sockets).toHaveLength(1);
+    sockets[0]!.drop();
+
+    resolvePost(
+      jsonResponse({
+        exportId: "exp-reopen",
+        url: "/api/export/ticket-reopen",
+        format: "csv",
+        filename: "orders.csv",
+      }),
+    );
+
+    // Wait for POST to resolve and reopen a replacement socket.
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    expect(downloads).toHaveLength(0);
+
+    // Opening the replacement socket unblocks the download and receives `exportFailed`.
+    sockets[1]!.open();
+    await exportPromise;
+    expect(downloads).toEqual(["http://127.0.0.1:7777/api/export/ticket-reopen"]);
+
+    sockets[1]!.receiveText({
+      type: "exportFailed",
+      exportId: "exp-reopen",
+      cellIndex: 0,
+      statementIndex: 0,
+      format: "csv",
+      diagnostic: {
+        code: "DS4003",
+        severity: "error",
+        message: "division by zero",
+        cellIndex: 0,
+        primary: null,
+        secondary: [],
+        help: [],
+        notes: [],
+      },
+    });
+    expect(failedEvents).toHaveLength(1);
+    expect(failedEvents[0]?.exportId).toBe("exp-reopen");
+
+    runtime.dispose();
+  });
+
+  it("aborts exportResult cleanly without triggering a download when disposed mid-POST", async () => {
+    let resolvePost!: (res: Response) => void;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvePost = resolve;
+        }),
+    );
+    const sockets: FakeWebSocket[] = [];
+    const downloads: string[] = [];
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: fetchMock,
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      triggerDownload: (url) => downloads.push(url),
+    });
+
+    const onFailed = vi.fn();
+    const exportPromise = runtime.exportResult(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        statementIndex: 0,
+        format: "csv",
+      },
+      { onFailed },
+    );
+    sockets[0]!.open();
+    runtime.dispose();
+
+    resolvePost(
+      jsonResponse({
+        exportId: "exp-disposed",
+        url: "/api/export/ticket-disposed",
+        format: "csv",
+        filename: "orders.csv",
+      }),
+    );
+
+    await expect(exportPromise).rejects.toMatchObject({ kind: "disposed" });
+    expect(downloads).toHaveLength(0);
+    expect(sockets[0]!.closed).toBe(true);
+  });
+
+  it("closes idle WS opened for export when POST /api/export fails", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse(
+        {
+          version: 1,
+          diagnostics: [
+            {
+              code: "DS3001",
+              severity: "error",
+              message: "file not found",
+              cellIndex: 0,
+              primary: null,
+              secondary: [],
+              help: [],
+              notes: [],
+            },
+          ],
+        },
+        404,
+      ),
+    );
+    const sockets: FakeWebSocket[] = [];
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: fetchMock,
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      triggerDownload: vi.fn(),
+    });
+
+    await expect(
+      runtime.exportResult(
+        {
+          cells: [{ kind: "datascript", text: "from 'missing.csv'" }],
+          targetCellIndex: 0,
+          statementIndex: 0,
+          format: "csv",
+        },
+        { onFailed: vi.fn() },
+      ),
+    ).rejects.toMatchObject({ kind: "not_found" });
+
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]!.closed).toBe(true);
   });
 });
 

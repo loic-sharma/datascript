@@ -253,6 +253,7 @@ export function CellResultsView({
     Record<number, OutputViewMode>
   >({});
   const [chartFullscreenState, setChartFullscreenState] = useState(false);
+  const [gridFullscreenOpen, setGridFullscreenOpen] = useState(false);
   const [chartCaps, setChartCaps] =
     useState<ChartExportCapabilities>(INITIAL_CHART_CAPS);
 
@@ -295,6 +296,11 @@ export function CellResultsView({
     },
     [snapshotActiveChartViewState],
   );
+
+  const handleGridFullscreenChange = useCallback((open: boolean) => {
+    setGridFullscreenOpen(open);
+    onFullscreenChangeRef.current?.(open);
+  }, []);
 
   // Notify parent of fullscreen changes outside state updaters (React StrictMode-safe).
   useEffect(() => {
@@ -602,10 +608,16 @@ export function CellResultsView({
     </>
   );
 
-  const renderExportErrorFooter = () => {
+  const renderExportErrorFooter = (closeFullscreen?: () => void) => {
     if (!activeResult || !activeExportError) {
       return null;
     }
+    const handleExportJump = onJumpToSpan
+      ? (span: CellUtf16Span) => {
+          closeFullscreen?.();
+          onJumpToSpan(span);
+        }
+      : undefined;
     return (
       <div
         data-testid="export-error-footer"
@@ -634,22 +646,26 @@ export function CellResultsView({
         </div>
         {activeExportError.diagnostics.length > 0 ? (
           activeExportError.diagnostics.map((diag, idx) => {
+            const diagCellIndex =
+              diag.primary !== null
+                ? diag.primary.span.cellIndex
+                : activeExportError.cellIndex;
             const snippetCellText =
               diag.primary !== null
-                ? (output.exportSnapshot?.cells[diag.primary.span.cellIndex]
-                    ?.text ?? activeExportError.cellTextSnapshot)
+                ? (output.exportSnapshot?.cells[diagCellIndex]?.text ??
+                  activeExportError.cellTextSnapshot)
                 : activeExportError.cellTextSnapshot;
             return (
               <DiagnosticCard
                 key={`export-${diag.code}-${diag.primary?.span.start ?? idx}-${idx}`}
                 diagnostic={diag}
                 cellText={snippetCellText}
-                cellIndex={activeExportError.cellIndex}
+                cellIndex={diagCellIndex}
                 isNotebook={isNotebook}
                 canApplyFix={false}
                 canJump={canJumpFromRun}
                 disabledJumpHint="Re-run cell to update diagnostic locations"
-                onJumpToSpan={onJumpToSpan}
+                onJumpToSpan={handleExportJump}
               />
             );
           })
@@ -923,8 +939,10 @@ export function CellResultsView({
                 ? (fmt) => onExportResult(activeResult.statementIndex, fmt)
                 : undefined
             }
-            exportErrorFooter={renderExportErrorFooter()}
-            onFullscreenChange={onFullscreenChange}
+            exportErrorFooter={(closeFullscreen) =>
+              renderExportErrorFooter(closeFullscreen)
+            }
+            onFullscreenChange={handleGridFullscreenChange}
           />
         )
       )}
@@ -1057,12 +1075,12 @@ export function CellResultsView({
               }
             />
           )}
-          {renderExportErrorFooter()}
+          {renderExportErrorFooter(() => setChartFullscreen(false))}
         </div>
       )}
 
       {/* Export failure diagnostics (`POST /api/export` or mid-stream WS `exportFailed`, M4-14) */}
-      {!chartFullscreenState && renderExportErrorFooter()}
+      {!chartFullscreenState && !gridFullscreenOpen && renderExportErrorFooter()}
 
       {/* Per-result diagnostics (`DS4060` truncation info or mid-stream runtime errors) */}
       {activeResultDiags.length > 0 && (

@@ -228,6 +228,50 @@ impl ExportStore {
         }
     }
 
+    fn prune_expired_locked(
+        guard: &mut HashMap<String, ExportTicketEntry>,
+        now: Instant,
+    ) -> Vec<ExportTicketEntry> {
+        let expired_keys: Vec<String> = guard
+            .iter()
+            .filter(|(_, v)| now >= v.expires_at)
+            .map(|(k, _)| k.clone())
+            .collect();
+        expired_keys
+            .into_iter()
+            .filter_map(|k| guard.remove(&k))
+            .collect()
+    }
+
+    fn too_many_pending_response() -> Response {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(ApiError::new(
+                "too many pending export downloads; wait for one to start or expire",
+            )),
+        )
+            .into_response()
+    }
+
+    /// Fast pre-check (pruning expired tickets) so `POST /api/export` can fail fast with `429`
+    /// before compiling and starting a query when already at capacity. `insert` still enforces the
+    /// authoritative cap atomically under the same mutex.
+    fn check_capacity(&self) -> Result<(), Response> {
+        let now = Instant::now();
+        let (expired_entries, at_capacity) = {
+            let mut guard = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+            let expired = Self::prune_expired_locked(&mut guard, now);
+            let full = guard.len() >= MAX_PENDING_EXPORT_TICKETS;
+            (expired, full)
+        };
+        drop(expired_entries);
+        if at_capacity {
+            Err(Self::too_many_pending_response())
+        } else {
+            Ok(())
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn insert(
         &self,
@@ -249,26 +293,12 @@ impl ExportStore {
         let expired_entries: Vec<ExportTicketEntry>;
         {
             let mut guard = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
-            let expired_keys: Vec<String> = guard
-                .iter()
-                .filter(|(_, v)| now >= v.expires_at)
-                .map(|(k, _)| k.clone())
-                .collect();
-            expired_entries = expired_keys
-                .into_iter()
-                .filter_map(|k| guard.remove(&k))
-                .collect();
+            expired_entries = Self::prune_expired_locked(&mut guard, now);
 
             if guard.len() >= MAX_PENDING_EXPORT_TICKETS {
                 drop(guard);
                 drop(expired_entries);
-                return Err((
-                    StatusCode::TOO_MANY_REQUESTS,
-                    Json(ApiError::new(
-                        "too many pending export downloads; wait for one to start or expire",
-                    )),
-                )
-                    .into_response());
+                return Err(Self::too_many_pending_response());
             }
 
             let tickets_for_timer = Arc::clone(&self.tickets);
@@ -368,6 +398,10 @@ pub(crate) async fn post_export(
         )
             .into_response();
     };
+
+    if let Err(err_resp) = state.exports.check_capacity() {
+        return err_resp;
+    }
 
     let root_for_path = state.root.clone();
     let path_for_check = req.path.clone();

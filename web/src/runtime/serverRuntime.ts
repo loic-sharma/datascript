@@ -42,7 +42,7 @@ export const MAX_KEEPALIVE_BODY_BYTES = 64 * 1024;
 const WS_CONNECTING = 0;
 const WS_OPEN = 1;
 const MAX_PENDING_EXPORT_LISTENERS = 128;
-const PENDING_EXPORT_LISTENER_TTL_MS = 5 * 60 * 1_000;
+const PENDING_EXPORT_LISTENER_TTL_MS = 30 * 60 * 1_000;
 const DEFAULT_WS_OPEN_TIMEOUT_MS = 1_500;
 const VALID_EXPORT_URL_RE = /^\/api\/export\/[A-Za-z0-9_-]+$/;
 
@@ -203,6 +203,7 @@ export class ServerRuntime implements Runtime {
     string,
     PendingExportListenerEntry
   >();
+  private inFlightExportRequests = 0;
   private readonly wsOpenWaiters = new Set<() => void>();
   private inFlightKeepaliveBytes = 0;
   private disposed = false;
@@ -529,8 +530,6 @@ export class ServerRuntime implements Runtime {
       throw new RuntimeError("disposed", "Runtime has been disposed");
     }
 
-    const socket = options?.onFailed ? this.ensureSocket() : null;
-
     const body: Record<string, unknown> = {
       cells: req.cells,
       targetCellIndex: req.targetCellIndex,
@@ -544,51 +543,87 @@ export class ServerRuntime implements Runtime {
       body.nowMicros = req.nowMicros;
     }
 
-    const ticket = await this.requestJson<ExportTicketResponse>("/api/export", {
-      method: "POST",
-      body,
-    });
-
-    if (
-      typeof ticket.url !== "string" ||
-      !VALID_EXPORT_URL_RE.test(ticket.url)
-    ) {
-      throw new RuntimeError(
-        "server_error",
-        "Server returned an invalid export download URL",
-      );
+    const openedForExport = Boolean(options?.onFailed);
+    if (openedForExport) {
+      this.inFlightExportRequests += 1;
+      this.ensureSocket();
     }
 
-    if (
-      options?.onFailed &&
-      typeof ticket.exportId === "string" &&
-      ticket.exportId.length > 0
-    ) {
-      // Wait (bounded) for the WS handshake so `ws.rs` subscribes to `export_events` before the
-      // browser starts `GET /api/export/<ticket>`, avoiding early-batch `exportFailed` races.
-      if (socket && socket.readyState === WS_CONNECTING) {
-        await this.waitForSocketOpen(socket);
+    let listenerRegistered = false;
+    try {
+      const ticket = await this.requestJson<ExportTicketResponse>("/api/export", {
+        method: "POST",
+        body,
+      });
+
+      if (this.disposed) {
+        throw new RuntimeError("disposed", "Runtime has been disposed");
       }
-      this.pruneExpiredExportListeners();
-      if (this.pendingExportListeners.size >= MAX_PENDING_EXPORT_LISTENERS) {
-        const oldest = this.pendingExportListeners.keys().next().value;
-        if (oldest !== undefined) {
-          this.pendingExportListeners.delete(oldest);
+
+      if (
+        typeof ticket.url !== "string" ||
+        !VALID_EXPORT_URL_RE.test(ticket.url)
+      ) {
+        throw new RuntimeError(
+          "server_error",
+          "Server returned an invalid export download URL",
+        );
+      }
+
+      if (
+        options?.onFailed &&
+        typeof ticket.exportId === "string" &&
+        ticket.exportId.length > 0
+      ) {
+        // Re-ensure the socket in case it dropped while `POST /api/export` was in flight,
+        // then wait (bounded) for the WS handshake so `ws.rs` subscribes to `export_events`
+        // before the browser starts `GET /api/export/<ticket>`.
+        const activeSocket = this.ensureSocket();
+        if (activeSocket && activeSocket.readyState === WS_CONNECTING) {
+          await this.waitForSocketOpen(activeSocket);
+        }
+        if (this.disposed) {
+          throw new RuntimeError("disposed", "Runtime has been disposed");
+        }
+        this.pruneExpiredExportListeners();
+        if (this.pendingExportListeners.size >= MAX_PENDING_EXPORT_LISTENERS) {
+          const oldest = this.pendingExportListeners.keys().next().value;
+          if (oldest !== undefined) {
+            this.pendingExportListeners.delete(oldest);
+          }
+        }
+        this.pendingExportListeners.set(ticket.exportId, {
+          onFailed: options.onFailed,
+          expiresAt: Date.now() + PENDING_EXPORT_LISTENER_TTL_MS,
+        });
+        listenerRegistered = true;
+      }
+
+      const downloadUrl =
+        this.baseUrl.length > 0 ? `${this.baseUrl}${ticket.url}` : ticket.url;
+      const filename =
+        typeof ticket.filename === "string" && ticket.filename.length > 0
+          ? ticket.filename
+          : `result.${req.format}`;
+      this.triggerDownloadImpl(downloadUrl, filename);
+    } finally {
+      if (openedForExport) {
+        this.inFlightExportRequests = Math.max(
+          0,
+          this.inFlightExportRequests - 1,
+        );
+        if (
+          !listenerRegistered &&
+          !this.disposed &&
+          this.inFlightExportRequests === 0 &&
+          this.activeRuns.size === 0 &&
+          this.workspaceListeners.size === 0 &&
+          !this.hasActiveExportListeners()
+        ) {
+          this.closeSocketCleanly();
         }
       }
-      this.pendingExportListeners.set(ticket.exportId, {
-        onFailed: options.onFailed,
-        expiresAt: Date.now() + PENDING_EXPORT_LISTENER_TTL_MS,
-      });
     }
-
-    const downloadUrl =
-      this.baseUrl.length > 0 ? `${this.baseUrl}${ticket.url}` : ticket.url;
-    const filename =
-      typeof ticket.filename === "string" && ticket.filename.length > 0
-        ? ticket.filename
-        : `result.${req.format}`;
-    this.triggerDownloadImpl(downloadUrl, filename);
   }
 
   // ---------------------------------------------------------------------------
@@ -784,6 +819,7 @@ export class ServerRuntime implements Runtime {
     if (
       this.activeRuns.size === 0 &&
       this.workspaceListeners.size === 0 &&
+      this.inFlightExportRequests === 0 &&
       !this.hasActiveExportListeners()
     ) {
       this.closeSocketCleanly();

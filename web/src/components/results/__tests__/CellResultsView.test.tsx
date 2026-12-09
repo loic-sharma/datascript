@@ -259,8 +259,10 @@ describe("CellResultsView Export full result menu and error footer (M4-14)", () 
         <CellResultsView
           output={output}
           cellIndex={1}
+          isNotebook
           exportFormats={["csv", "ndjson"]}
           onExportResult={vi.fn()}
+          onJumpToSpan={vi.fn()}
           getStatementExportError={() => ({
             format: "csv",
             diagnostics: [
@@ -281,7 +283,20 @@ describe("CellResultsView Export full result menu and error footer (M4-14)", () 
                   },
                   message: "not found",
                 },
-                secondary: [],
+                secondary: [
+                  {
+                    span: {
+                      cellIndex: 1,
+                      start: 5,
+                      end: 17,
+                      line: 1,
+                      column: 6,
+                      endLine: 1,
+                      endColumn: 18,
+                    },
+                    message: "referenced here",
+                  },
+                ],
                 help: [],
                 notes: [],
               },
@@ -297,6 +312,92 @@ describe("CellResultsView Export full result menu and error footer (M4-14)", () 
     const errorFooter = screen.getByTestId("export-error-footer");
     expect(errorFooter.textContent).toContain("let upstream_src = from 'deleted.csv';");
     expect(errorFooter.textContent).not.toContain("from upstream_src | take 5");
+    // Primary span is in upstream cell 0, so DiagnosticCard attributes the error to cell 1
+    // and renders the downstream reference as "Go to cell 2".
+    expect(errorFooter.textContent).toContain("cell 1 · 1:25");
+    expect(errorFooter.textContent).toContain("Go to cell 2");
+  });
+
+  it("mounts only one export-error-footer in grid fullscreen and closes fullscreen on diagnostic jump", () => {
+    const onJumpToSpan = vi.fn();
+    const output: CellRunOutput = {
+      ...makeExportableOutput(true),
+      cellTextSnapshot: "from 'orders.csv'",
+    };
+
+    render(
+      <TooltipProvider>
+        <CellResultsView
+          output={output}
+          cellIndex={0}
+          isNotebook
+          exportFormats={["csv", "ndjson"]}
+          onExportResult={vi.fn()}
+          onJumpToSpan={onJumpToSpan}
+          getStatementExportError={() => ({
+            format: "csv",
+            diagnostics: [
+              {
+                code: "DS3001",
+                severity: "error",
+                message: "file not found: `orders.csv`",
+                cellIndex: 0,
+                primary: {
+                  span: {
+                    cellIndex: 0,
+                    start: 5,
+                    end: 17,
+                    line: 1,
+                    column: 6,
+                    endLine: 1,
+                    endColumn: 18,
+                  },
+                  message: "not found",
+                },
+                secondary: [
+                  {
+                    span: {
+                      cellIndex: 0,
+                      start: 0,
+                      end: 4,
+                      line: 1,
+                      column: 1,
+                      endLine: 1,
+                      endColumn: 5,
+                    },
+                    message: "in this query",
+                  },
+                ],
+                help: [],
+                notes: [],
+              },
+            ],
+            message: null,
+            cellTextSnapshot: "from 'orders.csv'",
+            cellIndex: 0,
+          })}
+        />
+      </TooltipProvider>,
+    );
+
+    // Inline view mounts exactly one export-error-footer.
+    expect(screen.getAllByTestId("export-error-footer")).toHaveLength(1);
+
+    // Open grid fullscreen: still exactly one export-error-footer, rendered inside the overlay.
+    fireEvent.click(screen.getByTestId("grid-expand-fullscreen"));
+    expect(screen.getByTestId("grid-fullscreen-overlay")).toBeTruthy();
+    const footers = screen.getAllByTestId("export-error-footer");
+    expect(footers).toHaveLength(1);
+    expect(
+      screen.getByTestId("grid-fullscreen-overlay").contains(footers[0]!),
+    ).toBe(true);
+
+    // Clicking the diagnostic jump link closes fullscreen and forwards the span.
+    fireEvent.click(screen.getByTestId("diagnostic-jump-link"));
+    expect(onJumpToSpan).toHaveBeenCalledWith(
+      expect.objectContaining({ cellIndex: 0, start: 0, end: 4 }),
+    );
+    expect(screen.queryByTestId("grid-fullscreen-overlay")).toBeNull();
   });
 
   it("keeps loading button accessible without applying disabled styling while exporting", () => {

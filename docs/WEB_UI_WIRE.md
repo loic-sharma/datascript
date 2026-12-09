@@ -111,7 +111,7 @@ Serialized using the existing camelCase JSON contract in
 ### `ApiError`
 
 Plain error envelope for HTTP-level errors (`400`, `401`, `403`, `404`, `409`, `413`, `415`, `422`,
-`428`, `500`) that carry no DataScript program span:
+`428`, `429`, `500`) that carry no DataScript program span:
 
 ```json
 { "error": "human-readable one-line explanation" }
@@ -145,7 +145,7 @@ Plain error envelope for HTTP-level errors (`400`, `401`, `403`, `404`, `409`, `
 | `POST /api/complete` | `{ path?, cells, targetCellIndex, offset }` (`offset` in UTF-16 code units inside the target DataScript cell; JSON body up to `MAX_DOCUMENT_JSON_BODY_BYTES`; `400` if `targetCellIndex` is out of bounds or not DataScript) | `{ from, to, items: [{ label, kind, detail?, documentation?, insertText?, snippet?, retrigger? }] }` (`from`/`to` UTF-16 offsets in the target cell; `kind`: `"column" \| "property" \| "value" \| "table" \| "variable" \| "function" \| "operator" \| "keyword" \| "file" \| "folder"`; files sandboxed to workspace root, D-016) |
 | `POST /api/hover` | `{ path?, cells, targetCellIndex, offset }` | `{ contents, span?: CellUtf16Span } \| null` (`contents` is Markdown) |
 | `POST /api/signature-help` | `{ path?, cells, targetCellIndex, offset }` | `{ signatures: [{ label, documentation?, parameters: [{ label, start, end }], activeParameter? }], activeSignature, activeParameter? } \| null` (`start`/`end` are UTF-16 offsets inside `signature.label`) |
-| `POST /api/export` | `{ path?, cells, targetCellIndex, statementIndex, nowMicros?, format }` (`statementIndex` is 0-based among the target cell's own query statements; JSON body up to `MAX_DOCUMENT_JSON_BODY_BYTES`; `400` for unsupported `format`, out-of-bounds cell/statement, or invalid `path`; check / `DS1085` / missing-source / query-start failures return `{ version: 1, diagnostics: CellDiagnostic[] }` with status `403` for `DS3007`, `404` for `DS3001`/`DS3004`/`DS1002`, `422` otherwise, and no ticket; M4-14) | `{ exportId, url, format, filename }` (`url` is single-use `/api/export/<ticket>`, expires after 60 s dropping the started stream) |
+| `POST /api/export` | `{ path?, cells, targetCellIndex, statementIndex, nowMicros?, format }` (`statementIndex` is 0-based among the target cell's own query statements; JSON body up to `MAX_DOCUMENT_JSON_BODY_BYTES`; `400` for unsupported `format`, out-of-bounds cell/statement, or invalid `path`; `429` if 32 unconsumed export tickets are already pending; check / `DS1085` / missing-source / query-start failures return `{ version: 1, diagnostics: CellDiagnostic[] }` with status `403` for `DS3007`, `404` for `DS3001`/`DS3004`/`DS1002`, `422` otherwise, and no ticket; M4-14) | `{ exportId, url, format, filename }` (`url` is single-use `/api/export/<ticket>`, expires after 60 s dropping the started stream) |
 | `GET /api/export/<ticket>` | Session cookie required; `Sec-Fetch-Site` must be `"same-origin"` when present (`403` otherwise without consuming the ticket); `404` if unknown, expired, already consumed, or owned by another session (M4-14) | `200 OK` streaming uncapped result (`Content-Type: text/csv; charset=utf-8` or `application/x-ndjson; charset=utf-8`; `Content-Disposition: attachment; filename="..."`; no `Content-Length`). Mid-stream runtime/I/O errors abort the connection (no clean chunked EOF) and broadcast `exportFailed` over `WS /api/ws` |
 
 ---
