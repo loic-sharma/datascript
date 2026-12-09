@@ -180,7 +180,7 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
       );
 
       // 7. Cancel running query via Stop button: route WebSocket `run` frame to stay open in "running" state and verify cancel sends `cancel` & shows Cancelled.
-      await page.routeWebSocket(/\/api\/ws$/, (ws) => {
+      await page.routeWebSocket(/\/api\/ws(?:\?|$)/, (ws) => {
         ws.onMessage((raw) => {
           const msg = JSON.parse(String(raw)) as { type: string; runId?: string };
           if (msg.type === "run" && msg.runId) {
@@ -799,7 +799,7 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
         cell2Held = resolve;
       });
 
-      await page.routeWebSocket(/\/api\/ws$/, (ws) => {
+      await page.routeWebSocket(/\/api\/ws(?:\?|$)/, (ws) => {
         const server = ws.connectToServer();
         const heldFrames: (string | Buffer)[] = [];
         let cell2RunId: string | null = null;
