@@ -21,7 +21,7 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
   workspace's saved theme (`WorkspacePrefs.theme`; `system` follows the OS setting). The prefs
   module is private today, so add a small public getter to `datascript-server` rather than reading
   the prefs file directly. The welcome window (M8-05) follows the OS setting.
-- On window close: `serve_with_shutdown` finishes and the process exits. No orphan server. (M8-05
+- On window close: `serve_with_shutdown` finishes and the process exits. No orphan server. (M8-14
   makes closing wait for pending saves.)
 - **Startup errors** (folder missing, not a folder, cannot bind) show a native dialog in plain
   words with a fix, in the style of `report_ui_bind_error`, and the app exits non-zero. They are

@@ -1,26 +1,22 @@
-# M8-06 — Desktop: native bridge, menus and dialogs
+# M8-06 — Desktop: native bridge, downloads and external links
 
 **Status:** todo
-**Depends on:** M8-05, M4-05, M4-14
+**Depends on:** M8-05, M4-14
 **Crates:** `datascript-desktop`, `web/`
 **Diagnostic codes:** none
 
 ## Goal
-Give the desktop app the native touches a user expects (menus with shortcuts, native save dialogs,
-reveal in Finder/Explorer, links opening in the default browser) without changing how the UI talks
-to the engine.
+Give the desktop app the native touches a user expects (native save dialogs, reveal in
+Finder/Explorer, links opening in the default browser) through a small, locked-down bridge,
+without changing how the UI talks to the engine. Native menus are M8-16.
 
 ## Scope
 - **`runtime.host`**: an optional object on the runtime (absent in `ds ui` and the WASM
   playground) with `openFolder()`, `revealInFileManager(path)`, `openExternal(url)`,
   `saveChartFile(name, bytes)`, plus an event for files the OS asks to open (used by M8-07).
-  M8-05 already added the close-requested hook. Components check for it and hide or fall back when
+  M8-14 adds a close-requested hook to the same object. Components check for it and hide or fall back when
   it is missing.
   It is separate from the engine-facing `Runtime` methods (guardrail 2, README § M8).
-- **Menus** (Tauri menu API), mapped to existing UI commands from M4-05's command registry: File
-  (New notebook, Open folder…, Open recent, Save, Close window), Edit (standard), View (theme,
-  toggle panes), Run (Run cell, Run all, Cancel), Help (docs link, About). Platform conventions for
-  the app menu on macOS. Accelerators must not clash with the editor's shortcuts (WEB_UI.md §5).
 - **Export** (M4-14): keep M4-14's flow unchanged. The SPA still triggers `<a download>` on the
   one-shot `/api/export/<ticket>` URL and the server streams straight to disk with no JS buffering
   (D-066). The desktop side intercepts it in `WebviewWindowBuilder::on_download`: show the native
@@ -47,6 +43,6 @@ to the engine.
 - [ ] Unit tests in `web/` that components work with and without `runtime.host`.
 - [ ] Rust tests for the URL allowlist and for `revealInFileManager` refusing `..`, absolute paths
       and symlinks that leave the workspace.
-- [ ] Every menu item triggers its command; manual check on macOS and Windows in the PR.
+- [ ] Manual check on macOS and Windows in the PR: export, chart download, reveal, external link.
 
 ## Follow-ups

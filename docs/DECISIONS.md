@@ -1892,7 +1892,7 @@ them with hyphens, as KQL does. *(Maintainer, 2026-12-05, before M2-43 started.)
   reveal in file manager, opening files from the OS) go through an optional `runtime.host` bridge.
   There is still no Node or Electron.
 - **Phase 2 (optional, M8-12):** a `TauriRuntime` over Tauri IPC, backed by a server service layer
-  free of HTTP (M8-02), taken only if the loopback port is judged unacceptable.
+  free of HTTP (M8-02, M8-15), taken only if the loopback port is judged unacceptable.
 - **Workspace member:** the crate lives in `crates/` with the rest of the workspace (one
   `Cargo.lock`; workspace commands build it). Linux builds therefore need WebKitGTK development
   packages, installed in CI and listed in AGENTS.md.

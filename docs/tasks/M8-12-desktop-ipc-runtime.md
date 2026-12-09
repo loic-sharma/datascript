@@ -1,7 +1,7 @@
 # M8-12 — Desktop: `TauriRuntime` over IPC (optional)
 
 **Status:** todo
-**Depends on:** M8-02, M8-06, M8-07, M8-11
+**Depends on:** M8-02, M8-15, M8-06, M8-07, M8-11
 **Crates:** `datascript-desktop`, `web/`
 **Diagnostic codes:** none
 
@@ -10,8 +10,11 @@ D-080's optional second phase: talk to the engine through Tauri IPC instead of t
 server, so the app opens no network port. Do this only if the maintainer decides the port is not
 acceptable (security review, corporate endpoint tools, or the storage/capability issues of M8-01).
 
+If taken, split this first into (1) Rust IPC commands and streaming export and (2)
+`tauriRuntime.ts` and the switch to bundled assets; it is too large for one session.
+
 ## Scope
-- **Rust:** Tauri commands that call M8-02's service layer, one per `Runtime` method. Runs stream
+- **Rust:** Tauri commands that call M8-02's service layer, one per `Runtime` method. Runs use M8-15's run registry and stream
   through Tauri Channels, sending the same `WsServerMessage` JSON and `encode_batch_frame` bytes as
   the WebSocket, so the client decoding is shared. Workspace events through a Channel too.
 - **Web:** `web/src/runtime/tauriRuntime.ts` implementing `Runtime` with the same JSON shapes as

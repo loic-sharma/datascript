@@ -58,7 +58,7 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
   - **Closing with unsaved edits:** the UI flushes debounced auto-saves on `pagehide` with
     `fetch(…, { keepalive: true })` and warns about a dirty Scratchpad on `beforeunload`
     (`useSaveQueues.ts`). Check whether either runs when a native window closes, and whether a
-    flush still reaches the server before it shuts down. Input for M8-05.
+    flush still reaches the server before it shuts down. Input for M8-14.
   - **Tokio runtime:** run `BoundServer` on Tauri's own runtime (`tauri::async_runtime`) rather
     than a second one, and confirm that works; say so if it doesn't.
   - **Size:** installer and installed size per OS, and cold start time to first paint.
