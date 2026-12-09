@@ -1,0 +1,29 @@
+# Throwaway spike for M8-01. Not a workspace member and not maintained.
+# Findings: docs/spikes/tauri-desktop.md
+[package]
+name = "tauri-desktop-spike"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+datascript-datafusion = { path = "../../crates/datascript-datafusion" }
+datascript-engine = { path = "../../crates/datascript-engine" }
+datascript-server = { path = "../../crates/datascript-server" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tokio = { version = "1", features = ["macros", "net", "sync", "time"] }
+url = "2"
+
+[dev-dependencies]
+futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["cookies", "json"] }
+tempfile = "3"
+tokio-tungstenite = "0.29"

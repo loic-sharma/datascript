@@ -1884,7 +1884,8 @@ them with hyphens, as KQL does. *(Maintainer, 2026-12-05, before M2-43 started.)
   calls, and every name that is not a pipe operator.
 
 ### D-080 — Desktop app: Tauri 2 over the in-process server first, as a workspace member (M8)
-**Accepted** (maintainer, 2026-12-05; M8-01's spike confirms or amends it). Refines D-063's
+**Accepted** (maintainer, 2026-12-05; confirmed by M8-01 spike on 2026-12-09, see
+[docs/spikes/tauri-desktop.md](spikes/tauri-desktop.md)). Refines D-063's
 "`TauriRuntime` via Tauri IPC" plan.
 - **Phase 1:** the desktop app (`datascript-desktop`) runs `datascript_server::BoundServer` on
   Tauri's tokio runtime (`tauri::async_runtime`, so there is one thread pool), bound to
@@ -1913,6 +1914,20 @@ server per workspace window. **Keeping the switch cheap:** the guardrails in
 [tasks/README.md § M8](tasks/README.md#m8--desktop-app). One `Cargo.lock` was preferred over a
 separate `desktop/` workspace, which would let DataFusion/Arrow versions drift, hide breaking
 `datascript-server` changes from workspace commands, and build DataFusion twice.
+
+*Spike confirmation (M8-01, 2026-12-09):* Phase 1 works on Tauri 2.13.0 with `BoundServer` running
+on `tauri::async_runtime` and the existing `web/` SPA unchanged (macOS `.dmg` 28.65 MiB, cold start
+<500 ms). Refinements carried into M8-03…M8-14: (1) `ServerConfig` needs a typed runtime option
+(default off so `ds ui` stays `connect-src 'self'`) to allow Tauri's custom-protocol IPC origin
+(`ipc://localhost` / `http://ipc.localhost`) without a CSP violation on first IPC call; (2)
+workspace windows use `.incognito(true)` to isolate `ds_session_<port>` cookies and enforce the
+storage rule; (3) `AppManifest::new().commands(...)` generates unprefixed `allow-<cmd>` permissions
+(not `app:allow-*`); (4) `ws.rs` (`handle_socket`) and `export.rs` need a shutdown signal because
+axum 0.8 detaches upgraded WebSockets from `serve_with_shutdown`; (5) `blocking_save_file` inside
+`on_download` deadlocks the main thread on all three OSes, confirming M8-06's pre-choose-destination
+reservation flow; (6) WKWebView does not fire `beforeunload` or `pagehide` on native window close,
+confirming M8-14's `CloseRequested` handshake; (7) DNS rebinding without token/cookie returns `401`
+on every route, so no `Host` header check is required.
 
 ### D-081 — Per-client watcher suppression for multi-window Web UI sync (M4-35)
 **Accepted.** Committed server-side file and folder mutations (`PUT`/`POST`/`PATCH`/`DELETE` on

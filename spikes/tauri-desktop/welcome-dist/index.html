@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DataScript Spike — Welcome</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #141414; color: #e5e5e5; padding: 24px; }
+    button { margin: 6px 6px 6px 0; padding: 8px 12px; cursor: pointer; }
+    pre { background: #1e1e1e; border: 1px solid #333; padding: 12px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>DataScript Spike — Bundled Welcome Window</h1>
+  <p>Loaded from Tauri bundled assets (<code>tauri://</code> / <code>http://tauri.localhost</code>).</p>
+  <div>
+    <button id="btn-welcome-ping">Call spike_welcome_ping (allowed)</button>
+    <button id="btn-welcome-pick">Call spike_welcome_pick_folder (allowed)</button>
+    <button id="btn-workspace-ping">Call spike_workspace_ping (should be DENIED)</button>
+  </div>
+  <pre id="log">Ready.</pre>
+  <script src="/welcome.js"></script>
+</body>
+</html>

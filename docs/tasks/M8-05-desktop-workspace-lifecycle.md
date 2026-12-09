@@ -74,4 +74,8 @@ workspaces open at once, each in its own window with its own server.
       is safe to lose (D-080's storage rule).
 - [ ] Manual check on macOS and Windows written up in the PR.
 
+## Carried over
+- [ ] (from M8-01) Create every workspace window with `.incognito(true)` so `ds_session_<port>` cookies do not accumulate or leak across ports on `127.0.0.1`. Do **not** call `clear_all_browsing_data()` when closing a single workspace window: on Windows WebView2, open incognito windows share one InPrivate profile until all close.
+- [ ] (from M8-01) Buffer `RunEvent::Opened` URLs received **before** `RunEvent::Ready` on macOS (empirically observed: `Opened` arrived at `+75 ms`, `Ready` at `+179 ms` on cold LaunchServices launch), and also allow a brief post-`Ready` grace window before reopening last workspaces.
+
 ## Follow-ups

@@ -61,4 +61,7 @@ window that closes and stops its server straight away can skip both.
       the confirmation dialog is never closed by the timeout.
 - [ ] Unit tests in `web/` for the close hook, with and without `runtime.host`.
 
+## Carried over
+- [ ] (from M8-01) Confirmed empirically on macOS WKWebView: neither `beforeunload` nor `pagehide` (`fetch(..., { keepalive: true })`) fires when a native window closes via `close()` or `destroy()`, so the two-phase `WindowEvent::CloseRequested` + `runtime.host` handshake is required.
+
 ## Follow-ups

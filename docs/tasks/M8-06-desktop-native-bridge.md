@@ -81,4 +81,9 @@ without changing how the UI talks to the engine. Native menus are M8-16.
       and symlinks that leave the workspace.
 - [ ] Manual check on macOS and Windows in the PR: export, chart download, reveal, external link.
 
+## Carried over
+- [ ] (from M8-01) Keep the pre-choose-destination export flow (`chooseExportDestination` → `POST /api/export` → `bindExportReservation` → `<a download>`): `tauri-plugin-dialog`'s `blocking_save_file()` dispatches via `run_on_main_thread` and deadlocks if called synchronously inside `on_download`.
+- [ ] (from M8-01) Match `DownloadEvent::Finished` by `url` / `reservationId` in Rust state — never assume `DownloadEvent::Finished.path` is `Some`, because `wry 0.58` always passes `None` on macOS WKWebView.
+- [ ] (from M8-01) Forward denied external `http:`/`https:`/`mailto:` links to `openExternal` from **both** `on_navigation` and `on_new_window`: on macOS WKWebView, `<a target="_blank" rel="noopener noreferrer">` hits `on_navigation` first rather than `on_new_window`.
+
 ## Follow-ups

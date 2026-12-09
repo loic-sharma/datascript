@@ -1,6 +1,6 @@
 # M8-01 — Spike: Tauri 2 window over the in-process `ds ui` server
 
-**Status:** todo
+**Status:** done — Tauri 2.13 spike over in-process `BoundServer` confirmed D-080 Phase 1 (`docs/spikes/tauri-desktop.md`); macOS `.dmg` is 28.65 MiB, cold start ~330 ms, and adjustments handed to M8-03…M8-14.
 **Depends on:** M4-09, M4-14
 **Crates:** `spikes/tauri-desktop` (throwaway; not a workspace member)
 **Diagnostic codes:** none
@@ -103,9 +103,15 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
   serve the SPA from bundled assets and only the API from localhost, or go straight to M8-12).
 
 ## Acceptance criteria
-- [ ] `docs/spikes/tauri-desktop.md` with a pass/fail table per OS for every check above, the Linux
+- [x] `docs/spikes/tauri-desktop.md` with a pass/fail table per OS for every check above, the Linux
       package list, sizes, and a recommendation.
-- [ ] D-080 updated with anything the spike changed (or a note that it confirmed it).
-- [ ] New task files (with index rows) for any problem found that no M8 task covers.
+- [x] D-080 updated with anything the spike changed (or a note that it confirmed it).
+- [x] New task files (with index rows) for any problem found that no M8 task covers. (No new task
+      needed: DNS rebinding without token/cookie returns `401` on every route, and every other
+      finding maps to an existing M8 task's "Carried over" section.)
 
 ## Follow-ups
+- All findings handed to owning tasks (`M8-03`, `M8-05`, `M8-06`, `M8-07`, `M8-08`, `M8-09`, `M8-14`)
+  via their "Carried over" sections.
+- Interactive checks on Windows (WebView2) and Linux (WebKitGTK) and interactive CodeMirror
+  clipboard/undo remain in the manual checklist in `docs/spikes/tauri-desktop.md`.
