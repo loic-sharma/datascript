@@ -23,6 +23,7 @@ Tauri's default (download WebView2 during install if it's missing); this task pi
 ## Acceptance criteria
 - [ ] The chosen installer(s) work on a clean Windows 10 VM without WebView2, with the results
       written down.
-- [ ] A failed WebView2 download ends with a plain message that says what to do.
+- [ ] A failed WebView2 download ends with a plain message that says what to do; if Tauri's
+      installer template doesn't allow that, record what it shows and add a follow-up task.
 
 ## Follow-ups

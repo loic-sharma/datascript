@@ -16,7 +16,7 @@ once the maintainer has the certificates.
   choice).
 - Doesn't wait for M8-13 (WebView2 install mode); M8-13 can land after signing, and only changes
   installer settings.
-- Final icon set and file-type icons.
+- Final icon set and file-type icons, replacing M8-03's placeholders.
 - Releases still need the maintainer's approval to publish (M6-02).
 
 ## Acceptance criteria

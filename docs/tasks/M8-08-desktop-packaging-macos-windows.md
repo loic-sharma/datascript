@@ -20,7 +20,7 @@ M8-10), so the app can be tried outside a dev checkout.
     is M8-13.
 - Run on manual dispatch and on release tags; upload artifacts to the workflow run. Nothing is
   published (same maintainer-approval rule as M6-02).
-- App metadata: version from the workspace, identifier, product name, placeholder icon set.
+- App metadata: version from the workspace, identifier, product name, M8-03's placeholder icon set.
 - Document in README how to open an unsigned build (macOS right-click → Open; Windows SmartScreen
   "More info → Run anyway").
 - Coordinate with M6-02: if M6-02 has landed, add these artifacts to its release dry run; if not,

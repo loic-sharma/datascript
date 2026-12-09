@@ -42,7 +42,9 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
       server on `127.0.0.1` would otherwise inherit native access). Also check `on_new_window`:
       rendered Markdown links have `target="_blank"` (`sanitizeMarkdown.ts`), which opens a new
       window (WebView2 pops one up) rather than navigating. Record what each webview does.
-  - **Downloads:** check whether `<a download>` of `/api/export/<ticket>`-style URLs (M4-14) works in
+  - **Downloads:** M4-14 may not have landed yet; if not, add a stand-in streaming route to the
+    spike that sends a large file with `Content-Disposition: attachment`. Check whether
+    `<a download>` of `/api/export/<ticket>`-style URLs (M4-14) works in
     each webview, and whether `WebviewWindowBuilder::on_download` can show a native save dialog and
     set the destination, keeping the server streaming straight to disk. `on_download` is a synchronous
     callback that must set `destination` before it returns, so check whether a blocking save
@@ -64,7 +66,8 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
   - **Size:** installer and installed size per OS, and cold start time to first paint.
 - Linux needs `libwebkit2gtk-4.1-dev` and friends; write down the exact package list used, for M8-03.
 - **Running the checks on three OSes:** an agent session usually has one OS (Linux). Build the
-  spike in CI on the macOS/Windows/Linux matrix to get build results and installer sizes; for the
+  spike on the macOS/Windows/Linux matrix in its own manually triggered workflow
+  (`workflow_dispatch`, e.g. `.github/workflows/tauri-spike.yml`; not in `ci.yml`) to get build results and installer sizes; for the
   interactive checks (WKWebView, WebView2) write a short manual checklist in the spike doc and ask
   the maintainer to run it. The table marks each result as CI, manual, or not yet run.
 - If a check fails in a way that sinks Phase 1, say so plainly and propose the alternative (e.g.

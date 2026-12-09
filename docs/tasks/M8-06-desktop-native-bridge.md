@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M8-05, M4-14
-**Crates:** `datascript-desktop`, `web/`
+**Crates:** `datascript-desktop`, `datascript-server` (a public path check), `web/`
 **Diagnostic codes:** none
 
 ## Goal
@@ -36,7 +36,10 @@ without changing how the UI talks to the engine. Native menus are M8-16.
   - `revealInFileManager(path)`: `path` is workspace-relative (POSIX). Rust resolves it against the
     calling window's own workspace root, looked up from the window it came from on the Rust side
     (never a label or root sent by the page), and checks it with `datascript-server`'s path guard
-    (D-016, no symlinks out) before revealing it.
+    (D-016, no symlinks out) before revealing it. The path-guard functions are all `pub(crate)`
+    today (e.g. `parse_workspace_path`, `verify_existing_dir` in `path_guard.rs`): export one
+    documented public function that resolves and verifies a workspace-relative path, rather than
+    copying the checks.
 - Document the bridge in WEB_UI.md §6.
 
 ## Acceptance criteria

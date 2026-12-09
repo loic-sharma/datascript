@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M8-05, M8-06
-**Crates:** `datascript-desktop`, `web/`
+**Crates:** `datascript-desktop`, `datascript-server` (makes `strip_verbatim` public), `web/`
 **Diagnostic codes:** none
 
 ## Goal
@@ -11,7 +11,7 @@ window of the workspace that contains it if one is open, otherwise in a new work
 the file's folder.
 
 ## Scope
-- File associations in `tauri.conf.json` for `.dsnb` and `.ds` (icons can be placeholders until
+- File associations in `tauri.conf.json` for `.dsnb` and `.ds` (M8-03's placeholder icons until
   M8-10).
 - **Single instance** (`tauri-plugin-single-instance`): a second launch hands its arguments to the
   running app and exits. macOS delivers files through the "opened" run event; handle both paths.

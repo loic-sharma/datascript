@@ -1,7 +1,7 @@
 # M8-17 — Desktop: auto-update
 
 **Status:** todo
-**Depends on:** M8-10, M8-16, M6-02
+**Depends on:** M8-10, M8-14, M8-16, M6-02
 **Crates:** `datascript-desktop`, CI / release tooling
 **Diagnostic codes:** none
 
@@ -17,6 +17,8 @@ Let installed desktop apps update themselves, with the user's agreement. Comes a
   never install without the user agreeing. Linux updates only for AppImage: if M8-09 has landed,
   include it here; otherwise add a "Carried over" item to M8-09.
   (Help → Check for updates is a new item in M8-16's Help menu.)
+- Installing an update and relaunching goes through M8-14's close handshake for every open
+  window first, so no pending edit is lost.
 - Releases still need the maintainer's approval to publish (M6-02).
 
 ## Acceptance criteria

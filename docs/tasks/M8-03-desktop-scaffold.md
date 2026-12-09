@@ -2,7 +2,8 @@
 
 **Status:** todo
 **Depends on:** M8-01
-**Crates:** `datascript-desktop` (new), CI
+**Crates:** `datascript-desktop` (new), `datascript-server` (public prefs getter; a `ServerConfig`
+field if M8-01 says the CSP needs one), CI
 **Diagnostic codes:** none
 
 ## Goal
@@ -23,6 +24,9 @@ in CI on macOS, Windows and Linux. No packaging yet (M8-08, M8-09).
   the prefs file directly. The welcome window (M8-05) follows the OS setting.
 - On window close: `serve_with_shutdown` finishes and the process exits. No orphan server. (M8-14
   makes closing wait for pending saves.)
+- **Placeholder icons:** commit a placeholder icon set (`cargo tauri icon` output) in the crate's
+  `icons/`. Tauri's build needs them from the first build (on Windows `tauri-build` fails without
+  `icons/icon.ico`). M8-10 replaces them with the final set.
 - **Startup errors** (folder missing, not a folder, cannot bind) show a native dialog in plain
   words with a fix, in the style of `report_ui_bind_error`, and the app exits non-zero. They are
   not DataScript diagnostics, so no DS codes.

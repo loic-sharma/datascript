@@ -25,7 +25,8 @@ the desktop app's first phase (D-080), like M8-02.
 - Put both on M8-02's service type and export them from `lib.rs` with doc comments.
 
 ## Constraints
-- Do not run in parallel with other tasks that edit `datascript-server` handlers (M4-14, M4-35).
+- Do not run in parallel with other tasks that edit `datascript-server` handlers or `ws.rs`
+  (today M4-07, M4-14, M4-35, M3-11).
 - No behaviour change. If a test has to change, explain why in the PR.
 
 ## Acceptance criteria

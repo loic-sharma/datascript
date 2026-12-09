@@ -32,7 +32,10 @@ are split out to M8-15, which builds on this task.
 - Add a short note to ARCHITECTURE.md (local server section) describing the two layers.
 
 ## Constraints
-- Do not run in parallel with other tasks that edit `datascript-server` handlers (M4-14, M4-35).
+- Do not run in parallel with other tasks that edit `datascript-server` handlers or `ws.rs`
+  (today M4-07, M4-14, M4-35, M3-11).
+- If this turns out too large for one session, split it at the start (e.g. `files.rs` first, then
+  `api.rs` and `ide.rs`) and add the new task to the index.
 - No behaviour change. If a test has to change, explain why in the PR.
 
 ## Acceptance criteria

@@ -1,7 +1,7 @@
 # M8-16 — Desktop: native menus and shortcuts
 
 **Status:** todo
-**Depends on:** M8-06, M4-05
+**Depends on:** M8-06, M8-14, M4-05
 **Crates:** `datascript-desktop`, `web/`
 **Diagnostic codes:** none
 
@@ -16,6 +16,8 @@ don't clash with the editor's.
   the app menu on macOS. Accelerators must not clash with the editor's shortcuts (WEB_UI.md §5).
 - "Open recent" lists M8-05's recent workspaces and updates when that list changes.
 - "Open folder…" uses M8-06's `runtime.host.openFolder()` path (or the Rust side directly).
+- File → Close window and Quit go through M8-14's close handshake, never a direct window destroy
+  or process exit.
 - Audit every accelerator against WEB_UI.md §5 and record the final table there.
 
 ## Acceptance criteria

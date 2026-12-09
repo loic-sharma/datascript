@@ -19,10 +19,10 @@ state. Desktop users expect this, and `ds ui` has no equivalent.
 - Out of scope: in-page UI state (open tabs, pane sizes). Those belong to `web/` tasks and must
   follow D-080's storage rule if they persist anything.
 
-*Note:* this task was rescoped during planning review. The theme already persists through the
-server (`assets.rs` stamps `data-theme-pref` on `index.html`, `web/public/theme-init.js` prefers it,
-and `WorkspaceShell.tsx` saves through `runtime.updatePrefs`), and M4-07 already stores its cache in
-the OS cache dir to survive `ds ui`'s random port, so neither needs desktop work.
+*Note:* the theme already persists through the server (`assets.rs` stamps `data-theme-pref` on
+`index.html`, `web/public/theme-init.js` prefers it, and `WorkspaceShell.tsx` saves through
+`runtime.updatePrefs`), and M4-07 plans to cache in the OS cache dir (`dirs::cache_dir()`) to
+survive `ds ui`'s random port, so neither needs desktop work here.
 
 ## Acceptance criteria
 - [ ] Rust tests for the store and the off-screen clamp.

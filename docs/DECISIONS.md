@@ -1163,7 +1163,8 @@ standardizes on:
   PNG/SVG, and supports matching dark/light themes.
 - **Desktop readiness**: all UI state talks through a typed `Runtime` interface (`ServerRuntime`,
   `WasmRuntime`, and later `TauriRuntime` wrapping Rust's `Session` natively with no Electron
-  overhead; D-080 refines the desktop plan: Phase 1 reuses `ServerRuntime`). See [WEB_UI.md §6](WEB_UI.md#6-architecture-stack--multi-target-reuse).
+  overhead; D-080 refines the desktop plan: Phase 1 reuses `ServerRuntime`). See
+  [WEB_UI.md §6](WEB_UI.md#6-architecture-stack--multi-target-reuse).
 *(Web UI design session, 2026-11-27.)*
 
 ### D-064 — Notebook-first local web UI with `.dsnb` source-only Markdown format
@@ -1886,9 +1887,10 @@ them with hyphens, as KQL does. *(Maintainer, 2026-12-05, before M2-43 started.)
 **Accepted** (maintainer, 2026-12-05; M8-01's spike confirms or amends it). Refines D-063's
 "`TauriRuntime` via Tauri IPC" plan.
 - **Phase 1:** the desktop app (`datascript-desktop`) runs `datascript_server::BoundServer` on
-  Tauri's tokio runtime (`tauri::async_runtime`, so there is one thread pool), bound to `127.0.0.1`, and opens a Tauri 2 window at `launch_url()`. The UI uses
-  `ServerRuntime` unchanged, so sign-in, CSP, origin checks, the D-016 sandbox, streaming runs and
-  the file watcher are reused as they are. Native features (folder picker, menus, save dialog,
+  Tauri's tokio runtime (`tauri::async_runtime`, so there is one thread pool), bound to
+  `127.0.0.1`, and opens a Tauri 2 window at `launch_url()`. The UI uses `ServerRuntime`
+  unchanged, so sign-in, CSP, origin checks, the D-016 sandbox, streaming runs and the file
+  watcher are reused as they are. Native features (folder picker, menus, save dialog,
   reveal in file manager, opening files from the OS) go through an optional `runtime.host` bridge.
   There is still no Node or Electron.
 - **Phase 2 (optional, M8-12):** a `TauriRuntime` over Tauri IPC, backed by a server service layer
@@ -1906,12 +1908,11 @@ streaming as Tauri commands before the app could show anything; the server alrea
 that and is a library. **Costs accepted:** a token-protected loopback port; Tauri treats the
 `http://127.0.0.1` page as remote, so native calls need a `remote.urls` capability; a random port
 changes the page's origin on every launch, so no important state may live in browser storage
-(the theme already comes from server prefs, and M4-07 caches in the OS cache dir); one server per
-workspace window. **Keeping the switch cheap:** the guardrails in
+(the theme already comes from server prefs, and M4-07 plans to cache in the OS cache dir); one
+server per workspace window. **Keeping the switch cheap:** the guardrails in
 [tasks/README.md § M8](tasks/README.md#m8--desktop-app). One `Cargo.lock` was preferred over a
 separate `desktop/` workspace, which would let DataFusion/Arrow versions drift, hide breaking
 `datascript-server` changes from workspace commands, and build DataFusion twice.
-
 
 ## Proposed (open questions)
 
