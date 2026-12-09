@@ -27,6 +27,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
 import type { RenderKind, SchemaColumn } from "../../runtime/types.ts";
 import { cn } from "../ui/cn.ts";
@@ -61,6 +62,7 @@ import {
   typeGlyphForColumn,
   type ArrowResultStore,
 } from "./arrowFormat.ts";
+import { ExportResultMenu } from "./ExportResultMenu.tsx";
 import type { SortDirection } from "./sortInQuery.ts";
 import { suggestRenderKinds } from "./visualizeQuery.ts";
 
@@ -118,6 +120,18 @@ export interface ArrowResultsGridProps {
   onInspectColumn?: (columnName: string, colIndex: number) => void;
   /** Invoked when the user changes the workspace default `rowLimit` preference (M4-02 carry-over). */
   onChangeRowLimit?: (nextLimit: number) => void;
+  /** Formats advertised by `Runtime.capabilities.exportFormats` (M4-14, D-066). */
+  exportFormats?: readonly string[];
+  /** True while a full-result export `POST /api/export` request is in flight for this result. */
+  exporting?: boolean;
+  /** Brief status feedback shown in the footer when a download starts. */
+  exportFeedback?: string | null;
+  /** True when the cell or an upstream `let` has been edited since this result ran. */
+  isStale?: boolean;
+  /** Invoked when the user picks a format from the **Export full result** menu (M4-14). */
+  onExport?: (format: string) => void;
+  /** Optional export error panel rendered inside the grid fullscreen overlay as well. */
+  exportErrorFooter?: ReactNode | ((closeFullscreen: () => void) => ReactNode);
   /** Notifies parent shells when the fullscreen overlay opens/closes (so global shortcuts pause). */
   onFullscreenChange?: (open: boolean) => void;
   /** When true, fills parent flex height without rendering its own fullscreen modal chrome. */
@@ -629,6 +643,12 @@ export function ArrowResultsGrid({
   onVisualize,
   onInspectColumn,
   onChangeRowLimit,
+  exportFormats,
+  exporting = false,
+  exportFeedback = null,
+  isStale = false,
+  onExport,
+  exportErrorFooter,
   onFullscreenChange,
   embeddedFullscreen = false,
   fillHeight = false,
@@ -643,25 +663,29 @@ export function ArrowResultsGrid({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
-  const isFullscreenRef = useRef(false);
+  const lastReportedFullscreenRef = useRef(false);
   const onFullscreenChangeRef = useRef(onFullscreenChange);
   onFullscreenChangeRef.current = onFullscreenChange;
 
-  const setFullscreen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
-    setFullscreenState((prev) => {
-      const resolved = typeof next === "function" ? next(prev) : next;
-      if (resolved !== prev) {
-        isFullscreenRef.current = resolved;
-        onFullscreenChangeRef.current?.(resolved);
-      }
-      return resolved;
-    });
-  }, []);
+  const setFullscreen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setFullscreenState(next);
+    },
+    [],
+  );
+
+  // Notify parent outside state updaters (React StrictMode-safe so parents can update state).
+  useEffect(() => {
+    if (lastReportedFullscreenRef.current !== fullscreen) {
+      lastReportedFullscreenRef.current = fullscreen;
+      onFullscreenChangeRef.current?.(fullscreen);
+    }
+  }, [fullscreen]);
 
   useEffect(() => {
     return () => {
-      if (isFullscreenRef.current) {
-        isFullscreenRef.current = false;
+      if (lastReportedFullscreenRef.current) {
+        lastReportedFullscreenRef.current = false;
         onFullscreenChangeRef.current?.(false);
       }
     };
@@ -981,6 +1005,15 @@ export function ArrowResultsGrid({
         </span>
       )}
 
+      {!copyFeedback && exportFeedback && (
+        <span
+          data-testid="grid-export-feedback"
+          className="font-sans text-[12px] text-success"
+        >
+          {exportFeedback}
+        </span>
+      )}
+
       <span className="flex-1" />
 
       {/* Quiet Visualize (`| render`) helper for non-empty plain table queries (D-064, M4-03) */}
@@ -1054,6 +1087,18 @@ export function ArrowResultsGrid({
             </SelectContent>
           </Select>
         </div>
+      )}
+
+      {/* Streaming Export full result menu (M4-14, D-066) */}
+      {onExport && exportFormats && exportFormats.length > 0 && (
+        <ExportResultMenu
+          formats={exportFormats}
+          truncated={truncated}
+          isStale={isStale}
+          exporting={exporting}
+          disabled={streaming}
+          onSelectFormat={onExport}
+        />
       )}
 
       <Tooltip content="Copy table (TSV)" side="top">
@@ -1171,6 +1216,9 @@ export function ArrowResultsGrid({
             fullscreen
           />
           {footerBar(true)}
+          {typeof exportErrorFooter === "function"
+            ? exportErrorFooter(() => setFullscreen(false))
+            : exportErrorFooter}
         </div>
       )}
     </div>

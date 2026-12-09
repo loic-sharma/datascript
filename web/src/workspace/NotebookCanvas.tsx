@@ -92,6 +92,7 @@ import {
 import { computeAllCellRunFingerprints } from "./statementAnalysis.ts";
 import { resolveDragMove } from "./tabHelpers.ts";
 import type { OpenTab } from "./types.ts";
+import type { CellExportHandle } from "./useCellExport.ts";
 import type { AddCellOptions, ConvertCellKindOptions } from "./useOpenTabs.ts";
 import {
   EMPTY_TAB_CHECK_STATE,
@@ -295,6 +296,10 @@ export interface NotebookCanvasProps {
   scriptOutput?: CellRunOutput | null;
   /** Current workspace default row limit preference (for truncated grid footer picker). */
   workspaceRowLimit?: number;
+  /** Formats advertised by `Runtime.capabilities.exportFormats` (M4-14, D-066). */
+  exportFormats?: readonly string[];
+  /** Export coordinator for full-result streaming downloads and error footers (M4-14). */
+  cellExport?: CellExportHandle;
   /** Shared CodeMirror `EditorState` cache across tab switches (preserves undo history). */
   editorStateCache: Map<string, EditorState>;
   /** Persisted selected multi-statement sub-tab index keyed by cell ID or `"script"`. */
@@ -547,6 +552,8 @@ export function NotebookCanvas({
   scriptOutput = null,
   activeSubTabByTarget,
   workspaceRowLimit,
+  exportFormats,
+  cellExport,
   editorStateCache,
   editorDiagnosticsCache,
   scrollTopCache,
@@ -1453,6 +1460,55 @@ export function NotebookCanvas({
                           : undefined
                       }
                       onChangeRowLimit={onChangeRowLimit}
+                      exportFormats={exportFormats}
+                      isStale={isScriptStale}
+                      isStatementExporting={
+                        cellExport
+                          ? (stmtIdx) =>
+                              cellExport.isExporting(
+                                dedupedScriptOutput.runId,
+                                stmtIdx,
+                              )
+                          : undefined
+                      }
+                      getStatementExportError={
+                        cellExport
+                          ? (stmtIdx) =>
+                              cellExport.getExportError(
+                                dedupedScriptOutput.runId,
+                                stmtIdx,
+                              )
+                          : undefined
+                      }
+                      getStatementExportFeedback={
+                        cellExport
+                          ? (stmtIdx) =>
+                              cellExport.getExportFeedback(
+                                dedupedScriptOutput.runId,
+                                stmtIdx,
+                              )
+                          : undefined
+                      }
+                      onExportResult={
+                        cellExport
+                          ? (stmtIdx, fmt) => {
+                              void cellExport.exportStatement(
+                                dedupedScriptOutput,
+                                stmtIdx,
+                                fmt,
+                              );
+                            }
+                          : undefined
+                      }
+                      onDismissExportError={
+                        cellExport
+                          ? (stmtIdx) =>
+                              cellExport.dismissExportError(
+                                dedupedScriptOutput.runId,
+                                stmtIdx,
+                              )
+                          : undefined
+                      }
                       onFullscreenChange={onGridFullscreenChange}
                     />
                   )}
@@ -2597,6 +2653,55 @@ export function NotebookCanvas({
                                         : undefined
                                     }
                                     onChangeRowLimit={onChangeRowLimit}
+                                    exportFormats={exportFormats}
+                                    isStale={isCellStale}
+                                    isStatementExporting={
+                                      cellExport
+                                        ? (stmtIdx) =>
+                                            cellExport.isExporting(
+                                              dedupedOutput.runId,
+                                              stmtIdx,
+                                            )
+                                        : undefined
+                                    }
+                                    getStatementExportError={
+                                      cellExport
+                                        ? (stmtIdx) =>
+                                            cellExport.getExportError(
+                                              dedupedOutput.runId,
+                                              stmtIdx,
+                                            )
+                                        : undefined
+                                    }
+                                    getStatementExportFeedback={
+                                      cellExport
+                                        ? (stmtIdx) =>
+                                            cellExport.getExportFeedback(
+                                              dedupedOutput.runId,
+                                              stmtIdx,
+                                            )
+                                        : undefined
+                                    }
+                                    onExportResult={
+                                      cellExport
+                                        ? (stmtIdx, fmt) => {
+                                            void cellExport.exportStatement(
+                                              dedupedOutput,
+                                              stmtIdx,
+                                              fmt,
+                                            );
+                                          }
+                                        : undefined
+                                    }
+                                    onDismissExportError={
+                                      cellExport
+                                        ? (stmtIdx) =>
+                                            cellExport.dismissExportError(
+                                              dedupedOutput.runId,
+                                              stmtIdx,
+                                            )
+                                        : undefined
+                                    }
                                     onFullscreenChange={onGridFullscreenChange}
                                   />
                                 ))}

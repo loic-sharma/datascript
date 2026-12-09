@@ -12,6 +12,7 @@
 mod api;
 mod assets;
 mod auth;
+mod export;
 mod files;
 mod ide;
 mod path_guard;
@@ -24,6 +25,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -39,6 +41,10 @@ pub use api::{
     SchemaColumn, SchemaKind, SchemaResponse,
 };
 pub use assets::CONTENT_SECURITY_POLICY;
+pub use export::{
+    DEFAULT_EXPORT_TICKET_TTL, EXPORT_FORMATS, ExportDiagnosticsResponse, ExportFailedEvent,
+    ExportRequest, ExportTicketResponse,
+};
 pub use files::{
     CreateDirRequest, CreateFileRequest, DeleteResult, FileDocument, FileEntry, FileListResponse,
     MAX_EDITABLE_FILE_BYTES, PartialDeleteError, RenameFileRequest, WriteFileRequest, WriteResult,
@@ -97,6 +103,9 @@ pub struct ServerConfig {
     pub host_tables: Vec<String>,
     /// Port to bind on `127.0.0.1` (`0` picks a random free port).
     pub port: u16,
+    /// Optional lifetime override for unconsumed export download tickets (defaults to
+    /// [`DEFAULT_EXPORT_TICKET_TTL`], 60 s). Intended for isolated tests.
+    pub export_ticket_ttl: Option<Duration>,
 }
 
 impl ServerConfig {
@@ -107,6 +116,7 @@ impl ServerConfig {
             config_dir: None,
             host_tables: Vec::new(),
             port: 0,
+            export_ticket_ttl: None,
         }
     }
 }
@@ -121,7 +131,9 @@ pub(crate) struct AppState {
     pub(crate) auth: auth::AuthState,
     pub(crate) prefs: prefs::PrefsStore,
     pub(crate) files: files::WorkspaceFiles,
+    pub(crate) exports: export::ExportStore,
     pub(crate) workspace_events: broadcast::Sender<WorkspaceChangedEvent>,
+    pub(crate) export_events: broadcast::Sender<export::RoutedExportFailed>,
 }
 
 /// A server bound to a `127.0.0.1` TCP socket, ready to serve requests.
@@ -160,6 +172,9 @@ impl BoundServer {
         host_tables.dedup();
 
         let prefs = prefs::PrefsStore::new(root.clone(), config.config_dir);
+        let export_ttl = config
+            .export_ticket_ttl
+            .unwrap_or(DEFAULT_EXPORT_TICKET_TTL);
         let state = Arc::new(AppState {
             session,
             root,
@@ -168,7 +183,9 @@ impl BoundServer {
             auth,
             prefs,
             files: files::WorkspaceFiles::new(),
+            exports: export::ExportStore::new(export_ttl),
             workspace_events: watcher::channel(),
+            export_events: export::event_channel(),
         });
         let watcher_handle = watcher::start(Arc::clone(&state));
 
@@ -258,6 +275,12 @@ impl BoundServer {
                     )
                     .delete(files::delete_file),
             )
+            .route(
+                "/export",
+                post(export::post_export)
+                    .layer(DefaultBodyLimit::max(MAX_DOCUMENT_JSON_BODY_BYTES)),
+            )
+            .route("/export/{ticket}", get(export::get_export))
             .route("/ws", get(ws::ws_handler))
             .fallback(api::api_not_found)
             .layer(middleware::from_fn_with_state(

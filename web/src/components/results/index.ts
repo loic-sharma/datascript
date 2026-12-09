@@ -7,8 +7,16 @@ export {
   CellResultsView,
   type CellResultsViewProps,
   type CellRunOutput,
+  type ExportFailureState,
+  type ExportSnapshot,
   type StatementResultState,
 } from "./CellResultsView.tsx";
+export {
+  ExportResultMenu,
+  formatExportOptionLabel,
+  type ExportFormatPresentation,
+  type ExportResultMenuProps,
+} from "./ExportResultMenu.tsx";
 export {
   ChartResultsView,
   buildChartExportFilename,

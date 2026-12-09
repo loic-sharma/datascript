@@ -4,7 +4,10 @@ import type {
   CheckResponse,
   CompletionResponse,
   DeleteResult,
+  ExportFailedEvent,
   ExportRequest,
+  ExportResultOptions,
+  ExportTicketResponse,
   FileDocument,
   FileDocumentInput,
   FileEntry,
@@ -38,6 +41,29 @@ export const MAX_KEEPALIVE_BODY_BYTES = 64 * 1024;
 
 const WS_CONNECTING = 0;
 const WS_OPEN = 1;
+const MAX_PENDING_EXPORT_LISTENERS = 128;
+const PENDING_EXPORT_LISTENER_TTL_MS = 30 * 60 * 1_000;
+const DEFAULT_WS_OPEN_TIMEOUT_MS = 1_500;
+const VALID_EXPORT_URL_RE = /^\/api\/export\/[A-Za-z0-9_-]+$/;
+
+export type DownloadTrigger = (url: string, filename: string) => void;
+
+function defaultTriggerDownload(url: string, filename: string): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noopener";
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+  }
+}
 
 /** Minimal WebSocket interface needed by `ServerRuntime` (compatible with DOM & mock sockets). */
 export interface WebSocketLike {
@@ -115,8 +141,12 @@ export interface ServerRuntimeOptions {
   fetch?: typeof globalThis.fetch;
   /** Optional WebSocket factory for dependency injection in tests. */
   createWebSocket?: WebSocketFactory;
+  /** Optional download trigger for dependency injection in tests (defaults to programmatic `<a download>`). */
+  triggerDownload?: DownloadTrigger;
   /** Per-request timeout in milliseconds. Defaults to 30,000 ms; pass `0` to disable. */
   timeoutMs?: number;
+  /** Bounded wait for `WS /api/ws` to open before starting an export download (defaults to 1,500 ms). */
+  wsOpenTimeoutMs?: number;
   /** Reconnect delay (ms or backoff fn) when `WS /api/ws` drops with active workspace subscribers. */
   wsReconnectDelayMs?: number | ((attempt: number) => number);
 }
@@ -138,6 +168,11 @@ interface WorkspaceListenerEntry {
   notifiedOpen: boolean;
 }
 
+interface PendingExportListenerEntry {
+  readonly onFailed: (ev: ExportFailedEvent) => void;
+  readonly expiresAt: number;
+}
+
 /**
  * {@link Runtime} implementation backed by the local `datascript-server` (`ds ui`) HTTP/WS API.
  */
@@ -145,7 +180,9 @@ export class ServerRuntime implements Runtime {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof globalThis.fetch;
   private readonly createWebSocketImpl: WebSocketFactory;
+  private readonly triggerDownloadImpl: DownloadTrigger;
   private readonly timeoutMs: number;
+  private readonly wsOpenTimeoutMs: number;
   private readonly wsReconnectDelay: (attempt: number) => number;
   private currentCapabilities: RuntimeCapabilities = {
     workspaceFiles: true,
@@ -162,6 +199,12 @@ export class ServerRuntime implements Runtime {
   private runSeq = 0;
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   private readonly workspaceListeners = new Set<WorkspaceListenerEntry>();
+  private readonly pendingExportListeners = new Map<
+    string,
+    PendingExportListenerEntry
+  >();
+  private inFlightExportRequests = 0;
+  private readonly wsOpenWaiters = new Set<() => void>();
   private inFlightKeepaliveBytes = 0;
   private disposed = false;
 
@@ -170,7 +213,11 @@ export class ServerRuntime implements Runtime {
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.createWebSocketImpl =
       options.createWebSocket ?? ((url: string) => new globalThis.WebSocket(url));
+    this.triggerDownloadImpl =
+      options.triggerDownload ?? defaultTriggerDownload;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.wsOpenTimeoutMs =
+      options.wsOpenTimeoutMs ?? DEFAULT_WS_OPEN_TIMEOUT_MS;
     this.wsReconnectDelay =
       typeof options.wsReconnectDelayMs === "function"
         ? options.wsReconnectDelayMs
@@ -405,7 +452,11 @@ export class ServerRuntime implements Runtime {
     }
     return () => {
       this.workspaceListeners.delete(entry);
-      if (this.workspaceListeners.size === 0 && this.activeRuns.size === 0) {
+      if (
+        this.workspaceListeners.size === 0 &&
+        this.activeRuns.size === 0 &&
+        !this.hasActiveExportListeners()
+      ) {
         this.closeSocketCleanly();
       }
     };
@@ -418,6 +469,8 @@ export class ServerRuntime implements Runtime {
     }
     this.disposed = true;
     this.workspaceListeners.clear();
+    this.pendingExportListeners.clear();
+    this.flushWsOpenWaiters();
     const runs = [...this.activeRuns.values()];
     this.activeRuns.clear();
     for (const run of runs) {
@@ -469,13 +522,108 @@ export class ServerRuntime implements Runtime {
     );
   }
 
-  exportResult(_req: ExportRequest): Promise<void> {
-    return Promise.reject(
-      new RuntimeError(
-        "not_implemented",
-        "ServerRuntime.exportResult is not implemented yet (lands in M4-14)",
-      ),
-    );
+  async exportResult(
+    req: ExportRequest,
+    options?: ExportResultOptions,
+  ): Promise<void> {
+    if (this.disposed) {
+      throw new RuntimeError("disposed", "Runtime has been disposed");
+    }
+
+    const body: Record<string, unknown> = {
+      cells: req.cells,
+      targetCellIndex: req.targetCellIndex,
+      statementIndex: req.statementIndex,
+      format: req.format,
+    };
+    if (req.path !== undefined && req.path !== null) {
+      body.path = req.path;
+    }
+    if (req.nowMicros !== undefined) {
+      body.nowMicros = req.nowMicros;
+    }
+
+    const openedForExport = Boolean(options?.onFailed);
+    if (openedForExport) {
+      this.inFlightExportRequests += 1;
+      this.ensureSocket();
+    }
+
+    let listenerRegistered = false;
+    try {
+      const ticket = await this.requestJson<ExportTicketResponse>("/api/export", {
+        method: "POST",
+        body,
+      });
+
+      if (this.disposed) {
+        throw new RuntimeError("disposed", "Runtime has been disposed");
+      }
+
+      if (
+        typeof ticket.url !== "string" ||
+        !VALID_EXPORT_URL_RE.test(ticket.url)
+      ) {
+        throw new RuntimeError(
+          "server_error",
+          "Server returned an invalid export download URL",
+        );
+      }
+
+      if (
+        options?.onFailed &&
+        typeof ticket.exportId === "string" &&
+        ticket.exportId.length > 0
+      ) {
+        // Re-ensure the socket in case it dropped while `POST /api/export` was in flight,
+        // then wait (bounded) for the WS handshake so `ws.rs` subscribes to `export_events`
+        // before the browser starts `GET /api/export/<ticket>`.
+        const activeSocket = this.ensureSocket();
+        if (activeSocket && activeSocket.readyState === WS_CONNECTING) {
+          await this.waitForSocketOpen(activeSocket);
+        }
+        if (this.disposed) {
+          throw new RuntimeError("disposed", "Runtime has been disposed");
+        }
+        this.pruneExpiredExportListeners();
+        if (this.pendingExportListeners.size >= MAX_PENDING_EXPORT_LISTENERS) {
+          const oldest = this.pendingExportListeners.keys().next().value;
+          if (oldest !== undefined) {
+            this.pendingExportListeners.delete(oldest);
+          }
+        }
+        this.pendingExportListeners.set(ticket.exportId, {
+          onFailed: options.onFailed,
+          expiresAt: Date.now() + PENDING_EXPORT_LISTENER_TTL_MS,
+        });
+        listenerRegistered = true;
+      }
+
+      const downloadUrl =
+        this.baseUrl.length > 0 ? `${this.baseUrl}${ticket.url}` : ticket.url;
+      const filename =
+        typeof ticket.filename === "string" && ticket.filename.length > 0
+          ? ticket.filename
+          : `result.${req.format}`;
+      this.triggerDownloadImpl(downloadUrl, filename);
+    } finally {
+      if (openedForExport) {
+        this.inFlightExportRequests = Math.max(
+          0,
+          this.inFlightExportRequests - 1,
+        );
+        if (
+          !listenerRegistered &&
+          !this.disposed &&
+          this.inFlightExportRequests === 0 &&
+          this.activeRuns.size === 0 &&
+          this.workspaceListeners.size === 0 &&
+          !this.hasActiveExportListeners()
+        ) {
+          this.closeSocketCleanly();
+        }
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -529,6 +677,7 @@ export class ServerRuntime implements Runtime {
       this.wsHasConnectedOnce = true;
       this.wsNeedsRescanOnOpen = false;
       this.wsReconnectAttempt = 0;
+      this.flushWsOpenWaiters();
 
       // Flush any `run` requests queued for this socket while it was connecting.
       for (const entry of [...this.activeRuns.values()]) {
@@ -592,6 +741,7 @@ export class ServerRuntime implements Runtime {
       const isCurrentSocket = this.ws === socket;
       if (isCurrentSocket) {
         this.ws = null;
+        this.flushWsOpenWaiters();
       }
 
       // Fail or cancel every active run owned by THIS socket (even if a replacement socket has
@@ -612,13 +762,18 @@ export class ServerRuntime implements Runtime {
         );
       }
 
-      if (isCurrentSocket && !this.disposed && this.workspaceListeners.size > 0) {
-        this.wsNeedsRescanOnOpen = true;
+      const needsKeepAlive =
+        this.workspaceListeners.size > 0 || this.hasActiveExportListeners();
+      if (isCurrentSocket && !this.disposed && needsKeepAlive) {
+        this.wsNeedsRescanOnOpen = this.workspaceListeners.size > 0;
         this.wsReconnectAttempt += 1;
         const delay = this.wsReconnectDelay(this.wsReconnectAttempt);
         this.wsReconnectTimer = setTimeout(() => {
           this.wsReconnectTimer = undefined;
-          if (!this.disposed && this.workspaceListeners.size > 0) {
+          if (
+            !this.disposed &&
+            (this.workspaceListeners.size > 0 || this.hasActiveExportListeners())
+          ) {
             this.ensureSocket();
           }
         }, delay);
@@ -661,7 +816,12 @@ export class ServerRuntime implements Runtime {
     entry.terminated = true;
     this.activeRuns.delete(entry.runId);
     entry.onEvent(event);
-    if (this.activeRuns.size === 0 && this.workspaceListeners.size === 0) {
+    if (
+      this.activeRuns.size === 0 &&
+      this.workspaceListeners.size === 0 &&
+      this.inFlightExportRequests === 0 &&
+      !this.hasActiveExportListeners()
+    ) {
       this.closeSocketCleanly();
     }
   }
@@ -679,6 +839,18 @@ export class ServerRuntime implements Runtime {
       }
       if (msg.type === "workspaceChanged") {
         this.emitWorkspaceEvent(msg as unknown as WorkspaceEvent);
+        return;
+      }
+      if (msg.type === "exportFailed") {
+        this.pruneExpiredExportListeners();
+        const ev = msg as unknown as ExportFailedEvent;
+        if (typeof ev.exportId === "string") {
+          const entry = this.pendingExportListeners.get(ev.exportId);
+          if (entry) {
+            this.pendingExportListeners.delete(ev.exportId);
+            entry.onFailed(ev);
+          }
+        }
         return;
       }
 
@@ -761,6 +933,53 @@ export class ServerRuntime implements Runtime {
       batchIndex: decoded.header.batchIndex,
       rows: decoded.header.rows,
       payload: decoded.payload,
+    });
+  }
+
+  private pruneExpiredExportListeners(): void {
+    const now = Date.now();
+    for (const [id, entry] of this.pendingExportListeners) {
+      if (now >= entry.expiresAt) {
+        this.pendingExportListeners.delete(id);
+      }
+    }
+  }
+
+  private hasActiveExportListeners(): boolean {
+    this.pruneExpiredExportListeners();
+    return this.pendingExportListeners.size > 0;
+  }
+
+  private flushWsOpenWaiters(): void {
+    const waiters = [...this.wsOpenWaiters];
+    this.wsOpenWaiters.clear();
+    for (const resolve of waiters) {
+      resolve();
+    }
+  }
+
+  private waitForSocketOpen(socket: WebSocketLike): Promise<void> {
+    if (
+      this.disposed ||
+      this.ws !== socket ||
+      socket.readyState !== WS_CONNECTING ||
+      this.wsOpenTimeoutMs <= 0
+    ) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        this.wsOpenWaiters.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, this.wsOpenTimeoutMs);
+      this.wsOpenWaiters.add(done);
     });
   }
 
