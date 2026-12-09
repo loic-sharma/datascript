@@ -67,11 +67,16 @@ test.describe("M4-14 streaming full-result export (real ds ui)", () => {
       // 1. Open Export full result menu -> lists strictly the server's `exportFormats` (csv, ndjson), NOT parquet.
       const exportBtn = queryCell.getByTestId("export-result-button");
       await expect(exportBtn).toBeVisible();
-      await expect(exportBtn).toContainText("Export full result");
+      await expect(exportBtn).toHaveText("Export");
+      await expect(exportBtn).toHaveAttribute(
+        "aria-label",
+        "Export full result",
+      );
       await exportBtn.click();
 
       const menu = page.getByTestId("export-result-menu");
       await expect(menu).toBeVisible();
+      await expect(menu).toContainText("Export full result");
       await expect(menu.getByRole("menuitem")).toHaveCount(2);
       await expect(page.getByTestId("export-format-csv")).toBeVisible();
       await expect(page.getByTestId("export-format-ndjson")).toBeVisible();

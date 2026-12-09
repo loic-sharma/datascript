@@ -225,7 +225,8 @@ describe("CellResultsView Export full result menu and error footer (M4-14)", () 
     );
 
     const btn = screen.getByTestId("export-result-button");
-    expect(btn.textContent).toContain("Export full result");
+    expect(btn.textContent).toBe("Export");
+    expect(btn.getAttribute("aria-label")).toBe("Export full result");
 
     const errorFooter = screen.getByTestId("export-error-footer");
     expect(errorFooter.textContent).toContain("Export failed (CSV)");

@@ -125,11 +125,7 @@ export function ExportResultMenu({
                 : undefined
             }
           >
-            {exporting
-              ? "Exporting…"
-              : truncated
-                ? "Export full result"
-                : "Export"}
+            {exporting ? "Exporting…" : "Export"}
           </Button>
         </MenuTrigger>
       </Tooltip>
