@@ -11,7 +11,10 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LetColumn, LetSummary } from "../../runtime/types.ts";
-import type { TabKind } from "../../workspace/types.ts";
+import {
+  isDataScriptSingleEditorTab,
+  type TabKind,
+} from "../../workspace/types.ts";
 import { typeGlyphForColumn } from "../results/arrowFormat.ts";
 import {
   Banner,
@@ -56,7 +59,7 @@ function formatCellLinkLabel(
   activeTabKind: TabKind,
   activeCellIndex: number,
 ): string {
-  if (activeTabKind === "script") {
+  if (isDataScriptSingleEditorTab({ kind: activeTabKind })) {
     return "jump";
   }
   if (letSummary.cellIndex === activeCellIndex) {
@@ -93,9 +96,12 @@ function TableLetCard({
     activeTabKind,
     activeCellIndex,
   );
+  const isSingleEditorDs = isDataScriptSingleEditorTab({
+    kind: activeTabKind,
+  });
   const jumpTooltip = jumpDisabled
     ? "Updating scope…"
-    : activeTabKind === "script"
+    : isSingleEditorDs
       ? `Jump to let ${binding.name}`
       : `Jump to cell ${binding.cellIndex + 1}`;
   const toggleTooltip =
@@ -148,7 +154,7 @@ function TableLetCard({
               disabled={jumpDisabled}
               data-testid={`scope-let-jump-${binding.name}`}
               aria-label={
-                activeTabKind === "script"
+                isSingleEditorDs
                   ? `Jump to ${binding.name}`
                   : `Jump to ${binding.name} in cell ${binding.cellIndex + 1}`
               }
@@ -241,9 +247,12 @@ function ScalarLetRow({
     activeTabKind,
     activeCellIndex,
   );
+  const isSingleEditorDs = isDataScriptSingleEditorTab({
+    kind: activeTabKind,
+  });
   const jumpTooltip = jumpDisabled
     ? "Updating scope…"
-    : activeTabKind === "script"
+    : isSingleEditorDs
       ? `Jump to let ${binding.name}`
       : `Jump to cell ${binding.cellIndex + 1}`;
   const typeLabel = binding.type ?? "unknown";
@@ -283,7 +292,7 @@ function ScalarLetRow({
               disabled={jumpDisabled}
               data-testid={`scope-let-jump-${binding.name}`}
               aria-label={
-                activeTabKind === "script"
+                isSingleEditorDs
                   ? `Jump to ${binding.name}`
                   : `Jump to ${binding.name} in cell ${binding.cellIndex + 1}`
               }
@@ -440,10 +449,11 @@ export function ScopeView({
   );
 
   const isTextFile = activeTabKind === "text";
+  const isSingleEditorDs = isDataScriptSingleEditorTab({
+    kind: activeTabKind,
+  });
   const isMarkdownCell =
-    activeTabKind !== "script" &&
-    activeTabKind !== "text" &&
-    activeCellKind === "markdown";
+    !isSingleEditorDs && !isTextFile && activeCellKind === "markdown";
 
   return (
     <div
@@ -539,7 +549,9 @@ export function ScopeView({
               description={
                 activeTabKind === "script"
                   ? "Define a let statement in this script to inspect its type, value, or columns here."
-                  : `No let bindings are visible in ${contextLabel}. Define a let here or in an upstream cell.`
+                  : activeTabKind === "data"
+                    ? "Define a let statement in this query to inspect its type, value, or columns here."
+                    : `No let bindings are visible in ${contextLabel}. Define a let here or in an upstream cell.`
               }
             />
           </div>

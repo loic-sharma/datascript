@@ -5,7 +5,7 @@ import type {
 } from "../runtime/types.ts";
 import type { SaveQueueState } from "../runtime/saveQueue.ts";
 
-export type TabKind = "notebook" | "script" | "text" | "scratchpad";
+export type TabKind = "notebook" | "script" | "text" | "data" | "scratchpad";
 
 export interface EditableCell {
   /** Stable client-side key for React reconciliation and CodeMirror state persistence. */
@@ -23,14 +23,17 @@ export type TabSaveStatus =
   | "error"
   | "load_error"
   | "unsaved"
-  | "read_only";
+  | "read_only"
+  | "temporary";
 
 export interface OpenTab {
   readonly id: string;
   readonly kind: TabKind;
-  /** Workspace-relative POSIX path, or `null` for an unsaved Scratchpad. */
+  /** Workspace-relative POSIX path for disk-backed documents, or `null` for Scratchpads and temporary data tabs. */
   readonly path: string | null;
-  /** Display name in the tab bar (basename for saved files, `"Scratchpad"` for scratchpads). */
+  /** Backing workspace data file entry for temporary `data` file tabs (M4-28). */
+  readonly sourceEntry?: FileEntry;
+  /** Display name in the tab bar (basename for saved/data files, `"Scratchpad"` for scratchpads). */
   readonly title: string;
   /** True while initially fetching file contents from `runtime.readFile`. */
   readonly loading: boolean;
@@ -78,6 +81,26 @@ export function isTextDocTab(tab: Pick<OpenTab, "kind">): boolean {
   return tab.kind === "script" || tab.kind === "text";
 }
 
+/**
+ * Returns `true` when `tab` is a single-editor DataScript view (`.ds` script or temporary
+ * `data` file tab) backed by `scriptText` / `scriptEditorId`.
+ */
+export function isDataScriptSingleEditorTab(
+  tab: Pick<OpenTab, "kind">,
+): boolean {
+  return tab.kind === "script" || tab.kind === "data";
+}
+
+/**
+ * Returns the workspace-relative display path associated with a tab: `tab.path` for disk-backed
+ * files, `tab.sourceEntry.path` for temporary data file tabs, or `null` for Scratchpads.
+ */
+export function getTabDisplayPath(
+  tab: Pick<OpenTab, "path" | "sourceEntry">,
+): string | null {
+  return tab.path ?? tab.sourceEntry?.path ?? null;
+}
+
 function isMarkdownFilename(name: string): boolean {
   const dot = name.lastIndexOf(".");
   return dot > 0 && name.slice(dot + 1).toLowerCase() === "md";
@@ -85,15 +108,17 @@ function isMarkdownFilename(name: string): boolean {
 
 /**
  * Returns `true` when clicking or pressing `Enter`/`Space` on `entry` in the File Explorer should
- * open it in a tab. Includes `.dsnb` notebooks, `.ds` scripts, plain `text` files, and unprobed
- * non-`.md` `other` entries (`probed === false`, e.g. macOS `SF_DATALESS` cloud placeholders or
- * files past `MAX_TEXT_PROBES_PER_LISTING`) so `GET /api/file` can validate/download on demand.
+ * open it in a tab. Includes `.dsnb` notebooks, `.ds` scripts, plain `text` files, supported
+ * `data` files (temporary data view tabs, M4-28), and unprobed non-`.md` `other` entries
+ * (`probed === false`, e.g. macOS `SF_DATALESS` cloud placeholders or files past
+ * `MAX_TEXT_PROBES_PER_LISTING`) so `GET /api/file` can validate/download on demand.
  */
 export function canOpenFileEntry(entry: FileEntry): boolean {
   if (
     entry.kind === "notebook" ||
     entry.kind === "script" ||
-    entry.kind === "text"
+    entry.kind === "text" ||
+    entry.kind === "data"
   ) {
     return true;
   }
@@ -106,6 +131,9 @@ export function canOpenFileEntry(entry: FileEntry): boolean {
 
 /** Maps a tab's `FileSaveQueue` state to its simplified visual status for the tab bar. */
 export function getTabSaveStatus(tab: OpenTab): TabSaveStatus {
+  if (tab.kind === "data") {
+    return "temporary";
+  }
   if (tab.path === null) {
     return "unsaved";
   }
@@ -152,5 +180,7 @@ export function getTabSaveStatusLabel(status: TabSaveStatus): string {
       return "Unsaved";
     case "read_only":
       return "Read-only";
+    case "temporary":
+      return "Temporary (not saved)";
   }
 }

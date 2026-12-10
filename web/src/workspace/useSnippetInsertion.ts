@@ -10,7 +10,12 @@ import {
 } from "./paths.ts";
 import { selectStatementAtCursor } from "./statementAnalysis.ts";
 import { findSnippetTargetCell, nextClientId } from "./tabHelpers.ts";
-import type { EditableCell, OpenTab, SelectedSource } from "./types.ts";
+import {
+  isDataScriptSingleEditorTab,
+  type EditableCell,
+  type OpenTab,
+  type SelectedSource,
+} from "./types.ts";
 import type { SaveQueuesHandle } from "./useSaveQueues.ts";
 
 export interface UseSnippetInsertionOptions {
@@ -87,7 +92,7 @@ export function useSnippetInsertion({
         return;
       }
 
-      if (tab.kind === "script") {
+      if (isDataScriptSingleEditorTab(tab)) {
         const handle = editorHandlesRef.current.get(tab.scriptEditorId);
         if (handle) {
           handle.insertSnippet((docText, offset) =>
@@ -193,7 +198,7 @@ export function useSnippetInsertion({
         mode,
       );
 
-      if (tab.kind === "script") {
+      if (isDataScriptSingleEditorTab(tab)) {
         const nextText = appendStatementToScript(tab.scriptText, snippet);
         const handle = editorHandlesRef.current.get(tab.scriptEditorId);
         if (handle) {

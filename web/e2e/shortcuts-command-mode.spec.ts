@@ -141,8 +141,9 @@ test.describe("M4-05 Command Mode, Command Palette, Quick Open & shortcuts", () 
       await expect(salesTab).toHaveAttribute("aria-selected", "true");
       await expect(page.getByTestId("open-tab")).toHaveCount(2);
 
-      // 3. Data file in Quick Open: Enter shows Source Schema (does not edit notebook and
-      //    restores prior cell focus); Shift+Enter inserts notebook-relative `from '../data/orders.csv'`.
+      // 3. Data file in Quick Open (M4-28): Enter opens a temporary data file tab (running
+      //    immediately and showing Source Schema, without editing the notebook); Shift+Enter
+      //    inserts notebook-relative `from '../data/customers.csv'`.
       await page.getByTestId("notebook-cell").nth(1).focus();
       await expect(page.getByTestId("notebook-cell").nth(1)).toHaveAttribute(
         "data-command-mode",
@@ -154,22 +155,30 @@ test.describe("M4-05 Command Mode, Command Palette, Quick Open & shortcuts", () 
         '[data-testid="quick-open-row"][data-item-id="file:data/orders.csv"]',
       );
       await expect(ordersRow).toHaveAttribute("data-selected", "true");
-      await expect(page.getByTestId("quick-open-footer")).toContainText(
-        "show schema",
-      );
+      await expect(page.getByTestId("quick-open-footer")).toContainText("open");
       await expect(page.getByTestId("quick-open-footer")).toContainText(
         "from '../data/orders.csv'",
       );
 
-      // Enter -> opens right inspector Source Schema view AND restores focus to cell 1.
+      // Enter -> opens temporary `orders.csv` data file tab, runs query, and shows Source Schema.
       await page.keyboard.press("Enter");
       await expect(page.getByTestId("quick-open-modal")).toBeHidden();
+      const ordersTab = page.locator(
+        '[data-testid="open-tab"][data-tab-path="data/orders.csv"]',
+      );
+      await expect(ordersTab).toHaveAttribute("aria-selected", "true");
+      await expect(ordersTab).toHaveAttribute("data-tab-kind", "data");
+      await expect(
+        page.getByTestId("data-editor-card").getByTestId("arrow-results-grid"),
+      ).toBeVisible();
       await expect(page.getByTestId("right-pane")).toBeVisible();
       await expect(page.getByTestId("right-pane")).toContainText("order_id");
-      await expect(page.getByTestId("notebook-cell").nth(1)).toBeFocused();
 
-      // Focus cell 1's editor, open Quick Open via trigger button, search `customers`, press Shift+Enter
-      // -> inserts relative path AND keeps editor focused (Radix Dialog must not restore focus to trigger).
+      // Switch back to `notebooks/sales.dsnb` (unchanged), focus cell 1's editor, open Quick Open
+      // via trigger button, search `customers`, press Shift+Enter -> inserts relative path AND
+      // keeps editor focused (Radix Dialog must not restore focus to trigger).
+      await salesTab.click();
+      await expect(salesTab).toHaveAttribute("aria-selected", "true");
       const cell1Editor = page
         .getByTestId("notebook-cell")
         .nth(1)

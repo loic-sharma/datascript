@@ -403,4 +403,49 @@ describe("LiveCheckScheduler & stale-fix guards", () => {
     expect(check).not.toHaveBeenCalled();
     scheduler.dispose();
   });
+
+  it("checks temporary data file tabs as workspace-root-relative queries (M4-28)", async () => {
+    const check = vi.fn(
+      async (): Promise<CheckResponse> => ({
+        version: 1,
+        cells: [{ cellIndex: 0, diagnostics: [], inScopeLets: [] }],
+      }),
+    );
+
+    const states: Record<string, TabCheckState> = {};
+    const scheduler = new LiveCheckScheduler({
+      runtime: { check },
+      debounceMs: 250,
+      onStateChange: (tabId, updater) => {
+        states[tabId] = updater(states[tabId] ?? EMPTY_TAB_CHECK_STATE);
+      },
+    });
+
+    const dataTab = makeScriptTab({
+      id: "tab-data",
+      kind: "data",
+      path: null,
+      sourceEntry: {
+        name: "orders.csv",
+        path: "data/orders.csv",
+        kind: "data",
+        isHidden: false,
+      },
+      title: "orders.csv",
+      scriptText: "from 'data/orders.csv'",
+    });
+
+    scheduler.schedule(dataTab);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledWith({ text: "from 'data/orders.csv'" });
+    expect(states[dataTab.id]?.checkedSignature).toBe(
+      computeCheckSignature(dataTab),
+    );
+    expect(canApplySuggestionForTab(dataTab, states[dataTab.id])).toBe(true);
+
+    scheduler.dispose();
+  });
 });

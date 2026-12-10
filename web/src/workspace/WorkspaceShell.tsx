@@ -63,7 +63,13 @@ import {
   getClosableOtherTabIds,
   getClosableUnpinnedTabIds,
 } from "./tabHelpers.ts";
-import { isNotebookTab, type SelectedSource } from "./types.ts";
+import {
+  getTabDisplayPath,
+  isDataScriptSingleEditorTab,
+  isNotebookTab,
+  type OpenTab,
+  type SelectedSource,
+} from "./types.ts";
 import {
   SCRIPT_OUTPUT_KEY,
   useCellExecution,
@@ -203,10 +209,18 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     [recordRecentItem],
   );
 
+  // Ref bridging newly opened data file tabs to `execution.runScript` so the one-time
+  // auto-run starts immediately on open without flipping Inspector away from Source Schema.
+  const runDataTabOnOpenRef = useRef<((tab: OpenTab) => void) | null>(null);
+  const handleDataTabOpened = useCallback((tab: OpenTab) => {
+    runDataTabOnOpenRef.current?.(tab);
+  }, []);
+
   const tabsState = useOpenTabs({
     runtime,
     showToast,
     onFileOpened: handleFileOpened,
+    onDataTabOpened: handleDataTabOpened,
   });
 
   const defaultRowLimit =
@@ -219,6 +233,13 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     editorHandlesRef: tabsState.editorHandlesRef,
     defaultRowLimit,
   });
+
+  runDataTabOnOpenRef.current = (tab: OpenTab) => {
+    void execution.runScript(tab.id, {
+      mode: "cell",
+      scriptTextOverride: tab.scriptText,
+    });
+  };
 
   const cellExport = useCellExport({
     runtime,
@@ -354,7 +375,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         return;
       }
 
-      if (tab.kind === "script") {
+      if (isDataScriptSingleEditorTab(tab)) {
         const edits = suggestion.edits.map((e) => ({
           from: e.span.start,
           to: e.span.end,
@@ -413,7 +434,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         return;
       }
 
-      if (tab.kind === "script") {
+      if (isDataScriptSingleEditorTab(tab)) {
         editorHandlesRef.current
           .get(tab.scriptEditorId)
           ?.selectRange(span.start, span.end);
@@ -587,7 +608,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleJumpToScriptStatement = useCallback(
     (item: ScriptOutlineItem) => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab || tab.kind !== "script") {
+      if (!tab || !isDataScriptSingleEditorTab(tab)) {
         return;
       }
       editorHandlesRef.current
@@ -607,7 +628,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       if (!canApplySuggestionForTab(tab, checkByTabIdRef.current[tab.id])) {
         return;
       }
-      if (tab.kind === "script") {
+      if (isDataScriptSingleEditorTab(tab)) {
         const handle = editorHandlesRef.current.get(tab.scriptEditorId);
         if (!handle) {
           return;
@@ -675,7 +696,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           ? (runStatementIndex ?? statementIndex)
           : undefined;
 
-      if (target === "script" || tab.kind === "script") {
+      if (target === "script" || isDataScriptSingleEditorTab(tab)) {
         if (
           expectedCellText !== undefined &&
           tab.scriptText !== expectedCellText
@@ -775,7 +796,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           ? (runStatementIndex ?? statementIndex)
           : undefined;
 
-      if (target === "script" || tab.kind === "script") {
+      if (target === "script" || isDataScriptSingleEditorTab(tab)) {
         if (
           expectedCellText !== undefined &&
           tab.scriptText !== expectedCellText
@@ -910,7 +931,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         if (!tab) {
           return null;
         }
-        if (target === "script" || tab.kind === "script") {
+        if (target === "script" || isDataScriptSingleEditorTab(tab)) {
           return {
             path: tab.path,
             cells: [{ kind: "datascript", text: docText }],
@@ -1081,6 +1102,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleOpenFileTracked = useCallback(
     (entry: FileEntry) => {
       inspector.clearFocusedColumn();
+      if (entry.kind === "data") {
+        inspector.handleSelectSource({ kind: "file", entry });
+      }
       tabsState.handleOpenFile(entry);
     },
     [inspector, tabsState],
@@ -1443,7 +1467,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     if (
       !inspector.rightOpen ||
       inspector.inspectorTab !== "outline" ||
-      activeTabForInspector.kind !== "script"
+      !isDataScriptSingleEditorTab({ kind: activeTabForInspector.kind })
     ) {
       return [];
     }
@@ -1460,15 +1484,17 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       ? "text file"
       : activeTabForInspector.kind === "script"
         ? "script"
-        : activeCellIndex >= 0
-          ? `cell ${activeCellIndex + 1}`
-          : "notebook";
+        : activeTabForInspector.kind === "data"
+          ? "data view"
+          : activeCellIndex >= 0
+            ? `cell ${activeCellIndex + 1}`
+            : "notebook";
 
   const scopeLets = useMemo(() => {
     if (activeTabForInspector.kind === "text") {
       return [];
     }
-    if (activeTabForInspector.kind === "script") {
+    if (isDataScriptSingleEditorTab({ kind: activeTabForInspector.kind })) {
       return activeTabCheckState.scriptInScopeLets;
     }
     if (!activeCell || activeCell.kind !== "datascript") {
@@ -1486,8 +1512,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const openFilePaths = useMemo(() => {
     const paths = new Set<string>();
     for (const t of tabsState.tabs) {
-      if (t.path) {
-        paths.add(t.path);
+      const displayPath = getTabDisplayPath(t);
+      if (displayPath) {
+        paths.add(displayPath);
       }
     }
     return paths;
@@ -1676,7 +1703,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           if (activeTabForInspector.kind === "text") {
             return;
           }
-          if (activeTabForInspector.kind === "script") {
+          if (isDataScriptSingleEditorTab(activeTabForInspector)) {
             inspector.handleRunScriptWithInspector(activeTabForInspector.id);
           } else if (activeCell) {
             if (activeCell.kind === "markdown") {
@@ -1726,7 +1753,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           if (activeTabForInspector.kind === "text") {
             return;
           }
-          if (activeTabForInspector.kind === "script") {
+          if (isDataScriptSingleEditorTab(activeTabForInspector)) {
             handleRunStatementAtCursorWithExpand(
               activeTabForInspector.id,
               "script",
@@ -2039,7 +2066,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             fileManagementEnabled={fileManagement.canManageFiles}
             treeScanTruncated={tree.treeScanTruncated}
             treeError={tree.treeError}
-            activeFilePath={activeTab.path}
+            activeFilePath={getTabDisplayPath(activeTab)}
             selectedSource={inspector.selectedSource}
             hostTables={info.hostTables}
             onToggleDir={tree.handleToggleDir}
@@ -2052,7 +2079,6 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             onRetryLoad={() => void tree.scanWorkspaceTree()}
             onOpenFile={handleOpenFileTracked}
             onSelectSource={handleSelectSourceTracked}
-            onInsertDataFile={handleInsertDataFileKeepingMode}
             onInsertHostTable={handleInsertHostTableKeepingMode}
             onRegisterFocusRow={handleRegisterFocusTreeRow}
             onOpenQuickOpen={openQuickOpen}
@@ -2335,9 +2361,6 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         showHidden={tree.showHidden}
         treeScanTruncated={tree.treeScanTruncated}
         onOpenFile={handleOpenFileTracked}
-        onSelectDataFile={(entry) =>
-          handleSelectSourceTracked({ kind: "file", entry })
-        }
         onInsertDataFile={handleInsertDataFileKeepingMode}
         onSelectHostTable={(name) =>
           handleSelectSourceTracked({ kind: "table", name })

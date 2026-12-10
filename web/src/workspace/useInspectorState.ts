@@ -15,7 +15,12 @@ import type {
   InspectorTab,
   ProfileEmptyReason,
 } from "./InspectorPane.tsx";
-import { isNotebookTab, type OpenTab, type SelectedSource } from "./types.ts";
+import {
+  isDataScriptSingleEditorTab,
+  isNotebookTab,
+  type OpenTab,
+  type SelectedSource,
+} from "./types.ts";
 import {
   SCRIPT_OUTPUT_KEY,
   type CellExecutionHandle,
@@ -201,9 +206,23 @@ export function useInspectorState({
 
   const selectedSourceRef = useRef<SelectedSource | null>(null);
   selectedSourceRef.current = selectedSource;
+  const prevActiveTabIdRef = useRef<string>(activeTab.id);
   const suppressInspectorFocusSwitchRef = useRef(false);
   const outputsByTabIdRef = useRef(execution.outputsByTabId);
   outputsByTabIdRef.current = execution.outputsByTabId;
+
+  // Keep `selectedSource` synchronized with the data file behind an active data file tab
+  // whenever switching to that tab (M4-04 carry-over on M4-28), without force-opening a
+  // collapsed right pane or overriding an explicit selection made while staying on the same tab.
+  useEffect(() => {
+    if (prevActiveTabIdRef.current === activeTab.id) {
+      return;
+    }
+    prevActiveTabIdRef.current = activeTab.id;
+    if (activeTab.kind === "data" && activeTab.sourceEntry) {
+      setSelectedSource({ kind: "file", entry: activeTab.sourceEntry });
+    }
+  }, [activeTab.id, activeTab.kind, activeTab.sourceEntry]);
 
   // Prune persisted multi-statement sub-tab selections when tabs close or cells are deleted.
   useEffect(() => {
@@ -218,7 +237,7 @@ export function useInspectorState({
           parsed !== null &&
           tab !== undefined &&
           (parsed.targetKey === SCRIPT_OUTPUT_KEY
-            ? tab.kind === "script"
+            ? isDataScriptSingleEditorTab(tab)
             : tab.cells.some((c) => c.id === parsed.targetKey));
         if (stillExists) {
           next[compoundKey] = entry;
@@ -386,11 +405,11 @@ export function useInspectorState({
         return;
       }
       setFocusedProfileColumn(null);
-      const activeCell =
-        tab.kind === "script"
-          ? null
-          : (tab.cells.find((c) => c.id === tab.activeCellId) ?? tab.cells[0]);
-      if (tab.kind === "script" || activeCell?.kind === "datascript") {
+      const isSingleEditorDs = isDataScriptSingleEditorTab(tab);
+      const activeCell = isSingleEditorDs
+        ? null
+        : (tab.cells.find((c) => c.id === tab.activeCellId) ?? tab.cells[0]);
+      if (isSingleEditorDs || activeCell?.kind === "datascript") {
         setInspectorMode("profile");
       }
       void execution.runAll(tabId);
@@ -443,12 +462,13 @@ export function useInspectorState({
         emptyReason: "text_file",
       };
     }
-    if (activeTab.kind === "script") {
+    if (isDataScriptSingleEditorTab(activeTab)) {
+      const label = activeTab.kind === "data" ? "data view" : "script";
       return resolveProfileContextForOutput(
         activeTabOutputs?.[SCRIPT_OUTPUT_KEY] ?? null,
         activeSubTabByOutputKey[subTabKey(activeTab.id, "script")],
-        "script",
-        "script:none",
+        label,
+        `${activeTab.kind}:none`,
         defaultRowLimit,
       );
     }

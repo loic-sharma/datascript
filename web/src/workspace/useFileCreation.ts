@@ -30,7 +30,7 @@ export async function convertScratchpadToFile(
   deps: ConvertScratchpadToFileDeps,
 ): Promise<void> {
   const tab = deps.getTabs().find((t) => t.id === deps.getActiveTabId());
-  if (!tab || tab.path !== null) {
+  if (!tab || tab.kind !== "scratchpad" || tab.path !== null) {
     return;
   }
   const targetTabId = tab.id;

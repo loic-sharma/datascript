@@ -10,7 +10,7 @@ import {
   mapCheckResponseToCells,
   type MappedNotebookDiagnostics,
 } from "./diagnosticMapping.ts";
-import type { OpenTab } from "./types.ts";
+import { isDataScriptSingleEditorTab, type OpenTab } from "./types.ts";
 
 export const DEFAULT_CHECK_DEBOUNCE_MS = 250;
 
@@ -55,8 +55,8 @@ export function computeCheckSignature(tab: OpenTab): string {
   if (tab.kind === "text") {
     return "";
   }
-  if (tab.kind === "script") {
-    return `script\0${tab.path ?? ""}\0${tab.scriptText}`;
+  if (isDataScriptSingleEditorTab(tab)) {
+    return `${tab.kind}\0${tab.path ?? ""}\0${tab.scriptText}`;
   }
   const parts = tab.cells.map((c) =>
     c.kind === "markdown"
@@ -179,7 +179,7 @@ export class LiveCheckScheduler {
       }));
 
       const req: CheckRequest =
-        snapshotTab.kind === "script"
+        isDataScriptSingleEditorTab(snapshotTab)
           ? {
               ...(snapshotTab.path ? { path: snapshotTab.path } : {}),
               text: snapshotTab.scriptText,
@@ -203,7 +203,7 @@ export class LiveCheckScheduler {
             return;
           }
 
-          if (snapshotTab.kind === "script") {
+          if (isDataScriptSingleEditorTab(snapshotTab)) {
             const mapped = mapCheckResponseToCells(response, [
               { id: snapshotTab.scriptEditorId, kind: "datascript" },
             ]);

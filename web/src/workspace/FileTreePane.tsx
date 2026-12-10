@@ -30,7 +30,6 @@ import {
 } from "../components/ui/index.ts";
 import { cn } from "../components/ui/cn.ts";
 import type { FileEntry } from "../runtime/types.ts";
-import { formatDataFileSnippet } from "./paths.ts";
 import { formatShortcutKeys } from "./platform.ts";
 import { canOpenFileEntry, type SelectedSource } from "./types.ts";
 
@@ -75,12 +74,10 @@ export interface FileTreePaneProps {
   onRequestDelete?: (entry: FileEntry) => void;
   /** Called to reload the root directory after an error. */
   onRetryLoad: () => void;
-  /** Called when the user opens a `.dsnb`, `.ds`, or text file (or unprobed entry). */
+  /** Called when the user opens a `.dsnb`, `.ds`, text, or data file (or unprobed entry). */
   onOpenFile: (entry: FileEntry) => void;
-  /** Called when the user single-clicks a data file or other entry. */
+  /** Called when the user single-clicks an attached table (or non-tab source). */
   onSelectSource: (source: SelectedSource) => void;
-  /** Called when the user double-clicks (or clicks Insert on) a data file. */
-  onInsertDataFile: (entry: FileEntry) => void;
   /** Called when the user double-clicks (or clicks Insert on) an attached table. */
   onInsertHostTable: (tableName: string) => void;
   /** Optional callback registering a helper to focus a rendered `TreeRow` by path (returns true if focused). */
@@ -187,7 +184,6 @@ export function FileTreePane({
   onRetryLoad,
   onOpenFile,
   onSelectSource,
-  onInsertDataFile,
   onInsertHostTable,
   onRegisterFocusRow,
   onOpenQuickOpen,
@@ -450,34 +446,12 @@ export function FileTreePane({
                 entry.kind === "notebook" || entry.kind === "script";
               const isOpenable = canOpenFileEntry(entry);
               const isDirectory = entry.kind === "directory";
-              const isData = entry.kind === "data";
               const isManageable =
                 canManage && (isDataScriptFile || isDirectory);
               const isMenuOpen = isManageable && openMenuPath === entry.path;
 
               let trailing: ReactNode;
-              if (isData) {
-                const snippet = formatDataFileSnippet(
-                  activeFilePath,
-                  entry.path,
-                );
-                trailing = (
-                  <Tooltip content={`Insert ${snippet}`} side="right">
-                    <IconButton
-                      size="xs"
-                      aria-label={`Insert ${entry.name}`}
-                      data-testid={`insert-data-${entry.path}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onInsertDataFile(entry);
-                      }}
-                      className="hidden group-hover/row:inline-grid group-focus-within/row:inline-grid focus-visible:inline-grid"
-                    >
-                      <Icon icon={Plus} size={12} />
-                    </IconButton>
-                  </Tooltip>
-                );
-              } else if (isManageable) {
+              if (isManageable) {
                 trailing = (
                   <MenuTrigger asChild>
                     <IconButton
@@ -536,14 +510,10 @@ export function FileTreePane({
                       }
                     } else if (isOpenable) {
                       onOpenFile(entry);
-                    } else if (isData) {
-                      onSelectSource({ kind: "file", entry });
                     }
                   }}
                   onDoubleClick={() => {
-                    if (isData) {
-                      onInsertDataFile(entry);
-                    } else if (isOpenable) {
+                    if (isOpenable) {
                       onOpenFile(entry);
                     }
                   }}
@@ -564,8 +534,6 @@ export function FileTreePane({
                         }
                       } else if (isOpenable) {
                         onOpenFile(entry);
-                      } else if (isData) {
-                        onInsertDataFile(entry);
                       }
                     } else if (
                       !isFiltering &&

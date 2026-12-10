@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Cell } from "../../runtime/index.ts";
+import { disambiguateTabHints } from "../paths.ts";
 import {
   applyAddCell,
   applyCellChange,
@@ -10,6 +11,7 @@ import {
   applyTogglePinTab,
   canReplaceInitialScratchpad,
   cellsEqual,
+  createDataFileTab,
   createScratchpadTab,
   findSnippetTargetCell,
   getClosableOtherTabIds,
@@ -18,7 +20,13 @@ import {
   removeTabOnClose,
   resolveDragMove,
 } from "../tabHelpers.ts";
-import { canOpenFileEntry, type OpenTab } from "../types.ts";
+import {
+  canOpenFileEntry,
+  getTabDisplayPath,
+  getTabSaveStatus,
+  getTabSaveStatusLabel,
+  type OpenTab,
+} from "../types.ts";
 
 function makeNotebookTab(overrides: Partial<OpenTab> = {}): OpenTab {
   return {
@@ -305,7 +313,7 @@ describe("tabHelpers", () => {
     ).toBe(false);
     expect(
       canOpenFileEntry({ name: "orders.csv", path: "orders.csv", kind: "data", isHidden: false }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       canOpenFileEntry({ name: "sub", path: "sub", kind: "directory", isHidden: false }),
     ).toBe(false);
@@ -360,5 +368,57 @@ describe("tabHelpers", () => {
         isHidden: true,
       }),
     ).toBe(true);
+  });
+
+  it("creates temporary data file tabs with root-relative query and temporary save status (M4-28)", () => {
+    const tab = createDataFileTab({
+      name: "orders.csv",
+      path: "data/orders.csv",
+      kind: "data",
+      sizeBytes: 128,
+      isHidden: false,
+    });
+    expect(tab.kind).toBe("data");
+    expect(tab.path).toBeNull();
+    expect(tab.sourceEntry?.path).toBe("data/orders.csv");
+    expect(tab.title).toBe("orders.csv");
+    expect(tab.scriptText).toBe("from 'data/orders.csv'");
+    expect(tab.loading).toBe(false);
+    expect(tab.saveState).toBeNull();
+    expect(getTabDisplayPath(tab)).toBe("data/orders.csv");
+    expect(getTabSaveStatus(tab)).toBe("temporary");
+    expect(getTabSaveStatusLabel("temporary")).toBe("Temporary (not saved)");
+
+    // Paths containing apostrophes are properly escaped as DataScript string literals.
+    const quotedTab = createDataFileTab({
+      name: "o'reilly.csv",
+      path: "data/o'reilly.csv",
+      kind: "data",
+      isHidden: false,
+    });
+    expect(quotedTab.scriptText).toBe("from 'data/o\\'reilly.csv'");
+
+    // Same-basename data file tabs in different folders disambiguate cleanly via getTabDisplayPath.
+    const tab2024 = createDataFileTab({
+      name: "orders.csv",
+      path: "data/2024/orders.csv",
+      kind: "data",
+      isHidden: false,
+    });
+    const tab2025 = createDataFileTab({
+      name: "orders.csv",
+      path: "data/2025/orders.csv",
+      kind: "data",
+      isHidden: false,
+    });
+    const hints = disambiguateTabHints(
+      [tab2024, tab2025].map((t) => ({
+        id: t.id,
+        title: t.title,
+        path: getTabDisplayPath(t),
+      })),
+    );
+    expect(hints[tab2024.id]).toBe("…/2024");
+    expect(hints[tab2025.id]).toBe("…/2025");
   });
 });

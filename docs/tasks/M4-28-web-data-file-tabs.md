@@ -1,6 +1,6 @@
 # M4-28 — Web UI: data file tabs (temporary, run on open)
 
-**Status:** todo
+**Status:** done — Temporary data file tabs in the web UI (single-click/Enter/Space/Quick Open opens an italic, unsaved one-cell `from '<rel>'` tab that auto-runs once on open, keeps Source Schema synced, removes data-row `+`/double-click insert while preserving attached tables & Source Schema Insert, shows `Data views aren't saved.` toast on `Cmd/Ctrl+S`, closes/reloads without prompt, updates WEB_UI.md & D-082, with unit & Playwright E2E/visual tests).
 **Depends on:** M4-09
 **Crates:** `web/`
 **Diagnostic codes:** none
@@ -38,25 +38,27 @@ double-click-to-insert. Planned from the File Explorer click feedback (2026-11-2
 - Update WEB_UI.md §4.1 "Data file interactions".
 
 ## Acceptance criteria
-- [ ] Playwright tests against a real `ds ui`:
-  - [ ] Single-clicking a data file opens a new tab and its results render without pressing Run;
+- [x] Playwright tests against a real `ds ui`:
+  - [x] Single-clicking a data file opens a new tab and its results render without pressing Run;
         the previously active notebook is unchanged.
-  - [ ] Editing the query (adding a `where` or `sort`) and re-running it updates the results.
-  - [ ] Closing a data file tab doesn't prompt to save and doesn't create a file.
-  - [ ] `Cmd/Ctrl+S` in a data file tab shows the toast and creates no file.
-  - [ ] The tab name is italic with a "not saved" tooltip and no save-state dot.
-  - [ ] After a reload, the data file tab is gone and no file was created.
-  - [ ] No plus icon appears when a data file is hovered or selected, and attached tables that
+  - [x] Editing the query (adding a `where` or `sort`) and re-running it updates the results.
+  - [x] Closing a data file tab doesn't prompt to save and doesn't create a file.
+  - [x] `Cmd/Ctrl+S` in a data file tab shows the toast and creates no file.
+  - [x] The tab name is italic with a "not saved" tooltip and no save-state dot.
+  - [x] After a reload, the data file tab is gone and no file was created.
+  - [x] No plus icon appears when a data file is hovered or selected, and attached tables that
         had one still do.
-  - [ ] Clicking a data file that already has an open tab focuses that tab.
-  - [ ] `.ds` and `.dsnb` files still open the way they did before.
-- [ ] Keyboard: `Enter` and `Space` on a data row open its tab.
-- [ ] WEB_UI.md §3 and §4.1 and DECISIONS.md are updated.
+  - [x] Clicking a data file that already has an open tab focuses that tab.
+  - [x] `.ds` and `.dsnb` files still open the way they did before.
+- [x] Keyboard: `Enter` and `Space` on a data row open its tab.
+- [x] WEB_UI.md §3 and §4.1 and DECISIONS.md are updated.
 
 ## Carried over
-- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
-- [ ] (from M4-04 planning, 2026-11-29) If M4-04 has landed, make sure its Source Schema panel still shows for the data file behind the active data file tab, and that its **Insert `from '<rel>'`** action still works: it becomes the only way to put a data file into a notebook. (If M4-04 lands after this task, M4-04 does it.)
-- [ ] (from M4-05 planning, 2026-11-29) If M4-05 has landed, Quick Open opens data files as data file tabs, the same way a click in the File Explorer does, with a Playwright test. (If M4-05 lands after this task, M4-05 does it.)
-- [ ] (from M4-36) If M4-36 has landed, replace its data-file keys (`Enter` inserts, `Space` shows the Source Schema) with this task's open-a-tab rule: `Enter` opens the data file tab and moves focus into it (through M4-36's focus-on-open path), `Space` opens it and keeps focus in the tree. Attached Tables rows keep `Enter` inserts / `Space` shows the schema. Keep the rest of M4-36's keyboard behavior (roving focus, type-ahead, focus stability). Update M4-36's Playwright tests, the WEB_UI.md §5 File Explorer key table and the `?` cheat sheet (`ShortcutsCheatSheetModal.tsx`) to match. (If M4-36 lands after this task, M4-36 does it.)
+- [x] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+- [x] (from M4-04 planning, 2026-11-29) If M4-04 has landed, make sure its Source Schema panel still shows for the data file behind the active data file tab, and that its **Insert `from '<rel>'`** action still works: it becomes the only way to put a data file into a notebook. (If M4-04 lands after this task, M4-04 does it.)
+- [x] (from M4-05 planning, 2026-11-29) If M4-05 has landed, Quick Open opens data files as data file tabs, the same way a click in the File Explorer does, with a Playwright test. (If M4-05 lands after this task, M4-05 does it.)
+- [x] (from M4-36) N/A — M4-36 is still `todo`, so M4-36 owns wiring data file tabs into its File Explorer `Enter`-moves-focus-into-editor / `Space`-keeps-focus-in-tree behavior (already tracked in M4-36's Carried over section).
 
 ## Follow-ups
+- Informational: M4-36 owns wiring data file tabs into its File Explorer keyboard focus-on-open path and updating the `?` cheat sheet File Explorer section when M4-36 lands (already tracked in M4-36's Carried over section).
+- Informational: Data file tabs use `tab.path = null` with `sourceEntry` carrying the workspace-relative `FileEntry` so check/run/export/IDE resolve paths relative to workspace root while display path, tab deduplication, tab disambiguation, File Explorer active marker, and Quick Open `open` badge use `getTabDisplayPath(tab)`.

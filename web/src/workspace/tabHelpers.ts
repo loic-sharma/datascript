@@ -1,5 +1,6 @@
 import type { ToastVariant } from "../components/ui/index.ts";
-import type { Cell, CellKind } from "../runtime/index.ts";
+import type { Cell, CellKind, FileEntry } from "../runtime/index.ts";
+import { basenamePosix, formatDataFileSnippet } from "./paths.ts";
 import type { EditableCell, OpenTab } from "./types.ts";
 
 export type ShowToast = (text: string, variant?: ToastVariant) => void;
@@ -36,6 +37,29 @@ export function createScratchpadTab(): OpenTab {
     scriptEditorId: nextClientId("script"),
     activeCellId: firstCell.id,
     quickPreviewDismissed: false,
+    pinned: false,
+    saveState: null,
+  };
+}
+
+/**
+ * Creates a temporary, unsaved data file tab (M4-28) pre-populated with a single
+ * workspace-root-relative DataScript query (`from '<rel>'`). Never saved to disk.
+ */
+export function createDataFileTab(entry: FileEntry): OpenTab {
+  return {
+    id: nextClientId("tab"),
+    kind: "data",
+    path: null,
+    sourceEntry: entry,
+    title: entry.name || basenamePosix(entry.path),
+    loading: false,
+    loadError: null,
+    cells: [],
+    scriptText: formatDataFileSnippet(null, entry.path),
+    scriptEditorId: nextClientId("data"),
+    activeCellId: null,
+    quickPreviewDismissed: true,
     pinned: false,
     saveState: null,
   };

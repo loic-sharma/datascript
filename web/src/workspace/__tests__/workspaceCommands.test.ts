@@ -238,6 +238,48 @@ describe("buildWorkspaceCommands", () => {
     expect(readOnlyCmds.get("file.save")?.disabled).toBe(true);
     expect(readOnlyCmds.get("run.all")?.disabled).toBe(true);
   });
+
+  it("enables Run commands and disables Save, cell, and Rename/Delete commands for temporary data file tabs (M4-28)", () => {
+    const base = makeInput();
+    const dataTab: OpenTab = {
+      ...base.activeTab,
+      id: "tab-data",
+      kind: "data",
+      path: null,
+      sourceEntry: {
+        name: "orders.csv",
+        path: "data/orders.csv",
+        kind: "data",
+        isHidden: false,
+      },
+      title: "orders.csv",
+      cells: [],
+      scriptText: "from 'data/orders.csv'",
+    };
+    const cmds = new Map(
+      buildWorkspaceCommands({
+        ...base,
+        activeTab: dataTab,
+        tabs: [dataTab],
+        activeCell: null,
+        activeCellIndex: -1,
+      }).map((c) => [c.id, c]),
+    );
+
+    expect(cmds.get("file.save")?.label).toBe("Save Now");
+    expect(cmds.get("file.save")?.disabled).toBe(true);
+    expect(cmds.get("file.rename-active")?.disabled).toBe(true);
+    expect(cmds.get("file.delete-active")?.disabled).toBe(true);
+    expect(cmds.get("run.cell-or-script")?.label).toBe("Run Query");
+    expect(cmds.get("run.cell-or-script")?.disabled).toBeFalsy();
+    expect(cmds.get("run.statement-at-cursor")?.disabled).toBeFalsy();
+    expect(cmds.get("run.all")?.label).toBe("Run Entire Query");
+    expect(cmds.get("run.all")?.disabled).toBeFalsy();
+    expect(cmds.get("run.cell-and-advance")?.disabled).toBe(true);
+    expect(cmds.get("run.cell-and-below")?.disabled).toBe(true);
+    expect(cmds.get("cell.insert-ds-below")?.disabled).toBe(true);
+    expect(cmds.get("cell.delete")?.disabled).toBe(true);
+  });
 });
 
 describe("hasCollapsibleCellOutput", () => {

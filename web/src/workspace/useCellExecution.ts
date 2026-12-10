@@ -19,7 +19,11 @@ import {
   computeCellRunFingerprint,
   selectStatementAtCursor,
 } from "./statementAnalysis.ts";
-import type { EditableCell, OpenTab } from "./types.ts";
+import {
+  isDataScriptSingleEditorTab,
+  type EditableCell,
+  type OpenTab,
+} from "./types.ts";
 import { computeCheckSignature } from "./useLiveCheck.ts";
 
 export const SCRIPT_OUTPUT_KEY = "__script__";
@@ -260,7 +264,7 @@ export function useCellExecution({
       const stillExists =
         tab !== undefined &&
         (targetKey === SCRIPT_OUTPUT_KEY
-          ? tab.kind === "script"
+          ? isDataScriptSingleEditorTab(tab)
           : tab.cells.some((c) => c.id === targetKey));
       if (!stillExists) {
         activeRunsRef.current.delete(compoundKey);
@@ -281,7 +285,7 @@ export function useCellExecution({
           changed = true;
           continue;
         }
-        if (tab.kind === "script") {
+        if (isDataScriptSingleEditorTab(tab)) {
           next[tabId] = tabOutputs;
           continue;
         }
@@ -443,7 +447,7 @@ export function useCellExecution({
       const tab = tabsRef.current.find((t) => t.id === tabId);
       if (
         !tab ||
-        tab.kind === "script" ||
+        isDataScriptSingleEditorTab(tab) ||
         tab.kind === "text" ||
         tab.loading ||
         tab.loadError
@@ -512,7 +516,12 @@ export function useCellExecution({
       options: RunTargetOptions = {},
     ): Promise<boolean> => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.kind !== "script" || tab.loading || tab.loadError) {
+      if (
+        !tab ||
+        !isDataScriptSingleEditorTab(tab) ||
+        tab.loading ||
+        tab.loadError
+      ) {
         return false;
       }
       const text = options.scriptTextOverride ?? tab.scriptText;
@@ -566,7 +575,7 @@ export function useCellExecution({
         return false;
       }
 
-      if (target === "script" || tab.kind === "script") {
+      if (target === "script" || isDataScriptSingleEditorTab(tab)) {
         const offset =
           editorHandlesRef.current.get(tab.scriptEditorId)?.getCursorOffset() ??
           0;
@@ -636,7 +645,7 @@ export function useCellExecution({
       const tab = tabsRef.current.find((t) => t.id === tabId);
       if (
         !tab ||
-        tab.kind === "script" ||
+        isDataScriptSingleEditorTab(tab) ||
         tab.kind === "text" ||
         tab.loading ||
         tab.loadError
@@ -689,7 +698,7 @@ export function useCellExecution({
       if (!tab || tab.kind === "text" || tab.loading || tab.loadError) {
         return;
       }
-      if (tab.kind === "script") {
+      if (isDataScriptSingleEditorTab(tab)) {
         await runScript(tabId, { mode: "cell" });
         return;
       }

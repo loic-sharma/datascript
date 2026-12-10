@@ -40,6 +40,7 @@ import {
   getClosableUnpinnedTabIds,
 } from "./tabHelpers.ts";
 import {
+  getTabDisplayPath,
   getTabSaveStatus,
   getTabSaveStatusLabel,
   type OpenTab,
@@ -75,11 +76,14 @@ function tabFileIconKind(tab: OpenTab): FileIconKind {
   if (tab.kind === "text") {
     return "text";
   }
+  if (tab.kind === "data") {
+    return "data";
+  }
   return "notebook";
 }
 
 function renderTabStatusIndicator(
-  status: Exclude<TabSaveStatus, "saved" | "read_only">,
+  status: Exclude<TabSaveStatus, "saved" | "read_only" | "temporary">,
   fadeOnSlotHover: boolean,
 ) {
   const fadeCls = fadeOnSlotHover
@@ -207,7 +211,9 @@ function TabTrailingSlot({
   if (isPinned) {
     return (
       <span className="shrink-0 inline-flex items-center gap-1">
-        {status !== "saved" && status !== "read_only" && (
+        {status !== "saved" &&
+          status !== "read_only" &&
+          status !== "temporary" && (
           <span className="w-4 h-5 inline-grid place-items-center shrink-0">
             {renderTabStatusIndicator(status, false)}
           </span>
@@ -240,7 +246,7 @@ function TabTrailingSlot({
     ? "opacity-100"
     : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 focus-visible:opacity-100";
 
-  if (status === "saved" || status === "read_only") {
+  if (status === "saved" || status === "read_only" || status === "temporary") {
     return (
       <span className="w-5 h-5 shrink-0 inline-grid place-items-center">
         <IconButton
@@ -306,7 +312,17 @@ export function TabBar({
   onToggleTheme,
   onOpenCommandPalette,
 }: TabBarProps) {
-  const hints = useMemo(() => disambiguateTabHints(tabs), [tabs]);
+  const hints = useMemo(
+    () =>
+      disambiguateTabHints(
+        tabs.map((t) => ({
+          id: t.id,
+          path: getTabDisplayPath(t),
+          title: t.title,
+        })),
+      ),
+    [tabs],
+  );
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
   const tabElementRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const activeTabIdRef = useRef(activeTabId);
@@ -428,7 +444,8 @@ export function TabBar({
               pinnedCount < tabs.length;
             const status = getTabSaveStatus(tab);
             const statusLabel = getTabSaveStatusLabel(status);
-            const pathOrTitle = tab.path ?? tab.title;
+            const displayPath = getTabDisplayPath(tab);
+            const pathOrTitle = displayPath ?? tab.title;
             const tooltipText = isPinned
               ? `${pathOrTitle} · Pinned · ${statusLabel}`
               : `${pathOrTitle} · ${statusLabel}`;
@@ -464,7 +481,8 @@ export function TabBar({
                   aria-controls={`tabpanel-${tab.id}`}
                   data-testid="open-tab"
                   data-tab-id={tab.id}
-                  data-tab-path={tab.path ?? ""}
+                  data-tab-kind={tab.kind}
+                  data-tab-path={displayPath ?? ""}
                   data-pinned={isPinned ? "true" : "false"}
                   data-save-status={status}
                   onClick={() => onSelectTab(tab.id)}
@@ -518,7 +536,15 @@ export function TabBar({
                     open={isContextOpen ? false : undefined}
                   >
                     <span className="flex items-center gap-1.5 min-w-0 flex-1">
-                      <span className="min-w-[40px] truncate">{tab.title}</span>
+                      <span
+                        data-testid="tab-title"
+                        className={cn(
+                          "min-w-[40px] truncate",
+                          tab.kind === "data" && "italic",
+                        )}
+                      >
+                        {tab.title}
+                      </span>
                       {hint && (
                         <span className="min-w-0 shrink-[100] truncate text-[12px] leading-4 text-text-tertiary">
                           {hint}
@@ -706,7 +732,13 @@ export function TabBar({
           ) : (
             onRunAll && (
               <Tooltip
-                content={activeTab?.kind === "script" ? "Run script" : "Run all"}
+                content={
+                  activeTab?.kind === "script"
+                    ? "Run script"
+                    : activeTab?.kind === "data"
+                      ? "Run query"
+                      : "Run all"
+                }
                 shortcut={runAllKeys}
                 side="bottom"
                 align="end"
@@ -719,13 +751,15 @@ export function TabBar({
                   leadingIcon={<Icon icon={Play} size={12} />}
                   onClick={onRunAll}
                 >
-                  {activeTab?.kind === "script" ? "Run" : "Run all"}
+                  {activeTab?.kind === "script" || activeTab?.kind === "data"
+                    ? "Run"
+                    : "Run all"}
                 </Button>
               </Tooltip>
             )
           ))}
 
-        {activeTab?.path === null && (
+        {activeTab?.kind === "scratchpad" && activeTab.path === null && (
           <Tooltip
             content="Save"
             shortcut={saveKeys}

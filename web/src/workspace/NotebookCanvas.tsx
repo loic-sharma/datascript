@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Square,
   StepForward,
+  Table,
   Trash2,
   X,
 } from "lucide-react";
@@ -93,7 +94,7 @@ import {
 } from "./platform.ts";
 import { computeAllCellRunFingerprints } from "./statementAnalysis.ts";
 import { resolveDragMove } from "./tabHelpers.ts";
-import type { OpenTab } from "./types.ts";
+import { isDataScriptSingleEditorTab, type OpenTab } from "./types.ts";
 import type { CellExportHandle } from "./useCellExport.ts";
 import type { AddCellOptions, ConvertCellKindOptions } from "./useOpenTabs.ts";
 import {
@@ -626,7 +627,7 @@ export function NotebookCanvas({
     () =>
       tab.kind === "text"
         ? []
-        : tab.kind === "script"
+        : isDataScriptSingleEditorTab({ kind: tab.kind })
           ? [{ kind: "datascript", text: tab.scriptText }]
           : tab.cells.map(({ kind, text }) => ({ kind, text })),
     [tab.kind, tab.scriptText, tab.cells],
@@ -1287,9 +1288,10 @@ export function NotebookCanvas({
                 </div>
               );
             })()
-          ) : tab.kind === "script" ? (
-            /* Plain `.ds` script editor */
+          ) : isDataScriptSingleEditorTab(tab) ? (
+            /* Plain `.ds` script editor or temporary one-cell data file view (M4-28) */
             (() => {
+              const isDataTab = tab.kind === "data";
               const isScriptRunning = scriptOutput?.status === "running";
               const scriptFingerprint = cellRunFingerprints[0] ?? "";
               const isScriptStale = Boolean(
@@ -1310,7 +1312,9 @@ export function NotebookCanvas({
 
               return (
                 <div
-                  data-testid="script-editor-card"
+                  data-testid={
+                    isDataTab ? "data-editor-card" : "script-editor-card"
+                  }
                   className={cn(
                     "relative rounded-md border bg-surface-raised overflow-hidden transition-[border-color] duration-100 ease-ds",
                     scriptDiagCounts.errors > 0
@@ -1320,14 +1324,30 @@ export function NotebookCanvas({
                 >
                   <div className="h-8 flex items-center gap-2 pl-1.5 pr-2 border-b border-border-subtle">
                     <Tooltip
-                      content={isScriptRunning ? "Stop" : "Run script"}
+                      content={
+                        isScriptRunning
+                          ? "Stop"
+                          : isDataTab
+                            ? "Run query"
+                            : "Run script"
+                      }
                       shortcut={isScriptRunning ? stopKeys : runCellKeys}
                       side="top"
                     >
                       <button
                         type="button"
-                        aria-label={isScriptRunning ? "Stop script" : "Run script"}
-                        data-testid="script-run-button"
+                        aria-label={
+                          isScriptRunning
+                            ? isDataTab
+                              ? "Stop query"
+                              : "Stop script"
+                            : isDataTab
+                              ? "Run query"
+                              : "Run script"
+                        }
+                        data-testid={
+                          isDataTab ? "data-run-button" : "script-run-button"
+                        }
                         data-running={isScriptRunning ? "true" : undefined}
                         onClick={() => {
                           if (isScriptRunning) {
@@ -1357,12 +1377,12 @@ export function NotebookCanvas({
                     ) : (
                       <>
                         <Icon
-                          icon={FileCode}
+                          icon={isDataTab ? Table : FileCode}
                           size={12}
                           className="text-text-tertiary"
                         />
                         <span className="font-sans text-[11px] font-medium leading-4 text-text-tertiary">
-                          DataScript script
+                          {isDataTab ? "Data view" : "DataScript script"}
                         </span>
                       </>
                     )}
@@ -1370,6 +1390,19 @@ export function NotebookCanvas({
                       diagnostics={allScriptDiagnostics}
                     />
                     <span className="flex-1" />
+                    {isDataTab && (
+                      <Tooltip
+                        content="Temporary data view — edits are not saved to disk"
+                        side="top"
+                      >
+                        <span
+                          data-testid="data-temporary-hint"
+                          className="font-sans text-[11px] font-medium leading-4 text-text-tertiary select-none truncate"
+                        >
+                          Temporary · not saved
+                        </span>
+                      </Tooltip>
+                    )}
                     <Tooltip
                       content="Run statement at cursor"
                       shortcut={runStmtKeys}
@@ -1377,7 +1410,11 @@ export function NotebookCanvas({
                     >
                       <IconButton
                         aria-label="Run statement at cursor"
-                        data-testid="script-run-statement-button"
+                        data-testid={
+                          isDataTab
+                            ? "data-run-statement-button"
+                            : "script-run-statement-button"
+                        }
                         onClick={() =>
                           onRunStatementAtCursor?.(tab.id, "script")
                         }
@@ -1391,7 +1428,11 @@ export function NotebookCanvas({
                     initialDoc={tab.scriptText}
                     stateCache={editorStateCache}
                     diagnosticsCache={editorDiagnosticsCache}
-                    ariaLabel={`Script editor for ${tab.title}`}
+                    ariaLabel={
+                      isDataTab
+                        ? `Query editor for ${tab.title}`
+                        : `Script editor for ${tab.title}`
+                    }
                     language="datascript"
                     placeholder="from 'orders.csv' | take 100"
                     diagnostics={checkState.scriptDiagnostics}
@@ -1412,7 +1453,7 @@ export function NotebookCanvas({
                       return true;
                     }}
                     registerHandle={onRegisterEditorHandle}
-                    className="min-h-[240px]"
+                    className={isDataTab ? undefined : "min-h-[240px]"}
                   />
                   {allScriptDiagnostics.length > 0 && (
                     <div
