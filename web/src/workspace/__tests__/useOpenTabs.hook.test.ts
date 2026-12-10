@@ -1382,4 +1382,121 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     expect(result.current.activeTab.scriptText).toBe("FOO=3\n");
     expect(result.current.saveQueues.has(tabId)).toBe(true);
   });
+
+  it("preserves local edits typed while a folder-rename text refresh is in flight (writable and read-only)", async () => {
+    let resolveRenameRefresh!: (doc: FileDocument) => void;
+    let readCall = 0;
+    const writeFile = vi.fn(async () => ({ version: "v2" }));
+    const readFile = vi.fn((path: string) => {
+      readCall += 1;
+      if (readCall === 1) {
+        return Promise.resolve<FileDocument>({
+          kind: "text",
+          path,
+          version: "v1",
+          text: "initial\n",
+          readOnly: false,
+        });
+      }
+      return new Promise<FileDocument>((resolve) => {
+        resolveRenameRefresh = resolve;
+      });
+    });
+
+    const runtime = createMockRuntime({ readFile, writeFile });
+    const { result } = renderHook(() => useTabsWithSnippets(runtime), {
+      reactStrictMode: true,
+    });
+
+    // 1. Open writable `docs/notes.txt`.
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "notes.txt",
+        path: "docs/notes.txt",
+        kind: "text",
+        isHidden: false,
+      });
+      await Promise.resolve();
+    });
+    const tabId = result.current.activeTab.id;
+    const editorIdBeforeRename = result.current.activeTab.scriptEditorId;
+
+    // 2. Rename `docs` -> `notes-dir` (triggers async refresh), then type before refresh resolves.
+    act(() => {
+      result.current.retargetTabsForRename("docs", {
+        name: "notes-dir",
+        path: "notes-dir",
+        kind: "directory",
+        isHidden: false,
+      });
+    });
+    expect(result.current.activeTab.path).toBe("notes-dir/notes.txt");
+
+    act(() => {
+      result.current.handleScriptChange(tabId, "typed during rename\n");
+    });
+
+    // 3. Refresh resolves with different disk text while still writable: must NOT clobber typed text or editorId.
+    await act(async () => {
+      resolveRenameRefresh({
+        kind: "text",
+        path: "notes-dir/notes.txt",
+        version: "v1",
+        text: "stale disk text\n",
+        readOnly: false,
+      });
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.scriptText).toBe("typed during rename\n");
+    expect(result.current.activeTab.scriptEditorId).toBe(editorIdBeforeRename);
+    expect(result.current.activeTab.readOnly).toBe(false);
+    expect(
+      result.current.saveQueues.get(tabId)?.getState().hasUnsavedChanges,
+    ).toBe(true);
+
+    // Flush the pending save so the tab is clean before testing the `docs` -> `.docs` read-only flip.
+    await act(async () => {
+      await result.current.saveQueues.get(tabId)?.flush();
+    });
+    expect(writeFile).toHaveBeenCalledWith(
+      "notes-dir/notes.txt",
+      { text: "typed during rename\n" },
+      "v1",
+    );
+
+    // 4. Rename `notes-dir` -> `.docs` (triggers refresh), then type before refresh resolves with `readOnly: true`.
+    act(() => {
+      result.current.retargetTabsForRename("notes-dir", {
+        name: ".docs",
+        path: ".docs",
+        kind: "directory",
+        isHidden: true,
+      });
+    });
+    act(() => {
+      result.current.handleScriptChange(tabId, "unsaved before hidden flip\n");
+    });
+
+    await act(async () => {
+      resolveRenameRefresh({
+        kind: "text",
+        path: ".docs/notes.txt",
+        version: "v2",
+        text: "disk text before flip\n",
+        readOnly: true,
+        readOnlyReason: "hiddenPath",
+      });
+      await Promise.resolve();
+    });
+
+    // Tab flips to read-only and disposes the queue, while preserving the user's text and editorId on screen.
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("hiddenPath");
+    expect(result.current.activeTab.saveState).toBeNull();
+    expect(result.current.saveQueues.has(tabId)).toBe(false);
+    expect(result.current.activeTab.scriptText).toBe(
+      "unsaved before hidden flip\n",
+    );
+    expect(result.current.activeTab.scriptEditorId).toBe(editorIdBeforeRename);
+  });
 });

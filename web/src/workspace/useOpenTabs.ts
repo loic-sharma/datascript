@@ -711,6 +711,14 @@ export function useOpenTabs({
     ) => {
       const loadGen = (loadGenByTabRef.current.get(tabId) ?? 0) + 1;
       loadGenByTabRef.current.set(tabId, loadGen);
+      const initialScriptText = tabsRef.current.find(
+        (t) => t.id === tabId,
+      )?.scriptText;
+      const hasPendingWritableEdits = (tab: OpenTab): boolean =>
+        !tab.readOnly &&
+        (Boolean(saveQueues.get(tabId)?.getState().hasUnsavedChanges) ||
+          (initialScriptText !== undefined &&
+            tab.scriptText !== initialScriptText));
       try {
         const doc = await runtime.readFile(expectedPath);
         if (
@@ -727,7 +735,11 @@ export function useOpenTabs({
         ) {
           return;
         }
+        const pendingEdits = hasPendingWritableEdits(latest);
         if (doc.kind !== "text") {
+          if (pendingEdits) {
+            return;
+          }
           updateTabs((prev) =>
             prev.map((t) =>
               t.id === tabId
@@ -746,6 +758,29 @@ export function useOpenTabs({
         }
         const isReadOnly = Boolean(doc.readOnly);
         const readOnlyReason = isReadOnly ? doc.readOnlyReason : undefined;
+        if (pendingEdits) {
+          if (!isReadOnly) {
+            return;
+          }
+          // File became read-only (e.g. parent folder renamed to a hidden path) while the user
+          // typed: flip to read-only and dispose the queue, keeping the user's text on screen.
+          saveQueues.dispose(tabId);
+          updateTabs((prev) =>
+            prev.map((t) =>
+              t.id === tabId
+                ? {
+                    ...t,
+                    loading: false,
+                    loadError: null,
+                    readOnly: true,
+                    readOnlyReason,
+                    saveState: null,
+                  }
+                : t,
+            ),
+          );
+          return;
+        }
         if (
           doc.text === latest.scriptText &&
           isReadOnly === Boolean(latest.readOnly) &&
@@ -805,7 +840,8 @@ export function useOpenTabs({
         if (
           !latest ||
           latest.path !== expectedPath ||
-          (!latest.readOnly && !options?.allowWritable)
+          (!latest.readOnly && !options?.allowWritable) ||
+          hasPendingWritableEdits(latest)
         ) {
           return;
         }
