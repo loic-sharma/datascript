@@ -41,4 +41,7 @@ don't clash with the editor's.
 - [ ] Every menu item triggers its command; manual check on macOS and Windows in the PR.
 - [ ] The shortcut table in WEB_UI.md §5 includes the menu accelerators, with no clashes.
 
+## Carried over
+- [ ] (from M8-01) Run the interactive CodeMirror clipboard and undo/redo check (`Cmd/Ctrl+C/V/X/A/Z/Shift+Z`) from `docs/spikes/tauri-desktop.md` on macOS and Windows with the native Edit menu, and verify whether predefined Undo/Redo interferes with CodeMirror or notebook-level undo.
+
 ## Follow-ups

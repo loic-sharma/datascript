@@ -1884,8 +1884,9 @@ them with hyphens, as KQL does. *(Maintainer, 2026-12-05, before M2-43 started.)
   calls, and every name that is not a pipe operator.
 
 ### D-080 — Desktop app: Tauri 2 over the in-process server first, as a workspace member (M8)
-**Accepted** (maintainer, 2026-12-05; confirmed by M8-01 spike on 2026-12-09, see
-[docs/spikes/tauri-desktop.md](spikes/tauri-desktop.md)). Refines D-063's
+**Accepted** (maintainer, 2026-12-05; confirmed on macOS by the M8-01 spike on 2026-12-09 —
+Windows and Linux built and passed server probes in CI, interactive webview checks pending in
+M8-03/M8-09; see [docs/spikes/tauri-desktop.md](spikes/tauri-desktop.md)). Refines D-063's
 "`TauriRuntime` via Tauri IPC" plan.
 - **Phase 1:** the desktop app (`datascript-desktop`) runs `datascript_server::BoundServer` on
   Tauri's tokio runtime (`tauri::async_runtime`, so there is one thread pool), bound to
@@ -1915,10 +1916,14 @@ server per workspace window. **Keeping the switch cheap:** the guardrails in
 separate `desktop/` workspace, which would let DataFusion/Arrow versions drift, hide breaking
 `datascript-server` changes from workspace commands, and build DataFusion twice.
 
-*Spike confirmation (M8-01, 2026-12-09):* Phase 1 works on Tauri 2.13.0 with `BoundServer` running
-on `tauri::async_runtime` and the existing `web/` SPA unchanged (macOS `.dmg` 28.64 MiB, Windows
-NSIS 18.29 MB, Linux `.deb` 33.86 MB; macOS cold start 317–370 ms to `DOMContentLoaded` and
-322–375 ms to `#root` mounted across 3 runs on one machine, including the first IPC CSP retry). Refinements carried into M8-03…M8-14: (1) `ServerConfig` needs a typed runtime option
+*Spike confirmation (M8-01, 2026-12-09):* Phase 1 confirmed on macOS (WKWebView) with Tauri 2.13.0,
+`BoundServer` on `tauri::async_runtime`, and the existing `web/` SPA unchanged (macOS `.dmg`
+28.64 MiB, Windows NSIS 18.29 MB, Linux `.deb` 33.86 MB; macOS cold start 317–370 ms to
+`DOMContentLoaded` and 322–375 ms to `#root` mounted across 3 runs on one machine, including the
+first IPC CSP retry; 120k-row streaming grid scrolls at ~60 FPS and ECharts `barchart`/`timechart`
+render in 54–65 ms with zero SPA CSP violations, matching Chrome via `ds ui`). Windows (WebView2)
+and Linux (WebKitGTK) built and passed server-level probes in CI; interactive webview checks are
+handed to M8-03 (Windows) and M8-09 (Linux). Refinements carried into M8-03…M8-14: (1) `ServerConfig` needs a typed runtime option
 (default off so `ds ui` stays `connect-src 'self'`) to allow Tauri's custom-protocol IPC origin
 (`ipc://localhost` / `http://ipc.localhost`) without a CSP violation on first IPC call; (2)
 workspace windows use `.incognito(true)` to isolate `ds_session_<port>` cookies and enforce the

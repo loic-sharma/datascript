@@ -28,4 +28,7 @@ the server, `web/` or Tauri does not break the app silently.
 ## Acceptance criteria
 - [ ] Smoke E2E green in CI on Linux and Windows; macOS lifecycle test green.
 
+## Carried over
+- [ ] (from M8-01) `tauri-driver` does not support macOS (already noted in Scope above: lifecycle test + Playwright against the embedded server). Confirm whether that coverage is sufficient for macOS or add a lightweight `initialization_script` WKWebView smoke probe (as in `spikes/tauri-desktop --probe` / `--ui-probe`) for real macOS webview assertions.
+
 ## Follow-ups

@@ -711,6 +711,283 @@ const COLD_START_INIT_SCRIPT: &str = r##"
 })();
 "##;
 
+const UI_PROBE_INIT_SCRIPT: &str = r##"
+(() => {
+  if (window.__DS_UI_PROBED__) return;
+  window.__DS_UI_PROBED__ = true;
+
+  const cspViolations = [];
+  window.addEventListener("securitypolicyviolation", (e) => {
+    cspViolations.push({
+      violatedDirective: e.violatedDirective,
+      effectiveDirective: e.effectiveDirective,
+      blockedURI: e.blockedURI,
+      sourceFile: e.sourceFile,
+    });
+  });
+
+  const waitFor = (fn, timeoutMs = 30000) => new Promise((resolve) => {
+    const immediate = fn();
+    if (immediate) { resolve(immediate); return; }
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      obs.disconnect();
+      clearTimeout(timer);
+      clearInterval(poll);
+      resolve(val);
+    };
+    const check = () => {
+      const val = fn();
+      if (val) finish(val);
+    };
+    const obs = new MutationObserver(check);
+    obs.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+    const poll = setInterval(check, 50);
+    const timer = setTimeout(() => finish(null), timeoutMs);
+  });
+
+  const inspectCanvas = (container) => {
+    const canvas = container.querySelector("canvas");
+    if (!canvas) {
+      const svg = container.querySelector("svg");
+      if (svg) {
+        const r = svg.getBoundingClientRect();
+        return { kind: "svg", width: Math.round(r.width), height: Math.round(r.height), nonEmpty: svg.childNodes.length > 0 };
+      }
+      return { kind: "none" };
+    }
+    const r = canvas.getBoundingClientRect();
+    let nonTransparent = 0;
+    try {
+      const ctx = canvas.getContext("2d");
+      if (ctx && canvas.width > 0 && canvas.height > 0) {
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        for (let i = 3; i < data.length; i += 64) {
+          if (data[i] > 0) nonTransparent++;
+        }
+      }
+    } catch (e) {
+      nonTransparent = -1;
+    }
+    return {
+      kind: "canvas",
+      width: Math.round(r.width),
+      height: Math.round(r.height),
+      pixelWidth: canvas.width,
+      pixelHeight: canvas.height,
+      sampledNonTransparentPixels: nonTransparent,
+    };
+  };
+
+  window.addEventListener("DOMContentLoaded", async () => {
+    // Wait for SPA to mount and /api/info to be loaded.
+    const treeRow = await waitFor(() => document.querySelector('[data-testid="tree-row-spike_bench.dsnb"]'), 15000, 50);
+    if (!treeRow) {
+      await window.__TAURI__.core.invoke("spike_report_probe", {
+        kind: "ui_probe_error",
+        payload: { error: "tree-row-spike_bench.dsnb not found" },
+      });
+      return;
+    }
+
+    // Ensure workspace rowLimit is 120,000 so the real UI streams 120,000 rows (reload once so WorkspaceInfo picks it up).
+    if (location.hash !== "#ui-probe-ready") {
+      await fetch("/api/prefs", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rowLimit: 120000 }),
+      });
+      location.hash = "#ui-probe-ready";
+      location.reload();
+      return;
+    }
+
+    treeRow.click();
+    const cells = await waitFor(() => {
+      const list = document.querySelectorAll('[data-testid="notebook-cell"]');
+      return list.length >= 4 ? list : null;
+    }, 15000, 50);
+
+    if (!cells) {
+      await window.__TAURI__.core.invoke("spike_report_probe", {
+        kind: "ui_probe_error",
+        payload: { error: "expected 4 notebook cells" },
+      });
+      return;
+    }
+
+    const cmEditors = document.querySelectorAll(".cm-editor").length;
+
+    // --- 1. 120,000-row streaming grid + scroll benchmark ---
+    const cell0 = cells[0];
+    const runBtn0 = cell0.querySelector('[data-testid="cell-run-button"]');
+    const t0 = performance.now();
+    runBtn0.click();
+
+    let firstRowsMs = null;
+    const gridScroll = await waitFor(() => {
+      const scroller = cell0.querySelector('[data-testid="results-grid-scroll"]');
+      if (!scroller) return null;
+      const rows = scroller.querySelectorAll('[role="row"]');
+      if (rows.length > 1) {
+        if (firstRowsMs === null) firstRowsMs = Math.round(performance.now() - t0);
+        return scroller;
+      }
+      return null;
+    }, 30000, 10);
+
+    const statusDone0 = await waitFor(() => {
+      const running = runBtn0.getAttribute("data-running") === "true";
+      const status = cell0.querySelector('[data-testid="cell-status-line"]');
+      if (!running && status && status.textContent && status.textContent.includes("120,000")) {
+        return status.textContent.trim();
+      }
+      return null;
+    }, 30000, 20);
+    const fullResultMs = Math.round(performance.now() - t0);
+
+    // Programmatic scroll across 60 animation frames from top -> bottom -> mid.
+    let scrollStats = null;
+    if (gridScroll) {
+      const maxScroll = Math.max(0, gridScroll.scrollHeight - gridScroll.clientHeight);
+      const frameDeltas = [];
+      let maxDomRows = 0;
+      let bottomReached = 0;
+      let prev = performance.now();
+      for (let step = 1; step <= 60; step++) {
+        const frac = step <= 45 ? step / 45 : 1 - (step - 45) / 30;
+        gridScroll.scrollTop = Math.round(maxScroll * frac);
+        await new Promise((r) => requestAnimationFrame(r));
+        const now = performance.now();
+        frameDeltas.push(now - prev);
+        prev = now;
+        const domRows = gridScroll.querySelectorAll('[role="row"]').length;
+        if (domRows > maxDomRows) maxDomRows = domRows;
+        if (step === 45) bottomReached = gridScroll.scrollTop;
+      }
+      frameDeltas.sort((a, b) => a - b);
+      const avg = frameDeltas.reduce((a, b) => a + b, 0) / frameDeltas.length;
+      const p95 = frameDeltas[Math.min(frameDeltas.length - 1, Math.floor(frameDeltas.length * 0.95))];
+      const max = frameDeltas[frameDeltas.length - 1];
+      const over20ms = frameDeltas.filter((d) => d > 20).length;
+      const over33ms = frameDeltas.filter((d) => d > 33).length;
+      scrollStats = {
+        scrollHeight: gridScroll.scrollHeight,
+        clientHeight: gridScroll.clientHeight,
+        maxScroll,
+        bottomReached,
+        maxDomRows,
+        frames: frameDeltas.length,
+        avgFrameMs: Math.round(avg * 10) / 10,
+        p95FrameMs: Math.round(p95 * 10) / 10,
+        maxFrameMs: Math.round(max * 10) / 10,
+        framesOver20ms: over20ms,
+        framesOver33ms: over33ms,
+      };
+    }
+
+    // --- 2. Mid-stream Cancel on a heavy self-join + sort query ---
+    const cell1 = cells[1];
+    const runBtn1 = cell1.querySelector('[data-testid="cell-run-button"]');
+    const tCancelStart = performance.now();
+    runBtn1.click();
+    const becameRunning = await waitFor(
+      () => runBtn1.getAttribute("data-running") === "true",
+      5000,
+    );
+    let cancelStats = { becameRunning: !!becameRunning };
+    if (becameRunning) {
+      // Wait 50 ms so the heavy 2.25M-row self-join sort is genuinely executing mid-stream.
+      await new Promise((r) => setTimeout(r, 50));
+      const stillRunningBeforeClick = runBtn1.getAttribute("data-running") === "true";
+      const tClickCancel = performance.now();
+      if (stillRunningBeforeClick) {
+        runBtn1.click();
+      }
+      const cancelledMatch = await waitFor(() => {
+        const banner = cell1.querySelector('[data-testid="cell-output-cancelled"]');
+        if (banner) return { kind: "banner", text: banner.textContent.trim() };
+        const status = cell1.querySelector('[data-testid="cell-status-line"]');
+        if (status && /cancel/i.test(status.textContent || "")) {
+          return { kind: "status", text: status.textContent.trim() };
+        }
+        return null;
+      }, 10000);
+      cancelStats = {
+        becameRunning: true,
+        stillRunningBeforeClick,
+        cancelled: !!cancelledMatch,
+        cancelledKind: cancelledMatch ? cancelledMatch.kind : null,
+        cancelledText: cancelledMatch ? cancelledMatch.text : null,
+        statusAfter: cell1.querySelector('[data-testid="cell-status-line"]')?.textContent?.trim() || null,
+        cancelLatencyMs: Math.round(performance.now() - tClickCancel),
+        totalMs: Math.round(performance.now() - tCancelStart),
+      };
+    }
+
+    // --- 3. ECharts barchart ---
+    const cell2 = cells[2];
+    const runBtn2 = cell2.querySelector('[data-testid="cell-run-button"]');
+    const tBar = performance.now();
+    runBtn2.click();
+    const barContainer = await waitFor(() => {
+      const running = runBtn2.getAttribute("data-running") === "true";
+      const c = cell2.querySelector('[data-testid="chart-canvas-container"]');
+      if (!running && c && inspectCanvas(c).sampledNonTransparentPixels > 0) return c;
+      return null;
+    }, 15000);
+    const barMs = Math.round(performance.now() - tBar);
+    const barStatus = cell2.querySelector('[data-testid="cell-status-line"]')?.textContent?.trim() || null;
+    const barKind = cell2.querySelector('[data-testid="chart-render-kind"]')?.textContent?.trim() || null;
+    const barInfo = barContainer ? inspectCanvas(barContainer) : { kind: "missing" };
+
+    // --- 4. ECharts timechart ---
+    const cell3 = cells[3];
+    const runBtn3 = cell3.querySelector('[data-testid="cell-run-button"]');
+    const tTime = performance.now();
+    runBtn3.click();
+    const timeContainer = await waitFor(() => {
+      const running = runBtn3.getAttribute("data-running") === "true";
+      const c = cell3.querySelector('[data-testid="chart-canvas-container"]');
+      if (!running && c && inspectCanvas(c).sampledNonTransparentPixels > 0) return c;
+      return null;
+    }, 15000);
+    const timeMs = Math.round(performance.now() - tTime);
+    const timeStatus = cell3.querySelector('[data-testid="cell-status-line"]')?.textContent?.trim() || null;
+    const timeKind = cell3.querySelector('[data-testid="chart-render-kind"]')?.textContent?.trim() || null;
+    const timeInfo = timeContainer ? inspectCanvas(timeContainer) : { kind: "missing" };
+
+    // Capture CSP violations BEFORE our first Tauri IPC call!
+    const cspBeforeIpc = cspViolations.slice();
+
+    await window.__TAURI__.core.invoke("spike_report_probe", {
+      kind: "ui_probe_complete",
+      payload: {
+        userAgent: navigator.userAgent,
+        cmEditors,
+        grid120k: {
+          firstRowsMs,
+          fullResultMs,
+          statusLine: statusDone0,
+          scroll: scrollStats,
+        },
+        cancelMidStream: cancelStats,
+        barchart: { renderMs: barMs, statusLine: barStatus, kindLabel: barKind, canvas: barInfo },
+        timechart: { renderMs: timeMs, statusLine: timeStatus, kindLabel: timeKind, canvas: timeInfo },
+        cspViolationsBeforeIpc: cspBeforeIpc,
+      },
+    });
+  });
+})();
+"##;
+
 const WELCOME_PROBE_INIT_SCRIPT: &str = r##"
 (() => {
   window.addEventListener("DOMContentLoaded", async () => {
@@ -743,6 +1020,7 @@ fn main() {
     let started_at = Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let probe_mode = args.iter().any(|a| a == "--probe");
+    let ui_probe_mode = args.iter().any(|a| a == "--ui-probe");
     let cold_start_mode = args.iter().any(|a| a == "--cold-start");
     let open_welcome = args.iter().any(|a| a == "--welcome") || probe_mode;
     let two_windows = args.iter().any(|a| a == "--two-windows") || probe_mode;
@@ -762,6 +1040,13 @@ fn main() {
         let src_orders =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/orders.csv");
         let _ = std::fs::copy(&src_orders, ws.join("orders.csv"));
+        (ws, Some(cfg))
+    } else if ui_probe_mode {
+        let ws = temp_base.join("ui-workspace");
+        let cfg = temp_base.join("ui-config");
+        let _ = std::fs::create_dir_all(&ws);
+        let _ = std::fs::create_dir_all(&cfg);
+        write_ui_probe_fixture(&ws);
         (ws, Some(cfg))
     } else {
         let ws = args
@@ -803,6 +1088,8 @@ fn main() {
 
             let init_script = if probe_mode {
                 Some(WORKSPACE_PROBE_INIT_SCRIPT.to_string())
+            } else if ui_probe_mode {
+                Some(UI_PROBE_INIT_SCRIPT.to_string())
             } else if cold_start_mode {
                 Some(COLD_START_INIT_SCRIPT.to_string())
             } else {
@@ -866,6 +1153,38 @@ fn main() {
                         "{}",
                         serde_json::to_string_pretty(&*st.probe_events.lock().unwrap()).unwrap()
                     );
+                    handle.exit(0);
+                });
+            }
+
+            if ui_probe_mode {
+                if let Some(w) = app.get_webview_window("ws-1") {
+                    let _ = w.set_focus();
+                }
+                let handle = app.handle().clone();
+                let temp_cleanup = temp_base.clone();
+                tauri::async_runtime::spawn(async move {
+                    let deadline = Instant::now() + Duration::from_secs(60);
+                    loop {
+                        let done = {
+                            let st = handle.state::<SpikeState>();
+                            st.probe_events.lock().unwrap().iter().any(|e| {
+                                e.kind == "ui_probe_complete" || e.kind == "ui_probe_error"
+                            })
+                        };
+                        if done || Instant::now() >= deadline {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    let st = handle.state::<SpikeState>();
+                    println!("=== SPIKE_UI_PROBE_SUMMARY_BEGIN ===");
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&*st.probe_events.lock().unwrap()).unwrap()
+                    );
+                    println!("=== SPIKE_UI_PROBE_SUMMARY_END ===");
+                    let _ = std::fs::remove_dir_all(&temp_cleanup);
                     handle.exit(0);
                 });
             }
@@ -1036,6 +1355,54 @@ fn main() {
         }
         _ => {}
     });
+}
+
+fn write_ui_probe_fixture(ws: &Path) {
+    use std::io::Write;
+    let file = std::fs::File::create(ws.join("big.csv")).expect("create big.csv");
+    let mut w = std::io::BufWriter::new(file);
+    writeln!(w, "id,region,amount,timestamp,note").expect("write header");
+    let regions = ["EMEA", "APAC", "AMER", "LATAM"];
+    for i in 1..=120_000usize {
+        let region = regions[i % regions.len()];
+        let amount = ((i * 37) % 1000) as f64 + 0.25;
+        let month = (i % 6) + 1;
+        let day = (i % 28) + 1;
+        writeln!(
+            w,
+            "{i},{region},{amount:.2},2024-{month:02}-{day:02}T12:00:00Z,order-{i}"
+        )
+        .expect("write row");
+    }
+    w.flush().expect("flush big.csv");
+
+    let notebook = [
+        "```ds",
+        "from 'big.csv'",
+        "```",
+        "",
+        "```ds",
+        "let s = from 'big.csv' | take 3000;",
+        "from s | join kind = inner s on region | sort by amount desc, id desc",
+        "```",
+        "",
+        "```ds",
+        "from 'big.csv'",
+        "| summarize revenue = sum(amount), orders = count() by region",
+        "| sort by revenue desc, region asc",
+        "| render barchart with (title = 'Revenue by region', xtitle = 'Region', ytitle = 'Revenue')",
+        "```",
+        "",
+        "```ds",
+        "from 'big.csv'",
+        "| summarize revenue = sum(amount) by month = startofmonth(timestamp), region",
+        "| sort by month asc, region asc",
+        "| render timechart with (title = 'Monthly revenue by region', xtitle = 'Month', ytitle = 'Revenue')",
+        "```",
+        "",
+    ]
+    .join("\n");
+    std::fs::write(ws.join("spike_bench.dsnb"), notebook).expect("write spike_bench.dsnb");
 }
 
 fn append_event_log(line: &str) {

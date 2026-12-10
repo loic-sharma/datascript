@@ -1,14 +1,19 @@
 # Spike: Tauri 2 window over the in-process `ds ui` server (M8-01)
 
-**Date:** 2026-12-09 · **Verdict:** **D-080 Phase 1 works.** `datascript_server::BoundServer` runs
-cleanly on Tauri's Tokio runtime (`tauri::async_runtime`), the existing `web/` SPA and
-`ServerRuntime` run unchanged inside WKWebView with zero SPA CSP violations, and the macOS `.dmg`
-installer is **28.64 MiB** (cold start **317–370 ms** to `DOMContentLoaded` and **322–375 ms** to
-`#root` mounted, median **330 ms** across 3 runs on one macOS arm64 machine; includes the first
-IPC call's CSP retry). Proceed to M8-03…M8-07 with the concrete adjustments recorded below (CSP
-option for Tauri IPC, unprefixed `allow-*` command permissions, WebSocket/export shutdown signal,
-`incognito(true)` workspace windows, handling `target="_blank"` in both `on_navigation` and
-`on_new_window`, and M8-06's pre-choose-destination export flow).
+**Date:** 2026-12-09 · **Verdict:** **D-080 Phase 1 confirmed on macOS (WKWebView); Windows
+(WebView2) and Linux (WebKitGTK) built and passed server-level probes in CI, with interactive
+webview checks pending (owned by M8-03 / M8-09).** `datascript_server::BoundServer` runs cleanly on
+Tauri's Tokio runtime (`tauri::async_runtime`), the existing `web/` SPA and `ServerRuntime` run
+unchanged inside WKWebView with zero SPA/CodeMirror/ECharts/Arrow-grid CSP violations, a
+120,000-row streaming grid scrolls smoothly at ~60 FPS (`17.0 ms` avg frame time, ≤ 30 DOM rows)
+and renders ECharts `barchart`/`timechart` in 54–65 ms (on par with Chrome via `ds ui`, giving no
+reason to switch to Electron), and the macOS `.dmg` installer is **28.64 MiB** (cold start
+**317–370 ms** to `DOMContentLoaded` and **322–375 ms** to `#root` mounted, median **330 ms**
+across 3 runs on one macOS arm64 machine; includes the first IPC call's CSP retry). Proceed to
+M8-03…M8-07 with the concrete adjustments recorded below (CSP option for Tauri IPC, unprefixed
+`allow-*` command permissions, WebSocket/export shutdown signal, `incognito(true)` workspace
+windows, handling `target="_blank"` in both `on_navigation` and `on_new_window`, and M8-06's
+pre-choose-destination export flow).
 
 Code: [`spikes/tauri-desktop/`](../../spikes/tauri-desktop/). Throwaway, not a workspace member,
 and not maintained after M8-01. Built and tested with **Tauri 2.13.0** (`tauri-build` 2.8.0, `wry`
@@ -27,9 +32,9 @@ OS (see [Manual checklist](#manual-checklist)).
 |---|---|---|---|---|
 | Tokio runtime (`BoundServer` on `tauri::async_runtime`) | ✅ live + CI | ✅ CI | ✅ CI | Works with no second Tokio runtime (`tauri_async_runtime_probe`). |
 | Sign-in (`?token=` → `302` → `ds_session_<port>` cookie) | ✅ live | ⏳ manual | ⏳ manual | `HttpOnly; SameSite=Strict` cookie set (`document.cookie === ""`), `GET /api/info` returns 200, SPA mounts into `#root`. |
-| CSP (SPA, CodeMirror, ECharts, Arrow grid — before IPC) | ✅ live (0 violations) | ⏳ manual | ⏳ manual | Full production `web/dist` bundle loads with zero `securitypolicyviolation` events before Tauri IPC runs. |
+| CSP (SPA, CodeMirror, ECharts, Arrow grid — before IPC) | ✅ live (0 violations) | ⏳ manual | ⏳ manual | Full production `web/dist` bundle + 4 CodeMirror editors + 120,000-row virtualized Arrow grid + ECharts `barchart` & `timechart` all rendered with **0** `securitypolicyviolation` events before Tauri IPC ran (`--ui-probe`). |
 | Origin checks (`POST /api/check`, `PATCH /api/prefs`) | ✅ live (200) | ⏳ manual | ⏳ manual | WKWebView sends `Origin: http://127.0.0.1:<port>`; mutating routes return `200`. |
-| Streaming runs (`WS /api/ws` Arrow frames, cancel, watcher) | ✅ live | ⏳ manual | ⏳ manual | Binary Arrow IPC frames (`1246 B`, 10 rows), `cancel` → `cancelled`, and `workspaceChanged` all arrived. Large-grid scroll & visual ECharts check in manual checklist. |
+| Streaming runs (`WS /api/ws` Arrow frames, 120k grid, cancel, watcher, ECharts) | ✅ live (`--probe` + `--ui-probe`) | ⏳ manual | ⏳ manual | 120,000-row grid: first rows **64 ms**, full result **84 ms**, 60-frame scroll **17.0 ms** avg (≤ 30 DOM rows); mid-stream Cancel of 2.25M-row self-join sort in **118 ms** (`Cancelled`); ECharts `barchart` (**65 ms**) & `timechart` (**54 ms**) painted 2× Retina canvases; `workspaceChanged` delivered. See [§10](#10-large-grid-echarts--cancel-wkwebview-vs-chrome) for Chrome comparison. |
 | Browser storage & theme persistence | ✅ live | ⏳ manual | ⏳ manual | `data-theme-pref` survives relaunch via server prefs; origin-keyed `localStorage` resets per port. Keep random port (see below). |
 | Native IPC from `http://127.0.0.1:<port>` under server CSP | ⚠️ live (**CSP violation**) | ⏳ manual | ⏳ manual | `connect-src 'self'` blocks `fetch('ipc://localhost/...')` / `http://ipc.localhost/...` (`tauri 2.13` `ipc-protocol.js` on all desktop OSes), firing 1 CSP violation + console warning before falling back to `postMessage`. **Fix in M8-03:** typed `ServerConfig` option adding Tauri IPC origin to `connect-src`. `script-src 'self'` does not break IPC callbacks. |
 | Native IPC from bundled assets (`tauri://` / `http://tauri.localhost`) & ACL isolation | ✅ live | ⏳ manual | ⏳ manual | `AppManifest::new().commands(&[...])` generates **unprefixed** `allow-<cmd>` (not `app:allow-<cmd>`). Live on macOS (and shared Tauri 2 ACL logic): welcome cannot call workspace commands and vice versa. |
@@ -216,6 +221,36 @@ OS (see [Manual checklist](#manual-checklist)).
   handlers. Intercepting `WindowEvent::CloseRequested` and running the two-phase `runtime.host`
   flush/confirm handshake while keeping `BoundServer` alive is mandatory.
 
+### 10. Large grid, ECharts & Cancel: WKWebView vs. Chrome
+Tested the same 4-cell notebook (`spike_bench.dsnb`) over a 120,000-row CSV (`big.csv`) with
+`rowLimit = 120000` in both the release Tauri 2 spike (`tauri-desktop-spike --ui-probe`, macOS
+WKWebView) and Chrome 159 via release `ds ui` (Playwright Chromium, headed `1200×800`, same macOS
+arm64 machine):
+
+| Check (120k-row notebook, release build) | Tauri 2 (macOS WKWebView) | Chrome 159 (`ds ui`) | Notes |
+|---|---|---|---|
+| 120,000-row grid: first rows visible | **64 ms** | **36 ms** | Both imperceptibly fast (< 70 ms). |
+| 120,000-row grid: full result done | **84 ms** (server `19 ms`) | **105 ms** (server `12 ms`) | WKWebView decoded all 120k Arrow rows slightly faster end-to-end. |
+| 120,000-row grid: 60-frame scroll (`0` → `3,359,713 px` → mid) | **17.0 ms** avg · **25 ms** p95 · **44 ms** max (`maxDomRows: 30`, 1 frame > 33 ms) | **10.8 ms** avg · **8.9 ms** p95 · **165.7 ms** max (`maxDomRows: 30`, 1 frame > 33 ms) | WKWebView caps `rAF` at 60 Hz (`16.7 ms`); Chrome ran at 120 Hz ProMotion (`8.3 ms`, with one `165.7 ms` spike). Both stayed virtualized at ≤ 30 DOM rows. |
+| Mid-stream Cancel (2.25M-row self-join sort) | **118 ms** (`Cancelled` shown) | **18 ms** (`Cancelled` shown) | Both cancelled cleanly mid-stream without freezing the UI. |
+| ECharts `barchart` (4 regions) | **65 ms** (server `11 ms`), `1730×640` (2× Retina), `10,978` painted pixels | **63 ms** (server `8 ms`), `865×320` (1× viewport), `2,763` painted pixels | Equivalent speed (~63–65 ms); crisp Retina canvas in WKWebView. |
+| ECharts `timechart` (6 months × 4 regions) | **54 ms** (server `16 ms`), `1730×640` (2× Retina), `2,492` painted pixels | **39 ms** (server `13 ms`), `865×320` (1× viewport), `716` painted pixels | Both sub-60 ms with non-empty painted canvases. |
+| CSP violations (4 CodeMirror editors + 120k grid + 2 charts) | **0** (before first Tauri IPC) | **0** | No CSP violations in either runtime. |
+
+**Assessment (Tauri vs. Electron):** On macOS WKWebView there is no performance or rendering
+regression that would justify Electron's bundle/RAM overhead. The only measurable difference is
+WebKit's standard 60 Hz `rAF` cadence (vs. Chrome's 120 Hz ProMotion) and slightly higher cancel
+round-trip (`118 ms` vs. `18 ms`), neither of which degrades interactivity. Subjective visual
+inspection (subtle chart/font styling and trackpad feel) remains in the manual checklist.
+
+### 11. macOS end-to-end testing (`tauri-driver` gap)
+- `tauri-driver` (WebDriver) supports Linux and Windows only, not macOS.
+- [M8-11](../tasks/M8-11-desktop-tests.md) already accounts for this by running `tauri-driver` on
+  Linux and Windows CI and using a non-webview lifecycle test plus the Playwright suite on macOS.
+- If M8-11 later wants live WKWebView smoke assertions on macOS without `tauri-driver`, the spike's
+  `--probe` / `--ui-probe` `initialization_script` pattern works headlessly in a normal macOS
+  session (handed to M8-11 as a carried-over note).
+
 ## Linux system packages (Ubuntu 24.04)
 
 Exact `apt` package list for `ubuntu-latest` (Ubuntu 24.04) verified in
@@ -270,14 +305,19 @@ Packaging notes:
 
 ## Manual checklist
 
-Run the spike interactively on macOS, Windows, and Linux to verify the remaining interactive checks
-that cannot be driven headlessly in CI:
+Run the automated live webview probes first (works on macOS, Windows, and Linux), then run the
+interactive check for subjective visual / keyboard / clipboard items:
 
 ```bash
 # 1. Build the embedded web UI once
 (cd web && npm ci && npm run build)
 
-# 2. Launch workspace + welcome window (+ optional --two-windows --incognito)
+# 2. Automated live webview probes (sign-in, CSP, IPC/ACL, WS, downloads, 120k grid, ECharts, cancel, cold start)
+cargo run --release --manifest-path spikes/tauri-desktop/Cargo.toml -- --probe
+cargo run --release --manifest-path spikes/tauri-desktop/Cargo.toml -- --ui-probe
+cargo run --release --manifest-path spikes/tauri-desktop/Cargo.toml -- --cold-start
+
+# 3. Interactive session: workspace + welcome window (+ optional --two-windows --incognito)
 cargo run --manifest-path spikes/tauri-desktop/Cargo.toml -- examples --welcome --two-windows --incognito
 ```
 
@@ -319,7 +359,8 @@ motivates jumping to Phase 2 (`TauriRuntime` over IPC, M8-12).
 Apply the concrete adjustments discovered here in their owning tasks:
 - **M8-03:** Typed `ServerConfig` option allowing Tauri's IPC origin in `connect-src`; unprefixed
   `allow-<cmd>` command permissions; shutdown signal into `ws.rs` (`handle_socket` + `writer_task`)
-  and `export.rs` (streaming body); Linux `apt` package list in CI and `AGENTS.md`.
+  and `export.rs` (streaming body); Linux `apt` package list in CI and `AGENTS.md`; run the
+  Windows (WebView2) manual checklist before building M8-05…M8-07 on top of it.
 - **M8-05:** `.incognito(true)` per workspace window (do not call `clear_all_browsing_data` on
   single-window close because of WebView2's shared InPrivate profile); buffer `RunEvent::Opened`
   received before `RunEvent::Ready` on macOS.
@@ -329,6 +370,11 @@ Apply the concrete adjustments discovered here in their owning tasks:
   route chart PNG/SVG exports through `runtime.host.saveChartFile`.
 - **M8-07:** Handle `RunEvent::Opened` both before and after `RunEvent::Ready`.
 - **M8-08 / M8-09:** `CI=true` for macOS DMG builds; symbol stripping for release packaging;
-  `NO_STRIP=true` when building AppImage on Ubuntu 24.04.
+  `NO_STRIP=true` when building AppImage on Ubuntu 24.04; run the Linux (WebKitGTK) manual
+  checklist in M8-09.
+- **M8-11:** Note `tauri-driver` lacks macOS support (already addressed via lifecycle test +
+  Playwright; `--probe`/`--ui-probe` `initialization_script` pattern available if real WKWebView
+  smoke checks are ever needed).
 - **M8-14:** `WindowEvent::CloseRequested` handshake is mandatory (WKWebView skips `beforeunload`
   and `pagehide` on native close).
+- **M8-16:** Run the interactive CodeMirror clipboard & undo/redo check with the native Edit menu.
