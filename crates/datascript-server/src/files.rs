@@ -691,7 +691,7 @@ async fn list_directory_impl(
     include_hidden: bool,
     max_probes: usize,
     dataless_check: fn(&Metadata) -> bool,
-    probe_fn: fn(&str, &Path) -> Option<FileEntryKind>,
+    probe_fn: fn(&str, &Path) -> ProbeOutcome,
 ) -> Result<FileListResponse, Response> {
     let scan = tokio::task::spawn_blocking(move || -> Result<ListingScanResult, PathError> {
         verify_existing_dir(&root, &resolved)?;
@@ -811,7 +811,7 @@ async fn list_directory_impl(
         }
 
         if to_probe.len() <= INLINE_LISTING_PROBE_THRESHOLD {
-            let outcomes: Vec<(usize, Option<FileEntryKind>)> = to_probe
+            let outcomes: Vec<(usize, ProbeOutcome)> = to_probe
                 .into_iter()
                 .map(|(idx, name, path)| (idx, probe_fn(&name, &path)))
                 .collect();
@@ -865,16 +865,26 @@ async fn list_directory_impl(
     }
 }
 
+enum ProbeOutcome {
+    Probed(FileEntryKind),
+    Unprobed,
+    Skip,
+}
+
 fn apply_probe_outcomes(
     mut entries: Vec<FileEntry>,
-    outcomes: impl IntoIterator<Item = (usize, Option<FileEntryKind>)>,
+    outcomes: impl IntoIterator<Item = (usize, ProbeOutcome)>,
 ) -> Vec<FileEntry> {
     let mut keep = vec![true; entries.len()];
     let mut dropped = false;
     for (idx, outcome) in outcomes {
         match outcome {
-            Some(kind) => entries[idx].kind = kind,
-            None => {
+            ProbeOutcome::Probed(kind) => entries[idx].kind = kind,
+            ProbeOutcome::Unprobed => {
+                entries[idx].kind = FileEntryKind::Other;
+                entries[idx].probed = Some(false);
+            }
+            ProbeOutcome::Skip => {
                 keep[idx] = false;
                 dropped = true;
             }
@@ -893,25 +903,29 @@ fn apply_probe_outcomes(
 /// Probes one unclassified regular file (already verified non-dataless) by opening it without
 /// following symlinks and inspecting its leading 8 KiB for valid UTF-8 without NUL bytes.
 ///
-/// Returns `None` if the entry vanished or became a symlink/non-regular file (so the caller omits
-/// it from the listing), or `Some(kind)` for the classified [`FileEntryKind`].
-fn probe_unclassified_file(name: &str, path: &Path) -> Option<FileEntryKind> {
+/// Returns [`ProbeOutcome::Skip`] if the entry vanished or became a symlink/non-regular file (so
+/// the caller omits it from the listing), [`ProbeOutcome::Unprobed`] if an I/O error prevented
+/// inspecting the bytes (so the entry is marked `probed: false` and can fall back to
+/// `GET /api/file`), or [`ProbeOutcome::Probed`] for the classified [`FileEntryKind`].
+fn probe_unclassified_file(name: &str, path: &Path) -> ProbeOutcome {
     match open_entry_file_nofollow(path) {
         Ok((file, file_meta)) => {
             if is_symlink_or_reparse(&file_meta) || !file_meta.is_file() {
-                return None;
+                return ProbeOutcome::Skip;
             }
             match read_text_check_prefix(&file) {
-                Ok(probe) => Some(classify_entry_kind(
+                Ok(probe) => ProbeOutcome::Probed(classify_entry_kind(
                     name,
                     false,
                     Some((probe.prefix(), probe.truncated)),
                 )),
-                Err(_) => Some(FileEntryKind::Other),
+                Err(_) => ProbeOutcome::Unprobed,
             }
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound || is_symlink_open_error(&e) => None,
-        Err(_) => Some(FileEntryKind::Other),
+        Err(e) if e.kind() == io::ErrorKind::NotFound || is_symlink_open_error(&e) => {
+            ProbeOutcome::Skip
+        }
+        Err(_) => ProbeOutcome::Unprobed,
     }
 }
 
@@ -2606,10 +2620,10 @@ mod tests {
         let out = apply_probe_outcomes(
             entries,
             vec![
-                (1, Some(FileEntryKind::Text)),
-                (2, None),
-                (3, Some(FileEntryKind::Markdown)),
-                (4, None),
+                (1, ProbeOutcome::Probed(FileEntryKind::Text)),
+                (2, ProbeOutcome::Skip),
+                (3, ProbeOutcome::Probed(FileEntryKind::Markdown)),
+                (4, ProbeOutcome::Skip),
             ],
         );
         let summary: Vec<(&str, FileEntryKind)> =
@@ -2645,7 +2659,7 @@ mod tests {
             meta.len() == EVICTED_BODY.len() as u64
         }
 
-        fn panic_on_skipped_probe(name: &str, path: &Path) -> Option<FileEntryKind> {
+        fn panic_on_skipped_probe(name: &str, path: &Path) -> ProbeOutcome {
             assert!(
                 !matches!(name, "a_cloud.txt" | "b_cloud.md" | "e_third.txt"),
                 "must not open dataless or past-cap file `{name}` during listing"
@@ -2822,6 +2836,45 @@ mod tests {
                 (".b_secret.md", FileEntryKind::Other, Some(false)),
                 ("notes.txt", FileEntryKind::Text, None),
                 ("README.md", FileEntryKind::Markdown, None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn list_directory_marks_probe_io_errors_as_unprobed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::write(root.join("flaky.txt"), "hello\n").unwrap();
+        std::fs::write(root.join("ok.txt"), "world\n").unwrap();
+
+        fn simulated_io_error(name: &str, path: &Path) -> ProbeOutcome {
+            if name == "flaky.txt" {
+                return ProbeOutcome::Unprobed;
+            }
+            probe_unclassified_file(name, path)
+        }
+
+        let resolved = parse_workspace_path(&root, "", true).unwrap();
+        let res = list_directory_impl(
+            root,
+            resolved,
+            false,
+            MAX_TEXT_PROBES_PER_LISTING,
+            is_dataless_file,
+            simulated_io_error,
+        )
+        .await
+        .unwrap();
+        let summary: Vec<(&str, FileEntryKind, Option<bool>)> = res
+            .entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.kind, e.probed))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("flaky.txt", FileEntryKind::Other, Some(false)),
+                ("ok.txt", FileEntryKind::Text, None),
             ]
         );
     }

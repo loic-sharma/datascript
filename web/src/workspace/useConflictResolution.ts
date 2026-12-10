@@ -197,7 +197,8 @@ export async function retryTabSave(
   deps: Pick<
     ConflictResolutionDeps,
     "runtime" | "getTabs" | "updateTabs" | "saveQueues"
-  >,
+  > &
+    Partial<Pick<ConflictResolutionDeps, "showToast">>,
 ): Promise<void> {
   const queue = deps.saveQueues.get(tabId);
   if (queue) {
@@ -217,9 +218,29 @@ export async function retryTabSave(
       !latestTab ||
       !latestTab.path ||
       latestTab.readOnly ||
-      (fresh.kind === "text" && fresh.readOnly) ||
       deps.saveQueues.has(tabId)
     ) {
+      return;
+    }
+    if (fresh.kind === "text" && fresh.readOnly) {
+      deps.saveQueues.dispose?.(tabId);
+      deps.updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                readOnly: true,
+                readOnlyReason: fresh.readOnlyReason,
+                autoSaveInitError: null,
+                saveState: null,
+              }
+            : t,
+        ),
+      );
+      deps.showToast?.(
+        `${latestTab.title} is now read-only on disk; your unsaved edits could not be saved. Copy them before closing.`,
+        "error",
+      );
       return;
     }
     const attached = deps.saveQueues.attach(
@@ -350,9 +371,10 @@ export function useConflictResolution({
         getTabs: () => tabsRef.current,
         updateTabs,
         saveQueues,
+        showToast,
       });
     },
-    [runtime, tabsRef, updateTabs, saveQueues],
+    [runtime, tabsRef, updateTabs, saveQueues, showToast],
   );
 
   return {

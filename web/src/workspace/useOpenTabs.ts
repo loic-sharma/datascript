@@ -503,6 +503,18 @@ export function useOpenTabs({
     setActiveTabId(tabId);
   }, []);
 
+  const syncReadOnlyTabRef = useRef<
+    | ((
+        tabId: string,
+        expectedPath: string,
+        options?: {
+          readonly ignoreTransientErrors?: boolean;
+          readonly allowWritable?: boolean;
+        },
+      ) => Promise<void>)
+    | null
+  >(null);
+
   const handleSaveStateChange = useCallback(
     (tabId: string, nextSaveState: SaveQueueState) => {
       updateTabs((prev) =>
@@ -510,6 +522,21 @@ export function useOpenTabs({
           t.id === tabId ? { ...t, saveState: nextSaveState } : t,
         ),
       );
+      // If a writable text tab's auto-save fails with 403 (`forbidden`, e.g. file became
+      // executable via `chmod +x` or moved under a hidden path), re-read metadata so the tab
+      // flips to read-only with its reason note instead of staying stuck in "Save failed".
+      if (
+        nextSaveState.status === "error" &&
+        nextSaveState.error?.kind === "forbidden"
+      ) {
+        const latest = tabsRef.current.find((t) => t.id === tabId);
+        if (latest && latest.kind === "text" && latest.path && !latest.readOnly) {
+          void syncReadOnlyTabRef.current?.(tabId, latest.path, {
+            ignoreTransientErrors: true,
+            allowWritable: true,
+          });
+        }
+      }
     },
     [updateTabs],
   );
@@ -762,8 +789,9 @@ export function useOpenTabs({
           if (!isReadOnly) {
             return;
           }
-          // File became read-only (e.g. parent folder renamed to a hidden path) while the user
-          // typed: flip to read-only and dispose the queue, keeping the user's text on screen.
+          // File became read-only (e.g. `chmod +x` or parent folder renamed to a hidden path)
+          // while the user has unsaved edits: flip to read-only and dispose the queue, keeping
+          // the user's text on screen and warning them so edits aren't lost silently on close.
           saveQueues.dispose(tabId);
           updateTabs((prev) =>
             prev.map((t) =>
@@ -778,6 +806,10 @@ export function useOpenTabs({
                   }
                 : t,
             ),
+          );
+          showToast(
+            `${latest.title} is now read-only on disk; your unsaved edits could not be saved. Copy them before closing.`,
+            "error",
           );
           return;
         }
@@ -811,8 +843,13 @@ export function useOpenTabs({
               : t,
           ),
         );
-        if (!isReadOnly && !saveQueues.has(tabId)) {
-          saveQueues.attach(tabId, doc.path, doc.version);
+        if (!isReadOnly) {
+          const existingQueue = saveQueues.get(tabId);
+          if (existingQueue) {
+            existingQueue.resetFromDisk(doc.version);
+          } else {
+            saveQueues.attach(tabId, doc.path, doc.version);
+          }
         }
       } catch (err: unknown) {
         if (
@@ -864,8 +901,9 @@ export function useOpenTabs({
         );
       }
     },
-    [runtime, updateTabs, saveQueues],
+    [runtime, updateTabs, saveQueues, showToast],
   );
+  syncReadOnlyTabRef.current = syncReadOnlyTabFromDisk;
 
   const markReadOnlyTabRemoved = useCallback(
     (tabId: string, expectedPath: string) => {

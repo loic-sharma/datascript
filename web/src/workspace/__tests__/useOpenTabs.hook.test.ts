@@ -1403,8 +1403,9 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       });
     });
 
+    const showToast = vi.fn();
     const runtime = createMockRuntime({ readFile, writeFile });
-    const { result } = renderHook(() => useTabsWithSnippets(runtime), {
+    const { result } = renderHook(() => useTabsWithSnippets(runtime, showToast), {
       reactStrictMode: true,
     });
 
@@ -1489,7 +1490,7 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       await Promise.resolve();
     });
 
-    // Tab flips to read-only and disposes the queue, while preserving the user's text and editorId on screen.
+    // Tab flips to read-only and disposes the queue, while preserving the user's text and warning them.
     expect(result.current.activeTab.readOnly).toBe(true);
     expect(result.current.activeTab.readOnlyReason).toBe("hiddenPath");
     expect(result.current.activeTab.saveState).toBeNull();
@@ -1498,5 +1499,97 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       "unsaved before hidden flip\n",
     );
     expect(result.current.activeTab.scriptEditorId).toBe(editorIdBeforeRename);
+    expect(showToast).toHaveBeenCalledWith(
+      "notes.txt is now read-only on disk; your unsaved edits could not be saved. Copy them before closing.",
+      "error",
+    );
+  });
+
+  it("resets existing queue version on clean writable sync and flips to read-only with toast when PUT returns 403", async () => {
+    let readCall = 0;
+    const writeFile = vi.fn(async () => {
+      throw new RuntimeError("forbidden", "executable file cannot be saved");
+    });
+    const readFile = vi.fn(async (path: string): Promise<FileDocument> => {
+      readCall += 1;
+      if (readCall === 1) {
+        return {
+          kind: "text",
+          path,
+          version: "v1",
+          text: "echo v1\n",
+          readOnly: false,
+        };
+      }
+      if (readCall === 2) {
+        return {
+          kind: "text",
+          path,
+          version: "v2",
+          text: "echo v2\n",
+          readOnly: false,
+        };
+      }
+      return {
+        kind: "text",
+        path,
+        version: "v2",
+        text: "echo v2\n",
+        readOnly: true,
+        readOnlyReason: "executable",
+      };
+    });
+    const showToast = vi.fn();
+    const runtime = createMockRuntime({ readFile, writeFile });
+    const { result } = renderHook(() => useTabsWithSnippets(runtime, showToast), {
+      reactStrictMode: true,
+    });
+
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "run.sh",
+        path: "scripts/run.sh",
+        kind: "text",
+        isHidden: false,
+      });
+      await Promise.resolve();
+    });
+    const tabId = result.current.activeTab.id;
+    expect(result.current.saveQueues.get(tabId)?.getState().version).toBe("v1");
+
+    // 1. Clean writable sync updates text AND resets the existing queue's version to v2.
+    await act(async () => {
+      await result.current.syncReadOnlyTabFromDisk(tabId, "scripts/run.sh", {
+        ignoreTransientErrors: true,
+        allowWritable: true,
+      });
+    });
+    expect(result.current.activeTab.scriptText).toBe("echo v2\n");
+    expect(result.current.saveQueues.get(tabId)?.getState().version).toBe("v2");
+
+    // 2. User edits after `chmod +x`; PUT fails with 403 -> tab flips to read-only, keeps typed text, and toasts.
+    act(() => {
+      result.current.handleScriptChange(tabId, "echo edited\n");
+    });
+    await act(async () => {
+      await result.current.saveQueues.get(tabId)?.flush();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(writeFile).toHaveBeenCalledWith(
+      "scripts/run.sh",
+      { text: "echo edited\n" },
+      "v2",
+    );
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("executable");
+    expect(result.current.activeTab.saveState).toBeNull();
+    expect(result.current.saveQueues.has(tabId)).toBe(false);
+    expect(result.current.activeTab.scriptText).toBe("echo edited\n");
+    expect(showToast).toHaveBeenCalledWith(
+      "run.sh is now read-only on disk; your unsaved edits could not be saved. Copy them before closing.",
+      "error",
+    );
   });
 });

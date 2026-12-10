@@ -53,7 +53,10 @@ export interface UseWorkspaceSyncOptions {
   readonly syncReadOnlyTabFromDisk?: (
     tabId: string,
     expectedPath: string,
-    options?: { readonly ignoreTransientErrors?: boolean },
+    options?: {
+      readonly ignoreTransientErrors?: boolean;
+      readonly allowWritable?: boolean;
+    },
   ) => Promise<void>;
   /**
    * Marks an open read-only tab as removed when its file or parent folder is deleted on disk
@@ -219,11 +222,19 @@ export function useWorkspaceSync({
                 latestQueue === queue &&
                 latestQueue.getVersionSeq() === capturedVersionSeq
               ) {
-                latestQueue.markExternalConflict(
-                  tabToDocInput(latestTab),
-                  fresh.version,
-                  capturedVersion,
-                );
+                if (fresh.kind === "text" && fresh.readOnly) {
+                  void callbacksRef.current.syncReadOnlyTabFromDisk?.(
+                    tabId,
+                    filePath,
+                    { ignoreTransientErrors: true, allowWritable: true },
+                  );
+                } else {
+                  latestQueue.markExternalConflict(
+                    tabToDocInput(latestTab),
+                    fresh.version,
+                    capturedVersion,
+                  );
+                }
               }
             },
             (err: unknown) => {
@@ -301,6 +312,23 @@ export function useWorkspaceSync({
         }
         const queue = saveQueues.get(tab.id);
         if (!queue) {
+          continue;
+        }
+        // When a clean writable text file loses its version hash on a modification event (e.g.
+        // `chmod +x` makes it executable on Unix, so watcher.rs skips hashing), re-sync metadata
+        // directly so the tab flips cleanly to read-only instead of showing a conflict banner.
+        if (
+          tab.kind === "text" &&
+          match.kind !== "removed" &&
+          match.version === undefined &&
+          !queue.getState().hasUnsavedChanges &&
+          !renamingTabIdsRef?.current.has(tab.id)
+        ) {
+          void callbacksRef.current.syncReadOnlyTabFromDisk?.(
+            tab.id,
+            tab.path,
+            { ignoreTransientErrors: true, allowWritable: true },
+          );
           continue;
         }
         queue.markExternalConflict(

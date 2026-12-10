@@ -65,4 +65,3 @@ feedback (2026-11-29).
 ## Follow-ups
 - Informational: unprobed `.md` entries (`probed: false`) remain unopenable until M4-27 lands (already tracked in M4-27's Carried over section).
 - Informational: M4-36 owns wiring text tabs into its File Explorer `Enter`-moves-focus-into-editor path when M4-36 lands (already tracked in M4-36's Carried over section).
-- Informational: if folder rename is ever broadened to allow folders containing text files, renaming a folder to a hidden/clutter name while a text tab inside it already has unsaved edits skips the immediate read-only refresh so pending edits stay untouched, causing the next auto-save to show a `403` "Save failed" banner rather than losing edits silently.

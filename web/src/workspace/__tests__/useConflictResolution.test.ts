@@ -702,4 +702,58 @@ describe("retryTabSave", () => {
     });
     expect(attach).toHaveBeenCalledTimes(1);
   });
+
+  it("flips to read-only and toasts when a text tab became read-only before retryTabSave recovery", async () => {
+    let tabs: OpenTab[] = [
+      makeTab({
+        kind: "text",
+        path: "run.sh",
+        title: "run.sh",
+        cells: [],
+        scriptText: "echo local\n",
+        autoSaveInitError: "network error",
+      }),
+    ];
+    const updateTabs = (updater: (prev: OpenTab[]) => OpenTab[]) => {
+      tabs = updater(tabs);
+    };
+    const attach = vi.fn();
+    const dispose = vi.fn();
+    const showToast = vi.fn();
+
+    await retryTabSave("tab-1", {
+      runtime: {
+        readFile: vi.fn(
+          async (): Promise<FileDocument> => ({
+            kind: "text",
+            path: "run.sh",
+            version: "v2",
+            text: "#!/bin/sh\necho disk\n",
+            readOnly: true,
+            readOnlyReason: "executable",
+          }),
+        ),
+      },
+      getTabs: () => tabs,
+      updateTabs,
+      saveQueues: {
+        get: () => undefined,
+        has: () => false,
+        attach,
+        dispose,
+      },
+      showToast,
+    });
+
+    expect(attach).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledWith("tab-1");
+    expect(tabs[0]!.readOnly).toBe(true);
+    expect(tabs[0]!.readOnlyReason).toBe("executable");
+    expect(tabs[0]!.autoSaveInitError).toBeNull();
+    expect(tabs[0]!.saveState).toBeNull();
+    expect(showToast).toHaveBeenCalledWith(
+      "run.sh is now read-only on disk; your unsaved edits could not be saved. Copy them before closing.",
+      "error",
+    );
+  });
 });
