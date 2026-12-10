@@ -32,4 +32,8 @@ M8-10), so the app can be tried outside a dev checkout.
 - [ ] A manual CI run produces a `.dmg` and a Windows installer that install and open a workspace.
 - [ ] Installed size and cold start recorded in the task file, compared with M8-01's numbers.
 
+## Carried over
+- [ ] (from M8-01) Ensure `CI=true` is set when bundling macOS `.dmg` in headless/non-interactive environments (`bundle_dmg.sh` otherwise times out running Finder AppleScript with error `-1712`).
+- [ ] (from M8-01) Consider stripping symbols (`strip = "symbols"`, keeping unwind tables for `catch_unwind`/`DS9001`) in desktop release packaging: `strip -x` reduced the macOS spike binary from 110.7 MB to 81.1 MB (~27%).
+
 ## Follow-ups

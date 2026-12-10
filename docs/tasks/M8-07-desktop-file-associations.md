@@ -47,4 +47,7 @@ the file's folder.
 - [ ] Manual check on macOS and Windows: cold start with a file, file while running, file in an
       open workspace.
 
+## Carried over
+- [ ] (from M8-01) Handle macOS `RunEvent::Opened` both before and after `RunEvent::Ready` (on a single cold LaunchServices launch, `Opened` arrived at `+75 ms` with `file:///private/tmp/...` before `Ready` at `+179 ms`; any post-`Ready` grace window such as ~100–200 ms is an unmeasured heuristic, not a tested value).
+
 ## Follow-ups

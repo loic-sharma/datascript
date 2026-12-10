@@ -21,4 +21,8 @@ Add Linux desktop builds. Lower priority than macOS and Windows (D-080).
 ## Acceptance criteria
 - [ ] AppImage and `.deb` from CI install and open a workspace on a clean Ubuntu 22.04 and 24.04.
 
+## Carried over
+- [ ] (from M8-01) Set `NO_STRIP=true` if building AppImage on Ubuntu 24.04 (older bundled `linuxdeploy` `strip` fails on `DT_RELR` / `.relr.dyn` sections); verify on Ubuntu 22.04 too.
+- [ ] (from M8-01) Run the Linux (WebKitGTK) checks from `docs/spikes/tauri-desktop.md` (`--probe`, `--ui-probe`, `--cold-start`, and the manual checklist) on Linux and record pass/fail results in `docs/spikes/tauri-desktop.md`.
+
 ## Follow-ups

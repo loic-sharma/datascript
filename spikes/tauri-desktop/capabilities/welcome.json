@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2/capability",
+  "identifier": "welcome-capability",
+  "description": "Permissions for the bundled welcome window only (no workspace commands).",
+  "windows": ["welcome"],
+  "permissions": [
+    "core:default",
+    "allow-spike-welcome-ping",
+    "allow-spike-welcome-pick-folder",
+    "allow-spike-report-probe"
+  ]
+}

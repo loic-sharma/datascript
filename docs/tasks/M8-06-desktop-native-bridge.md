@@ -81,4 +81,10 @@ without changing how the UI talks to the engine. Native menus are M8-16.
       and symlinks that leave the workspace.
 - [ ] Manual check on macOS and Windows in the PR: export, chart download, reveal, external link.
 
+## Carried over
+- [ ] (from M8-01) Keep the pre-choose-destination export flow (`chooseExportDestination` → `POST /api/export` → `bindExportReservation` → `<a download>`): `tauri-plugin-dialog`'s `blocking_save_file()` dispatches via `run_on_main_thread` and deadlocks if called synchronously inside `on_download`.
+- [ ] (from M8-01) Match `DownloadEvent::Finished` by `url` / `reservationId` in Rust state — never assume `DownloadEvent::Finished.path` is `Some`, because `wry 0.58` always passes `None` on macOS WKWebView.
+- [ ] (from M8-01) Forward denied external `http:`/`https:`/`mailto:` links to `openExternal` from **both** `on_navigation` and `on_new_window`: on macOS WKWebView, `<a target="_blank" rel="noopener noreferrer">` hits `on_navigation` first, while on Windows WebView2 it hits `on_new_window` and `mailto:` hits `on_navigation`. Also intercept `mailto:` clicks in JS (calling `runtime.host.openExternal` + `preventDefault()`) or add `target="_blank"`, because on WebView2 clicking `mailto:` without `target="_blank"` fires `window.beforeunload` *before* `on_navigation` cancels it (which can trigger a spurious "Leave site?" dialog when a Scratchpad is dirty).
+- [ ] (from M8-01) On Windows WebView2, handle `PermissionRequested` for `COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS` (granting it for the workspace's own `http://127.0.0.1:<port>` origin, since `on_download` already enforces the export reservation allowlist): live WebView2 probing showed that a second programmatic `<a download>` without fresh user activation (which expires while `chooseExportDestination` awaits the native save dialog) is otherwise silently suppressed, breaking concurrent exports.
+
 ## Follow-ups

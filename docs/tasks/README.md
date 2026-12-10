@@ -215,7 +215,7 @@ Two shared files are touched by many tasks:
 
 | ID | Task | Depends on | Status |
 |---|---|---|---|
-| [M8-01](M8-01-desktop-spike.md) | Spike: Tauri 2 window over the in-process `ds ui` server | M4-09, M4-14 | todo |
+| [M8-01](M8-01-desktop-spike.md) | Spike: Tauri 2 window over the in-process `ds ui` server | M4-09, M4-14 | done |
 | [M8-02](M8-02-server-service-layer.md) | Server: request/response service layer *(optional for Phase 1)* | M4-16 | todo |
 | [M8-03](M8-03-desktop-scaffold.md) | `datascript-desktop` scaffold | M8-01 | todo |
 | [M8-05](M8-05-desktop-workspace-lifecycle.md) | Desktop: welcome screen, folder picker and recent workspaces | M8-03 | todo |
