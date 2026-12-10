@@ -1884,9 +1884,9 @@ them with hyphens, as KQL does. *(Maintainer, 2026-12-05, before M2-43 started.)
   calls, and every name that is not a pipe operator.
 
 ### D-080 — Desktop app: Tauri 2 over the in-process server first, as a workspace member (M8)
-**Accepted** (maintainer, 2026-12-05; confirmed on macOS by the M8-01 spike on 2026-12-09 —
-Windows and Linux built and passed server probes in CI, interactive webview checks pending in
-M8-03/M8-09; see [docs/spikes/tauri-desktop.md](spikes/tauri-desktop.md)). Refines D-063's
+**Accepted** (maintainer, 2026-12-05; confirmed live on macOS WKWebView and Windows WebView2 by
+the M8-01 spike on 2026-12-09 — Linux built and passed server probes in CI, interactive WebKitGTK
+checks pending in M8-09; see [docs/spikes/tauri-desktop.md](spikes/tauri-desktop.md)). Refines D-063's
 "`TauriRuntime` via Tauri IPC" plan.
 - **Phase 1:** the desktop app (`datascript-desktop`) runs `datascript_server::BoundServer` on
   Tauri's tokio runtime (`tauri::async_runtime`, so there is one thread pool), bound to

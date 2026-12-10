@@ -62,6 +62,6 @@ window that closes and stops its server straight away can skip both.
 - [ ] Unit tests in `web/` for the close hook, with and without `runtime.host`.
 
 ## Carried over
-- [ ] (from M8-01) Confirmed empirically on macOS WKWebView: neither `beforeunload` nor `pagehide` (`fetch(..., { keepalive: true })`) fires when a native window closes via `close()` or `destroy()`, so the two-phase `WindowEvent::CloseRequested` + `runtime.host` handshake is required.
+- [ ] (from M8-01) Confirmed empirically on both macOS WKWebView and Windows WebView2: neither `beforeunload` nor `pagehide` (`fetch(..., { keepalive: true })`) fires when a native window closes via `close()` or `destroy()`, so the two-phase `WindowEvent::CloseRequested` + `runtime.host` handshake is required. Note also that on WebView2, clicking a `mailto:` link without `target="_blank"` fires `beforeunload` before `on_navigation` denies it (M8-06 intercepts `mailto:` clicks / adds `target="_blank"` so keeping `beforeunload` active to guard reloads won't show a spurious prompt).
 
 ## Follow-ups
