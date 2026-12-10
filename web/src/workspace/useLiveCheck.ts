@@ -52,6 +52,9 @@ export const EMPTY_TAB_CHECK_STATE: TabCheckState = {
  * `cellIndex`es, whereas editing prose text never changes compilation results).
  */
 export function computeCheckSignature(tab: OpenTab): string {
+  if (tab.kind === "text") {
+    return "";
+  }
   if (tab.kind === "script") {
     return `script\0${tab.path ?? ""}\0${tab.scriptText}`;
   }
@@ -120,7 +123,12 @@ export class LiveCheckScheduler {
    * subsequent edits debounce at `debounceMs` even if an earlier check failed or is still in flight.
    */
   schedule(tab: OpenTab, options: { forceImmediate?: boolean } = {}): void {
-    if (this.disposed || tab.loading || tab.loadError) {
+    if (
+      this.disposed ||
+      tab.loading ||
+      tab.loadError ||
+      tab.kind === "text"
+    ) {
       return;
     }
     const tabId = tab.id;
@@ -364,7 +372,10 @@ export function useLiveCheck({
 
   const activeTab = tabs.find((t) => t.id === activeTabId);
   const activeSignature =
-    activeTab && !activeTab.loading && !activeTab.loadError
+    activeTab &&
+    !activeTab.loading &&
+    !activeTab.loadError &&
+    activeTab.kind !== "text"
       ? computeCheckSignature(activeTab)
       : null;
 

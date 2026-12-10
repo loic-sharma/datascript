@@ -1636,11 +1636,16 @@ async fn text_and_markdown_round_trip_crlf_bom_and_idempotent_put() {
         txt_raw.get("readOnly").is_none(),
         "readOnly should be omitted for writable files: {txt_raw}"
     );
+    assert!(
+        txt_raw.get("readOnlyReason").is_none(),
+        "readOnlyReason should be omitted for writable files: {txt_raw}"
+    );
     let txt_doc: FileDocument = serde_json::from_value(txt_raw).unwrap();
     assert_eq!(txt_doc.path, "notes.txt");
     assert_eq!(txt_doc.kind, WorkspaceFileKind::Text);
     assert_eq!(txt_doc.text.as_deref(), Some("first line\nsecond line\n"));
     assert!(!txt_doc.read_only);
+    assert_eq!(txt_doc.read_only_reason, None);
 
     // PUT without expectedVersion -> 428.
     assert_eq!(
@@ -2058,10 +2063,15 @@ async fn hidden_path_text_files_are_read_only_while_hidden_datascript_files_save
         .await
         .unwrap();
     assert_eq!(env_raw.get("readOnly"), Some(&json!(true)));
+    assert_eq!(env_raw.get("readOnlyReason"), Some(&json!("hiddenPath")));
     let env_doc: FileDocument = serde_json::from_value(env_raw).unwrap();
     assert_eq!(env_doc.kind, WorkspaceFileKind::Text);
     assert_eq!(env_doc.text.as_deref(), Some("API_KEY=secret\n"));
     assert!(env_doc.read_only);
+    assert_eq!(
+        env_doc.read_only_reason,
+        Some(datascript_server::ReadOnlyReason::HiddenOrClutterPath)
+    );
 
     // PUT to hidden text/Markdown paths is refused with 403 and leaves disk untouched.
     for (path, expected_body) in [
@@ -2318,7 +2328,7 @@ async fn clutter_folders_and_executable_text_files_are_read_only_while_datascrip
     // On Unix, executable text files are read-only while non-executable text and `+x` `.ds` save.
     #[cfg(unix)]
     {
-        let deploy_doc: FileDocument = client
+        let deploy_raw: serde_json::Value = client
             .get(server.url("/api/file"))
             .query(&[("path", "scripts/deploy.sh")])
             .send()
@@ -2327,9 +2337,16 @@ async fn clutter_folders_and_executable_text_files_are_read_only_while_datascrip
             .json()
             .await
             .unwrap();
+        assert_eq!(deploy_raw.get("readOnly"), Some(&json!(true)));
+        assert_eq!(deploy_raw.get("readOnlyReason"), Some(&json!("executable")));
+        let deploy_doc: FileDocument = serde_json::from_value(deploy_raw).unwrap();
         assert!(
             deploy_doc.read_only,
             "GET executable .sh should be readOnly"
+        );
+        assert_eq!(
+            deploy_doc.read_only_reason,
+            Some(datascript_server::ReadOnlyReason::Executable)
         );
         let put_deploy = client
             .put(server.url("/api/file"))

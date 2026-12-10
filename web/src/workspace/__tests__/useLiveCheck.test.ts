@@ -378,4 +378,29 @@ describe("LiveCheckScheduler & stale-fix guards", () => {
 
     scheduler.dispose();
   });
+
+  it("never calls runtime.check for plain text tabs", async () => {
+    const check = vi.fn();
+    const scheduler = new LiveCheckScheduler({
+      runtime: { check },
+      debounceMs: 250,
+      onStateChange: vi.fn(),
+    });
+
+    const textTab = makeScriptTab({
+      id: "tab-text",
+      kind: "text",
+      path: "notes.txt",
+      title: "notes.txt",
+      scriptText: "plain text content",
+    });
+
+    scheduler.schedule(textTab);
+    scheduler.schedule(textTab, { forceImmediate: true });
+    vi.advanceTimersByTime(1000);
+    await Promise.resolve();
+
+    expect(check).not.toHaveBeenCalled();
+    scheduler.dispose();
+  });
 });

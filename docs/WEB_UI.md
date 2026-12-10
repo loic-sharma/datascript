@@ -419,9 +419,21 @@ clicking a column header's stats trigger.
   default with a quick toggle and live filename filter box.
 - **Visual distinction**: Monochrome SVG file icons distinguish `.dsnb` notebooks, `.ds` scripts,
   supported data files (`.parquet`, `.csv`, `.tsv`, `.json`, `.jsonl`, `.ndjson`, `.xlsx`),
-  plain UTF-8 text files and Markdown `.md` files (detected by inspecting the first 8 KiB for valid
-  UTF-8 without NUL bytes; data files take precedence over text so `.csv`/`.json` stay data, D-071),
-  folders, and other/binary files (subtly dimmed).
+  plain UTF-8 text files (`FileText` icon with visible extension label, un-dimmed in `M4-26`) and
+  Markdown `.md` files (detected by inspecting the first 8 KiB for valid UTF-8 without NUL bytes;
+  data files take precedence over text so `.csv`/`.json` stay data, D-071), folders, and
+  other/binary files (subtly dimmed).
+- **Text and other file interactions (`M4-26`)**:
+  - **Single-click** (or `Enter`/`Space` on the focused row) on a `text` entry opens it in a plain
+    text file tab (or focuses the existing tab if already open). Unprobed non-`.md` `other` entries
+    (`probed: false`, such as macOS `SF_DATALESS` cloud placeholders or unclassified files past
+    `MAX_TEXT_PROBES_PER_LISTING` = 1,000, D-071) also call `GET /api/file` on click so valid text
+    files open on demand and binary files report `422` without opening an editor (`.md` entries
+    stay unopenable until `M4-27`).
+  - Probed `other` entries (binary, non-UTF-8, or containing a NUL byte) stay dimmed and do nothing
+    on click, `Enter`, or `Space`.
+  - Rename and Delete actions in the tree remain restricted to `.dsnb`/`.ds` files and safe folders
+    (never shown on plain text or data files).
 - **Safe file CRUD** (confined strictly to the workspace root, D-016):
   - M4 v1 (`M4-20`, `M4-21`, `M4-02`) supports creating and saving `.dsnb`/`.ds` files; `M4-25`
     adds reading and saving existing non-data UTF-8 text and Markdown files (preserving dominant
@@ -485,10 +497,28 @@ clicking a column header's stats trigger.
 ### 4.2 Center Pane — Notebook Canvas
 
 - **Header & tabs** (D-069): the center pane's header is a slim multi-file tab bar, from M4 v1
-  (`M4-02`). Each open notebook, script or Scratchpad is a tab that keeps its outputs, scroll
-  position, and undo history alive; the tab shows the file's save state and its tooltip the full
-  path (there is no separate path breadcrumb). Tab pinning lands in `M4-17`, Quick Open
-  (`Cmd/Ctrl+P`) in `M4-05`.
+  (`M4-02`). Each open notebook, script, plain text file (`M4-26`), or Scratchpad is a tab that
+  keeps its outputs, scroll position, and undo history alive; the tab shows the file's save state
+  (or `Read-only` for read-only text files) and its tooltip the full path (there is no separate
+  path breadcrumb). Tab pinning lands in `M4-17`, Quick Open (`Cmd/Ctrl+P`) in `M4-05` (which also
+  opens and focuses plain text files).
+- **Plain text file tabs (`M4-26`)**:
+  - **Editor**: a single CodeMirror 6 editor displaying the file as plain text—no syntax
+    highlighting, no DataScript live checking (`POST /api/check`), and no Run controls in the tab
+    bar or editor header.
+  - **Auto-save, conflicts & line endings**: edits auto-save after the standard debounce through
+    the existing `FileSaveQueue` / `ServerRuntime` save path; `Cmd/Ctrl+S` flushes immediately,
+    closing a tab with pending edits flushes before closing, external changes (`409` or
+    `workspaceChanged`) show the standard "changed on disk" banner (`Reload from disk` /
+    `Overwrite disk`), and the server preserves dominant CRLF line endings and any leading UTF-8
+    BOM on save (D-071).
+  - **Read-only files**: text files the server marks `readOnly: true` (under hidden/clutter paths
+    such as `.env` or `.git/config`, or Unix executable files) open in a read-only CodeMirror view
+    with a quiet note explaining why they cannot be edited, and never attach a save queue or send
+    `PUT /api/file`.
+  - **Binary refusal (`422`)**: if `GET /api/file` rejects a file with `422` (e.g. a file whose
+    first 8 KiB were valid UTF-8 but which contains a NUL byte or invalid UTF-8 later, or an
+    unprobed binary file), the UI displays the server's error message without opening an editor.
 - **Cell list & reordering**:
   - Every cell has a quiet left gutter drag handle supporting pointer drag-and-drop reordering and
     `ArrowUp`/`ArrowDown` keyboard reordering when the handle is focused, plus **Move cell up**,

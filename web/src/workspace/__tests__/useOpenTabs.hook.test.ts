@@ -937,4 +937,749 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       "v1",
     );
   });
+
+  it("opens plain text files, auto-saves edits, focuses already-open tabs, and ignores snippet insertion", async () => {
+    const writeFile = vi.fn(
+      async (
+        _path: string,
+        _doc: FileDocumentInput,
+        _expectedVersion: string,
+      ): Promise<WriteResult> => ({ version: "v2" }),
+    );
+    const readFile = vi.fn(
+      async (path: string): Promise<FileDocument> => ({
+        kind: "text",
+        path,
+        version: "v1",
+        text: "hello: world\n",
+      }),
+    );
+    const runtime = createMockRuntime({ readFile, writeFile });
+    const showToast = vi.fn<ShowToast>();
+
+    const { result } = renderHook(() => useTabsWithSnippets(runtime, showToast), {
+      reactStrictMode: true,
+    });
+
+    const yamlEntry: FileEntry = {
+      name: "config.yaml",
+      path: "config.yaml",
+      kind: "text",
+      isHidden: false,
+    };
+
+    await act(async () => {
+      result.current.handleOpenFile(yamlEntry);
+      await Promise.resolve();
+    });
+
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.path).toBe("config.yaml");
+    expect(result.current.activeTab.scriptText).toBe("hello: world\n");
+    expect(result.current.activeTab.readOnly).toBe(false);
+    expect(result.current.activeTab.saveState?.status).toBe("idle");
+
+    const textTabId = result.current.activeTab.id;
+
+    // Opening a second tab then clicking config.yaml again focuses the existing tab.
+    act(() => {
+      result.current.handleNewScratchpad();
+    });
+    expect(result.current.tabs).toHaveLength(2);
+    expect(result.current.activeTabId).not.toBe(textTabId);
+
+    act(() => {
+      result.current.handleOpenFile(yamlEntry);
+    });
+    expect(result.current.tabs).toHaveLength(2);
+    expect(result.current.activeTabId).toBe(textTabId);
+    expect(readFile).toHaveBeenCalledTimes(1);
+
+    // Snippet insertion does not mutate a plain text tab.
+    act(() => {
+      result.current.handleInsertDataFile(dataEntry("data/orders.csv"));
+    });
+    expect(result.current.activeTab.scriptText).toBe("hello: world\n");
+
+    // Editing queues a debounced save, and closing before the debounce fires flushes it.
+    act(() => {
+      result.current.handleScriptChange(textTabId, "hello: updated\n");
+    });
+    expect(writeFile).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.handleCloseTab(textTabId);
+    });
+
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(writeFile).toHaveBeenCalledWith(
+      "config.yaml",
+      { text: "hello: updated\n" },
+      "v1",
+    );
+    expect(result.current.tabs.some((t) => t.id === textTabId)).toBe(false);
+  });
+
+  it("opens read-only hidden text files without attaching a save queue and ignores edits", async () => {
+    const writeFile = vi.fn();
+    const readFile = vi.fn(
+      async (path: string): Promise<FileDocument> => ({
+        kind: "text",
+        path,
+        version: "v1",
+        text: "SECRET=1\n",
+        readOnly: true,
+      }),
+    );
+    const runtime = createMockRuntime({ readFile, writeFile });
+
+    const { result } = renderHook(() => useTabsWithSnippets(runtime), {
+      reactStrictMode: true,
+    });
+
+    const envEntry: FileEntry = {
+      name: ".env",
+      path: ".env",
+      kind: "text",
+      isHidden: true,
+    };
+
+    await act(async () => {
+      result.current.handleOpenFile(envEntry);
+      await Promise.resolve();
+    });
+
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.saveState).toBeNull();
+    expect(result.current.saveQueues.has(result.current.activeTab.id)).toBe(
+      false,
+    );
+
+    act(() => {
+      result.current.handleScriptChange(
+        result.current.activeTab.id,
+        "SECRET=2\n",
+      );
+      result.current.handleSaveActiveTab({
+        canSaveScratchpad: true,
+        onOpenSaveScratchpad: vi.fn(),
+      });
+      vi.advanceTimersByTime(1000);
+    });
+
+    expect(result.current.activeTab.scriptText).toBe("SECRET=1\n");
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it("shows toast and does not open an editor when GET /api/file returns 422, and supports unprobed other entries", async () => {
+    const readFile = vi.fn(async (path: string): Promise<FileDocument> => {
+      if (path === "late-nul.txt" || path === "evicted.bin") {
+        throw new RuntimeError(
+          "bad_request",
+          `file \`${path}\` contains NUL bytes and cannot be opened as text`,
+          { status: 422 },
+        );
+      }
+      return {
+        kind: "text",
+        path,
+        version: "v1",
+        text: "downloaded on demand\n",
+      };
+    });
+    const runtime = createMockRuntime({ readFile });
+    const showToast = vi.fn<ShowToast>();
+
+    const { result } = renderHook(
+      () => useTabsWithSnippets(runtime, showToast),
+      { reactStrictMode: true },
+    );
+
+    // 1. Probed binary `other` entry does nothing (no readFile call).
+    act(() => {
+      result.current.handleOpenFile({
+        name: "binary.dat",
+        path: "binary.dat",
+        kind: "other",
+        isHidden: false,
+      });
+    });
+    expect(readFile).not.toHaveBeenCalled();
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("scratchpad");
+
+    // 2. Text file that turns out to be binary (422) shows toast and keeps Scratchpad untouched.
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "late-nul.txt",
+        path: "late-nul.txt",
+        kind: "text",
+        isHidden: false,
+      });
+      await Promise.resolve();
+    });
+    expect(showToast).toHaveBeenCalledWith(
+      "file `late-nul.txt` contains NUL bytes and cannot be opened as text",
+      "error",
+    );
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("scratchpad");
+
+    // 3. Unprobed `other` (`probed: false`) that is binary (422) shows toast without opening a tab.
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "evicted.bin",
+        path: "evicted.bin",
+        kind: "other",
+        probed: false,
+        isHidden: false,
+      });
+      await Promise.resolve();
+    });
+    expect(showToast).toHaveBeenCalledWith(
+      "file `evicted.bin` contains NUL bytes and cannot be opened as text",
+      "error",
+    );
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("scratchpad");
+
+    // 4. Unprobed `other` (`probed: false`) that is valid text opens in a text tab.
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "evicted.txt",
+        path: "evicted.txt",
+        kind: "other",
+        probed: false,
+        isHidden: false,
+      });
+      await Promise.resolve();
+    });
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.path).toBe("evicted.txt");
+    expect(result.current.activeTab.scriptText).toBe("downloaded on demand\n");
+  });
+
+  it("deduplicates concurrent clicks on the same text file while GET /api/file is in flight", async () => {
+    let resolveRead!: (doc: FileDocument) => void;
+    const readFile = vi.fn(
+      () =>
+        new Promise<FileDocument>((resolve) => {
+          resolveRead = resolve;
+        }),
+    );
+    const runtime = createMockRuntime({ readFile });
+    const { result } = renderHook(() => useTabsWithSnippets(runtime), {
+      reactStrictMode: true,
+    });
+
+    const entry: FileEntry = {
+      name: "slow.txt",
+      path: "slow.txt",
+      kind: "text",
+      isHidden: false,
+    };
+
+    act(() => {
+      result.current.handleOpenFile(entry);
+      result.current.handleOpenFile(entry);
+    });
+    expect(readFile).toHaveBeenCalledTimes(1);
+    // Loading tab appears immediately so slow downloads give instant feedback.
+    expect(result.current.activeTab.path).toBe("slow.txt");
+    expect(result.current.activeTab.loading).toBe(true);
+
+    await act(async () => {
+      resolveRead({
+        kind: "text",
+        path: "slow.txt",
+        version: "v1",
+        text: "loaded once\n",
+      });
+      await Promise.resolve();
+    });
+
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.path).toBe("slow.txt");
+    expect(result.current.activeTab.loading).toBe(false);
+    expect(result.current.activeTab.scriptText).toBe("loaded once\n");
+  });
+
+  it("keeps focus on a switched-to tab when a slow text file finishes loading, and removes failed loading tabs without stealing focus", async () => {
+    let resolveSlow!: (doc: FileDocument) => void;
+    let rejectBinary!: (err: unknown) => void;
+    const readFile = vi.fn((path: string) => {
+      if (path === "cloud.txt") {
+        return new Promise<FileDocument>((resolve) => {
+          resolveSlow = resolve;
+        });
+      }
+      if (path === "cloud.bin") {
+        return new Promise<FileDocument>((_resolve, reject) => {
+          rejectBinary = reject;
+        });
+      }
+      return Promise.resolve<FileDocument>({
+        kind: "text",
+        path,
+        version: "v1",
+        text: "fast\n",
+      });
+    });
+    const showToast = vi.fn();
+    const runtime = createMockRuntime({ readFile });
+    const { result } = renderHook(() => useTabsWithSnippets(runtime, showToast), {
+      reactStrictMode: true,
+    });
+
+    const scratchpadId = result.current.activeTabId;
+
+    // 1. Open slow `cloud.txt` -> loading tab appears immediately, then user switches back to Scratchpad.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "cloud.txt",
+        path: "cloud.txt",
+        kind: "other",
+        probed: false,
+        isHidden: false,
+      });
+    });
+    const cloudTabId = result.current.activeTabId;
+    expect(result.current.activeTab.loading).toBe(true);
+    expect(result.current.tabs).toHaveLength(2);
+
+    act(() => {
+      result.current.handleSelectTab(scratchpadId);
+    });
+    expect(result.current.activeTabId).toBe(scratchpadId);
+
+    await act(async () => {
+      resolveSlow({
+        kind: "text",
+        path: "cloud.txt",
+        version: "v1",
+        text: "downloaded\n",
+      });
+      await Promise.resolve();
+    });
+
+    // Focus stays on Scratchpad (not stolen), Scratchpad wasn't replaced, and `cloud.txt` is ready.
+    expect(result.current.activeTabId).toBe(scratchpadId);
+    const cloudTab = result.current.tabs.find((t) => t.id === cloudTabId);
+    expect(cloudTab?.loading).toBe(false);
+    expect(cloudTab?.scriptText).toBe("downloaded\n");
+
+    // 2. Open slow `cloud.bin`, switch back to Scratchpad, and reject with 422 -> loading tab is removed without stealing focus.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "cloud.bin",
+        path: "cloud.bin",
+        kind: "other",
+        probed: false,
+        isHidden: false,
+      });
+    });
+    expect(result.current.tabs).toHaveLength(3);
+    act(() => {
+      result.current.handleSelectTab(scratchpadId);
+    });
+
+    await act(async () => {
+      rejectBinary(
+        new RuntimeError("bad_request", "file `cloud.bin` contains NUL bytes"),
+      );
+      await Promise.resolve();
+    });
+
+    expect(result.current.tabs).toHaveLength(2);
+    expect(result.current.activeTabId).toBe(scratchpadId);
+    expect(showToast).toHaveBeenCalledWith(
+      "file `cloud.bin` contains NUL bytes",
+      "error",
+    );
+  });
+
+  it("quietly refreshes read-only text tabs on disk modification, attaches a save queue if writable, and sets loadError on removal", async () => {
+    let call = 0;
+    const readFile = vi.fn(async (path: string): Promise<FileDocument> => {
+      call += 1;
+      if (call === 1) {
+        return {
+          kind: "text",
+          path,
+          version: "v1",
+          text: "FOO=1\n",
+          readOnly: true,
+          readOnlyReason: "hiddenPath",
+        };
+      }
+      if (call === 2) {
+        return {
+          kind: "text",
+          path,
+          version: "v2",
+          text: "FOO=2\n",
+          readOnly: true,
+          readOnlyReason: "hiddenPath",
+        };
+      }
+      return {
+        kind: "text",
+        path,
+        version: "v3",
+        text: "FOO=3\n",
+        readOnly: false,
+      };
+    });
+    const showToast = vi.fn();
+    const runtime = createMockRuntime({ readFile });
+    const { result } = renderHook(() => useTabsWithSnippets(runtime, showToast), {
+      reactStrictMode: true,
+    });
+
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: ".env",
+        path: ".env",
+        kind: "text",
+        isHidden: true,
+      });
+      await Promise.resolve();
+    });
+
+    const tabId = result.current.activeTab.id;
+    const initialEditorId = result.current.activeTab.scriptEditorId;
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("hiddenPath");
+
+    // 1. Quiet refresh on disk modification updates text & rotates editor key without a toast.
+    await act(async () => {
+      await result.current.syncReadOnlyTabFromDisk(tabId, ".env");
+    });
+    expect(result.current.activeTab.scriptText).toBe("FOO=2\n");
+    expect(result.current.activeTab.scriptEditorId).not.toBe(initialEditorId);
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(showToast).not.toHaveBeenCalled();
+
+    // 2. Removal on disk sets loadError on the read-only tab.
+    act(() => {
+      result.current.markReadOnlyTabRemoved(tabId, ".env");
+    });
+    expect(result.current.activeTab.loadError).toBe(
+      "This file was removed from disk.",
+    );
+
+    // 3. Subsequent refresh when file is recreated and writable clears loadError and attaches a save queue.
+    await act(async () => {
+      await result.current.syncReadOnlyTabFromDisk(tabId, ".env");
+    });
+    expect(result.current.activeTab.loadError).toBeNull();
+    expect(result.current.activeTab.readOnly).toBe(false);
+    expect(result.current.activeTab.readOnlyReason).toBeUndefined();
+    expect(result.current.activeTab.scriptText).toBe("FOO=3\n");
+    expect(result.current.saveQueues.has(tabId)).toBe(true);
+  });
+
+  it("preserves local edits typed while a folder-rename text refresh is in flight (writable and read-only)", async () => {
+    let resolveRenameRefresh!: (doc: FileDocument) => void;
+    let readCall = 0;
+    const writeFile = vi.fn(async () => ({ version: "v2" }));
+    const readFile = vi.fn((path: string) => {
+      readCall += 1;
+      if (readCall === 1) {
+        return Promise.resolve<FileDocument>({
+          kind: "text",
+          path,
+          version: "v1",
+          text: "initial\n",
+          readOnly: false,
+        });
+      }
+      return new Promise<FileDocument>((resolve) => {
+        resolveRenameRefresh = resolve;
+      });
+    });
+
+    const showToast = vi.fn();
+    const runtime = createMockRuntime({ readFile, writeFile });
+    const { result } = renderHook(() => useTabsWithSnippets(runtime, showToast), {
+      reactStrictMode: true,
+    });
+
+    // 1. Open writable `docs/notes.txt`.
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "notes.txt",
+        path: "docs/notes.txt",
+        kind: "text",
+        isHidden: false,
+      });
+      await Promise.resolve();
+    });
+    const tabId = result.current.activeTab.id;
+    const editorIdBeforeRename = result.current.activeTab.scriptEditorId;
+
+    // 2. Rename `docs` -> `notes-dir` (triggers async refresh), then type before refresh resolves.
+    act(() => {
+      result.current.retargetTabsForRename("docs", {
+        name: "notes-dir",
+        path: "notes-dir",
+        kind: "directory",
+        isHidden: false,
+      });
+    });
+    expect(result.current.activeTab.path).toBe("notes-dir/notes.txt");
+
+    act(() => {
+      result.current.handleScriptChange(tabId, "typed during rename\n");
+    });
+
+    // 3. Refresh resolves with different disk text while still writable: must NOT clobber typed text or editorId.
+    await act(async () => {
+      resolveRenameRefresh({
+        kind: "text",
+        path: "notes-dir/notes.txt",
+        version: "v1",
+        text: "stale disk text\n",
+        readOnly: false,
+      });
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.scriptText).toBe("typed during rename\n");
+    expect(result.current.activeTab.scriptEditorId).toBe(editorIdBeforeRename);
+    expect(result.current.activeTab.readOnly).toBe(false);
+    expect(
+      result.current.saveQueues.get(tabId)?.getState().hasUnsavedChanges,
+    ).toBe(true);
+
+    // Flush the pending save so the tab is clean before testing the `docs` -> `.docs` read-only flip.
+    await act(async () => {
+      await result.current.saveQueues.get(tabId)?.flush();
+    });
+    expect(writeFile).toHaveBeenCalledWith(
+      "notes-dir/notes.txt",
+      { text: "typed during rename\n" },
+      "v1",
+    );
+
+    // 4. Rename `notes-dir` -> `.docs` (triggers refresh), then type before refresh resolves with `readOnly: true`.
+    act(() => {
+      result.current.retargetTabsForRename("notes-dir", {
+        name: ".docs",
+        path: ".docs",
+        kind: "directory",
+        isHidden: true,
+      });
+    });
+    act(() => {
+      result.current.handleScriptChange(tabId, "unsaved before hidden flip\n");
+    });
+
+    await act(async () => {
+      resolveRenameRefresh({
+        kind: "text",
+        path: ".docs/notes.txt",
+        version: "v2",
+        text: "disk text before flip\n",
+        readOnly: true,
+        readOnlyReason: "hiddenPath",
+      });
+      await Promise.resolve();
+    });
+
+    // Tab flips to read-only and disposes the queue, while preserving the user's text and warning them.
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("hiddenPath");
+    expect(result.current.activeTab.saveState).toBeNull();
+    expect(result.current.saveQueues.has(tabId)).toBe(false);
+    expect(result.current.activeTab.scriptText).toBe(
+      "unsaved before hidden flip\n",
+    );
+    expect(result.current.activeTab.scriptEditorId).toBe(editorIdBeforeRename);
+    expect(showToast).toHaveBeenCalledWith(
+      "notes.txt is now read-only on disk; your unsaved edits could not be saved. Copy them before closing.",
+      "error",
+    );
+  });
+
+  it("resets existing queue version on clean writable sync and flips to read-only with toast when PUT returns 403", async () => {
+    let readCall = 0;
+    const writeFile = vi.fn(async () => {
+      throw new RuntimeError("forbidden", "executable file cannot be saved");
+    });
+    const readFile = vi.fn(async (path: string): Promise<FileDocument> => {
+      readCall += 1;
+      if (readCall === 1) {
+        return {
+          kind: "text",
+          path,
+          version: "v1",
+          text: "echo v1\n",
+          readOnly: false,
+        };
+      }
+      if (readCall === 2) {
+        return {
+          kind: "text",
+          path,
+          version: "v2",
+          text: "echo v2\n",
+          readOnly: false,
+        };
+      }
+      return {
+        kind: "text",
+        path,
+        version: "v2",
+        text: "echo v2\n",
+        readOnly: true,
+        readOnlyReason: "executable",
+      };
+    });
+    const showToast = vi.fn();
+    const runtime = createMockRuntime({ readFile, writeFile });
+    const { result } = renderHook(() => useTabsWithSnippets(runtime, showToast), {
+      reactStrictMode: true,
+    });
+
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "run.sh",
+        path: "scripts/run.sh",
+        kind: "text",
+        isHidden: false,
+      });
+      await Promise.resolve();
+    });
+    const tabId = result.current.activeTab.id;
+    expect(result.current.saveQueues.get(tabId)?.getState().version).toBe("v1");
+
+    // 1. Clean writable sync updates text AND resets the existing queue's version to v2.
+    await act(async () => {
+      await result.current.syncReadOnlyTabFromDisk(tabId, "scripts/run.sh", {
+        ignoreTransientErrors: true,
+        allowWritable: true,
+      });
+    });
+    expect(result.current.activeTab.scriptText).toBe("echo v2\n");
+    expect(result.current.saveQueues.get(tabId)?.getState().version).toBe("v2");
+
+    // 2. User edits after `chmod +x`; PUT fails with 403 -> tab flips to read-only, keeps typed text, and toasts.
+    act(() => {
+      result.current.handleScriptChange(tabId, "echo edited\n");
+    });
+    await act(async () => {
+      await result.current.saveQueues.get(tabId)?.flush();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(writeFile).toHaveBeenCalledWith(
+      "scripts/run.sh",
+      { text: "echo edited\n" },
+      "v2",
+    );
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("executable");
+    expect(result.current.activeTab.unsavedReadOnlyEdits).toBe(true);
+    expect(result.current.activeTab.saveState).toBeNull();
+    expect(result.current.saveQueues.has(tabId)).toBe(false);
+    expect(result.current.activeTab.scriptText).toBe("echo edited\n");
+    expect(showToast).toHaveBeenCalledWith(
+      "run.sh is now read-only on disk; your unsaved edits could not be saved. Copy them before closing.",
+      "error",
+    );
+
+    // 3. Closing the tab after flipping to read-only with unsaved edits prompts before discarding,
+    //    and batch-closing other/unpinned tabs keeps it open instead of silently dropping edits.
+    await act(async () => {
+      await result.current.handleCloseTab(tabId);
+    });
+    expect(result.current.pendingDiscardTab).toEqual({
+      id: tabId,
+      title: "run.sh",
+      reason: "error",
+    });
+    expect(result.current.tabs.some((t) => t.id === tabId)).toBe(true);
+
+    act(() => {
+      result.current.cancelDiscardTab();
+    });
+    await act(async () => {
+      await result.current.handleCloseUnpinnedTabs();
+    });
+    expect(result.current.tabs.some((t) => t.id === tabId)).toBe(true);
+
+    // Confirming discard closes the tab cleanly.
+    await act(async () => {
+      await result.current.handleCloseTab(tabId);
+    });
+    act(() => {
+      result.current.confirmDiscardTab();
+    });
+    expect(result.current.tabs.some((t) => t.id === tabId)).toBe(false);
+  });
+
+  it("skips still-loading text tabs during directory rename so initial open does not get stuck loading", async () => {
+    let resolveOpen!: (doc: FileDocument) => void;
+    const readFile = vi.fn(
+      () =>
+        new Promise<FileDocument>((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+    const onFileOpened = vi.fn();
+    const runtime = createMockRuntime({ readFile });
+    const { result } = renderHook(
+      () =>
+        useOpenTabs({
+          runtime,
+          showToast: vi.fn(),
+          onFileOpened,
+        }),
+      { reactStrictMode: true },
+    );
+
+    // 1. Start opening `docs/notes.txt` (still `loading: true`).
+    act(() => {
+      result.current.handleOpenFile({
+        name: "notes.txt",
+        path: "docs/notes.txt",
+        kind: "text",
+        isHidden: false,
+      });
+    });
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(result.current.activeTab.loading).toBe(true);
+
+    // 2. Directory rename while still loading must NOT trigger `syncReadOnlyTabFromDisk`
+    //    (which would bump `loadGenByTabRef` and leave the tab stuck `loading: true`).
+    act(() => {
+      result.current.retargetTabsForRename("docs", {
+        name: "notes-dir",
+        path: "notes-dir",
+        kind: "directory",
+        isHidden: false,
+      });
+    });
+    expect(readFile).toHaveBeenCalledTimes(1);
+
+    // 3. Initial open resolves cleanly, clears `loading`, replaces pristine Scratchpad, and notifies `onFileOpened`.
+    await act(async () => {
+      resolveOpen({
+        kind: "text",
+        path: "notes-dir/notes.txt",
+        version: "v1",
+        text: "hello\n",
+      });
+      await Promise.resolve();
+    });
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.loading).toBe(false);
+    expect(result.current.activeTab.scriptText).toBe("hello\n");
+    expect(onFileOpened).toHaveBeenCalledWith("notes-dir/notes.txt");
+  });
 });

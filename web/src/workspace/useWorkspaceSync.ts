@@ -6,7 +6,7 @@ import {
   type WorkspaceEvent,
   type WorkspaceFileChange,
 } from "../runtime/index.ts";
-import type { OpenTab } from "./types.ts";
+import { isTextDocTab, type OpenTab } from "./types.ts";
 import type { SaveQueuesHandle } from "./useSaveQueues.ts";
 
 export interface UseWorkspaceSyncOptions {
@@ -46,10 +46,30 @@ export interface UseWorkspaceSyncOptions {
   ) => () => void;
   /** Optional listener invoked on every `workspaceChanged` event (e.g. to refresh Source Schema). */
   readonly onWorkspaceChanged?: (ev: WorkspaceEvent) => void;
+  /**
+   * Quietly refreshes an open read-only text tab when its file changes on disk or after a rescan
+   * (M4-26). Read-only tabs have no save queue, so they are synced directly without a conflict banner.
+   */
+  readonly syncReadOnlyTabFromDisk?: (
+    tabId: string,
+    expectedPath: string,
+    options?: {
+      readonly ignoreTransientErrors?: boolean;
+      readonly allowWritable?: boolean;
+    },
+  ) => Promise<void>;
+  /**
+   * Marks an open read-only tab as removed when its file or parent folder is deleted on disk
+   * (M4-26).
+   */
+  readonly markReadOnlyTabRemoved?: (
+    tabId: string,
+    expectedPath: string,
+  ) => void;
 }
 
 function tabToDocInput(tab: OpenTab): FileDocumentInput {
-  if (tab.kind === "script") {
+  if (isTextDocTab(tab)) {
     return { text: tab.scriptText };
   }
   return {
@@ -80,6 +100,8 @@ export function useWorkspaceSync({
   getInitialScanListedDirs,
   onInitialScanFinish,
   onWorkspaceChanged,
+  syncReadOnlyTabFromDisk,
+  markReadOnlyTabRemoved,
 }: UseWorkspaceSyncOptions): void {
   const callbacksRef = useRef({
     scanWorkspaceTree,
@@ -90,6 +112,8 @@ export function useWorkspaceSync({
     getInitialScanListedDirs,
     onInitialScanFinish,
     onWorkspaceChanged,
+    syncReadOnlyTabFromDisk,
+    markReadOnlyTabRemoved,
   });
   callbacksRef.current = {
     scanWorkspaceTree,
@@ -100,6 +124,8 @@ export function useWorkspaceSync({
     getInitialScanListedDirs,
     onInitialScanFinish,
     onWorkspaceChanged,
+    syncReadOnlyTabFromDisk,
+    markReadOnlyTabRemoved,
   };
 
   useEffect(() => {
@@ -165,6 +191,16 @@ export function useWorkspaceSync({
           if (!tab.path || tab.loading) {
             continue;
           }
+          if (tab.readOnly) {
+            if (!renamingTabIdsRef?.current.has(tab.id)) {
+              void callbacksRef.current.syncReadOnlyTabFromDisk?.(
+                tab.id,
+                tab.path,
+                { ignoreTransientErrors: true },
+              );
+            }
+            continue;
+          }
           const queue = saveQueues.get(tab.id);
           if (!queue) {
             continue;
@@ -186,11 +222,19 @@ export function useWorkspaceSync({
                 latestQueue === queue &&
                 latestQueue.getVersionSeq() === capturedVersionSeq
               ) {
-                latestQueue.markExternalConflict(
-                  tabToDocInput(latestTab),
-                  fresh.version,
-                  capturedVersion,
-                );
+                if (fresh.kind === "text" && fresh.readOnly) {
+                  void callbacksRef.current.syncReadOnlyTabFromDisk?.(
+                    tabId,
+                    filePath,
+                    { ignoreTransientErrors: true, allowWritable: true },
+                  );
+                } else {
+                  latestQueue.markExternalConflict(
+                    tabToDocInput(latestTab),
+                    fresh.version,
+                    capturedVersion,
+                  );
+                }
               }
             },
             (err: unknown) => {
@@ -252,8 +296,41 @@ export function useWorkspaceSync({
         if (!match || tab.loading) {
           continue;
         }
+        if (tab.readOnly) {
+          if (renamingTabIdsRef?.current.has(tab.id)) {
+            continue;
+          }
+          if (match.kind === "removed") {
+            callbacksRef.current.markReadOnlyTabRemoved?.(tab.id, tab.path);
+          } else {
+            void callbacksRef.current.syncReadOnlyTabFromDisk?.(
+              tab.id,
+              tab.path,
+            );
+          }
+          continue;
+        }
         const queue = saveQueues.get(tab.id);
         if (!queue) {
+          continue;
+        }
+        // `watcher.rs` always includes `version` for normal writable text edits, and only omits it
+        // on `modified` when the file became non-writable/non-text (e.g. unsaved `chmod +x`,
+        // binary/invalid UTF-8 -> 422, oversized -> 413, or dataless). Re-syncing clean text tabs
+        // directly transitions them to read-only or `loadError` (for files previously saved in this
+        // session, `chmod +x` is suppressed by `has_last_written` and handled on 403 save failure).
+        if (
+          tab.kind === "text" &&
+          match.kind !== "removed" &&
+          match.version === undefined &&
+          !queue.getState().hasUnsavedChanges &&
+          !renamingTabIdsRef?.current.has(tab.id)
+        ) {
+          void callbacksRef.current.syncReadOnlyTabFromDisk?.(
+            tab.id,
+            tab.path,
+            { ignoreTransientErrors: true, allowWritable: true },
+          );
           continue;
         }
         queue.markExternalConflict(

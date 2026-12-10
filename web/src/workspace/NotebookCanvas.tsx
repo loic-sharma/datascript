@@ -10,8 +10,10 @@ import {
   CircleAlert,
   Eye,
   FileCode,
+  FileText,
   GripVertical,
   ListEnd,
+  Lock,
   MoreHorizontal,
   Play,
   Plus,
@@ -622,9 +624,11 @@ export function NotebookCanvas({
 
   const wireCells = useMemo<readonly Cell[]>(
     () =>
-      tab.kind === "script"
-        ? [{ kind: "datascript", text: tab.scriptText }]
-        : tab.cells.map(({ kind, text }) => ({ kind, text })),
+      tab.kind === "text"
+        ? []
+        : tab.kind === "script"
+          ? [{ kind: "datascript", text: tab.scriptText }]
+          : tab.cells.map(({ kind, text }) => ({ kind, text })),
     [tab.kind, tab.scriptText, tab.cells],
   );
   const cellRunFingerprints = useMemo(
@@ -1165,8 +1169,8 @@ export function NotebookCanvas({
             </div>
           )}
 
-          {/* Live check transport/version error banner (if any) */}
-          {checkState.checkError && (
+          {/* Live check transport/version error banner (if any; never shown for plain text tabs) */}
+          {tab.kind !== "text" && checkState.checkError && (
             <div
               data-testid="check-error-banner"
               className={cn("mb-4", isNotebookLike && "ml-7")}
@@ -1218,6 +1222,71 @@ export function NotebookCanvas({
                 }
               />
             </div>
+          ) : tab.kind === "text" ? (
+            /* Plain text file editor (M4-26: no highlighting, no DataScript check, no Run controls) */
+            (() => {
+              const isReadOnly = Boolean(tab.readOnly);
+              const readOnlyNote =
+                tab.readOnlyReason === "executable"
+                  ? "Executable files cannot be edited in the web UI."
+                  : tab.readOnlyReason === "hiddenPath"
+                    ? "Files under hidden or system paths cannot be edited in the web UI."
+                    : "This file cannot be edited in the web UI.";
+              return (
+                <div
+                  data-testid="text-editor-card"
+                  data-readonly={isReadOnly ? "true" : "false"}
+                  className="relative rounded-md border border-border-default bg-surface-raised overflow-hidden transition-[border-color] duration-100 ease-ds focus-within:border-border-strong"
+                >
+                  <div className="h-8 flex items-center gap-2 px-3 border-b border-border-subtle">
+                    <Icon
+                      icon={FileText}
+                      size={12}
+                      className="text-text-tertiary"
+                    />
+                    <span className="font-sans text-[11px] font-medium leading-4 text-text-tertiary">
+                      Plain text
+                    </span>
+                    {isReadOnly && (
+                      <Badge variant="neutral">
+                        <span
+                          data-testid="text-readonly-badge"
+                          className="inline-flex items-center gap-1"
+                        >
+                          <Icon icon={Lock} size={12} />
+                          Read-only
+                        </span>
+                      </Badge>
+                    )}
+                  </div>
+                  {isReadOnly && (
+                    <div
+                      data-testid="text-readonly-note"
+                      role="note"
+                      className="flex items-center gap-2 px-3 py-2 border-b border-border-subtle bg-surface-sunken font-sans text-[12px] leading-4 text-text-secondary"
+                    >
+                      <span>{readOnlyNote}</span>
+                    </div>
+                  )}
+                  <CodeMirrorEditor
+                    editorId={tab.scriptEditorId}
+                    initialDoc={tab.scriptText}
+                    stateCache={editorStateCache}
+                    ariaLabel={
+                      isReadOnly
+                        ? `Read-only text viewer for ${tab.title}`
+                        : `Plain text editor for ${tab.title}`
+                    }
+                    language="plain"
+                    readOnly={isReadOnly}
+                    placeholder={isReadOnly ? undefined : "Start typing…"}
+                    onDocChange={(nextText) => onScriptChange(tab.id, nextText)}
+                    registerHandle={onRegisterEditorHandle}
+                    className="min-h-[240px]"
+                  />
+                </div>
+              );
+            })()
           ) : tab.kind === "script" ? (
             /* Plain `.ds` script editor */
             (() => {

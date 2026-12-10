@@ -228,6 +228,61 @@ describe("reloadTabFromDisk", () => {
       "error",
     );
   });
+
+  it("transitions a text tab to read-only and disposes its save queue when disk file becomes read-only", async () => {
+    let tabs: OpenTab[] = [
+      makeTab({
+        kind: "text",
+        path: "run.sh",
+        title: "run.sh",
+        cells: [],
+        scriptText: "echo old\n",
+        scriptEditorId: "old-text-id",
+        readOnly: false,
+      }),
+    ];
+    const updateTabs = (updater: (prev: OpenTab[]) => OpenTab[]) => {
+      tabs = updater(tabs);
+    };
+    const dispose = vi.fn();
+    const attach = vi.fn();
+    const showToast = vi.fn();
+
+    const reloaded = await reloadTabFromDisk("tab-1", {
+      runtime: {
+        readFile: vi.fn(
+          async (): Promise<FileDocument> => ({
+            kind: "text",
+            path: "run.sh",
+            version: "v2",
+            text: "#!/bin/sh\necho new\n",
+            readOnly: true,
+            readOnlyReason: "executable",
+          }),
+        ),
+      },
+      getTabs: () => tabs,
+      updateTabs,
+      saveQueues: {
+        get: () => undefined,
+        has: () => true,
+        attach,
+        dispose,
+      },
+      editorStateCache: new Map(),
+      setTabConflictBusy: vi.fn(),
+      showToast,
+    });
+
+    expect(reloaded).toBe(true);
+    expect(dispose).toHaveBeenCalledWith("tab-1");
+    expect(attach).not.toHaveBeenCalled();
+    expect(tabs[0]!.readOnly).toBe(true);
+    expect(tabs[0]!.readOnlyReason).toBe("executable");
+    expect(tabs[0]!.saveState).toBeNull();
+    expect(tabs[0]!.scriptText).toBe("#!/bin/sh\necho new\n");
+    expect(showToast).toHaveBeenCalledWith("Reloaded run.sh from disk.");
+  });
 });
 
 describe("overwriteTabOnDisk", () => {
@@ -427,6 +482,65 @@ describe("overwriteTabOnDisk", () => {
     );
     queue.dispose();
   });
+
+  it("refuses to overwrite and preserves conflict state when a text file became read-only on disk", async () => {
+    const writeFile = vi.fn(async (): Promise<WriteResult> => {
+      throw new RuntimeError("conflict", "409");
+    });
+    const queue = new FileSaveQueue({
+      runtime: { writeFile },
+      path: "run.sh",
+      initialVersion: "v1",
+      debounceMs: 500,
+    });
+    queue.enqueue({ text: "local edit\n" });
+    await queue.flush();
+    expect(queue.getState().status).toBe("conflict");
+
+    const tabs: OpenTab[] = [
+      makeTab({
+        kind: "text",
+        path: "run.sh",
+        title: "run.sh",
+        cells: [],
+        scriptText: "local edit\n",
+        readOnly: false,
+      }),
+    ];
+    const showToast = vi.fn();
+
+    await overwriteTabOnDisk("tab-1", {
+      runtime: {
+        readFile: vi.fn(
+          async (): Promise<FileDocument> => ({
+            kind: "text",
+            path: "run.sh",
+            version: "v2",
+            text: "#!/bin/sh\necho exec\n",
+            readOnly: true,
+            readOnlyReason: "executable",
+          }),
+        ),
+      },
+      getTabs: () => tabs,
+      saveQueues: {
+        get: () => queue,
+        has: () => true,
+        attach: vi.fn(),
+      },
+      setTabConflictBusy: vi.fn(),
+      showToast,
+    });
+
+    // Must NOT issue a doomed second PUT or replace conflict with error.
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(queue.getState().status).toBe("conflict");
+    expect(showToast).toHaveBeenCalledWith(
+      "Could not overwrite run.sh: this file is now read-only on disk. Reload from disk to view the latest version.",
+      "error",
+    );
+    queue.dispose();
+  });
 });
 
 describe("retryTabSave", () => {
@@ -587,5 +701,60 @@ describe("retryTabSave", () => {
       },
     });
     expect(attach).toHaveBeenCalledTimes(1);
+  });
+
+  it("flips to read-only and toasts when a text tab became read-only before retryTabSave recovery", async () => {
+    let tabs: OpenTab[] = [
+      makeTab({
+        kind: "text",
+        path: "run.sh",
+        title: "run.sh",
+        cells: [],
+        scriptText: "echo local\n",
+        autoSaveInitError: "network error",
+      }),
+    ];
+    const updateTabs = (updater: (prev: OpenTab[]) => OpenTab[]) => {
+      tabs = updater(tabs);
+    };
+    const attach = vi.fn();
+    const dispose = vi.fn();
+    const showToast = vi.fn();
+
+    await retryTabSave("tab-1", {
+      runtime: {
+        readFile: vi.fn(
+          async (): Promise<FileDocument> => ({
+            kind: "text",
+            path: "run.sh",
+            version: "v2",
+            text: "#!/bin/sh\necho disk\n",
+            readOnly: true,
+            readOnlyReason: "executable",
+          }),
+        ),
+      },
+      getTabs: () => tabs,
+      updateTabs,
+      saveQueues: {
+        get: () => undefined,
+        has: () => false,
+        attach,
+        dispose,
+      },
+      showToast,
+    });
+
+    expect(attach).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledWith("tab-1");
+    expect(tabs[0]!.readOnly).toBe(true);
+    expect(tabs[0]!.readOnlyReason).toBe("executable");
+    expect(tabs[0]!.unsavedReadOnlyEdits).toBe(true);
+    expect(tabs[0]!.autoSaveInitError).toBeNull();
+    expect(tabs[0]!.saveState).toBeNull();
+    expect(showToast).toHaveBeenCalledWith(
+      "run.sh is now read-only on disk; your unsaved edits could not be saved. Copy them before closing.",
+      "error",
+    );
   });
 });

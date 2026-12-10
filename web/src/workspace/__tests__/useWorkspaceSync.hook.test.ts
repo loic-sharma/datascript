@@ -678,4 +678,173 @@ describe("useWorkspaceSync — rescan during rename vs real deletion (M4-16)", (
     expect(queue.getState().status).toBe("conflict");
     queue.dispose();
   });
+
+  it("syncs open read-only text tabs on modified, removed, parent-folder removed, and rescan events (M4-26)", () => {
+    let capturedOnEvent: ((ev: WorkspaceEvent) => void) | undefined;
+    const subscribeWorkspace = vi.fn((onEvent: (ev: WorkspaceEvent) => void) => {
+      capturedOnEvent = onEvent;
+      return () => {};
+    });
+
+    const readOnlyEnv: OpenTab = {
+      ...makeOpenNotebookTab("t-env", ".env"),
+      kind: "text",
+      cells: [],
+      scriptText: "FOO=1\n",
+      readOnly: true,
+      readOnlyReason: "hiddenPath",
+    };
+    const readOnlyNested: OpenTab = {
+      ...makeOpenNotebookTab("t-nested", ".cfg/app.env"),
+      kind: "text",
+      cells: [],
+      scriptText: "BAR=1\n",
+      readOnly: true,
+      readOnlyReason: "hiddenPath",
+    };
+    const tabsRef = { current: [readOnlyEnv, readOnlyNested] };
+    const activeTabIdRef = { current: "t-env" };
+    const syncReadOnlyTabFromDisk = vi.fn(async () => {});
+    const markReadOnlyTabRemoved = vi.fn();
+
+    renderHook(() =>
+      useWorkspaceSync({
+        runtime: { subscribeWorkspace, readFile: vi.fn() },
+        enabled: true,
+        tabsRef,
+        activeTabIdRef,
+        saveQueues: { get: () => undefined },
+        scanWorkspaceTree: vi.fn(async () => {}),
+        refreshDirsForChanges: vi.fn(async () => {}),
+        triggerImmediateCheck: vi.fn(),
+        syncReadOnlyTabFromDisk,
+        markReadOnlyTabRemoved,
+      }),
+    );
+
+    // 1. External modification on `.env` triggers quiet re-fetch.
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [{ path: ".env", kind: "modified" }],
+      });
+    });
+    expect(syncReadOnlyTabFromDisk).toHaveBeenCalledTimes(1);
+    expect(syncReadOnlyTabFromDisk).toHaveBeenCalledWith("t-env", ".env");
+
+    // 2. Direct removal of `.env` and ancestor folder removal of `.cfg` both mark removed.
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [
+          { path: ".env", kind: "removed" },
+          { path: ".cfg", kind: "removed" },
+        ],
+      });
+    });
+    expect(markReadOnlyTabRemoved).toHaveBeenCalledWith("t-env", ".env");
+    expect(markReadOnlyTabRemoved).toHaveBeenCalledWith(
+      "t-nested",
+      ".cfg/app.env",
+    );
+
+    // 3. Rescan verifies all open read-only tabs while ignoring transient errors.
+    syncReadOnlyTabFromDisk.mockClear();
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        rescan: true,
+        changes: [],
+      });
+    });
+    expect(syncReadOnlyTabFromDisk).toHaveBeenCalledWith("t-env", ".env", {
+      ignoreTransientErrors: true,
+    });
+    expect(syncReadOnlyTabFromDisk).toHaveBeenCalledWith(
+      "t-nested",
+      ".cfg/app.env",
+      { ignoreTransientErrors: true },
+    );
+  });
+
+  it("re-syncs clean writable text tabs on versionless modified events and readOnly rescan transitions (chmod +x)", async () => {
+    let capturedOnEvent: ((ev: WorkspaceEvent) => void) | undefined;
+    const subscribeWorkspace = vi.fn((onEvent: (ev: WorkspaceEvent) => void) => {
+      capturedOnEvent = onEvent;
+      return () => {};
+    });
+
+    const queue = new FileSaveQueue({
+      runtime: { writeFile: vi.fn() },
+      path: "scripts/run.sh",
+      initialVersion: "v1",
+      debounceMs: 500,
+    });
+    const writableText: OpenTab = {
+      ...makeOpenNotebookTab("t-sh", "scripts/run.sh"),
+      kind: "text",
+      cells: [],
+      scriptText: "#!/bin/sh\necho hi\n",
+      readOnly: false,
+    };
+    const tabsRef = { current: [writableText] };
+    const activeTabIdRef = { current: "t-sh" };
+    const syncReadOnlyTabFromDisk = vi.fn(async () => {});
+    const readFile = vi.fn(
+      async (): Promise<FileDocument> => ({
+        kind: "text",
+        path: "scripts/run.sh",
+        version: "v1",
+        text: "#!/bin/sh\necho hi\n",
+        readOnly: true,
+        readOnlyReason: "executable",
+      }),
+    );
+
+    renderHook(() =>
+      useWorkspaceSync({
+        runtime: { subscribeWorkspace, readFile },
+        enabled: true,
+        tabsRef,
+        activeTabIdRef,
+        saveQueues: { get: (id) => (id === "t-sh" ? queue : undefined) },
+        scanWorkspaceTree: vi.fn(async () => {}),
+        refreshDirsForChanges: vi.fn(async () => {}),
+        triggerImmediateCheck: vi.fn(),
+        syncReadOnlyTabFromDisk,
+      }),
+    );
+
+    // 1. Clean writable text tab receives versionless `modified` (e.g. `chmod +x`): syncs directly instead of conflict.
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [{ path: "scripts/run.sh", kind: "modified" }],
+      });
+    });
+    expect(syncReadOnlyTabFromDisk).toHaveBeenCalledWith(
+      "t-sh",
+      "scripts/run.sh",
+      { ignoreTransientErrors: true, allowWritable: true },
+    );
+    expect(queue.getState().status).toBe("idle");
+
+    // 2. Rescan detects `fresh.readOnly === true` even when `version` is unchanged (`v1 === v1`).
+    syncReadOnlyTabFromDisk.mockClear();
+    await act(async () => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        rescan: true,
+        changes: [],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(syncReadOnlyTabFromDisk).toHaveBeenCalledWith(
+      "t-sh",
+      "scripts/run.sh",
+      { ignoreTransientErrors: true, allowWritable: true },
+    );
+    queue.dispose();
+  });
 });

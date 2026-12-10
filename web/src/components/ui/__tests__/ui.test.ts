@@ -5,6 +5,7 @@ import {
   Database,
   File,
   FileCode,
+  FileText,
   Folder,
   FolderOpen,
   Notebook,
@@ -45,6 +46,7 @@ describe("FileIcon helpers", () => {
     expect(getFileKindIcon("directory", true)).toBe(FolderOpen);
     expect(getFileKindIcon("folder", false)).toBe(Folder);
     expect(getFileKindIcon("folder", true)).toBe(FolderOpen);
+    expect(getFileKindIcon("text")).toBe(FileText);
     expect(getFileKindIcon("other")).toBe(File);
     expect(getFileKindIcon("table")).toBe(Database);
   });
@@ -57,6 +59,32 @@ describe("FileIcon helpers", () => {
     expect(splitFileExtension("adhoc.v2.ds", "script")).toEqual({
       stem: "adhoc.v2",
       extension: "ds",
+    });
+    expect(splitFileExtension("notes.txt", "text")).toEqual({
+      stem: "notes",
+      extension: "txt",
+    });
+    expect(splitFileExtension("config.yaml", "text")).toEqual({
+      stem: "config",
+      extension: "yaml",
+    });
+    expect(splitFileExtension(".env", "text")).toEqual({
+      stem: ".env",
+      extension: null,
+    });
+    expect(splitFileExtension("Makefile", "text")).toEqual({
+      stem: "Makefile",
+      extension: null,
+    });
+    expect(
+      splitFileExtension("backup.2026-12-09-production-notes", "text"),
+    ).toEqual({
+      stem: "backup.2026-12-09-production-notes",
+      extension: null,
+    });
+    expect(splitFileExtension("notes.v1 draft", "text")).toEqual({
+      stem: "notes.v1 draft",
+      extension: null,
     });
     expect(
       splitFileExtension(

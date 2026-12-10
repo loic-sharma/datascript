@@ -32,7 +32,7 @@ import { cn } from "../components/ui/cn.ts";
 import type { FileEntry } from "../runtime/types.ts";
 import { formatDataFileSnippet } from "./paths.ts";
 import { formatShortcutKeys } from "./platform.ts";
-import type { SelectedSource } from "./types.ts";
+import { canOpenFileEntry, type SelectedSource } from "./types.ts";
 
 export interface FileTreePaneProps {
   rootName: string;
@@ -75,7 +75,7 @@ export interface FileTreePaneProps {
   onRequestDelete?: (entry: FileEntry) => void;
   /** Called to reload the root directory after an error. */
   onRetryLoad: () => void;
-  /** Called when the user opens a `.dsnb` or `.ds` file. */
+  /** Called when the user opens a `.dsnb`, `.ds`, or text file (or unprobed entry). */
   onOpenFile: (entry: FileEntry) => void;
   /** Called when the user single-clicks a data file or other entry. */
   onSelectSource: (source: SelectedSource) => void;
@@ -446,11 +446,13 @@ export function FileTreePane({
                 selectedSource?.kind === "file" &&
                 selectedSource.entry.path === entry.path;
               const isSelected = isOpenDoc || isSelectedData;
-              const isEditable =
+              const isDataScriptFile =
                 entry.kind === "notebook" || entry.kind === "script";
+              const isOpenable = canOpenFileEntry(entry);
               const isDirectory = entry.kind === "directory";
               const isData = entry.kind === "data";
-              const isManageable = canManage && (isEditable || isDirectory);
+              const isManageable =
+                canManage && (isDataScriptFile || isDirectory);
               const isMenuOpen = isManageable && openMenuPath === entry.path;
 
               let trailing: ReactNode;
@@ -532,7 +534,7 @@ export function FileTreePane({
                       if (!isFiltering) {
                         onToggleDir(entry.path);
                       }
-                    } else if (isEditable) {
+                    } else if (isOpenable) {
                       onOpenFile(entry);
                     } else if (isData) {
                       onSelectSource({ kind: "file", entry });
@@ -541,7 +543,7 @@ export function FileTreePane({
                   onDoubleClick={() => {
                     if (isData) {
                       onInsertDataFile(entry);
-                    } else if (isEditable) {
+                    } else if (isOpenable) {
                       onOpenFile(entry);
                     }
                   }}
@@ -560,7 +562,7 @@ export function FileTreePane({
                         if (!isFiltering) {
                           onToggleDir(entry.path);
                         }
-                      } else if (isEditable) {
+                      } else if (isOpenable) {
                         onOpenFile(entry);
                       } else if (isData) {
                         onInsertDataFile(entry);

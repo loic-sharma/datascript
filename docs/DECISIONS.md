@@ -1341,16 +1341,19 @@ through `/api/file` so the web UI can edit them in tabs (M4-26, M4-27):
   keep huge directories responsive (M4-31):
   - On macOS, `GET /api/files` inspects `MetadataExt::st_flags()` for `SF_DATALESS` (`0x4000_0000`)
     before opening an unclassified file and classifies evicted cloud placeholders (such as iCloud
-    "Optimize Storage" files) as `other` without opening them (and without counting them against
-    the per-listing probe cap).
+    "Optimize Storage" files) as `other` with `probed: false` without opening them (and without
+    counting them against the per-listing probe cap).
   - Entries are sorted deterministically before probing, and at most `1,000` unclassified regular
     files are probed per listing (`MAX_TEXT_PROBES_PER_LISTING`); directories, `.dsnb`/`.ds`, and
     data files do not consume this budget. Visible unclassified files are probed before hidden
     files so toggling `includeHidden=true` can never change the classification of a visible file
-    (even though dotfiles sort first). Any unclassified files past the cap are classified as
-    `other` without opening them (opening unprobed dataless or past-cap files from the File
-    Explorer is handed off to M4-26/M4-27). When a directory has more than `32` unclassified
-    candidates to probe, probes fan out across at most `8` concurrent blocking tasks.
+    (even though dotfiles sort first). Any unclassified files past the cap (or that hit a probe I/O
+    error) are classified as `other` with `probed: false` (probed entries omit `probed`). When a user
+    clicks an unprobed `other` entry (`probed: false`) in the File Explorer, the UI calls
+    `GET /api/file` on demand (materializing dataless files and opening valid UTF-8 text files, or
+    surfacing `422` without opening an editor if binary; M4-26, extended to Markdown by M4-27),
+    while probed binary `other` entries stay non-clickable. When a directory has more than `32`
+    unclassified candidates to probe, probes fan out across at most `8` concurrent blocking tasks.
   `GET /api/file` and `PUT /api/file` read and check the entire file (up to
   `MAX_EDITABLE_FILE_BYTES`, keeping `413` above it) and reject invalid UTF-8 or NUL bytes with
   `422` (`ApiError`, D-068), so a file listed as text that has binary bytes past 8 KiB fails
@@ -1380,8 +1383,9 @@ through `/api/file` so the web UI can edit them in tabs (M4-26, M4-27):
   clutter (`is_hidden_or_clutter`: dotfiles such as `.git/hooks/pre-commit`, `.git/config`, `.env`,
   `.hidden/notes.txt`, plus `node_modules`, `target`, and OS clutter) or, on Unix, when any
   executable bit is set (`mode & 0o111 != 0`, e.g. `scripts/deploy.sh`). `GET /api/file` still
-  reads these files and returns `readOnly: true` (omitted when `false`) so the UI shows them
-  read-only without duplicating the rule. `.ds` and `.dsnb` files remain writable in those folders
+  reads these files and returns `readOnly: true` with `readOnlyReason: "hiddenPath" | "executable"`
+  (both omitted when writable) so the UI shows them read-only with the right explanation without
+  duplicating the rule. `.ds` and `.dsnb` files remain writable in those folders
   (and when executable) as before.
   - **Why reads are wider than writes:** the read boundary of `ds ui` is the D-016 workspace root
     — the query engine already reads any file under `root` (including hidden files via

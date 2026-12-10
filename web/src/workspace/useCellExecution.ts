@@ -441,7 +441,13 @@ export function useCellExecution({
       options: RunTargetOptions = {},
     ): Promise<boolean> => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.kind === "script" || tab.loading || tab.loadError) {
+      if (
+        !tab ||
+        tab.kind === "script" ||
+        tab.kind === "text" ||
+        tab.loading ||
+        tab.loadError
+      ) {
         return false;
       }
       const editableCells = options.cellsOverride ?? tab.cells;
@@ -556,7 +562,7 @@ export function useCellExecution({
   const runStatementAtCursor = useCallback(
     async (tabId: string, target: string | "script"): Promise<boolean> => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.loading || tab.loadError) {
+      if (!tab || tab.kind === "text" || tab.loading || tab.loadError) {
         return false;
       }
 
@@ -628,7 +634,13 @@ export function useCellExecution({
   const runCellAndBelow = useCallback(
     async (tabId: string, startCellId: string): Promise<void> => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.kind === "script" || tab.loading || tab.loadError) {
+      if (
+        !tab ||
+        tab.kind === "script" ||
+        tab.kind === "text" ||
+        tab.loading ||
+        tab.loadError
+      ) {
         return;
       }
       const startIndex = tab.cells.findIndex((c) => c.id === startCellId);
@@ -674,7 +686,7 @@ export function useCellExecution({
   const runAll = useCallback(
     async (tabId: string): Promise<void> => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.loading || tab.loadError) {
+      if (!tab || tab.kind === "text" || tab.loading || tab.loadError) {
         return;
       }
       if (tab.kind === "script") {

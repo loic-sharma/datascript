@@ -2,7 +2,7 @@ import type { EditorState } from "@codemirror/state";
 import { useCallback, useState, type RefObject } from "react";
 import type { CellDiagnostic, Runtime } from "../runtime/index.ts";
 import { nextClientId, type ShowToast } from "./tabHelpers.ts";
-import type { EditableCell, OpenTab } from "./types.ts";
+import { isTextDocTab, type EditableCell, type OpenTab } from "./types.ts";
 import type { SaveQueuesHandle } from "./useSaveQueues.ts";
 
 export type ConflictResolutionAction = "reload" | "overwrite";
@@ -11,7 +11,8 @@ export interface ConflictResolutionDeps {
   readonly runtime: Pick<Runtime, "readFile">;
   readonly getTabs: () => readonly OpenTab[];
   readonly updateTabs: (updater: (prev: OpenTab[]) => OpenTab[]) => void;
-  readonly saveQueues: Pick<SaveQueuesHandle, "get" | "has" | "attach">;
+  readonly saveQueues: Pick<SaveQueuesHandle, "get" | "has" | "attach"> &
+    Partial<Pick<SaveQueuesHandle, "dispose">>;
   readonly editorStateCache: Map<string, EditorState>;
   readonly editorDiagnosticsCache?: Map<string, readonly CellDiagnostic[]>;
   readonly setTabConflictBusy: (
@@ -50,6 +51,8 @@ export async function reloadTabFromDisk(
     deps.editorStateCache.delete(latestTab.scriptEditorId);
     deps.editorDiagnosticsCache?.delete(latestTab.scriptEditorId);
 
+    const isReadOnly = freshDoc.kind === "text" && Boolean(freshDoc.readOnly);
+    const readOnlyReason = isReadOnly ? freshDoc.readOnlyReason : undefined;
     if (freshDoc.kind === "notebook") {
       const freshCells: EditableCell[] = freshDoc.cells.map((c) => ({
         id: nextClientId("cell"),
@@ -61,6 +64,8 @@ export async function reloadTabFromDisk(
           t.id === tabId
             ? {
                 ...t,
+                readOnly: false,
+                readOnlyReason: undefined,
                 cells: freshCells,
                 activeCellId: freshCells[0]?.id ?? null,
               }
@@ -68,25 +73,36 @@ export async function reloadTabFromDisk(
         ),
       );
     } else {
-      const freshScriptEditorId = nextClientId("script");
+      const freshScriptEditorId = nextClientId(
+        freshDoc.kind === "text" ? "text" : "script",
+      );
+      if (isReadOnly) {
+        deps.saveQueues.dispose?.(tabId);
+      }
       deps.updateTabs((prev) =>
         prev.map((t) =>
           t.id === tabId
             ? {
                 ...t,
+                readOnly: isReadOnly,
+                readOnlyReason,
+                unsavedReadOnlyEdits: false,
                 scriptText: freshDoc.text,
                 scriptEditorId: freshScriptEditorId,
+                ...(isReadOnly ? { saveState: null } : {}),
               }
             : t,
         ),
       );
     }
 
-    const queue = deps.saveQueues.get(tabId);
-    if (queue) {
-      queue.resetFromDisk(freshDoc.version);
-    } else {
-      deps.saveQueues.attach(tabId, freshDoc.path, freshDoc.version);
+    if (!isReadOnly) {
+      const queue = deps.saveQueues.get(tabId);
+      if (queue) {
+        queue.resetFromDisk(freshDoc.version);
+      } else {
+        deps.saveQueues.attach(tabId, freshDoc.path, freshDoc.version);
+      }
     }
     deps.showToast(`Reloaded ${latestTab.title} from disk.`);
     return true;
@@ -133,6 +149,13 @@ export async function overwriteTabOnDisk(
     ) {
       return;
     }
+    if (freshDoc.kind === "text" && freshDoc.readOnly) {
+      deps.showToast(
+        `Could not overwrite ${latestTab.title}: this file is now read-only on disk. Reload from disk to view the latest version.`,
+        "error",
+      );
+      return;
+    }
     const result = await latestQueue.resolveConflictWithVersion(
       freshDoc.version,
     );
@@ -175,7 +198,8 @@ export async function retryTabSave(
   deps: Pick<
     ConflictResolutionDeps,
     "runtime" | "getTabs" | "updateTabs" | "saveQueues"
-  >,
+  > &
+    Partial<Pick<ConflictResolutionDeps, "showToast">>,
 ): Promise<void> {
   const queue = deps.saveQueues.get(tabId);
   if (queue) {
@@ -185,13 +209,40 @@ export async function retryTabSave(
 
   // Recover from a post-`createFile` version-fetch failure without losing local edits.
   const tab = deps.getTabs().find((t) => t.id === tabId);
-  if (!tab || !tab.path) {
+  if (!tab || !tab.path || tab.readOnly) {
     return;
   }
   try {
     const fresh = await deps.runtime.readFile(tab.path);
     const latestTab = deps.getTabs().find((t) => t.id === tabId);
-    if (!latestTab || !latestTab.path || deps.saveQueues.has(tabId)) {
+    if (
+      !latestTab ||
+      !latestTab.path ||
+      latestTab.readOnly ||
+      deps.saveQueues.has(tabId)
+    ) {
+      return;
+    }
+    if (fresh.kind === "text" && fresh.readOnly) {
+      deps.saveQueues.dispose?.(tabId);
+      deps.updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                readOnly: true,
+                readOnlyReason: fresh.readOnlyReason,
+                unsavedReadOnlyEdits: true,
+                autoSaveInitError: null,
+                saveState: null,
+              }
+            : t,
+        ),
+      );
+      deps.showToast?.(
+        `${latestTab.title} is now read-only on disk; your unsaved edits could not be saved. Copy them before closing.`,
+        "error",
+      );
       return;
     }
     const attached = deps.saveQueues.attach(
@@ -204,7 +255,7 @@ export async function retryTabSave(
         t.id === tabId ? { ...t, autoSaveInitError: null } : t,
       ),
     );
-    if (latestTab.kind === "script") {
+    if (isTextDocTab(latestTab)) {
       attached.enqueue({ text: latestTab.scriptText });
     } else {
       attached.enqueue({
@@ -322,9 +373,10 @@ export function useConflictResolution({
         getTabs: () => tabsRef.current,
         updateTabs,
         saveQueues,
+        showToast,
       });
     },
-    [runtime, tabsRef, updateTabs, saveQueues],
+    [runtime, tabsRef, updateTabs, saveQueues, showToast],
   );
 
   return {

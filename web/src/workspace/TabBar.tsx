@@ -69,11 +69,17 @@ export interface TabBarProps {
 }
 
 function tabFileIconKind(tab: OpenTab): FileIconKind {
-  return tab.kind === "script" ? "script" : "notebook";
+  if (tab.kind === "script") {
+    return "script";
+  }
+  if (tab.kind === "text") {
+    return "text";
+  }
+  return "notebook";
 }
 
 function renderTabStatusIndicator(
-  status: Exclude<TabSaveStatus, "saved">,
+  status: Exclude<TabSaveStatus, "saved" | "read_only">,
   fadeOnSlotHover: boolean,
 ) {
   const fadeCls = fadeOnSlotHover
@@ -201,7 +207,7 @@ function TabTrailingSlot({
   if (isPinned) {
     return (
       <span className="shrink-0 inline-flex items-center gap-1">
-        {status !== "saved" && (
+        {status !== "saved" && status !== "read_only" && (
           <span className="w-4 h-5 inline-grid place-items-center shrink-0">
             {renderTabStatusIndicator(status, false)}
           </span>
@@ -234,7 +240,7 @@ function TabTrailingSlot({
     ? "opacity-100"
     : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 focus-visible:opacity-100";
 
-  if (status === "saved") {
+  if (status === "saved" || status === "read_only") {
     return (
       <span className="w-5 h-5 shrink-0 inline-grid place-items-center">
         <IconButton
@@ -676,47 +682,48 @@ export function TabBar({
 
       {/* Right-aligned header actions */}
       <div className="flex items-center gap-1 shrink-0 pl-1">
-        {isActiveTabRunning && onCancelActiveTab ? (
-          <Tooltip
-            content="Stop running query"
-            shortcut={stopKeys}
-            side="bottom"
-            align="end"
-          >
-            <Button
-              variant="ghost"
-              size="sm"
-              data-testid="stop-all-button"
-              leadingIcon={
-                <Icon icon={Square} size={12} className="text-accent" />
-              }
-              onClick={onCancelActiveTab}
-              className="text-text-primary"
-            >
-              Stop
-            </Button>
-          </Tooltip>
-        ) : (
-          onRunAll && (
+        {activeTab?.kind !== "text" &&
+          (isActiveTabRunning && onCancelActiveTab ? (
             <Tooltip
-              content={activeTab?.kind === "script" ? "Run script" : "Run all"}
-              shortcut={runAllKeys}
+              content="Stop running query"
+              shortcut={stopKeys}
               side="bottom"
               align="end"
             >
               <Button
                 variant="ghost"
                 size="sm"
-                data-testid="run-all-button"
-                disabled={Boolean(activeTab?.loading || activeTab?.loadError)}
-                leadingIcon={<Icon icon={Play} size={12} />}
-                onClick={onRunAll}
+                data-testid="stop-all-button"
+                leadingIcon={
+                  <Icon icon={Square} size={12} className="text-accent" />
+                }
+                onClick={onCancelActiveTab}
+                className="text-text-primary"
               >
-                {activeTab?.kind === "script" ? "Run" : "Run all"}
+                Stop
               </Button>
             </Tooltip>
-          )
-        )}
+          ) : (
+            onRunAll && (
+              <Tooltip
+                content={activeTab?.kind === "script" ? "Run script" : "Run all"}
+                shortcut={runAllKeys}
+                side="bottom"
+                align="end"
+              >
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  data-testid="run-all-button"
+                  disabled={Boolean(activeTab?.loading || activeTab?.loadError)}
+                  leadingIcon={<Icon icon={Play} size={12} />}
+                  onClick={onRunAll}
+                >
+                  {activeTab?.kind === "script" ? "Run" : "Run all"}
+                </Button>
+              </Tooltip>
+            )
+          ))}
 
         {activeTab?.path === null && (
           <Tooltip

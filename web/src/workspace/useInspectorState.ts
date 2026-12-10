@@ -15,7 +15,7 @@ import type {
   InspectorTab,
   ProfileEmptyReason,
 } from "./InspectorPane.tsx";
-import type { OpenTab, SelectedSource } from "./types.ts";
+import { isNotebookTab, type OpenTab, type SelectedSource } from "./types.ts";
 import {
   SCRIPT_OUTPUT_KEY,
   type CellExecutionHandle,
@@ -309,7 +309,7 @@ export function useInspectorState({
       colIndex: number,
     ) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (tab && tab.kind !== "script" && target !== "script") {
+      if (tab && isNotebookTab(tab) && target !== "script") {
         handleFocusCell(tabId, target);
       }
       const targetKey = target === "script" ? SCRIPT_OUTPUT_KEY : target;
@@ -381,17 +381,17 @@ export function useInspectorState({
 
   const handleRunAllWithInspector = useCallback(
     (tabId: string) => {
-      setFocusedProfileColumn(null);
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (tab) {
-        const activeCell =
-          tab.kind === "script"
-            ? null
-            : (tab.cells.find((c) => c.id === tab.activeCellId) ??
-              tab.cells[0]);
-        if (tab.kind === "script" || activeCell?.kind === "datascript") {
-          setInspectorMode("profile");
-        }
+      if (!tab || tab.kind === "text") {
+        return;
+      }
+      setFocusedProfileColumn(null);
+      const activeCell =
+        tab.kind === "script"
+          ? null
+          : (tab.cells.find((c) => c.id === tab.activeCellId) ?? tab.cells[0]);
+      if (tab.kind === "script" || activeCell?.kind === "datascript") {
+        setInspectorMode("profile");
       }
       void execution.runAll(tabId);
     },
@@ -433,6 +433,16 @@ export function useInspectorState({
   // Compute the contextual Result Profile payload for the currently focused cell or `.ds` script.
   const activeTabOutputs = execution.outputsByTabId[activeTab.id];
   const activeProfileContext = useMemo<ActiveProfileContext | null>(() => {
+    if (activeTab.kind === "text") {
+      return {
+        label: "text file",
+        resultKey: `${activeTab.id}:text`,
+        result: null,
+        rowLimit: defaultRowLimit,
+        streaming: false,
+        emptyReason: "text_file",
+      };
+    }
     if (activeTab.kind === "script") {
       return resolveProfileContextForOutput(
         activeTabOutputs?.[SCRIPT_OUTPUT_KEY] ?? null,

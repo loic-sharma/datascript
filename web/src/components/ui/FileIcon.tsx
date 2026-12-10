@@ -2,6 +2,7 @@ import {
   Database,
   File,
   FileCode,
+  FileText,
   Folder,
   FolderOpen,
   Notebook,
@@ -64,8 +65,9 @@ export function getFileKindIcon(
       return open ? FolderOpen : Folder;
     case "table":
       return Database;
-    // M4-26 / M4-27 add plain text and Markdown tab UI and dedicated tree styling.
     case "text":
+      return FileText;
+    // M4-27 adds Markdown tab UI and dedicated tree styling.
     case "markdown":
     case "other":
       return File;
@@ -105,7 +107,7 @@ export function FileIcon({
 
 /**
  * Splits a file name into display stem and uppercase extension label for recognized workspace
- * file kinds (`notebook`, `script`, `data`), keeping hidden files and `other` files intact.
+ * file kinds (`notebook`, `script`, `data`, `text`), keeping hidden files and `other` files intact.
  */
 export function splitFileExtension(
   name: string,
@@ -115,7 +117,6 @@ export function splitFileExtension(
     kind === "directory" ||
     kind === "folder" ||
     kind === "table" ||
-    kind === "text" ||
     kind === "markdown" ||
     kind === "other"
   ) {
@@ -125,8 +126,15 @@ export function splitFileExtension(
   if (dot <= 0 || dot === name.length - 1) {
     return { stem: name, extension: null };
   }
+  const extension = name.slice(dot + 1);
+  if (
+    kind === "text" &&
+    (extension.length > 10 || !/^[a-z0-9_-]+$/i.test(extension))
+  ) {
+    return { stem: name, extension: null };
+  }
   return {
     stem: name.slice(0, dot),
-    extension: name.slice(dot + 1),
+    extension,
   };
 }

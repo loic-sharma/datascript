@@ -35,6 +35,12 @@ export interface FileEntry {
   isHidden: boolean;
   /** Present on `POST /api/file` responses; omitted on `GET /api/files`. */
   version?: string;
+  /**
+   * Set to `false` when `GET /api/files` classified an unclassified file as `other` without
+   * probing its bytes (macOS `SF_DATALESS` cloud placeholder, beyond
+   * `MAX_TEXT_PROBES_PER_LISTING`, or a probe I/O error, D-071); omitted otherwise.
+   */
+  probed?: boolean;
 }
 
 export interface FileListResponse {
@@ -61,6 +67,8 @@ export interface ScriptFileDocument {
   text: string;
 }
 
+export type ReadOnlyReason = "hiddenPath" | "executable";
+
 export interface TextFileDocument {
   path: string;
   kind: "text";
@@ -68,6 +76,8 @@ export interface TextFileDocument {
   text: string;
   /** `true` when `PUT /api/file` refuses saves (hidden/clutter path or Unix executable file). */
   readOnly?: boolean;
+  /** Why `PUT /api/file` refuses saves; omitted when writable. */
+  readOnlyReason?: ReadOnlyReason;
 }
 
 export interface MarkdownFileDocument {
@@ -77,6 +87,8 @@ export interface MarkdownFileDocument {
   text: string;
   /** `true` when `PUT /api/file` refuses saves (hidden/clutter path or Unix executable file). */
   readOnly?: boolean;
+  /** Why `PUT /api/file` refuses saves; omitted when writable. */
+  readOnlyReason?: ReadOnlyReason;
 }
 
 export type FileDocument =
