@@ -42,6 +42,6 @@ don't clash with the editor's.
 - [ ] The shortcut table in WEB_UI.md §5 includes the menu accelerators, with no clashes.
 
 ## Carried over
-- [ ] (from M8-01) Run the interactive CodeMirror clipboard and undo/redo check (`Cmd/Ctrl+C/V/X/A/Z/Shift+Z`) from `docs/spikes/tauri-desktop.md` on macOS and Windows with the native Edit menu, and verify whether predefined Undo/Redo interferes with CodeMirror or notebook-level undo.
+- [ ] (from M8-01) Interactive Windows WebView2 check showed `Ctrl+C/V/X/A` and `Ctrl+Y` work, **`Ctrl+Shift+Z` does not redo on Windows** (`@codemirror/commands` `historyKeymap` only binds `Ctrl+Y` on Windows), and **`Ctrl+Z` undoes too aggressively** because `muda 0.22.2`'s Windows `PredefinedMenuItem` edit items re-inject keystrokes via Win32 `SendInput`. On Windows, avoid `PredefinedMenuItem` `SendInput` accelerators for Edit items (dispatch custom Edit menu actions directly to the page or let WebView2 handle the keys directly) and add `{ win: "Ctrl-Shift-z", run: redo, preventDefault: true }` in `CodeMirrorEditor.tsx` so both `Ctrl+Y` and `Ctrl+Shift+Z` work. Still run the interactive CodeMirror clipboard and undo/redo check (`Cmd+C/V/X/A/Z/Shift+Z`) on macOS with the native Edit menu.
 
 ## Follow-ups

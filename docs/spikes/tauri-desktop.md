@@ -48,7 +48,7 @@ OS (see [Manual checklist](#manual-checklist)).
 | DNS rebinding (`Host: evil.example:<port>`, no token/cookie) | ✅ CI (`401` on all routes) | ✅ CI | ✅ CI | Raw HTTP probe against `BoundServer`: every route (`/`, `/?token=`, assets, `/api/*`, `/api/ws`) returns `401` (not tested from a real browser, where the auth model gives the same result). No `Host` check task required. |
 | Shutdown with open `WS /api/ws` (query running) & active export | ⚠️ live + CI (**zombie WS + blocked export**) | ⚠️ live + CI (**zombie WS + blocked export**) | ⚠️ CI (**zombie WS + blocked export**) | `serve_with_shutdown` returns and frees the port + drops `_watcher`, **but** axum 0.8 detaches upgraded WS connections so an actively running query finishes and new queries still run on the zombie socket! A paused 12 MB HTTP export keeps `serve_with_shutdown` blocked until dropped. **Fix in M8-03:** shutdown signal into `handle_socket` (`ws.rs`) and export body stream (`export.rs`). |
 | Cookies across two workspace windows (`incognito(true)`) | ✅ live | ✅ live | ⏳ manual | Default store leaks `ds_session_<port>` across ports on both macOS and Windows. `incognito(true)` prevents any leak to the persistent profile on both OSes; confirmed live on WebView2 that concurrent InPrivate windows share one in-memory profile (both `ds_session_<port>` cookies sent on `127.0.0.1`) until all close (acceptable — see §7; do **not** call `clear_all_browsing_data` on single-window close). |
-| Clipboard & undo in CodeMirror (minimal Edit menu) | ⏳ manual | ⏳ manual | ⏳ manual | Edit menu built via `PredefinedMenuItem::{undo,redo,cut,copy,paste,select_all}`. Verify interactive CodeMirror Cmd/Ctrl+C/V/Z behavior in manual checklist (input for M8-16). |
+| Clipboard & undo in CodeMirror (minimal Edit menu) | ⏳ manual | ⚠️ manual (Ctrl+C/V/X/A/Y pass; Ctrl+Shift+Z unbound; Ctrl+Z aggressive) | ⏳ manual | Interactive Windows check: `Ctrl+C/V/X/A` & `Ctrl+Y` work; `Ctrl+Shift+Z` does not redo (`@codemirror/commands` `historyKeymap` omits Windows `Ctrl-Shift-z`); `Ctrl+Z` undoes too aggressively (`muda 0.22.2`'s Windows `PredefinedMenuItem` edit items re-inject keys via Win32 `SendInput`). Fix in M8-16; macOS & Linux manual checks remain. |
 | macOS cold-launch `RunEvent::Opened` vs `RunEvent::Ready` | ✅ live (`Opened` **before** `Ready`) | n/a | n/a | Cold `open -n -a ... test.dsnb`: `RunEvent::Opened` fired at `+75 ms`, `RunEvent::Ready` at `+179 ms`, with `file:///private/tmp/ds_spike_test.dsnb`. Buffer `Opened` before `Ready` and still handle late `Opened` (M8-05, M8-07). |
 | Closing with unsaved edits (`beforeunload` / `pagehide`) | ❌ live (**neither fires**) | ❌ live (**neither fires on close/destroy**) | ⏳ manual | Neither `beforeunload` nor `pagehide` (`fetch(..., { keepalive: true })`) ran on `window.close()` or `window.destroy()` on macOS WKWebView or Windows WebView2. Confirms M8-14's `CloseRequested` handshake is mandatory on both OSes. |
 | Build & installers | ✅ local + CI | ✅ local + CI | ✅ CI | Release sizes and cold-start numbers below. |
@@ -99,7 +99,9 @@ OS (see [Manual checklist](#manual-checklist)).
   - `welcome` calling `spike_workspace_ping` → denied (`Command spike_workspace_ping not allowed by ACL` on Windows; `not allowed on window "welcome", ... URL: local` on macOS).
   - `ws-1` / `ws-2` calling `spike_welcome_ping` → denied (`Command spike_welcome_ping not allowed by ACL` on Windows; `not allowed on window "ws-1", ... URL: http://127.0.0.1:<port>/` on macOS).
 - `tauri-plugin-dialog` is initialized on the Rust side only; granting `core:default` without any
-  `dialog:*` permission keeps dialog access strictly behind Rust commands.
+  `dialog:*` permission keeps dialog access strictly behind Rust commands. Verified interactively on
+  Windows in the Welcome window: `spike_welcome_ping` succeeds, `spike_welcome_pick_folder` opens
+  the native Windows folder picker, and `spike_workspace_ping` is refused by ACL.
 
 ### 3. Navigation and popup lockdown (`on_navigation` vs `on_new_window`)
 - On macOS WKWebView (`wry 0.58.2` `wkwebview/navigation.rs`):
@@ -288,13 +290,32 @@ via release `ds ui` (headed `1200×800`) on macOS arm64 and Windows 11 x64 (Ryze
 **Assessment (Tauri vs. Electron):** On both macOS WKWebView and Windows WebView2 there is no
 performance or rendering regression that would justify Electron's bundle/RAM overhead. On Windows,
 WebView2 matches standalone Chrome essentially 1:1 (identical `72 ms` first-row latency, identical
-`16.4 ms` avg scroll frame time with `0` frames over `20 ms`, and identical ECharts canvas output).
-On macOS, the only measurable differences are WebKit's standard 60 Hz `rAF` cadence (vs. Chrome's
-120 Hz ProMotion) and slightly higher cancel round-trip (`118 ms` vs. `18 ms`), neither of which
-degrades interactivity. Subjective visual inspection (subtle chart/font styling and trackpad/wheel
-scroll feel) remains in the manual checklist.
+`16.4 ms` avg scroll frame time with `0` frames over `20 ms`, and identical ECharts canvas output),
+and interactive inspection confirmed crisp fonts/DPI, good ECharts chart rendering, and smooth
+scrolling. On macOS, the only measurable differences are WebKit's standard 60 Hz `rAF` cadence (vs.
+Chrome's 120 Hz ProMotion) and slightly higher cancel round-trip (`118 ms` vs. `18 ms`), neither of
+which degrades interactivity. Subjective visual inspection on macOS remains in the manual checklist.
 
-### 11. macOS end-to-end testing (`tauri-driver` gap)
+### 11. Interactive Edit menu & CodeMirror clipboard/undo (Windows WebView2)
+- Verified interactively on Windows WebView2 with the spike's minimal `Edit` menu
+  (`PredefinedMenuItem::{undo,redo,cut,copy,paste,select_all}`):
+  - `Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+A`, and `Ctrl+Y` (redo) all work as expected inside
+    CodeMirror cells.
+  - **`Ctrl+Shift+Z` does not redo on Windows:** `@codemirror/commands`'s `historyKeymap` binds
+    `Mod-Shift-z` on macOS and `Ctrl-Shift-z` on Linux, but only `Mod-y` (`Ctrl+Y`) on Windows
+    (and `muda 0.22.2`'s `PredefinedMenuItem::redo` likewise binds `Ctrl+Y` on Windows).
+  - **`Ctrl+Z` is overly aggressive on Windows:** inspecting `muda 0.22.2`
+    (`src/platform_impl/windows/mod.rs:1169–1200`) shows that `PredefinedMenuItem::{undo, redo,
+    copy, cut, paste, select_all}` registers Win32 accelerators and executes them by calling Win32
+    `SendInput` to synthesize `Ctrl+Z`/`Ctrl+Y`/etc. back into the window, which collides/double-fires
+    with WebView2's own handling (unlike macOS WKWebView, WebView2 handles standard clipboard and
+    undo shortcuts natively without needing responder-chain `PredefinedMenuItem` accelerators).
+- **Action for M8-16:** On Windows, avoid `PredefinedMenuItem` `SendInput` edit accelerators (dispatch
+  custom Edit menu items directly to the page or omit Win32 accelerators so keystrokes go straight to
+  WebView2/CodeMirror once), and add `{ win: "Ctrl-Shift-z", run: redo, preventDefault: true }` in
+  `CodeMirrorEditor.tsx` so both `Ctrl+Y` and `Ctrl+Shift+Z` redo on Windows.
+
+### 12. macOS end-to-end testing (`tauri-driver` gap)
 - `tauri-driver` (WebDriver) supports Linux and Windows only, not macOS.
 - [M8-11](../tasks/M8-11-desktop-tests.md) already accounts for this by running `tauri-driver` on
   Linux and Windows CI and using a non-webview lifecycle test plus the Playwright suite on macOS.
@@ -434,5 +455,8 @@ Apply the concrete adjustments discovered here in their owning tasks:
 - **M8-14:** `WindowEvent::CloseRequested` handshake is mandatory (both macOS WKWebView and Windows
   WebView2 skip `beforeunload` and `pagehide` on native `close()`/`destroy()`); account for
   WebView2 firing `beforeunload` on `mailto:` navigation before `on_navigation` denies it.
-- **M8-16:** Run the interactive CodeMirror clipboard & undo/redo check with the native Edit menu
-  (plus subjective visual/font/scroll polish on macOS and Windows).
+- **M8-16:** On Windows, avoid `muda` `PredefinedMenuItem` `SendInput` Edit accelerators (which
+  cause overly aggressive `Ctrl+Z` undo in WebView2; dispatch custom Edit actions directly to the
+  page instead) and bind `Ctrl+Shift+Z` alongside `Ctrl+Y` for Windows redo in
+  `CodeMirrorEditor.tsx`. Still run the interactive CodeMirror clipboard & undo/redo check (plus
+  subjective visual/font/scroll polish) on macOS.

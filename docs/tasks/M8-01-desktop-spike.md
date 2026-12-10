@@ -132,5 +132,7 @@ the existing `web/` UI and `ServerRuntime` work in it unchanged on macOS (WKWebV
     probe pattern if live WKWebView smoke coverage is wanted on macOS.
   - `M8-14`: confirmed both macOS WKWebView and Windows WebView2 skip `beforeunload`/`pagehide` on
     native `close()`/`destroy()` (and noted WebView2's `mailto:` `beforeunload` interaction).
-  - `M8-16`: interactive CodeMirror clipboard and undo/redo check with the native Edit menu (plus
-    subjective visual/font/scroll polish on macOS and Windows).
+  - `M8-16`: Windows interactive check findings (avoid `muda` `PredefinedMenuItem` `SendInput` Edit
+    accelerators causing overly aggressive `Ctrl+Z`, bind `Ctrl+Shift+Z` alongside `Ctrl+Y` for
+    Windows redo in `CodeMirrorEditor.tsx`; fonts/DPI/charts/scrolling confirmed good on Windows)
+    and remaining interactive CodeMirror clipboard/undo check on macOS.
