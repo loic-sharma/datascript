@@ -524,6 +524,11 @@ export interface WorkspaceFileChange {
   path: string;
   kind: FileChangeKind;
   version?: string;
+  /**
+   * Previous workspace-relative POSIX path when this `created` entry was emitted by a
+   * server-initiated `PATCH /api/file` rename of a file or folder (M4-37).
+   */
+  renamedFrom?: string;
 }
 
 export interface WorkspaceEvent {

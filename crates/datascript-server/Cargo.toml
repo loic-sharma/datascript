@@ -45,9 +45,10 @@ tokio-tungstenite.workspace = true
 tower-lsp-server.workspace = true
 
 # Keep workspace lints verbatim except `unsafe_code = "deny"` (instead of workspace `"forbid"`) so
-# the single `#[cfg(windows)]` `MoveFileExW` FFI call in `path_guard.rs` can opt in with a SAFETY
-# comment (WEB_UI.md §4.1, AGENTS.md). Non-Windows targets still enforce `forbid(unsafe_code)` via
-# `#![cfg_attr(not(windows), forbid(unsafe_code))]` in `src/lib.rs`.
+# the isolated `#[cfg(windows)]` `MoveFileExW` and `GetFileInformationByHandle` FFI calls in
+# `path_guard.rs` can opt in with SAFETY comments (WEB_UI.md §4.1, AGENTS.md). Non-Windows targets
+# still enforce `forbid(unsafe_code)` via `#![cfg_attr(not(windows), forbid(unsafe_code))]` in
+# `src/lib.rs`.
 [lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"

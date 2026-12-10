@@ -1009,6 +1009,20 @@ fn broadcast_server_changes(
     }
 }
 
+fn broadcast_server_folder_rename(
+    state: &AppState,
+    old_dir: String,
+    new_dir: String,
+    changes: Vec<WorkspaceFileChange>,
+    origin_client_id: Option<String>,
+) {
+    if let Some(ev) =
+        BroadcastWorkspaceEvent::server_folder_rename(old_dir, new_dir, changes, origin_client_id)
+    {
+        let _ = state.workspace_events.send(ev);
+    }
+}
+
 /// `POST /api/file`
 pub(crate) async fn post_file(
     State(state): State<Arc<AppState>>,
@@ -1083,6 +1097,7 @@ pub(crate) async fn post_file(
                 path: entry.path.clone(),
                 kind: FileChangeKind::Created,
                 version: entry.version.clone(),
+                renamed_from: None,
             }],
             origin_client_id,
         );
@@ -1206,6 +1221,7 @@ pub(crate) async fn put_file(
                 path: canonical.rel_posix,
                 kind: FileChangeKind::Modified,
                 version: Some(new_version.clone()),
+                renamed_from: None,
             }],
             origin_client_id,
         );
@@ -1281,6 +1297,7 @@ pub(crate) async fn post_dir(
                 path: entry.path.clone(),
                 kind: FileChangeKind::Created,
                 version: None,
+                renamed_from: None,
             }],
             origin_client_id,
         );
@@ -1382,8 +1399,14 @@ pub(crate) async fn patch_file(
             let _path_guards = path_guards;
             verify_parent_dirs_exist(&state_clone.root, &from)?;
             verify_parent_dirs_exist(&state_clone.root, &to)?;
-            let (entry, changes) = rename_folder_under_lock(&state_clone, &from, &to)?;
-            broadcast_server_changes(&state_clone, changes, origin_client_id);
+            let (entry, old_dir, changes) = rename_folder_under_lock(&state_clone, &from, &to)?;
+            broadcast_server_folder_rename(
+                &state_clone,
+                old_dir,
+                entry.path.clone(),
+                changes,
+                origin_client_id,
+            );
             Ok(entry)
         })
         .await
@@ -1550,14 +1573,16 @@ fn rename_regular_file_under_lock(
     };
     let changes = vec![
         WorkspaceFileChange {
-            path: from_canonical.rel_posix,
+            path: from_canonical.rel_posix.clone(),
             kind: FileChangeKind::Removed,
             version: None,
+            renamed_from: None,
         },
         WorkspaceFileChange {
             path: to_canonical.rel_posix.clone(),
             kind: FileChangeKind::Created,
             version: final_version.clone(),
+            renamed_from: Some(from_canonical.rel_posix),
         },
     ];
     let entry = FileEntry {
@@ -1576,7 +1601,7 @@ fn rename_folder_under_lock(
     state: &AppState,
     from: &path_guard::ResolvedPath,
     to: &path_guard::ResolvedPath,
-) -> Result<(FileEntry, Vec<WorkspaceFileChange>), PathError> {
+) -> Result<(FileEntry, String, Vec<WorkspaceFileChange>), PathError> {
     if is_descendant_path(&from.rel_posix, &to.rel_posix) {
         return Err(PathError::Invalid(format!(
             "cannot move folder `{}` into itself",
@@ -1686,11 +1711,13 @@ fn rename_folder_under_lock(
             path: dir.rel_posix.clone(),
             kind: FileChangeKind::Removed,
             version: None,
+            renamed_from: None,
         });
         changes.push(WorkspaceFileChange {
             path: map_prefix(&dir.rel_posix, &to_canonical.rel_posix),
             kind: FileChangeKind::Created,
             version: None,
+            renamed_from: Some(dir.rel_posix.clone()),
         });
         for file in &dir.files {
             if !file.is_editable {
@@ -1700,11 +1727,13 @@ fn rename_folder_under_lock(
                 path: file.rel_posix.clone(),
                 kind: FileChangeKind::Removed,
                 version: None,
+                renamed_from: None,
             });
             changes.push(WorkspaceFileChange {
                 path: map_prefix(&file.rel_posix, &to_canonical.rel_posix),
                 kind: FileChangeKind::Created,
                 version: editable_versions.get(&file.rel_posix).cloned().flatten(),
+                renamed_from: Some(file.rel_posix.clone()),
             });
         }
     }
@@ -1725,7 +1754,7 @@ fn rename_folder_under_lock(
         version: None,
         probed: None,
     };
-    Ok((entry, changes))
+    Ok((entry, from_canonical.rel_posix, changes))
 }
 
 /// `DELETE /api/file?path=` (M4-16) — deletes a `.dsnb`/`.ds` file or safe folder (two-phase
@@ -1813,6 +1842,7 @@ pub(crate) async fn delete_file(
                             path: path.clone(),
                             kind: FileChangeKind::Removed,
                             version: None,
+                            renamed_from: None,
                         })
                         .collect();
                     broadcast_server_changes(&state_clone, changes, origin_client_id);
@@ -1829,6 +1859,7 @@ pub(crate) async fn delete_file(
                             path: path.clone(),
                             kind: FileChangeKind::Removed,
                             version: None,
+                            renamed_from: None,
                         })
                         .collect();
                     broadcast_server_changes(&state_clone, changes, origin_client_id);
@@ -1899,6 +1930,7 @@ pub(crate) async fn delete_file(
                     path: canonical.rel_posix.clone(),
                     kind: FileChangeKind::Removed,
                     version: None,
+                    renamed_from: None,
                 }],
                 origin_client_id,
             );

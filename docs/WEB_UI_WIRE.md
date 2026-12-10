@@ -447,9 +447,11 @@ externally. The server automatically invalidates `Session`'s schema cache before
 {
   "type": "workspaceChanged",
   "changes": [
-    { "path": "notebooks/sales.dsnb", "kind": "modified", "version": "v1:1706659200.000000000:..." },
-    { "path": "data/new.csv",         "kind": "created" },
-    { "path": "old.ds",               "kind": "removed" }
+    { "path": "notebooks/revenue.dsnb", "kind": "created", "version": "v1:1706659200.000000000:...", "renamedFrom": "notebooks/draft.dsnb" },
+    { "path": "notebooks/draft.dsnb",   "kind": "removed" },
+    { "path": "notebooks/sales.dsnb",   "kind": "modified", "version": "v1:1706659200.000000000:..." },
+    { "path": "data/new.csv",           "kind": "created" },
+    { "path": "old.ds",                 "kind": "removed" }
   ]
 }
 ```
@@ -462,10 +464,18 @@ externally. The server automatically invalidates `Session`'s schema cache before
     the UI to detect whether an open file actually changed on disk; omitted for data files, binary
     files, read-only hidden/clutter or Unix-executable text files, oversized files, and macOS
     dataless files (D-071).
+  - `renamedFrom` *(optional)*: present on `created` entries emitted by a server-initiated
+    `PATCH /api/file` rename of a file or folder (including nested directories and editable files
+    inside a renamed folder), carrying the entry's previous workspace-relative POSIX path so other
+    open browser windows remap matching open tabs, save queues, and expanded folders instead of
+    marking them deleted on disk (M4-37). Omitted for external OS watcher events and non-rename
+    mutations.
 - `rescan` *(optional boolean, omitted when `false`)*: `true` when the OS watcher overflowed, a
   server mutation affected more than `256` paths (e.g. a large folder rename or delete), or a slow
   WebSocket client lagged past the broadcast buffer; clients should refresh their file tree and
-  re-check open files.
+  re-check open files. When a large server folder rename sets `rescan: true`, `changes` still
+  carries the top-level folder rename pair (`removed` old folder + `created` new folder with
+  `renamedFrom`) so receiving windows remap nested open tabs before rescanning.
 - **Per-client server-mutation suppression (M4-35):** OS file-watcher events caused by `PUT /api/file`,
   `POST /api/file`, `POST /api/dir`, `PATCH /api/file`, and `DELETE /api/file` (temporary
   `.ds-tmp-*` files, parent directory metadata updates, saved/renamed files whose on-disk `version`

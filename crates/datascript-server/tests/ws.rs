@@ -2815,21 +2815,25 @@ async fn m4_35_multi_window_broadcasts_mutations_to_other_clients_only() {
     .await
     .pop()
     .unwrap();
-    let mv_summary: Vec<(&str, FileChangeKind)> = ev_mv_file
+    let mv_summary: Vec<(&str, FileChangeKind, Option<&str>)> = ev_mv_file
         .changes
         .iter()
-        .map(|c| (c.path.as_str(), c.kind))
+        .map(|c| (c.path.as_str(), c.kind, c.renamed_from.as_deref()))
         .collect();
     assert_eq!(
         mv_summary,
         vec![
-            ("shared_dir/draft.dsnb", FileChangeKind::Removed),
-            ("shared_dir/final.dsnb", FileChangeKind::Created),
+            ("shared_dir/draft.dsnb", FileChangeKind::Removed, None),
+            (
+                "shared_dir/final.dsnb",
+                FileChangeKind::Created,
+                Some("shared_dir/draft.dsnb")
+            ),
         ]
     );
 
     // 5. Window A renames the folder -> Window B receives old folder + nested file removed and
-    //    new folder + nested file created.
+    //    new folder + nested file created with `renamedFrom` provenance.
     let mv_dir = client
         .patch(server.url("/api/file"))
         .header(ORIGIN, &origin)
@@ -2846,18 +2850,22 @@ async fn m4_35_multi_window_broadcasts_mutations_to_other_clients_only() {
     .await
     .pop()
     .unwrap();
-    let dir_mv_summary: Vec<(&str, FileChangeKind)> = ev_mv_dir
+    let dir_mv_summary: Vec<(&str, FileChangeKind, Option<&str>)> = ev_mv_dir
         .changes
         .iter()
-        .map(|c| (c.path.as_str(), c.kind))
+        .map(|c| (c.path.as_str(), c.kind, c.renamed_from.as_deref()))
         .collect();
     assert_eq!(
         dir_mv_summary,
         vec![
-            ("moved_dir", FileChangeKind::Created),
-            ("moved_dir/final.dsnb", FileChangeKind::Created),
-            ("shared_dir", FileChangeKind::Removed),
-            ("shared_dir/final.dsnb", FileChangeKind::Removed),
+            ("moved_dir", FileChangeKind::Created, Some("shared_dir")),
+            (
+                "moved_dir/final.dsnb",
+                FileChangeKind::Created,
+                Some("shared_dir/final.dsnb")
+            ),
+            ("shared_dir", FileChangeKind::Removed, None),
+            ("shared_dir/final.dsnb", FileChangeKind::Removed, None),
         ]
     );
 
@@ -3003,6 +3011,154 @@ async fn m4_35_headerless_mutation_broadcasts_to_unnamed_ws_client() {
     assert_eq!(ev.changes.len(), 1);
     assert_eq!(ev.changes[0].path, "script_target.dsnb");
     assert_eq!(ev.changes[0].kind, FileChangeKind::Removed);
+    assert_eq!(ev.changes[0].renamed_from, None);
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn m4_37_patch_file_emits_rename_provenance_for_nested_and_large_folder_renames() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("workspace");
+    std::fs::create_dir_all(root.join("reports/q4")).unwrap();
+    std::fs::write(root.join("reports/q4/sales.dsnb"), "```ds\nprint 1\n```\n").unwrap();
+
+    // Populate a large folder (> 128 editable files -> > 256 total removed+created paths) so
+    // renaming it exercises the `rescan: true` top-level folder provenance fallback.
+    std::fs::create_dir_all(root.join("big_dir")).unwrap();
+    for i in 0..135 {
+        std::fs::write(
+            root.join(format!("big_dir/nb_{i:03}.dsnb")),
+            "```ds\nprint 1\n```\n",
+        )
+        .unwrap();
+    }
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, client) = server.sign_in().await;
+    let origin = server.origin();
+
+    let mut ws_a = server
+        .connect_ws_with_client_id(Some(&cookie), Some(&origin), Some("win-a"))
+        .await
+        .expect("connect ws_a");
+    let mut ws_b = server
+        .connect_ws_with_client_id(Some(&cookie), Some(&origin), Some("win-b"))
+        .await
+        .expect("connect ws_b");
+
+    // 1. Nested folder rename emits `renamedFrom` on the folder, nested subfolder, and editable file.
+    let mv_nested = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, "win-a")
+        .json(&json!({ "from": "reports", "to": "archive_reports" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mv_nested.status(), StatusCode::OK);
+
+    let ev_nested = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.changes.iter().any(|c| c.path == "archive_reports")
+    })
+    .await
+    .pop()
+    .unwrap();
+    assert!(!ev_nested.rescan);
+    let nested_summary: Vec<(&str, FileChangeKind, Option<&str>, bool)> = ev_nested
+        .changes
+        .iter()
+        .map(|c| {
+            (
+                c.path.as_str(),
+                c.kind,
+                c.renamed_from.as_deref(),
+                c.version.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        nested_summary,
+        vec![
+            (
+                "archive_reports",
+                FileChangeKind::Created,
+                Some("reports"),
+                false
+            ),
+            (
+                "archive_reports/q4",
+                FileChangeKind::Created,
+                Some("reports/q4"),
+                false
+            ),
+            (
+                "archive_reports/q4/sales.dsnb",
+                FileChangeKind::Created,
+                Some("reports/q4/sales.dsnb"),
+                true
+            ),
+            ("reports", FileChangeKind::Removed, None, false),
+            ("reports/q4", FileChangeKind::Removed, None, false),
+            (
+                "reports/q4/sales.dsnb",
+                FileChangeKind::Removed,
+                None,
+                false
+            ),
+        ]
+    );
+
+    // 2. Large folder rename (> 256 paths) sets `rescan: true` while preserving top-level folder
+    //    provenance so other windows can remap open tabs before rescanning.
+    let mv_big = client
+        .patch(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, "win-a")
+        .json(&json!({ "from": "big_dir", "to": "renamed_big_dir" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mv_big.status(), StatusCode::OK);
+
+    let ev_big = recv_workspace_change_matching(&mut ws_b, Duration::from_secs(3), |ev| {
+        ev.rescan && ev.changes.iter().any(|c| c.path == "renamed_big_dir")
+    })
+    .await
+    .pop()
+    .unwrap();
+    assert!(ev_big.rescan);
+    let big_summary: Vec<(&str, FileChangeKind, Option<&str>)> = ev_big
+        .changes
+        .iter()
+        .map(|c| (c.path.as_str(), c.kind, c.renamed_from.as_deref()))
+        .collect();
+    assert_eq!(
+        big_summary,
+        vec![
+            ("big_dir", FileChangeKind::Removed, None),
+            ("renamed_big_dir", FileChangeKind::Created, Some("big_dir")),
+        ]
+    );
+
+    // Verify originating client `ws_a` stays suppressed for its own large folder rename.
+    let mut saw_own = false;
+    while let Ok(Some(Ok(msg))) =
+        tokio::time::timeout(Duration::from_millis(250), ws_a.next()).await
+    {
+        if let tokio_tungstenite::tungstenite::Message::Text(txt) = msg
+            && let Ok(WsServerMessage::WorkspaceChanged(ev)) = serde_json::from_str(&txt)
+            && ev.changes.iter().any(|c| {
+                c.path == "archive_reports" || c.path == "renamed_big_dir" || c.path == "big_dir"
+            })
+        {
+            saw_own = true;
+        }
+    }
+    assert!(
+        !saw_own,
+        "originating client ws_a must not receive its own folder renames"
+    );
 
     server.stop().await;
 }

@@ -1166,25 +1166,154 @@ pub(crate) fn verify_rename_dest_absent(
     }
 }
 
-/// Returns whether `from` and `to` differ only in letter case and resolve to the exact same
-/// canonical path on disk (which happens for case-only renames on case-insensitive filesystems such
-/// as macOS APFS and Windows NTFS, and never for two distinct entries on case-sensitive volumes).
+/// On-disk identity of a non-symlink filesystem entry (M4-37).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    /// Device ID (`st_dev` on Unix) or volume serial number (`dwVolumeSerialNumber` on Windows).
+    volume: u64,
+    /// Inode (`st_ino` on Unix) or 64-bit file index (`nFileIndexHigh`/`nFileIndexLow` on Windows).
+    file_id: u64,
+    /// `true` for directories or regular files with a single link (`nlink == 1`), so two distinct
+    /// workspace paths resolving to this identity cannot be separate hard links and must be
+    /// filesystem-equivalent spellings (case-folded names or macOS APFS NFC/NFD normalization).
+    single_link_or_dir: bool,
+}
+
+fn is_case_only_same_identity(
+    from_id: FileIdentity,
+    to_id: FileIdentity,
+    from_rel: &str,
+    to_rel: &str,
+) -> bool {
+    if from_rel == to_rel {
+        return false;
+    }
+    if from_id.volume != to_id.volume || from_id.file_id != to_id.file_id {
+        return false;
+    }
+    if from_id.single_link_or_dir {
+        return true;
+    }
+    // Regular file with `nlink > 1`: require case-folding equality so two distinct hard links
+    // (`a.dsnb` and `b.dsnb`) are not misclassified as a case-only rename while a case-only rename
+    // of a file that happens to have another hard link elsewhere still gets the clearer error.
+    from_rel.to_lowercase() == to_rel.to_lowercase()
+}
+
+#[cfg(unix)]
+fn read_file_identities_nofollow(
+    from_full: &Path,
+    to_full: &Path,
+) -> Option<(FileIdentity, FileIdentity)> {
+    use std::os::unix::fs::MetadataExt;
+    let from_meta = std::fs::symlink_metadata(from_full).ok()?;
+    let to_meta = std::fs::symlink_metadata(to_full).ok()?;
+    if is_symlink_or_reparse(&from_meta) || is_symlink_or_reparse(&to_meta) {
+        return None;
+    }
+    Some((
+        FileIdentity {
+            volume: from_meta.dev(),
+            file_id: from_meta.ino(),
+            single_link_or_dir: from_meta.is_dir() || from_meta.nlink() == 1,
+        },
+        FileIdentity {
+            volume: to_meta.dev(),
+            file_id: to_meta.ino(),
+            single_link_or_dir: to_meta.is_dir() || to_meta.nlink() == 1,
+        },
+    ))
+}
+
+#[cfg(windows)]
+fn read_file_identities_nofollow(
+    from_full: &Path,
+    to_full: &Path,
+) -> Option<(FileIdentity, FileIdentity)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        GetFileInformationByHandle,
+    };
+
+    let open_handle = |path: &Path| {
+        OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .ok()
+    };
+    // Keep both handles open concurrently so the OS cannot recycle a file index between queries.
+    let from_file = open_handle(from_full)?;
+    let to_file = open_handle(to_full)?;
+
+    let query_info = |file: &File| -> Option<FileIdentity> {
+        // SAFETY: `BY_HANDLE_FILE_INFORMATION` is a plain Win32 C struct of integer fields where
+        // all-zeros is valid, and `file.as_raw_handle()` is a valid open handle owned by `file`
+        // for the duration of the `GetFileInformationByHandle` call.
+        #[expect(unsafe_code)]
+        let (ok, info) = unsafe {
+            let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            let ok = GetFileInformationByHandle(file.as_raw_handle(), &raw mut info);
+            (ok, info)
+        };
+        if ok == 0 || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+            return None;
+        }
+        let file_id = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        if info.dwVolumeSerialNumber == 0 && file_id == 0 {
+            return None;
+        }
+        let is_dir = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+        Some(FileIdentity {
+            volume: u64::from(info.dwVolumeSerialNumber),
+            file_id,
+            single_link_or_dir: is_dir || info.nNumberOfLinks == 1,
+        })
+    };
+
+    let from_id = query_info(&from_file)?;
+    let to_id = query_info(&to_file)?;
+    drop((from_file, to_file));
+    Some((from_id, to_id))
+}
+
+/// Returns whether `from` and `to` are different path spellings that resolve to the exact same
+/// on-disk entry (by `(dev, ino)` on Unix or volume serial + file index on Windows), such as
+/// case-only renames on macOS APFS, Windows NTFS, or Linux ext4 casefold (`+F`) directories, as
+/// well as macOS APFS Unicode NFC/NFD normalization aliases, while returning `false` for two
+/// distinct entries on case-sensitive volumes or distinct hard links (M4-35, M4-37).
 pub(crate) fn is_case_only_same_entry(
     from_full: &Path,
     to_full: &Path,
     from_rel: &str,
     to_rel: &str,
 ) -> bool {
-    if from_rel == to_rel || from_rel.to_lowercase() != to_rel.to_lowercase() {
+    if from_rel == to_rel {
         return false;
     }
-    let Ok(from_canon) = std::fs::canonicalize(from_full) else {
-        return false;
-    };
-    let Ok(to_canon) = std::fs::canonicalize(to_full) else {
-        return false;
-    };
-    from_canon == to_canon
+    #[cfg(any(unix, windows))]
+    {
+        let Some((from_id, to_id)) = read_file_identities_nofollow(from_full, to_full) else {
+            return false;
+        };
+        is_case_only_same_identity(from_id, to_id, from_rel, to_rel)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        if from_rel.to_lowercase() != to_rel.to_lowercase() {
+            return false;
+        }
+        let Ok(from_canon) = std::fs::canonicalize(from_full) else {
+            return false;
+        };
+        let Ok(to_canon) = std::fs::canonicalize(to_full) else {
+            return false;
+        };
+        from_canon == to_canon
+    }
 }
 
 /// Formats the user-facing error message when a case-only rename cannot run directly under atomic
@@ -1921,6 +2050,181 @@ mod tests {
             match err {
                 PathError::AlreadyExists(text) => {
                     assert_eq!(text, "destination `Sales.dsnb` already exists");
+                }
+                other => panic!("expected AlreadyExists, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn file_identity_case_only_check_handles_hard_links_symlinks_dirs_and_unicode_normalization() {
+        // 1. Pure file-identity rules (deterministic across all platforms/filesystems, including
+        //    Linux ext4 casefold `+F` and macOS APFS NFC/NFD normalization).
+        let single_a = FileIdentity {
+            volume: 1,
+            file_id: 100,
+            single_link_or_dir: true,
+        };
+        let single_b = FileIdentity {
+            volume: 1,
+            file_id: 200,
+            single_link_or_dir: true,
+        };
+        let other_vol = FileIdentity {
+            volume: 2,
+            file_id: 100,
+            single_link_or_dir: true,
+        };
+        let hard_linked = FileIdentity {
+            volume: 1,
+            file_id: 100,
+            single_link_or_dir: false,
+        };
+
+        // Same file identity, single link/dir: case-only and NFC/NFD aliases both match.
+        assert!(is_case_only_same_identity(
+            single_a,
+            single_a,
+            "sales.dsnb",
+            "Sales.dsnb"
+        ));
+        assert!(is_case_only_same_identity(
+            single_a,
+            single_a,
+            "caf\u{00e9}.dsnb",
+            "cafe\u{0301}.dsnb"
+        ));
+        assert!(is_case_only_same_identity(
+            single_a,
+            single_a,
+            "reports/caf\u{00e9}.dsnb",
+            "Reports/cafe\u{0301}.dsnb"
+        ));
+        // Identical path string is never a case-only rename.
+        assert!(!is_case_only_same_identity(
+            single_a,
+            single_a,
+            "sales.dsnb",
+            "sales.dsnb"
+        ));
+        // Distinct file IDs or volumes are never the same entry even when names differ only in case.
+        assert!(!is_case_only_same_identity(
+            single_a,
+            single_b,
+            "sales.dsnb",
+            "Sales.dsnb"
+        ));
+        assert!(!is_case_only_same_identity(
+            single_a,
+            other_vol,
+            "sales.dsnb",
+            "Sales.dsnb"
+        ));
+        // Hard-linked regular files (`nlink > 1`): distinct names are NOT case-only aliases, while
+        // a case-only rename of a file that happens to have another hard link elsewhere still is.
+        assert!(!is_case_only_same_identity(
+            hard_linked,
+            hard_linked,
+            "a.dsnb",
+            "b.dsnb"
+        ));
+        assert!(is_case_only_same_identity(
+            hard_linked,
+            hard_linked,
+            "sales.dsnb",
+            "Sales.dsnb"
+        ));
+
+        // 2. Real filesystem checks.
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
+
+        // Two distinct hard links with different names must return `false` and the generic
+        // destination-already-exists conflict.
+        std::fs::write(root.join("alpha.dsnb"), "# alpha\n").unwrap();
+        std::fs::hard_link(root.join("alpha.dsnb"), root.join("beta.dsnb")).unwrap();
+        let alpha = parse_workspace_path(&root, "alpha.dsnb", false).unwrap();
+        let beta = parse_workspace_path(&root, "beta.dsnb", false).unwrap();
+        assert!(!is_case_only_same_entry(
+            &alpha.full_path,
+            &beta.full_path,
+            &alpha.rel_posix,
+            &beta.rel_posix,
+        ));
+        match verify_rename_dest_absent(&alpha, &beta).unwrap_err() {
+            PathError::AlreadyExists(msg) => {
+                assert_eq!(msg, "destination `beta.dsnb` already exists");
+            }
+            other => panic!("expected AlreadyExists, got {other:?}"),
+        }
+
+        // Case-insensitive filesystem checks for directories (`nlink >= 2`) and hard-linked files.
+        let is_case_insensitive = std::fs::symlink_metadata(root.join("Alpha.dsnb")).is_ok();
+        if is_case_insensitive {
+            let alpha_upper = parse_workspace_path(&root, "Alpha.dsnb", false).unwrap();
+            assert!(is_case_only_same_entry(
+                &alpha.full_path,
+                &alpha_upper.full_path,
+                &alpha.rel_posix,
+                &alpha_upper.rel_posix,
+            ));
+
+            std::fs::create_dir(root.join("reports")).unwrap();
+            let reports_from = parse_workspace_path(&root, "reports", false).unwrap();
+            let reports_to = parse_workspace_path(&root, "Reports", false).unwrap();
+            assert!(is_case_only_same_entry(
+                &reports_from.full_path,
+                &reports_to.full_path,
+                &reports_from.rel_posix,
+                &reports_to.rel_posix,
+            ));
+        }
+
+        // Symlinks are never treated as the same on-disk entry (`read_file_identities_nofollow`).
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("alpha.dsnb"), root.join("link.dsnb")).unwrap();
+            let link = parse_workspace_path(&root, "link.dsnb", false).unwrap();
+            assert!(!is_case_only_same_entry(
+                &alpha.full_path,
+                &link.full_path,
+                &alpha.rel_posix,
+                &link.rel_posix,
+            ));
+        }
+
+        // Unicode NFC vs NFD normalization check (probed at runtime for macOS APFS vs Linux ext4).
+        let nfc_name = "caf\u{00e9}.dsnb";
+        let nfd_name = "cafe\u{0301}.dsnb";
+        std::fs::write(root.join(nfc_name), "# cafe\n").unwrap();
+        let nfc = parse_workspace_path(&root, nfc_name, false).unwrap();
+        let nfd = parse_workspace_path(&root, nfd_name, false).unwrap();
+        let is_norm_insensitive = std::fs::symlink_metadata(&nfd.full_path).is_ok();
+        if is_norm_insensitive {
+            assert!(is_case_only_same_entry(
+                &nfc.full_path,
+                &nfd.full_path,
+                &nfc.rel_posix,
+                &nfd.rel_posix,
+            ));
+            match verify_rename_dest_absent(&nfc, &nfd).unwrap_err() {
+                PathError::AlreadyExists(msg) => {
+                    assert!(msg.contains("intermediate name"), "{msg}");
+                }
+                other => panic!("expected AlreadyExists, got {other:?}"),
+            }
+        } else {
+            // Normalization-sensitive volume: distinct NFC and NFD files are distinct entries.
+            std::fs::write(&nfd.full_path, "# cafe nfd\n").unwrap();
+            assert!(!is_case_only_same_entry(
+                &nfc.full_path,
+                &nfd.full_path,
+                &nfc.rel_posix,
+                &nfd.rel_posix,
+            ));
+            match verify_rename_dest_absent(&nfc, &nfd).unwrap_err() {
+                PathError::AlreadyExists(msg) => {
+                    assert_eq!(msg, format!("destination `{nfd_name}` already exists"));
                 }
                 other => panic!("expected AlreadyExists, got {other:?}"),
             }

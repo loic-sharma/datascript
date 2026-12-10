@@ -322,6 +322,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     onInitialScanFinish: tree.onInitialScanFinish,
     syncReadOnlyTabFromDisk: tabsState.syncReadOnlyTabFromDisk,
     markReadOnlyTabRemoved: tabsState.markReadOnlyTabRemoved,
+    retargetTabsForRename: tabsState.retargetTabsForRename,
+    cancelTabRuns: execution.cancelTabRuns,
     onWorkspaceChanged: inspector.handleWorkspaceChanged,
   });
 

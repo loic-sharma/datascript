@@ -836,6 +836,8 @@ export function useWorkspaceTree({
     async (changes: readonly WorkspaceFileChange[]) => {
       const dirsToRefresh = new Set<string>();
       const removedPrefixes: string[] = [];
+      const renamePairs: Array<{ readonly from: string; readonly to: string }> =
+        [];
       const loaded = entriesByDirRef.current;
 
       for (const change of changes) {
@@ -859,6 +861,58 @@ export function useWorkspaceTree({
         }
         if (change.kind === "removed") {
           removedPrefixes.push(change.path);
+        } else if (
+          change.kind === "created" &&
+          typeof change.renamedFrom === "string" &&
+          change.renamedFrom.length > 0 &&
+          change.renamedFrom !== change.path
+        ) {
+          renamePairs.push({ from: change.renamedFrom, to: change.path });
+        }
+      }
+
+      // Remap expanded and cached directories when another window renames a folder so the File
+      // Explorer stays open and populated at the new path (M4-37).
+      if (renamePairs.length > 0) {
+        const mapRenamedDir = (dir: string): string | null => {
+          let best: { readonly from: string; readonly to: string } | undefined;
+          for (const pair of renamePairs) {
+            if (dir === pair.from || dir.startsWith(`${pair.from}/`)) {
+              if (!best || pair.from.length > best.from.length) {
+                best = pair;
+              }
+            }
+          }
+          if (!best) {
+            return null;
+          }
+          return dir === best.from
+            ? best.to
+            : `${best.to}${dir.slice(best.from.length)}`;
+        };
+
+        let expandedChanged = false;
+        const nextExpanded = new Set<string>();
+        for (const dir of expandedDirsRef.current) {
+          const mapped = mapRenamedDir(dir);
+          if (mapped !== null) {
+            expandedChanged = true;
+            nextExpanded.add(mapped);
+            dirsToRefresh.add(mapped);
+          } else {
+            nextExpanded.add(dir);
+          }
+        }
+        if (expandedChanged) {
+          expandedDirsRef.current = nextExpanded;
+          setExpandedDirs(nextExpanded);
+        }
+
+        for (const dir of Object.keys(loaded)) {
+          const mapped = mapRenamedDir(dir);
+          if (mapped !== null) {
+            dirsToRefresh.add(mapped);
+          }
         }
       }
 
