@@ -87,7 +87,7 @@ export async function requestTabClose(
     return;
   }
 
-  if (closing.autoSaveInitError) {
+  if (closing.autoSaveInitError || closing.unsavedReadOnlyEdits) {
     deps.setPendingDiscardTab({
       id: closing.id,
       title: closing.title,
@@ -178,7 +178,7 @@ export async function requestBatchCloseTabs(
       keptUnsavedCount += 1;
       continue;
     }
-    if (tab.autoSaveInitError) {
+    if (tab.autoSaveInitError || tab.unsavedReadOnlyEdits) {
       keptUnsavedCount += 1;
       continue;
     }
@@ -546,7 +546,8 @@ export function useOpenTabs({
       tabsRef.current.some(
         (tab) =>
           (tab.path === null && !isPristineScratchpad(tab)) ||
-          Boolean(tab.autoSaveInitError),
+          Boolean(tab.autoSaveInitError) ||
+          Boolean(tab.unsavedReadOnlyEdits),
       ),
     [],
   );
@@ -674,6 +675,7 @@ export function useOpenTabs({
                     loadError: null,
                     readOnly,
                     readOnlyReason,
+                    unsavedReadOnlyEdits: false,
                     scriptText: doc.text,
                     scriptEditorId: textEditorId,
                     ...(readOnly ? { saveState: null } : {}),
@@ -758,6 +760,7 @@ export function useOpenTabs({
         if (
           !latest ||
           latest.path !== expectedPath ||
+          latest.unsavedReadOnlyEdits ||
           (!latest.readOnly && !options?.allowWritable)
         ) {
           return;
@@ -791,7 +794,8 @@ export function useOpenTabs({
           }
           // File became read-only (e.g. `chmod +x` or parent folder renamed to a hidden path)
           // while the user has unsaved edits: flip to read-only and dispose the queue, keeping
-          // the user's text on screen and warning them so edits aren't lost silently on close.
+          // the user's text on screen, marking `unsavedReadOnlyEdits` for close/unload guards,
+          // and warning them so edits aren't lost silently.
           saveQueues.dispose(tabId);
           updateTabs((prev) =>
             prev.map((t) =>
@@ -802,6 +806,7 @@ export function useOpenTabs({
                     loadError: null,
                     readOnly: true,
                     readOnlyReason,
+                    unsavedReadOnlyEdits: true,
                     saveState: null,
                   }
                 : t,
@@ -877,6 +882,7 @@ export function useOpenTabs({
         if (
           !latest ||
           latest.path !== expectedPath ||
+          latest.unsavedReadOnlyEdits ||
           (!latest.readOnly && !options?.allowWritable) ||
           hasPendingWritableEdits(latest)
         ) {
@@ -1204,6 +1210,7 @@ export function useOpenTabs({
           tabId: string;
           nextPath: string;
           isText: boolean;
+          loading: boolean;
         }> = [];
         const prefix = `${oldPath}/`;
         updateTabs((prev) =>
@@ -1216,6 +1223,7 @@ export function useOpenTabs({
               tabId: tab.id,
               nextPath,
               isText: tab.kind === "text",
+              loading: tab.loading,
             });
             return { ...tab, path: nextPath };
           }),
@@ -1226,6 +1234,7 @@ export function useOpenTabs({
           saveQueues.retarget(op.tabId, op.nextPath);
           if (
             op.isText &&
+            !op.loading &&
             !saveQueues.get(op.tabId)?.getState().hasUnsavedChanges
           ) {
             void syncReadOnlyTabFromDisk(op.tabId, op.nextPath, {

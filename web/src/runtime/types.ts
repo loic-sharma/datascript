@@ -37,8 +37,8 @@ export interface FileEntry {
   version?: string;
   /**
    * Set to `false` when `GET /api/files` classified an unclassified file as `other` without
-   * probing its bytes (macOS `SF_DATALESS` cloud placeholder or beyond
-   * `MAX_TEXT_PROBES_PER_LISTING`, D-071); omitted otherwise.
+   * probing its bytes (macOS `SF_DATALESS` cloud placeholder, beyond
+   * `MAX_TEXT_PROBES_PER_LISTING`, or a probe I/O error, D-071); omitted otherwise.
    */
   probed?: boolean;
 }

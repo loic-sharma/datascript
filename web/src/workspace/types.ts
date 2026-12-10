@@ -42,6 +42,12 @@ export interface OpenTab {
   readonly readOnly?: boolean;
   /** Server-supplied reason why this tab is read-only; omitted when writable. */
   readonly readOnlyReason?: ReadOnlyReason;
+  /**
+   * True when a writable tab flipped to read-only while local edits were unsaved (e.g. `chmod +x`
+   * before debounce), so close and page-unload guards still warn before discarding the edits on
+   * screen even after the save queue is disposed.
+   */
+  readonly unsavedReadOnlyEdits?: boolean;
   /** Cells for `notebook` and `scratchpad` tabs. */
   readonly cells: readonly EditableCell[];
   /** Text content for single-editor tabs (`script` `.ds` files and plain `text` files). */

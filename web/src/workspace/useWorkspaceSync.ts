@@ -314,9 +314,11 @@ export function useWorkspaceSync({
         if (!queue) {
           continue;
         }
-        // When a clean writable text file loses its version hash on a modification event (e.g.
-        // `chmod +x` makes it executable on Unix, so watcher.rs skips hashing), re-sync metadata
-        // directly so the tab flips cleanly to read-only instead of showing a conflict banner.
+        // `watcher.rs` always includes `version` for normal writable text edits, and only omits it
+        // on `modified` when the file became non-writable/non-text (e.g. unsaved `chmod +x`,
+        // binary/invalid UTF-8 -> 422, oversized -> 413, or dataless). Re-syncing clean text tabs
+        // directly transitions them to read-only or `loadError` (for files previously saved in this
+        // session, `chmod +x` is suppressed by `has_last_written` and handled on 403 save failure).
         if (
           tab.kind === "text" &&
           match.kind !== "removed" &&

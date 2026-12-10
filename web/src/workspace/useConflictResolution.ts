@@ -86,6 +86,7 @@ export async function reloadTabFromDisk(
                 ...t,
                 readOnly: isReadOnly,
                 readOnlyReason,
+                unsavedReadOnlyEdits: false,
                 scriptText: freshDoc.text,
                 scriptEditorId: freshScriptEditorId,
                 ...(isReadOnly ? { saveState: null } : {}),
@@ -231,6 +232,7 @@ export async function retryTabSave(
                 ...t,
                 readOnly: true,
                 readOnlyReason: fresh.readOnlyReason,
+                unsavedReadOnlyEdits: true,
                 autoSaveInitError: null,
                 saveState: null,
               }

@@ -1346,8 +1346,8 @@ through `/api/file` so the web UI can edit them in tabs (M4-26, M4-27):
     files are probed per listing (`MAX_TEXT_PROBES_PER_LISTING`); directories, `.dsnb`/`.ds`, and
     data files do not consume this budget. Visible unclassified files are probed before hidden
     files so toggling `includeHidden=true` can never change the classification of a visible file
-    (even though dotfiles sort first). Any unclassified files past the cap are classified as
-    `other` with `probed: false` without opening them (probed entries omit `probed`). When a user
+    (even though dotfiles sort first). Any unclassified files past the cap (or that hit a probe I/O
+    error) are classified as `other` with `probed: false` (probed entries omit `probed`). When a user
     clicks an unprobed `other` entry (`probed: false`) in the File Explorer, the UI calls
     `GET /api/file` on demand (materializing dataless files and opening valid UTF-8 text files, or
     surfacing `422` without opening an editor if binary; M4-26, extended to Markdown by M4-27),

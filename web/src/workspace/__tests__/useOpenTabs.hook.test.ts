@@ -1584,6 +1584,7 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     );
     expect(result.current.activeTab.readOnly).toBe(true);
     expect(result.current.activeTab.readOnlyReason).toBe("executable");
+    expect(result.current.activeTab.unsavedReadOnlyEdits).toBe(true);
     expect(result.current.activeTab.saveState).toBeNull();
     expect(result.current.saveQueues.has(tabId)).toBe(false);
     expect(result.current.activeTab.scriptText).toBe("echo edited\n");
@@ -1591,5 +1592,94 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       "run.sh is now read-only on disk; your unsaved edits could not be saved. Copy them before closing.",
       "error",
     );
+
+    // 3. Closing the tab after flipping to read-only with unsaved edits prompts before discarding,
+    //    and batch-closing other/unpinned tabs keeps it open instead of silently dropping edits.
+    await act(async () => {
+      await result.current.handleCloseTab(tabId);
+    });
+    expect(result.current.pendingDiscardTab).toEqual({
+      id: tabId,
+      title: "run.sh",
+      reason: "error",
+    });
+    expect(result.current.tabs.some((t) => t.id === tabId)).toBe(true);
+
+    act(() => {
+      result.current.cancelDiscardTab();
+    });
+    await act(async () => {
+      await result.current.handleCloseUnpinnedTabs();
+    });
+    expect(result.current.tabs.some((t) => t.id === tabId)).toBe(true);
+
+    // Confirming discard closes the tab cleanly.
+    await act(async () => {
+      await result.current.handleCloseTab(tabId);
+    });
+    act(() => {
+      result.current.confirmDiscardTab();
+    });
+    expect(result.current.tabs.some((t) => t.id === tabId)).toBe(false);
+  });
+
+  it("skips still-loading text tabs during directory rename so initial open does not get stuck loading", async () => {
+    let resolveOpen!: (doc: FileDocument) => void;
+    const readFile = vi.fn(
+      () =>
+        new Promise<FileDocument>((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+    const onFileOpened = vi.fn();
+    const runtime = createMockRuntime({ readFile });
+    const { result } = renderHook(
+      () =>
+        useOpenTabs({
+          runtime,
+          showToast: vi.fn(),
+          onFileOpened,
+        }),
+      { reactStrictMode: true },
+    );
+
+    // 1. Start opening `docs/notes.txt` (still `loading: true`).
+    act(() => {
+      result.current.handleOpenFile({
+        name: "notes.txt",
+        path: "docs/notes.txt",
+        kind: "text",
+        isHidden: false,
+      });
+    });
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(result.current.activeTab.loading).toBe(true);
+
+    // 2. Directory rename while still loading must NOT trigger `syncReadOnlyTabFromDisk`
+    //    (which would bump `loadGenByTabRef` and leave the tab stuck `loading: true`).
+    act(() => {
+      result.current.retargetTabsForRename("docs", {
+        name: "notes-dir",
+        path: "notes-dir",
+        kind: "directory",
+        isHidden: false,
+      });
+    });
+    expect(readFile).toHaveBeenCalledTimes(1);
+
+    // 3. Initial open resolves cleanly, clears `loading`, replaces pristine Scratchpad, and notifies `onFileOpened`.
+    await act(async () => {
+      resolveOpen({
+        kind: "text",
+        path: "notes-dir/notes.txt",
+        version: "v1",
+        text: "hello\n",
+      });
+      await Promise.resolve();
+    });
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.loading).toBe(false);
+    expect(result.current.activeTab.scriptText).toBe("hello\n");
+    expect(onFileOpened).toHaveBeenCalledWith("notes-dir/notes.txt");
   });
 });

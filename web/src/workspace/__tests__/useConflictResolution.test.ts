@@ -749,6 +749,7 @@ describe("retryTabSave", () => {
     expect(dispose).toHaveBeenCalledWith("tab-1");
     expect(tabs[0]!.readOnly).toBe(true);
     expect(tabs[0]!.readOnlyReason).toBe("executable");
+    expect(tabs[0]!.unsavedReadOnlyEdits).toBe(true);
     expect(tabs[0]!.autoSaveInitError).toBeNull();
     expect(tabs[0]!.saveState).toBeNull();
     expect(showToast).toHaveBeenCalledWith(

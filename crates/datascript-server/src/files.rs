@@ -102,8 +102,8 @@ pub struct FileEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// Set to `false` when `GET /api/files` classified an unclassified regular file as `other`
-    /// without probing its bytes (macOS `SF_DATALESS` cloud placeholder or beyond
-    /// `MAX_TEXT_PROBES_PER_LISTING`, D-071); omitted otherwise.
+    /// without probing its bytes (macOS `SF_DATALESS` cloud placeholder, beyond
+    /// `MAX_TEXT_PROBES_PER_LISTING`, or a probe I/O error, D-071); omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probed: Option<bool>,
 }
