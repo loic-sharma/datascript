@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DataScript desktop: welcome window mock</title>
+<meta name="claude:search" content="Static design mock of the DataScript desktop app's welcome window: a launcher with an Open folder button and a list of recent workspace folders. Switch between six states (first launch, recent list, missing folder, large-folder warning, opening, error), light and dark themes, and macOS or Windows. Notes beside the window list what each state decides and the open questions.">
+<!--
+  Static design mock for the desktop app's welcome window (M8-05). Not production code.
+  Uses the tokens and components of index.html / ../DESIGN.md unchanged; only the window frame,
+  the recent-workspace rows and the notes panel are new.
+  URL hash: #state=first|recent|missing|large|opening|error&theme=dark|light&os=mac|win&clean
+  Keys: 1–6 switch state, t theme, o OS, h hide the mock bar and notes (for screenshots).
+-->
+<style>
+/* Latin subsets only: this page has no other scripts. Same files as index.html (SIL OFL 1.1). */
+@font-face { font-family: "Inter"; src: url("fonts/inter-latin-ext.woff2") format("woff2"); font-weight: 100 900; font-display: swap; unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: "Inter"; src: url("fonts/inter-latin.woff2") format("woff2"); font-weight: 100 900; font-display: swap; unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/jetbrains-mono-latin-ext.woff2") format("woff2"); font-weight: 100 800; font-display: swap; unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/jetbrains-mono-latin.woff2") format("woff2"); font-weight: 100 800; font-display: swap; unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+
+/* ───────────── Tokens (copied from index.html; DESIGN.md §2–4) ───────────── */
+:root {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-features: "cv11", "ss01";
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px; --sp-10: 40px; --sp-12: 48px;
+  --h-topbar: 40px; --h-control: 28px; --h-control-sm: 24px;
+  --r-sm: 4px; --r-md: 6px; --r-lg: 8px;
+  --bw: 1px;
+  --dur-fast: 100ms; --ease-out: cubic-bezier(0.2, 0, 0, 1);
+}
+[data-theme="dark"] {
+  --surface-sunken: #181817; --surface-base: #1e1e1d; --surface-raised: #242423; --surface-overlay: #2b2b2a; --surface-banner: #242423;
+  --fill-hover: rgba(255,255,255,0.05); --fill-selected: rgba(255,255,255,0.09); --fill-pressed: rgba(255,255,255,0.13);
+  --border-subtle: #2a2a29; --border-default: #353533; --border-strong: #4b4b48;
+  --text-primary: #e6e4df; --text-secondary: #b4b1ab; --text-tertiary: #96938d; --text-disabled: #5f5d59; --text-on-accent: #ffffff;
+  --accent: #7d7cf0; --accent-hover: #6765dd; --accent-strong: #5b59d6; --accent-fill: rgba(125,124,240,0.16);
+  --error: #f07a71; --error-fill: rgba(240,122,113,0.10); --warning: #e0a94f; --warning-fill: rgba(224,169,79,0.10);
+  --shadow-overlay: 0 8px 24px -6px rgba(0,0,0,0.55); --scrim: rgba(0,0,0,0.45);
+  --desk: #121211; --window-shadow: 0 24px 64px -12px rgba(0,0,0,0.7);
+  color-scheme: dark;
+}
+[data-theme="light"] {
+  --surface-sunken: #f3f2ef; --surface-base: #fafaf8; --surface-raised: #ffffff; --surface-overlay: #ffffff; --surface-banner: #f3f2ef;
+  --fill-hover: rgba(0,0,0,0.045); --fill-selected: rgba(0,0,0,0.08); --fill-pressed: rgba(0,0,0,0.11);
+  --border-subtle: #ebe9e5; --border-default: #dcd9d3; --border-strong: #bcb8b0;
+  --text-primary: #1c1b19; --text-secondary: #55524c; --text-tertiary: #6c6963; --text-disabled: #a9a59e; --text-on-accent: #ffffff;
+  --accent: #4f4cc9; --accent-hover: #403db0; --accent-strong: #4f4cc9; --accent-fill: rgba(79,76,201,0.10);
+  --error: #c0392f; --error-fill: rgba(192,57,47,0.07); --warning: #8c5d00; --warning-fill: rgba(176,118,0,0.09);
+  --shadow-overlay: 0 8px 24px -6px rgba(30,28,24,0.16); --scrim: rgba(28,27,25,0.20);
+  --desk: #e4e2dd; --window-shadow: 0 24px 64px -12px rgba(30,28,24,0.28);
+  color-scheme: light;
+}
+
+/* ───────────── Base + shared components (as in index.html) ───────────── */
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body {
+  background: var(--desk); color: var(--text-primary);
+  font: 400 13px/20px var(--font-sans); -webkit-font-smoothing: antialiased; font-feature-settings: var(--font-features);
+}
+.mono { font-family: var(--font-mono); font-feature-settings: "calt" 0; }
+.tnum { font-variant-numeric: tabular-nums; }
+button { font: inherit; color: inherit; }
+.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.i-12 { width: 12px; height: 12px; stroke-width: 1.75; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.btn {
+  height: var(--h-control); padding: 0 var(--sp-3); display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2);
+  border-radius: var(--r-sm); border: var(--bw) solid transparent; background: none; cursor: default;
+  font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--text-primary);
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.btn-primary { background: var(--accent-strong); color: var(--text-on-accent); }
+.btn-primary:hover { background: var(--accent-hover); }
+.btn-secondary { background: var(--surface-raised); border-color: var(--border-default); }
+.btn-secondary:hover { background: var(--surface-overlay); border-color: var(--border-strong); }
+.btn-ghost { color: var(--text-secondary); }
+.btn-ghost:hover { background: var(--fill-hover); color: var(--text-primary); }
+.btn:disabled { color: var(--text-disabled); background: transparent; border-color: var(--border-subtle); }
+.btn-sm { height: var(--h-control-sm); padding: 0 var(--sp-2); font-size: 12px; gap: 6px; }
+.ibtn {
+  width: var(--h-control-sm); height: var(--h-control-sm); display: inline-grid; place-items: center; flex: none;
+  border: 0; border-radius: var(--r-sm); background: none; color: var(--text-tertiary); padding: 0;
+}
+.ibtn:hover { background: var(--fill-hover); color: var(--text-primary); }
+.kbd {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px;
+  font: 500 11px/16px var(--font-sans); color: var(--text-secondary);
+  border: var(--bw) solid var(--border-default); border-bottom-width: 2px; border-radius: var(--r-sm); background: var(--surface-raised);
+}
+.hint { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-tertiary); white-space: nowrap; }
+.label-caps { font: 600 11px/16px var(--font-sans); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-tertiary); }
+.pill { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: var(--r-sm); font: 500 11px/16px var(--font-sans); white-space: nowrap; }
+.pill-warning { color: var(--warning); background: var(--warning-fill); }
+.tooltip { display: inline-flex; align-items: center; gap: var(--sp-2); padding: 4px 8px; font-size: 12px; line-height: 16px; border-radius: var(--r-sm); background: var(--surface-overlay); border: var(--bw) solid var(--border-default); box-shadow: var(--shadow-overlay); color: var(--text-primary); white-space: nowrap; }
+.overlay { background: var(--surface-overlay); border: var(--bw) solid var(--border-default); border-radius: var(--r-lg); box-shadow: var(--shadow-overlay); }
+.banner { position: relative; overflow: hidden; display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-4); border: var(--bw) solid var(--border-default); border-radius: var(--r-md); font-size: 13px; background: var(--surface-banner); }
+.banner::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--sev); }
+.banner > .i { flex: none; color: var(--sev); margin-top: 2px; }
+.banner .b-txt { flex: 1; min-width: 0; }
+.banner .b-txt strong { font-weight: 600; display: block; }
+.banner .b-txt span { color: var(--text-secondary); }
+.banner .b-act { display: flex; gap: var(--sp-1); margin-top: var(--sp-2); }
+.banner-warning { --sev: var(--warning); } .banner-error { --sev: var(--error); }
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--sp-2); padding: var(--sp-8) var(--sp-4); }
+.empty .ico { width: 40px; height: 40px; display: grid; place-items: center; border: var(--bw) solid var(--border-default); border-radius: var(--r-lg); color: var(--text-tertiary); margin-bottom: var(--sp-1); }
+.empty h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.empty p { margin: 0; color: var(--text-secondary); max-width: 300px; }
+.dialog { width: 420px; max-width: calc(100% - 48px); }
+.dialog-head { padding: var(--sp-4) var(--sp-4) var(--sp-1); font: 600 15px/20px var(--font-sans); }
+.dialog-body { padding: var(--sp-1) var(--sp-4) var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3); color: var(--text-secondary); font-size: 13px; }
+.dialog-list { margin: 0; padding: var(--sp-2) var(--sp-3); list-style: none; background: var(--surface-sunken); border: var(--bw) solid var(--border-subtle); border-radius: var(--r-sm); font: 12px/20px var(--font-mono); color: var(--text-primary); }
+.dialog-foot { display: flex; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border-top: var(--bw) solid var(--border-subtle); }
+.dialog-foot .sp { flex: 1; }
+.spin { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } * { transition: none !important; } }
+
+/* ───────────── Page layout (mock-only) ───────────── */
+.stage { min-height: 100vh; display: flex; align-items: center; justify-content: center; gap: var(--sp-8); padding: 72px var(--sp-8) var(--sp-8); flex-wrap: wrap; }
+body.clean .stage { padding: var(--sp-8); }
+.mockbar {
+  position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10; display: flex; align-items: center; gap: 2px;
+  padding: 3px; font-size: 12px; background: var(--surface-overlay); border: 1px dashed var(--border-strong); border-radius: 8px; box-shadow: var(--shadow-overlay);
+}
+.mockbar .tag { padding: 0 8px; color: var(--text-tertiary); letter-spacing: 0.06em; font-size: 10px; }
+.mockbar .vr { width: 1px; height: 16px; background: var(--border-default); margin: 0 4px; }
+.mockbar button { white-space: nowrap; height: 24px; padding: 0 8px; border: 0; border-radius: 4px; background: none; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 6px; }
+.mockbar button[aria-pressed="true"] { background: var(--fill-selected); color: var(--text-primary); }
+body.clean .mockbar, body.clean .notes { display: none; }
+
+/* ───────────── Window frame (placeholder for the native title bar) ───────────── */
+.window {
+  position: relative; width: 760px; height: 480px; flex: none; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--surface-base); border: var(--bw) solid var(--border-default); border-radius: 10px; box-shadow: var(--window-shadow);
+}
+.titlebar { height: 28px; flex: none; display: flex; align-items: center; padding: 0 var(--sp-3); gap: 8px; background: var(--surface-sunken); border-bottom: var(--bw) solid var(--border-subtle); font-size: 12px; color: var(--text-tertiary); position: relative; }
+.titlebar .ttl { position: absolute; left: 0; right: 0; text-align: center; pointer-events: none; }
+.titlebar .lights { display: flex; gap: 8px; }
+.titlebar .lights span { width: 12px; height: 12px; border-radius: 50%; background: var(--border-strong); }
+.titlebar .wctl { margin-left: auto; display: flex; gap: 18px; color: var(--text-tertiary); }
+html[data-os="win"] .titlebar .lights, html[data-os="mac"] .titlebar .wctl { display: none; }
+html[data-os="win"] .titlebar .ttl { text-align: left; padding-left: var(--sp-3); }
+
+.wbody { flex: 1; min-height: 0; display: grid; grid-template-columns: 264px minmax(0, 1fr); }
+
+/* Left: identity + the one action */
+.side { background: var(--surface-sunken); border-right: var(--bw) solid var(--border-default); display: flex; flex-direction: column; padding: var(--sp-8) var(--sp-6) var(--sp-5); }
+.mark { width: 44px; height: 44px; border-radius: 10px; display: flex; align-items: center; justify-content: center; border: var(--bw) solid var(--border-strong); background: var(--surface-raised); font: 600 15px/1 var(--font-mono); letter-spacing: -0.02em; color: var(--text-primary); }
+.mark b { color: var(--accent); font-weight: 600; }
+.brand { margin-top: var(--sp-4); font: 600 22px/28px var(--font-sans); letter-spacing: -0.01em; }
+.ver { margin-top: 2px; font: 400 12px/16px var(--font-mono); color: var(--text-tertiary); }
+.lead { margin: var(--sp-4) 0 var(--sp-6); color: var(--text-secondary); font-size: 13px; line-height: 20px; }
+.actions { display: flex; flex-direction: column; gap: var(--sp-2); position: relative; }
+.actions .btn { width: 100%; justify-content: flex-start; }
+.actions .tip { position: absolute; left: 100%; top: 0; margin-left: var(--sp-2); }
+.side-foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; }
+
+/* Right: recent workspaces */
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.main-head { height: var(--h-topbar); flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 var(--sp-4) 0 var(--sp-5); border-bottom: var(--bw) solid var(--border-subtle); }
+.main-head .count { font: 400 12px/16px var(--font-sans); color: var(--text-tertiary); }
+.list { flex: 1; min-height: 0; overflow: auto; padding: var(--sp-2) var(--sp-2); }
+.banners { flex: none; padding: var(--sp-3) var(--sp-4) var(--sp-1); }
+.rw {
+  position: relative; height: 48px; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: var(--sp-3);
+  padding: 0 var(--sp-2) 0 var(--sp-3); border-radius: var(--r-md);
+}
+.rw > .i { color: var(--text-tertiary); align-self: start; margin-top: 8px; }
+.rw .txt { min-width: 0; display: flex; flex-direction: column; }
+.rw .nm { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: var(--sp-2); }
+.rw .pth { font: 400 12px/16px var(--font-mono); color: var(--text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rw .end { display: flex; align-items: center; gap: var(--sp-1); }
+.rw .when { font-size: 12px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; min-width: 72px; text-align: right; }
+.rw .ibtn { display: none; }
+.rw:hover, .rw.is-hover { background: var(--fill-hover); }
+.rw:hover .ibtn, .rw.is-hover .ibtn { display: inline-grid; }
+.rw:hover .when, .rw.is-hover .when { display: none; }
+.rw.is-sel { background: var(--fill-selected); box-shadow: inset 0 0 0 1px var(--accent); }
+.rw.is-sel .pth, .rw.is-sel .when { color: var(--text-secondary); }
+.rw.is-missing .nm span, .rw.is-missing > .i { color: var(--text-tertiary); }
+.rw.is-busy .when { display: none; }
+.rw .busy { display: none; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); }
+.rw.is-busy .busy { display: inline-flex; }
+.list.is-dim .rw:not(.is-busy) { opacity: 0.5; }
+.main-foot { height: 36px; flex: none; display: flex; align-items: center; gap: var(--sp-4); padding: 0 var(--sp-5); border-top: var(--bw) solid var(--border-subtle); }
+
+/* Dialog over the window */
+.scrim { position: absolute; inset: 28px 0 0 0; background: var(--scrim); display: grid; place-items: center; }
+
+/* State switching: hide every [data-only] element whose list doesn't name the current state. */
+body[data-state="first"] [data-only]:not([data-only~="first"]),
+body[data-state="recent"] [data-only]:not([data-only~="recent"]),
+body[data-state="missing"] [data-only]:not([data-only~="missing"]),
+body[data-state="large"] [data-only]:not([data-only~="large"]),
+body[data-state="opening"] [data-only]:not([data-only~="opening"]),
+body[data-state="error"] [data-only]:not([data-only~="error"]) { display: none !important; }
+
+/* Notes panel (mock-only) */
+.notes { width: 320px; flex: none; align-self: center; font-size: 13px; line-height: 20px; color: var(--text-secondary); }
+.notes h2 { margin: 0 0 var(--sp-1); font: 600 16px/24px var(--font-sans); color: var(--text-primary); }
+.notes h4 { margin: var(--sp-4) 0 var(--sp-1); }
+.notes ul { margin: 0; padding-left: 18px; }
+.notes li { margin-bottom: 6px; }
+.notes code { font: 12px/16px var(--font-mono); color: var(--text-primary); }
+.notes .q { color: var(--text-primary); }
+</style>
+</head>
+<body data-state="recent">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+    <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="i-err" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+    <symbol id="i-min" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-max" viewBox="0 0 24 24"><rect width="14" height="14" x="5" y="5" rx="1"/></symbol>
+  </defs>
+</svg>
+
+<nav class="mockbar" aria-label="Mock states">
+  <span class="tag">STATE</span>
+  <button data-s="first">1 First launch</button>
+  <button data-s="recent">2 Recent</button>
+  <button data-s="missing">3 Missing folder</button>
+  <button data-s="large">4 Large folder</button>
+  <button data-s="opening">5 Opening</button>
+  <button data-s="error">6 Can't open</button>
+  <span class="vr"></span>
+  <button id="os"><span>macOS</span></button>
+  <button id="theme"><svg class="i i-12"><use href="#i-moon"/></svg><span>Dark</span></button>
+</nav>
+
+<main class="stage">
+  <div class="window" role="application" aria-label="DataScript welcome window">
+    <div class="titlebar">
+      <div class="lights" aria-hidden="true"><span></span><span></span><span></span></div>
+      <div class="ttl">DataScript</div>
+      <div class="wctl" aria-hidden="true"><svg class="i i-12"><use href="#i-min"/></svg><svg class="i i-12"><use href="#i-max"/></svg><svg class="i i-12"><use href="#i-x"/></svg></div>
+    </div>
+
+    <div class="wbody">
+      <aside class="side">
+        <div class="mark" aria-hidden="true">d<b>s</b></div>
+        <div class="brand">DataScript</div>
+        <div class="ver">Version 0.9.0</div>
+        <p class="lead">Open a folder with your data and queries. Each folder opens in its own window.</p>
+        <div class="actions">
+          <!-- Primary only when it is the window's ↵ action (no recent list); otherwise ↵ opens the selected recent folder. -->
+          <button class="btn btn-primary" data-only="first"><svg class="i"><use href="#i-folder-open"/></svg>Open folder…</button>
+          <button class="btn btn-secondary" data-only="recent missing large error"><svg class="i"><use href="#i-folder-open"/></svg>Open folder…</button>
+          <button class="btn btn-secondary" data-only="opening" disabled><svg class="i"><use href="#i-folder-open"/></svg>Open folder…</button>
+          <span class="tooltip tip" data-only="first">Open folder <span class="kbd" data-k="cmd">⌘</span><span class="kbd">O</span></span>
+        </div>
+        <div class="side-foot">
+          <span class="hint">Drop a folder here to open it</span>
+        </div>
+      </aside>
+
+      <section class="main" aria-label="Recent folders">
+        <div class="main-head">
+          <span class="label-caps">Recent</span>
+          <span class="count tnum" data-only="recent missing large opening error">7 folders</span>
+        </div>
+
+        <!-- 1 · First launch -->
+        <div class="list" data-only="first">
+          <div class="empty" style="height:100%;justify-content:center">
+            <div class="ico"><svg class="i"><use href="#i-folder"/></svg></div>
+            <h3>No recent folders</h3>
+            <p>Folders you open show up here, so you can get back to them in one click.</p>
+          </div>
+        </div>
+
+        <!-- 2–6 · Recent list -->
+        <div class="banners" data-only="missing error">
+          <div class="banner banner-warning" data-only="missing" role="alert">
+            <svg class="i"><use href="#i-warn"/></svg>
+            <div class="b-txt">
+              <strong>logs-2025 isn't there any more</strong>
+              <span>Nothing exists at <span class="mono" data-p="logs">~/old/logs-2025</span>. It may have been moved, renamed or deleted, or it's on a drive that isn't connected.</span>
+              <div class="b-act"><button class="btn btn-secondary btn-sm">Find it…</button><button class="btn btn-ghost btn-sm">Remove from list</button></div>
+            </div>
+          </div>
+          <div class="banner banner-error" data-only="error" role="alert">
+            <svg class="i"><use href="#i-err"/></svg>
+            <div class="b-txt">
+              <strong>Couldn't open q4-forecast</strong>
+              <span data-os-text="mac">DataScript isn't allowed to read <span class="mono">~/Documents</span>. Allow it in System Settings → Privacy &amp; Security → Files and Folders, then try again.</span>
+              <span data-os-text="win">Windows denied access to this folder. Check its permissions, then try again.</span>
+              <div class="b-act"><button class="btn btn-secondary btn-sm">Try again</button><button class="btn btn-ghost btn-sm" data-os-text="mac">Open System Settings</button></div>
+            </div>
+            <button class="ibtn" title="Dismiss"><svg class="i i-12"><use href="#i-x"/></svg></button>
+          </div>
+
+        </div>
+        <div class="list" data-only="recent missing large opening error" id="list">
+          <div class="rw" data-only="recent missing large opening error">
+            <svg class="i"><use href="#i-folder"/></svg>
+            <div class="txt"><span class="nm"><span>sales-analysis</span></span><span class="pth" data-p="sales">~/work/sales-analysis</span></div>
+            <div class="end"><span class="when">12 min ago</span><button class="ibtn" title="Remove from Recent"><svg class="i i-12"><use href="#i-x"/></svg></button></div>
+          </div>
+          <div class="rw is-hover-recent" data-only="recent missing large opening error">
+            <svg class="i"><use href="#i-folder"/></svg>
+            <div class="txt"><span class="nm"><span>examples</span></span><span class="pth" data-p="examples">~/code/datascript/examples</span></div>
+            <div class="end"><span class="when">2 hours ago</span><button class="ibtn" title="Remove from Recent"><svg class="i i-12"><use href="#i-x"/></svg></button></div>
+          </div>
+          <div class="rw is-sel-recent is-sel-error is-busy-opening" data-only="recent missing large opening error">
+            <svg class="i"><use href="#i-folder"/></svg>
+            <div class="txt"><span class="nm"><span>q4-forecast</span></span><span class="pth" data-p="q4">~/Documents/finance/q4-forecast</span></div>
+            <div class="end"><span class="when">Yesterday</span><span class="busy"><svg class="i i-12 spin"><use href="#i-loader"/></svg>Opening…</span><button class="ibtn" title="Remove from Recent"><svg class="i i-12"><use href="#i-x"/></svg></button></div>
+          </div>
+          <div class="rw" data-only="recent missing large opening error">
+            <svg class="i"><use href="#i-folder"/></svg>
+            <div class="txt"><span class="nm"><span>nyc-taxi</span></span><span class="pth" data-p="taxi">/Volumes/Data/nyc-taxi</span></div>
+            <div class="end"><span class="when">3 days ago</span><button class="ibtn" title="Remove from Recent"><svg class="i i-12"><use href="#i-x"/></svg></button></div>
+          </div>
+          <div class="rw" data-only="recent missing large opening error">
+            <svg class="i"><use href="#i-folder"/></svg>
+            <div class="txt"><span class="nm"><span>customer-churn</span></span><span class="pth" data-p="churn" title="~/work/clients/acme/2026/analytics/customer-churn">~/work/clients/…/analytics/customer-churn</span></div>
+            <div class="end"><span class="when">Nov 28</span><button class="ibtn" title="Remove from Recent"><svg class="i i-12"><use href="#i-x"/></svg></button></div>
+          </div>
+          <div class="rw" data-only="recent missing large opening error">
+            <svg class="i"><use href="#i-folder"/></svg>
+            <div class="txt"><span class="nm"><span>scratch</span></span><span class="pth" data-p="scratch">~/scratch</span></div>
+            <div class="end"><span class="when">Nov 21</span><button class="ibtn" title="Remove from Recent"><svg class="i i-12"><use href="#i-x"/></svg></button></div>
+          </div>
+          <div class="rw is-missing-missing is-sel-missing" data-only="recent missing large opening error">
+            <svg class="i"><use href="#i-folder"/></svg>
+            <div class="txt"><span class="nm"><span>logs-2025</span><span class="pill pill-warning" data-only="missing">Not found</span></span><span class="pth" data-p="logs">~/old/logs-2025</span></div>
+            <div class="end"><span class="when">Oct 3</span><button class="ibtn" title="Remove from Recent"><svg class="i i-12"><use href="#i-x"/></svg></button></div>
+          </div>
+        </div>
+
+        <div class="main-foot" data-only="recent missing large opening error">
+          <span class="hint"><span class="kbd">↑</span><span class="kbd">↓</span> choose</span>
+          <span class="hint"><span class="kbd">↵</span> open</span>
+          <span class="hint"><span class="kbd" data-k="del">⌫</span> remove from list</span>
+        </div>
+      </section>
+    </div>
+
+    <!-- 4 · Large folder warning, shown after the folder picker returns the home folder -->
+    <div class="scrim" data-only="large">
+      <div class="overlay dialog" role="dialog" aria-labelledby="dlg-t">
+        <div class="dialog-head" id="dlg-t">Open your whole home folder?</div>
+        <div class="dialog-body">
+          <ul class="dialog-list"><li data-p="home">/Users/sam</li></ul>
+          <div>DataScript keeps an eye on every file in the folder you open. A folder this big can make the file list slow and use a lot of memory.</div>
+          <div>Pick the folder that holds your data instead.</div>
+        </div>
+        <div class="dialog-foot">
+          <button class="btn btn-ghost">Open anyway</button>
+          <span class="sp"></span>
+          <button class="btn btn-secondary">Cancel</button>
+          <button class="btn btn-primary">Choose a subfolder…</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <aside class="notes">
+    <div data-only="first">
+      <h2>1 · First launch</h2>
+      <p>The app opens here when there are no recent folders and no folder was passed on the command line or by double-clicking a file.</p>
+      <h4 class="label-caps">Decides</h4>
+      <ul>
+        <li>One action only. With nothing to pick from, <b>Open folder…</b> is the window's <span class="kbd">↵</span> action, so it's the primary button (DESIGN.md §7: one primary per dialog-like surface).</li>
+        <li>The shortcut lives in the tooltip, not in the button (§7).</li>
+        <li>Dropping a folder anywhere on the window opens it; the hint says so.</li>
+      </ul>
+      <h4 class="label-caps">Open questions</h4>
+      <ul class="q">
+        <li>Add a second action, <b>Open examples</b>, that copies bundled examples to a folder the user picks? Would need a bundled examples folder (not in M8-05).</li>
+      </ul>
+    </div>
+    <div data-only="recent">
+      <h2>2 · Recent folders</h2>
+      <p>Shown when the app starts with no folder and “reopen last workspaces” didn't apply, and when the last workspace window closes on Windows and Linux.</p>
+      <h4 class="label-caps">Decides</h4>
+      <ul>
+        <li><b>Open folder…</b> drops to secondary: <span class="kbd">↵</span> now opens the selected row, which starts on the most recent one.</li>
+        <li>Rows: name, mono path with <code>~</code> for home and a middle ellipsis when long (full path in the tooltip), relative time up to 7 days, then a date.</li>
+        <li>Remove (<b>×</b>) shows on hover, replacing the time; <span class="kbd">⌫</span>/<span class="kbd">Del</span> removes the selected row. Removing only edits the list, never the folder, so there's no confirm.</li>
+        <li>A folder that's already open in a window still lists here; opening it focuses that window.</li>
+      </ul>
+      <h4 class="label-caps">Open questions</h4>
+      <ul class="q">
+        <li>Cap the list at 10? The mock shows 7 and scrolls past ~6.</li>
+        <li>Mark folders that are already open (e.g. a dot)?</li>
+        <li>Add a filter box once the list is long, or keep it short instead?</li>
+      </ul>
+    </div>
+    <div data-only="missing">
+      <h2>3 · Missing folder</h2>
+      <p>Checked when the window opens and again when the row is chosen. A missing folder stays listed: it may be on an unplugged drive.</p>
+      <h4 class="label-caps">Decides</h4>
+      <ul>
+        <li>The row gets a <b>Not found</b> pill instead of disappearing.</li>
+        <li>Choosing it shows a warning banner in plain words, with <b>Find it…</b> (folder picker that replaces the entry) and <b>Remove from list</b>.</li>
+      </ul>
+      <h4 class="label-caps">Open questions</h4>
+      <ul class="q">
+        <li>Drop entries that have been missing for, say, 90 days automatically?</li>
+      </ul>
+    </div>
+    <div data-only="large">
+      <h2>4 · Large folder</h2>
+      <p>After the picker returns the home folder or a drive root (<code>/</code>, <code>C:\</code>). M8-05 asks for a warning that suggests a subfolder and lets the user continue.</p>
+      <h4 class="label-caps">Decides</h4>
+      <ul>
+        <li>A dialog, not a banner: the user just made a choice and needs to confirm or change it.</li>
+        <li><span class="kbd">↵</span> is the safe choice, <b>Choose a subfolder…</b>, which reopens the picker inside that folder. <b>Open anyway</b> sits apart, on the left.</li>
+        <li>Plain words about the effect (slow, memory), no mention of the file watcher.</li>
+        <li>Only the home folder and drive roots get this warning, never other large folders: those are known up front, with no file count needed (maintainer, 2026-12-09).</li>
+      </ul>
+    </div>
+    <div data-only="opening">
+      <h2>5 · Opening</h2>
+      <p>Between choosing a folder and its workspace window appearing. Starting a server took about 330 ms in the M8-01 spike.</p>
+      <h4 class="label-caps">Decides</h4>
+      <ul>
+        <li>The chosen row shows a spinner and <b>Opening…</b>; the rest of the window dims and ignores input.</li>
+        <li>The spinner appears only after 300 ms, so a normal open shows no flash.</li>
+        <li>On success the workspace window opens and the welcome window closes.</li>
+      </ul>
+    </div>
+    <div data-only="error">
+      <h2>6 · Can't open</h2>
+      <p>The server couldn't start for that folder, e.g. macOS hasn't granted access to <code>~/Documents</code>, or the folder isn't readable.</p>
+      <h4 class="label-caps">Decides</h4>
+      <ul>
+        <li>An error banner above the list says what happened and what to do, following DIAGNOSTICS.md's voice. No error codes in the welcome window.</li>
+        <li>The failed row stays selected, so <span class="kbd">↵</span> tries again.</li>
+        <li>On macOS, a button opens the right System Settings pane.</li>
+      </ul>
+    </div>
+  </aside>
+</main>
+
+<script>
+(() => {
+  const STATES = ["first", "recent", "missing", "large", "opening", "error"];
+  const PATHS = {
+    mac: { sales: "~/work/sales-analysis", examples: "~/code/datascript/examples", q4: "~/Documents/finance/q4-forecast", taxi: "/Volumes/Data/nyc-taxi", churn: "~/work/clients/…/analytics/customer-churn", scratch: "~/scratch", logs: "~/old/logs-2025", home: "/Users/sam" },
+    win: { sales: "~\\work\\sales-analysis", examples: "~\\code\\datascript\\examples", q4: "~\\Documents\\finance\\q4-forecast", taxi: "D:\\Data\\nyc-taxi", churn: "~\\work\\clients\\…\\analytics\\customer-churn", scratch: "~\\scratch", logs: "~\\old\\logs-2025", home: "C:\\Users\\sam" },
+  };
+  const state = { s: "recent", theme: "dark", os: "mac", clean: false };
+
+  function readHash() {
+    const p = new URLSearchParams(location.hash.slice(1));
+    if (STATES.includes(p.get("state"))) state.s = p.get("state");
+    state.theme = p.get("theme") === "light" ? "light" : p.get("theme") === "dark" ? "dark" : state.theme;
+    state.os = p.get("os") === "win" ? "win" : p.get("os") === "mac" ? "mac" : state.os;
+    state.clean = p.has("clean");
+  }
+  function apply() {
+    const b = document.body, h = document.documentElement;
+    b.dataset.state = state.s;
+    h.dataset.theme = state.theme;
+    h.dataset.os = state.os;
+    b.classList.toggle("clean", state.clean);
+    // Per-state row classes: is-hover-recent → is-hover only in "recent", etc.
+    document.querySelectorAll(".rw").forEach((r) => {
+      for (const k of ["hover", "sel", "busy", "missing"]) r.classList.toggle(`is-${k}`, r.classList.contains(`is-${k}-${state.s}`));
+    });
+    const list = document.getElementById("list");
+    list.classList.toggle("is-dim", state.s === "opening");
+    list.scrollTop = 0;
+    const sel = list.querySelector(".rw.is-sel");
+    if (sel) sel.scrollIntoView({ block: "nearest" });
+    document.querySelectorAll("[data-p]").forEach((el) => { el.textContent = PATHS[state.os][el.dataset.p]; });
+    document.querySelectorAll("[data-os-text]").forEach((el) => { el.style.display = el.dataset.osText === state.os ? "" : "none"; });
+    document.querySelectorAll('[data-k="cmd"]').forEach((el) => { el.textContent = state.os === "mac" ? "⌘" : "Ctrl"; });
+    document.querySelectorAll('[data-k="del"]').forEach((el) => { el.textContent = state.os === "mac" ? "⌫" : "Del"; });
+    document.querySelectorAll(".mockbar [data-s]").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.s === state.s)));
+    const t = document.getElementById("theme");
+    t.querySelector("use").setAttribute("href", state.theme === "dark" ? "#i-moon" : "#i-sun");
+    t.querySelector("span").textContent = state.theme === "dark" ? "Dark" : "Light";
+    document.querySelector("#os span").textContent = state.os === "mac" ? "macOS" : "Windows";
+  }
+  function push() {
+    try { history.replaceState(null, "", `#state=${state.s}&theme=${state.theme}&os=${state.os}${state.clean ? "&clean" : ""}`); } catch { /* sandboxed preview */ }
+    apply();
+  }
+  document.querySelectorAll(".mockbar [data-s]").forEach((x) => x.addEventListener("click", () => { state.s = x.dataset.s; push(); }));
+  document.getElementById("theme").addEventListener("click", () => { state.theme = state.theme === "dark" ? "light" : "dark"; push(); });
+  document.getElementById("os").addEventListener("click", () => { state.os = state.os === "mac" ? "win" : "mac"; push(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "t") { state.theme = state.theme === "dark" ? "light" : "dark"; push(); }
+    if (e.key === "o") { state.os = state.os === "mac" ? "win" : "mac"; push(); }
+    if (e.key === "h") { state.clean = !state.clean; push(); }
+    const i = "123456".indexOf(e.key); if (i >= 0) { state.s = STATES[i]; push(); }
+  });
+  window.addEventListener("hashchange", () => { readHash(); apply(); });
+  readHash(); apply();
+})();
+</script>
+</body>
+</html>

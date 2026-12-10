@@ -20,13 +20,18 @@ workspaces open at once, each in its own window with its own server.
   (e.g. `npm run build:welcome`) into the gitignored `web/dist-welcome/` that `build.frontendDist`
   points at, never into `web/dist` (the server already embeds the full SPA). M8-03's `build.rs`
   placeholder keeps workspace builds compiling when it hasn't been built.
+- **Design:** match [docs/design/mock/welcome.html](../design/mock/welcome.html) (approved by the
+  maintainer on 2026-12-09). It shows every state (first launch, recent list, missing folder,
+  large-folder warning, opening, can't open) in both themes and on macOS and Windows, and its notes
+  say what each state decides; this task settles the questions they leave open. Dropping a folder on the window opens it: handle Tauri's native
+  drag-and-drop event in Rust, which keeps the navigation lockdown intact.
 - **Recent workspaces** stored as JSON in the OS config dir, next to the server prefs
   (`datascript-server/src/prefs.rs` picks that dir). Capped list, newest first. Honour
   `DATASCRIPT_CONFIG_DIR` as `ds ui` does (`crates/datascript-cli/src/main.rs`), so tests (M8-11)
   never touch a developer's real config.
 - **Very large folders:** opening the home folder itself or a filesystem root (`/`, `C:\`) makes
   the file watcher scan everything. Show a plain warning that suggests a subfolder, and let the
-  user continue.
+  user continue. Only those folders get the warning, not other large folders (no file count).
 - **One window and one server per workspace.** Opening a folder that is already open focuses its
   window. Each new workspace window gets a fresh, never-reused label (M8-03's capability rule). Closing a workspace window stops its server (M8-14 later makes that wait for pending
   saves); closing the last one returns to the welcome
