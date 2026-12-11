@@ -280,8 +280,9 @@ M2-33 leaves it a carried-over item) also change, so run M2-12 and M2-09 one at 
 `is_json_array` item. M2-34 waits for M2-33, and M2-33, M2-34 and M2-12 all edit
 `crates/datascript-datafusion/src/errors.rs`, so run them one at a time. M2-23
 (`describe`), M2-25 (`output`) and M2-47 (writer column-list syntax) edit `datascript-syntax`, so
-none of them should run in parallel with M2-01, M2-03, M2-04, M2-05, M2-06, M2-36, M2-44, M2-49,
-M2-52, M2-53, M2-54 or each other. M7-03 and M7-04 both
+none of them should run in parallel with M2-01, M2-03, M2-04, M2-05, M2-06, M2-09, M2-36, M2-44,
+M2-49, M2-52, M2-53, M2-54 or each other. M2-09 (the `name: type` list) also edits the parser, so
+do not run it alongside those tasks either. M7-03 and M7-04 both
 need M7-05 (in-memory host tables) first; once M7-04 is unblocked, the two can run in parallel.
 
 Within M2, M2-19 edits `list()` in `datascript-syntax` (`grammar.rs`) and should not run in parallel
@@ -348,7 +349,8 @@ Eight tasks were split on 2026-12-11 so each fits in one session (the original t
 and the first part):
 - M2-44 was split into M2-44 (method-call syntax and binding, both forms accepted, the `dynamic`
   lint), then M2-54 (one form per function, the `DS1004` fixes and the repo-wide migration).
-  M2-54 is now the rewrite the tasks above wait for; M2-44 itself rewrites no golden files.
+  M2-54 is now the rewrite the tasks above wait for; M2-44 rewrites only its retired `DS0113`
+  cases.
 - M2-25 was split into M2-25 (`output` syntax, writers, CLI, sandbox), then M2-46 (cache clearing,
   REPL, VS Code, WASM, IDE). M2-26 waits for M2-46 (its writer-call completion builds on M2-46's
   `output` completion context). M2-27 does not, but M2-46 and M2-27 both touch

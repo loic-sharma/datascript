@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M1-13, M2-09, M2-13, M2-54
-**Crates:** `datascript-syntax`, `datascript-compiler`
+**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-lsp` (tests)
 **Diagnostic codes:** DS0250–DS0269 (syntax), DS1060–DS1079 (names), DS2260–DS2279 (types) (D-018)
 
 ## Goal
@@ -17,15 +17,21 @@ schemas use the `name: type` list that M2-09 (`schema = (…)`) builds; reuse it
 This task must still leave rename and find references **correct**, because a UDF is a `let`:
 `classify_let_ref` in `crates/datascript-compiler/src/ide/lets.rs` treats a call's callee as never
 a `let`, so renaming `f` would change the definition but not the `f(...)` calls. Make a callee that
-names a UDF resolve to its `let`, so rename and references include the calls. Until M2-56,
-`prepare_rename` refuses a UDF parameter (M2-56 scopes parameters to the body).
+names a UDF resolve to its `let`, so rename and references include the calls. `lets.rs` keeps one
+table of `let` names for the whole document with no scopes, so a name in a UDF body that a
+parameter binds (`let x = 1; let f = (x: long) { x * 2 };`, or a tabular parameter used as
+`from T`) must never count as a reference to an outer `let`. Until M2-56 scopes parameters to the
+body, `prepare_rename` refuses a UDF parameter, and refuses an outer `let` whose name a parameter
+shadows, with a message saying that renaming there comes with M2-56's IDE support.
 
 ## Acceptance criteria
 - [ ] Inlined during planning (no engine support needed).
 - [ ] Errors point both at the call site and at the definition (secondary label).
 - [ ] Recursion is rejected with a clear message.
 - [ ] Rename on a UDF name changes the definition and every call; find references on it lists the
-      calls; rename on a parameter is refused. Each has an LSP test (`crates/datascript-lsp/tests/lsp.rs`).
+      calls; rename on a parameter, and on an outer `let` a parameter shadows, is refused; find
+      references on an outer `x` does not list a shadowing parameter's uses. Each has an LSP test
+      (`crates/datascript-lsp/tests/lsp.rs`).
 - [ ] Sources inside function bodies follow the same constant rule as elsewhere (D-020, D-022): a
       path built from a parameter is DS3006 unless the argument is constant at every call site
       after inlining. Source resolution stays in the binder; no pre-pass.

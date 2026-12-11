@@ -360,8 +360,8 @@ right. The cost is a habit KQL users must change, softened by a machine-applicab
 - **Where `from` is not written.** The right side of `join`, `union` and `lookup` is already a
   table position (`join customers on id`); a pipeline there is parenthesized and starts with
   `from`. Row generators (`range`, `datatable`, `print`, M2-01; M2-52 since the 2026-12-11 split)
-  start a query on their own; until then they are `DS0104` "not available yet" at a pipeline head. A parenthesized pipeline starts a
-  query without another `from` (`(from t | where a) | take 5`).
+  start a query on their own; until then they are `DS0104` "not available yet" at a pipeline head.
+  A parenthesized pipeline starts a query without another `from` (`(from t | where a) | take 5`).
 - **`from` stays contextual** (D-013) and an `IDENT` token (D-029). It is the keyword at a pipeline
   head when an expression start follows it, other than `-` and `not`, so `let y = from - 1` is a
   scalar and `| where from > 3` a column. `from(` is the keyword and a parenthesized source. A table
@@ -1644,7 +1644,7 @@ upstream `let` only when the target cell actually uses it, directly or through a
   live-check recovery after `DS0100` (`tests/cases/errors/syntax/ds0100_next_statement_recovery.dstest`).
 *(M4-11, 2026-12-02.)*
 
-### D-077 — snake_case function and operator names, and method calls `a.f(x)` (M2-42…M2-45)
+### D-077 — snake_case function and operator names, and method calls `a.f(x)` (M2-42…M2-45, M2-54)
 **Accepted.** Closes Q-010. Two deliberate breaks from KQL, landed as one plan in four tasks: every
 function and operator gets a snake_case name, and `a.f(x)` becomes sugar for `f(a, x)`. KQL's old
 spellings stay known, so `tolower(s)` is an error whose fix ends at `s.to_lower()`. DataScript has
@@ -1740,7 +1740,8 @@ and let completion after `x.` list only the functions that take `x`'s type.
   second is not, `trim` gives a warning with a fix that swaps them. The fix is `MaybeIncorrect`,
   not machine-applicable, because `trim("  x  ", chars)` is valid code that fits the same shape.
 
-**Part 2: method calls** (M2-44).
+**Part 2: method calls** (M2-44; the one-form rule and its migration are M2-54's, see the
+amendment under "Tasks").
 - **Sugar only.** The binder rewrites `a.f(x)` to `f(a, x)` and takes the existing call path: one
   lookup, the same overloads and type checks. No method-only functions, no overloads that depend
   on the receiver.

@@ -97,9 +97,12 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
   allowed (DS3007). See "Carried over".
 - REPL, VS Code, WASM and the Python/C APIs are M2-46's. Until then:
   - native hosts write through the shared engine, like the CLI, with the cache gap above;
-  - the wasm32 build has no file system to write to, so its `Capabilities` reports no writable
-    formats until M2-46, and `output` there is a clear check-time error rather than a run-time
-    I/O error. Add a test that checks this through the capabilities.
+  - the in-memory engine (`DataFusionEngine::new_in_memory`, `Storage::InMemory`, the default on
+    wasm32) reports no writable formats in `Capabilities` until M2-46 makes it write into its
+    file store, so `output` there is a clear check-time error rather than a run-time I/O error.
+    `Session::check` uses the engine's capabilities, so a native test through `new_in_memory`
+    covers it. The browser editor's own checks (`datascript-wasm-compiler`) use
+    `Capabilities::full()`, so they do not show this error; it appears when the query runs.
 
 ### Tests and docs
 - Golden tests must read a written file back, which cannot happen in the same program
@@ -118,6 +121,8 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
 - [ ] A test that a cancelled or failed query leaves no file and no temporary file behind.
 - [ ] A test that `check` and `explain` never create the file.
 - [ ] A write outside the sandbox is DS3007, with a test.
+- [ ] `output` on the in-memory engine is a check-time error saying it cannot write files, with a
+      test through `DataFusionEngine::new_in_memory`.
 - [ ] `ds run --format csv` and `output 'x.csv'` produce identical bytes for the fixtures.
 
 ## Carried over

@@ -48,5 +48,8 @@ nothing). Re-reading schemas on the next query is cheap. Remove M2-25's "known g
       `cargo test --workspace`, and the wasm32 check for the core crates pass.
 
 ## Carried over
+- [ ] (from M2-25) The in-memory engine (`new_in_memory`, the default on wasm32) reports no
+      writable formats until this task. Once `output` writes into its file store, report them, and
+      update or remove M2-25's in-memory capabilities test.
 
 ## Follow-ups
