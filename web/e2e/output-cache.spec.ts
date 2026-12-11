@@ -105,7 +105,7 @@ test.describe("M4-07 local output cache across ds ui restarts", () => {
         "orders.csv",
         "sales.dsnb",
       ]);
-      expect(fs.existsSync(path.join(cacheDir, "index.json"))).toBe(true);
+      expect(fs.existsSync(path.join(cacheDir, "v1", "index.json"))).toBe(true);
 
       // 2. Restart `ds ui` on a brand-new random port against the same workspace & cache dir.
       const port1 = instance1.port;

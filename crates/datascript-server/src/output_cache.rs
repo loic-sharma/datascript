@@ -11,10 +11,11 @@
 //! `cellIndex` only to disambiguate identical duplicate cells, so inserting, deleting, or
 //! reordering cells preserves cached outputs.
 //!
-//! On-disk layout under `<cache_dir>/`:
+//! On-disk layout under `<cache_dir>/v1/` (schema-versioned subdirectory so older and newer `ds`
+//! versions never collide or wipe each other's cache):
 //! - `index.json`: versioned LRU manifest across workspaces with monotonic `accessSeq`.
-//! - `entries/<entry_id>.dsout`: self-contained binary frame (`DSCACHE1`) written atomically via
-//!   temp file + `sync_all` + rename.
+//! - `entries/<entry_id>.dsout`: self-contained binary frame (`DSCACHE1`) staged in a temp file,
+//!   synced, and atomically renamed into place only after `index.json` commits.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
@@ -48,6 +49,9 @@ pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 512;
 /// Default maximum binary frame size for a single cached cell output (8 MiB).
 pub const MAX_CACHE_ENTRY_BYTES: usize = 8 * 1024 * 1024;
 
+/// Default maximum total wire bytes returned in a single `DSBATCH1` lookup response (16 MiB).
+pub const DEFAULT_MAX_LOOKUP_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
 /// HTTP body size cap for `PUT /api/output-cache` (`MAX_CACHE_ENTRY_BYTES` + 64 KiB headroom).
 pub const MAX_CACHE_REQUEST_BODY_BYTES: usize = MAX_CACHE_ENTRY_BYTES + 64 * 1024;
 
@@ -73,6 +77,8 @@ pub struct OutputCacheConfig {
     pub max_entries: usize,
     /// Maximum byte size of a single cached cell entry frame.
     pub max_entry_bytes: usize,
+    /// Maximum total wire bytes returned in a single `DSBATCH1` lookup response.
+    pub max_lookup_response_bytes: usize,
 }
 
 impl Default for OutputCacheConfig {
@@ -81,6 +87,7 @@ impl Default for OutputCacheConfig {
             max_bytes: DEFAULT_MAX_CACHE_BYTES,
             max_entries: DEFAULT_MAX_CACHE_ENTRIES,
             max_entry_bytes: MAX_CACHE_ENTRY_BYTES,
+            max_lookup_response_bytes: DEFAULT_MAX_LOOKUP_RESPONSE_BYTES,
         }
     }
 }
@@ -675,8 +682,8 @@ struct CacheIndexFile {
     entries: Vec<CacheIndexEntry>,
 }
 
-/// Thread-safe, atomic LRU cache store under `<cache_dir>/` (defaults to
-/// `dirs::cache_dir()/datascript/ui`).
+/// Thread-safe, atomic LRU cache store under `<cache_dir>/v<schema_version>/` (defaults to
+/// `dirs::cache_dir()/datascript/ui/v1`).
 #[derive(Debug)]
 pub struct OutputCacheStore {
     root: PathBuf,
@@ -689,16 +696,18 @@ pub struct OutputCacheStore {
 impl OutputCacheStore {
     /// Creates an output cache store for canonical workspace `root`.
     ///
-    /// When `cache_dir_override` is `Some`, cache files are written directly under that directory;
-    /// otherwise under `<dirs::cache_dir()>/datascript/ui`.
+    /// Cache files live inside a schema-versioned subdirectory (`v1`) under `cache_dir_override`
+    /// when `Some`, or under `<dirs::cache_dir()>/datascript/ui/v1` otherwise, so incompatible
+    /// versions of `ds` never collide or wipe each other's cache.
     pub fn new(
         root: PathBuf,
         cache_dir_override: Option<PathBuf>,
         config: OutputCacheConfig,
     ) -> Self {
         let workspace_hash = sha256_hex(root.to_string_lossy().as_bytes());
-        let cache_dir = cache_dir_override
+        let base_dir = cache_dir_override
             .or_else(|| dirs::cache_dir().map(|d| d.join("datascript").join("ui")));
+        let cache_dir = base_dir.map(|d| d.join(format!("v{OUTPUT_CACHE_SCHEMA_VERSION}")));
         OutputCacheStore {
             root,
             workspace_hash,
@@ -769,9 +778,13 @@ impl OutputCacheStore {
         let index_path = cache_dir.join(INDEX_FILE_NAME);
         let (mut index, reset_orphans) =
             load_index_or_reset(&index_path).map_err(OutputCacheError::Io)?;
-        let had_existing_entry = index.entries.iter().any(|e| e.entry_id == entry_id);
 
-        write_bytes_atomic(&entry_path, raw_payload).map_err(OutputCacheError::Io)?;
+        // Stage the payload in a synced temp file inside `entries_dir` first, commit `index.json`,
+        // and only then rename the temp file into `entry_path`. If `write_index_atomic` fails
+        // (e.g. ENOSPC), the temp file is auto-removed on drop and any pre-existing `entry_path`
+        // and `index.json` stay completely consistent.
+        let staged_entry =
+            stage_bytes_in_dir(&entries_dir, raw_payload).map_err(OutputCacheError::Io)?;
 
         let now_ms = unix_now_ms();
         index.next_seq = index.next_seq.saturating_add(1);
@@ -821,17 +834,13 @@ impl OutputCacheStore {
         );
         to_unlink.extend(evicted_ids);
 
-        if let Err(err) = write_index_atomic(&index_path, &index) {
-            // Only remove `entry_path` when it did not previously exist in `index.entries`, so a
-            // failed overwrite never destroys a previously valid entry.
-            if !had_existing_entry {
-                remove_file_if_exists(&entry_path);
-            }
-            return Err(OutputCacheError::Io(err));
-        }
+        write_index_atomic(&index_path, &index).map_err(OutputCacheError::Io)?;
+        staged_entry
+            .persist(&entry_path)
+            .map_err(|e| OutputCacheError::Io(e.error))?;
 
-        // Index commit succeeded: now unlink obsolete siblings, evicted entries, and (if we
-        // recovered from a corrupt index) orphaned `.dsout` files.
+        // Index and entry commit succeeded: now unlink obsolete siblings, evicted entries, and (if
+        // we recovered from a corrupt index) orphaned `.dsout` files.
         for old_id in to_unlink {
             if old_id != entry_id {
                 remove_file_if_exists(&entry_file_path(cache_dir, &old_id));
@@ -913,24 +922,51 @@ impl OutputCacheStore {
         }
 
         let now_ms = unix_now_ms();
+        let indexed_sizes: HashMap<&str, u64> = index
+            .entries
+            .iter()
+            .map(|e| (e.entry_id.as_str(), e.size_bytes))
+            .collect();
         let mut results: Vec<(usize, Vec<u8>)> = Vec::with_capacity(matched_ids.len());
         let mut hit_ids: HashSet<String> = HashSet::new();
         let mut corrupt_ids: HashSet<String> = HashSet::new();
+        // Account for the 12-byte `DSBATCH1` header plus 8 bytes per entry (`cell_index` + `len`).
+        let mut response_bytes: usize = 12;
+        let max_response_bytes = self.config.max_lookup_response_bytes;
 
         for (live_cell_index, entry_id) in matched_ids {
+            if let Some(&indexed_len) = indexed_sizes.get(entry_id.as_str()) {
+                let estimated_wire = usize::try_from(indexed_len)
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(8);
+                if response_bytes.saturating_add(estimated_wire) > max_response_bytes {
+                    continue;
+                }
+            }
             let entry_path = entry_file_path(cache_dir, &entry_id);
             match std::fs::read(&entry_path) {
-                Ok(bytes) => match parse_cached_cell_frame_header(&bytes) {
-                    Ok(_) => {
-                        hit_ids.insert(entry_id);
-                        results.push((live_cell_index, bytes));
+                Ok(bytes) => {
+                    let wire_bytes = bytes.len().saturating_add(8);
+                    if response_bytes.saturating_add(wire_bytes) > max_response_bytes {
+                        continue;
                     }
-                    Err(_) => {
-                        corrupt_ids.insert(entry_id);
+                    match parse_cached_cell_frame_header(&bytes) {
+                        Ok(_) => {
+                            response_bytes = response_bytes.saturating_add(wire_bytes);
+                            hit_ids.insert(entry_id);
+                            results.push((live_cell_index, bytes));
+                        }
+                        Err(_) => {
+                            corrupt_ids.insert(entry_id);
+                        }
                     }
-                },
-                Err(_) => {
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     corrupt_ids.insert(entry_id);
+                }
+                Err(_) => {
+                    // Transient I/O error (e.g. EACCES, EMFILE, sharing violation): skip this
+                    // entry without pruning it from `index.json` or deleting its `.dsout` file.
                 }
             }
         }
@@ -1001,13 +1037,13 @@ impl OutputCacheStore {
         let index_path = cache_dir.join(INDEX_FILE_NAME);
         let mut index = match read_index_file(&index_path) {
             Ok(idx) => idx,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            Err(IndexReadError::NotFound) => {
                 return Ok(OutputCacheClearResponse {
                     cleared_entries: 0,
                     cleared_bytes: 0,
                 });
             }
-            Err(err) if err.kind() == io::ErrorKind::InvalidData => {
+            Err(IndexReadError::Corrupt) => {
                 // Corrupt index: reset cleanly on full workspace clear.
                 if norm_path.is_none() {
                     remove_file_if_exists(&index_path);
@@ -1021,7 +1057,13 @@ impl OutputCacheStore {
                     cleared_bytes: 0,
                 });
             }
-            Err(err) => return Err(OutputCacheError::Io(err)),
+            Err(IndexReadError::UnsupportedVersion(version)) => {
+                return Err(OutputCacheError::Io(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("unsupported output cache index version {version}"),
+                )));
+            }
+            Err(IndexReadError::Io(err)) => return Err(OutputCacheError::Io(err)),
         };
 
         let mut removed = Vec::new();
@@ -1091,15 +1133,24 @@ fn unix_now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn read_index_file(path: &Path) -> io::Result<CacheIndexFile> {
-    let bytes = std::fs::read(path)?;
-    let index: CacheIndexFile = serde_json::from_slice(&bytes)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+#[derive(Debug)]
+enum IndexReadError {
+    NotFound,
+    Corrupt,
+    UnsupportedVersion(u32),
+    Io(io::Error),
+}
+
+fn read_index_file(path: &Path) -> Result<CacheIndexFile, IndexReadError> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(IndexReadError::NotFound),
+        Err(err) => return Err(IndexReadError::Io(err)),
+    };
+    let index: CacheIndexFile =
+        serde_json::from_slice(&bytes).map_err(|_| IndexReadError::Corrupt)?;
     if index.version != OUTPUT_CACHE_SCHEMA_VERSION {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("unsupported index version {}", index.version),
-        ));
+        return Err(IndexReadError::UnsupportedVersion(index.version));
     }
     Ok(index)
 }
@@ -1119,7 +1170,7 @@ fn acquire_cache_file_lock(cache_dir: &Path) -> io::Result<std::fs::File> {
 fn load_index_or_reset(path: &Path) -> io::Result<(CacheIndexFile, bool)> {
     match read_index_file(path) {
         Ok(idx) => Ok((idx, false)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok((
+        Err(IndexReadError::NotFound) => Ok((
             CacheIndexFile {
                 version: OUTPUT_CACHE_SCHEMA_VERSION,
                 next_seq: 0,
@@ -1127,7 +1178,7 @@ fn load_index_or_reset(path: &Path) -> io::Result<(CacheIndexFile, bool)> {
             },
             false,
         )),
-        Err(err) if err.kind() == io::ErrorKind::InvalidData => Ok((
+        Err(IndexReadError::Corrupt) => Ok((
             CacheIndexFile {
                 version: OUTPUT_CACHE_SCHEMA_VERSION,
                 next_seq: 0,
@@ -1135,7 +1186,11 @@ fn load_index_or_reset(path: &Path) -> io::Result<(CacheIndexFile, bool)> {
             },
             true,
         )),
-        Err(err) => Err(err),
+        Err(IndexReadError::UnsupportedVersion(version)) => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("unsupported output cache index version {version}"),
+        )),
+        Err(IndexReadError::Io(err)) => Err(err),
     }
 }
 
@@ -1196,15 +1251,19 @@ fn write_index_atomic(path: &Path, index: &CacheIndexFile) -> io::Result<()> {
     write_bytes_atomic(path, &json)
 }
 
+fn stage_bytes_in_dir(dir: &Path, bytes: &[u8]) -> io::Result<tempfile::NamedTempFile> {
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    Ok(tmp)
+}
+
 fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "cache path has no parent"))?;
-    std::fs::create_dir_all(parent)?;
-
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
+    let tmp = stage_bytes_in_dir(parent, bytes)?;
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
@@ -1437,8 +1496,10 @@ mod tests {
                 max_bytes: single_size * 2 + 64,
                 max_entries: 10,
                 max_entry_bytes: MAX_CACHE_ENTRY_BYTES,
+                ..OutputCacheConfig::default()
             },
         );
+        let store_dir = store.cache_dir().unwrap().to_path_buf();
 
         let r1 = store.put(&f1).unwrap();
         let r2 = store.put(&f2).unwrap();
@@ -1457,8 +1518,8 @@ mod tests {
 
         // Inserting c3 must evict c2 (LRU), keeping c1 and c3.
         let _r3 = store.put(&f3).unwrap();
-        assert!(entry_file_path(cache_dir.path(), &r1.entry_id).exists());
-        assert!(!entry_file_path(cache_dir.path(), &r2.entry_id).exists());
+        assert!(entry_file_path(&store_dir, &r1.entry_id).exists());
+        assert!(!entry_file_path(&store_dir, &r2.entry_id).exists());
 
         let after = store
             .lookup(
@@ -1490,6 +1551,7 @@ mod tests {
                 max_bytes: 10 * 1024 * 1024,
                 max_entries: 1,
                 max_entry_bytes: MAX_CACHE_ENTRY_BYTES,
+                ..OutputCacheConfig::default()
             },
         );
         count_store.put(&f2).unwrap();
@@ -1534,6 +1596,7 @@ mod tests {
                 max_bytes: 4096,
                 max_entries: 10,
                 max_entry_bytes: 1024,
+                ..OutputCacheConfig::default()
             },
         );
         store.put(&small).unwrap();
@@ -1571,9 +1634,10 @@ mod tests {
             encode_cached_cell_frame(&sample_meta("nb.dsnb", &fp("c2"), 1), &[b"two"]).unwrap();
         let r1 = store.put(&f1).unwrap();
         let _r2 = store.put(&f2).unwrap();
+        let store_dir = store.cache_dir().unwrap().to_path_buf();
 
         // Corrupt entry 1's .dsout file; lookup must skip entry 1 and still return entry 2.
-        std::fs::write(entry_file_path(cache_dir.path(), &r1.entry_id), b"corrupt").unwrap();
+        std::fs::write(entry_file_path(&store_dir, &r1.entry_id), b"corrupt").unwrap();
         let hits = store
             .lookup(
                 "nb.dsnb",
@@ -1593,7 +1657,7 @@ mod tests {
         assert_eq!(hits[0].0, 1);
 
         // Corrupt index.json; lookup returns empty and subsequent put recovers cleanly.
-        std::fs::write(cache_dir.path().join(INDEX_FILE_NAME), b"{broken").unwrap();
+        std::fs::write(store_dir.join(INDEX_FILE_NAME), b"{broken").unwrap();
         let empty = store
             .lookup(
                 "nb.dsnb",
@@ -1889,10 +1953,11 @@ mod tests {
         t_a.join().unwrap();
         t_b.join().unwrap();
 
-        let index = read_index_file(&cache_path.join(INDEX_FILE_NAME)).unwrap();
+        let store_dir = store_a.cache_dir().unwrap();
+        let index = read_index_file(&store_dir.join(INDEX_FILE_NAME)).unwrap();
         assert_eq!(index.entries.len(), per_worker * 2);
 
-        let disk_files: HashSet<String> = std::fs::read_dir(cache_path.join(ENTRIES_DIR_NAME))
+        let disk_files: HashSet<String> = std::fs::read_dir(store_dir.join(ENTRIES_DIR_NAME))
             .unwrap()
             .filter_map(|e| e.ok())
             .filter_map(|e| {
@@ -1916,16 +1981,17 @@ mod tests {
             Some(cache_dir.path().to_path_buf()),
             OutputCacheConfig::default(),
         );
+        let store_dir = store.cache_dir().unwrap().to_path_buf();
 
         let f1 =
             encode_cached_cell_frame(&sample_meta("nb.dsnb", &fp("keep"), 0), &[b"keep"]).unwrap();
         let r1 = store.put(&f1).unwrap();
-        let kept_file = entry_file_path(cache_dir.path(), &r1.entry_id);
+        let kept_file = entry_file_path(&store_dir, &r1.entry_id);
         assert!(kept_file.exists());
 
         // Replace `index.json` with a directory so reading it fails with an OS I/O error rather
-        // than `ErrorKind::InvalidData`.
-        let index_path = cache_dir.path().join(INDEX_FILE_NAME);
+        // than `IndexReadError::Corrupt`.
+        let index_path = store_dir.join(INDEX_FILE_NAME);
         std::fs::remove_file(&index_path).unwrap();
         std::fs::create_dir(&index_path).unwrap();
 
@@ -1942,6 +2008,229 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_index_version_does_not_wipe_existing_entries() {
+        let cache_dir = tempfile::tempdir().unwrap();
+        let store = OutputCacheStore::new(
+            PathBuf::from("/workspace-version"),
+            Some(cache_dir.path().to_path_buf()),
+            OutputCacheConfig::default(),
+        );
+        let store_dir = store.cache_dir().unwrap().to_path_buf();
+
+        let f1 =
+            encode_cached_cell_frame(&sample_meta("nb.dsnb", &fp("keep"), 0), &[b"keep"]).unwrap();
+        let r1 = store.put(&f1).unwrap();
+        let kept_file = entry_file_path(&store_dir, &r1.entry_id);
+        assert!(kept_file.exists());
+
+        // Rewrite `index.json` with a future schema version.
+        let index_path = store_dir.join(INDEX_FILE_NAME);
+        let future_index = r#"{"version":99,"nextSeq":5,"entries":[]}"#;
+        std::fs::write(&index_path, future_index).unwrap();
+
+        // Lookup degrades to a read-only miss; put and clear refuse to overwrite or wipe `.dsout`
+        // files belonging to another version.
+        assert!(
+            store
+                .lookup(
+                    "nb.dsnb",
+                    &[OutputCacheLookupCell {
+                        cell_index: 0,
+                        fingerprint_hash: fp("keep"),
+                    }]
+                )
+                .unwrap()
+                .is_empty()
+        );
+        let f2 =
+            encode_cached_cell_frame(&sample_meta("nb.dsnb", &fp("new"), 1), &[b"new"]).unwrap();
+        assert!(matches!(store.put(&f2), Err(OutputCacheError::Io(_))));
+        assert!(matches!(
+            store.clear(None, None, None),
+            Err(OutputCacheError::Io(_))
+        ));
+
+        assert_eq!(std::fs::read_to_string(&index_path).unwrap(), future_index);
+        assert!(kept_file.exists());
+    }
+
+    #[test]
+    fn lookup_respects_max_lookup_response_bytes_cap() {
+        let cache_dir = tempfile::tempdir().unwrap();
+        let chunk = vec![0x7au8; 512];
+        let f1 =
+            encode_cached_cell_frame(&sample_meta("nb.dsnb", &fp("c1"), 0), &[&chunk]).unwrap();
+        let f2 =
+            encode_cached_cell_frame(&sample_meta("nb.dsnb", &fp("c2"), 1), &[&chunk]).unwrap();
+        let f3 =
+            encode_cached_cell_frame(&sample_meta("nb.dsnb", &fp("c3"), 2), &[&chunk]).unwrap();
+
+        // Wire size for two entries: 12B DSBATCH1 header + 2 * (8B entry header + frame len).
+        let two_entries_cap = 12 + (8 + f1.len()) + (8 + f2.len()) + 4;
+        let store = OutputCacheStore::new(
+            PathBuf::from("/workspace-lookup-cap"),
+            Some(cache_dir.path().to_path_buf()),
+            OutputCacheConfig {
+                max_lookup_response_bytes: two_entries_cap,
+                ..OutputCacheConfig::default()
+            },
+        );
+        store.put(&f1).unwrap();
+        store.put(&f2).unwrap();
+        store.put(&f3).unwrap();
+
+        let hits = store
+            .lookup(
+                "nb.dsnb",
+                &[
+                    OutputCacheLookupCell {
+                        cell_index: 0,
+                        fingerprint_hash: fp("c1"),
+                    },
+                    OutputCacheLookupCell {
+                        cell_index: 1,
+                        fingerprint_hash: fp("c2"),
+                    },
+                    OutputCacheLookupCell {
+                        cell_index: 2,
+                        fingerprint_hash: fp("c3"),
+                    },
+                ],
+            )
+            .unwrap();
+        let hit_indices: Vec<usize> = hits.iter().map(|(i, _)| *i).collect();
+        assert_eq!(hit_indices, vec![0, 1]);
+
+        // Entry 2 was skipped by the response cap, NOT pruned — querying it directly still hits.
+        let single_hit = store
+            .lookup(
+                "nb.dsnb",
+                &[OutputCacheLookupCell {
+                    cell_index: 2,
+                    fingerprint_hash: fp("c3"),
+                }],
+            )
+            .unwrap();
+        assert_eq!(single_hit.len(), 1);
+        assert_eq!(single_hit[0].0, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transient_read_error_skips_entry_without_deleting_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let cache_dir = tempfile::tempdir().unwrap();
+        let store = OutputCacheStore::new(
+            PathBuf::from("/workspace-transient-read"),
+            Some(cache_dir.path().to_path_buf()),
+            OutputCacheConfig::default(),
+        );
+        let store_dir = store.cache_dir().unwrap().to_path_buf();
+
+        let f1 =
+            encode_cached_cell_frame(&sample_meta("nb.dsnb", &fp("c1"), 0), &[b"one"]).unwrap();
+        let f2 =
+            encode_cached_cell_frame(&sample_meta("nb.dsnb", &fp("c2"), 1), &[b"two"]).unwrap();
+        let r1 = store.put(&f1).unwrap();
+        let _r2 = store.put(&f2).unwrap();
+        let unreadable_path = entry_file_path(&store_dir, &r1.entry_id);
+
+        std::fs::set_permissions(&unreadable_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let can_still_read = std::fs::read(&unreadable_path).is_ok();
+        if can_still_read {
+            // Running as root where mode 0000 is still readable; restore and skip.
+            std::fs::set_permissions(&unreadable_path, std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+            return;
+        }
+
+        let hits = store
+            .lookup(
+                "nb.dsnb",
+                &[
+                    OutputCacheLookupCell {
+                        cell_index: 0,
+                        fingerprint_hash: fp("c1"),
+                    },
+                    OutputCacheLookupCell {
+                        cell_index: 1,
+                        fingerprint_hash: fp("c2"),
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, 1);
+
+        // Restore permissions: the skipped entry must still exist on disk and in `index.json`.
+        std::fs::set_permissions(&unreadable_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(unreadable_path.exists());
+        let recovered = store
+            .lookup(
+                "nb.dsnb",
+                &[OutputCacheLookupCell {
+                    cell_index: 0,
+                    fingerprint_hash: fp("c1"),
+                }],
+            )
+            .unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].0, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_overwrite_leaves_prior_entry_and_index_consistent() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let cache_dir = tempfile::tempdir().unwrap();
+        let store = OutputCacheStore::new(
+            PathBuf::from("/workspace-failed-overwrite"),
+            Some(cache_dir.path().to_path_buf()),
+            OutputCacheConfig::default(),
+        );
+        let store_dir = store.cache_dir().unwrap().to_path_buf();
+
+        let original =
+            encode_cached_cell_frame(&sample_meta("nb.dsnb", &fp("same"), 0), &[b"small"]).unwrap();
+        let replacement = encode_cached_cell_frame(
+            &sample_meta("nb.dsnb", &fp("same"), 0),
+            &[&vec![b'L'; 4096]],
+        )
+        .unwrap();
+        assert!(replacement.len() > original.len());
+
+        let r1 = store.put(&original).unwrap();
+        let entry_path = entry_file_path(&store_dir, &r1.entry_id);
+
+        // Make `store_dir` read-only while leaving `entries/` writable: `.lock` already exists,
+        // `stage_bytes_in_dir(&entries_dir, ...)` succeeds, and `write_index_atomic` fails.
+        std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let index_write_blocked = tempfile::NamedTempFile::new_in(&store_dir).is_err();
+        if !index_write_blocked {
+            std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+
+        let put_res = store.put(&replacement);
+        std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(put_res, Err(OutputCacheError::Io(_))));
+
+        // Both the on-disk `.dsout` payload and `index.json` `size_bytes` must match the original
+        // entry, with no leaked temp files in `entries/`.
+        assert_eq!(std::fs::read(&entry_path).unwrap(), original);
+        let index = read_index_file(&store_dir.join(INDEX_FILE_NAME)).unwrap();
+        assert_eq!(index.entries.len(), 1);
+        assert_eq!(index.entries[0].size_bytes, original.len() as u64);
+        let entry_files: Vec<_> = std::fs::read_dir(store_dir.join(ENTRIES_DIR_NAME))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(entry_files.len(), 1);
+    }
+
+    #[test]
     fn zero_capacity_config_rejects_put_cleanly() {
         let cache_dir = tempfile::tempdir().unwrap();
         let store = OutputCacheStore::new(
@@ -1951,6 +2240,7 @@ mod tests {
                 max_bytes: 1024 * 1024,
                 max_entries: 0,
                 max_entry_bytes: MAX_CACHE_ENTRY_BYTES,
+                ..OutputCacheConfig::default()
             },
         );
         let frame =

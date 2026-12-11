@@ -364,6 +364,7 @@ async fn output_cache_rejects_bad_paths_hashes_and_oversized_entries() {
         max_bytes: 1024 * 1024,
         max_entries: 16,
         max_entry_bytes: 1024,
+        ..OutputCacheConfig::default()
     };
     let server = TestServer::start(cfg).await;
     let client = signed_in_client(&server).await;

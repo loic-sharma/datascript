@@ -794,4 +794,308 @@ describe("useCellExecution local output cache integration (M4-07)", () => {
     expect(result.current.outputsByTabId["tab-nb"]?.["c-0"]).toBeUndefined();
     expect(result.current.outputsByTabId["tab-nb"]?.["c-1"]?.fromCache).toBe(true);
   });
+
+  it("does not overwrite or delete cached outputs on mode:'statement' or mixed-cell mode:'bindings', while persisting let-only mode:'bindings'", async () => {
+    const batch = makeArrowBatch();
+    const cells: EditableCell[] = [
+      {
+        id: "c-multi",
+        kind: "datascript",
+        text: "let x = 1;\nfrom 'orders.csv' | take 2;\nfrom 'customers.csv' | take 2",
+      },
+      {
+        id: "c-let-only",
+        kind: "datascript",
+        text: "let threshold = 100",
+      },
+    ];
+
+    const putSpy = vi.fn(async (_entry: CachedOutputPutRequest) => {});
+    const clearSpy = vi.fn(async () => ({ clearedEntries: 0, clearedBytes: 0 }));
+    let runSeq = 0;
+    const runSpy = vi.fn(
+      (req: RunRequest, onEvent: (ev: RunEvent) => void): RunHandle => {
+        runSeq += 1;
+        const runId = `r-${runSeq}`;
+        queueMicrotask(() => {
+          onEvent({ type: "started", runId, nowMicros: 1, rowLimit: 100 });
+          if (req.mode === "bindings") {
+            onEvent({
+              type: "done",
+              runId,
+              ok: true,
+              durationMs: 2,
+              resultCount: 0,
+              bindingsCount: 1,
+              version: 1,
+              diagnostics: [],
+            });
+            return;
+          }
+          onEvent({
+            type: "resultStarted",
+            runId,
+            statementIndex: req.statementIndex ?? 0,
+            sourceCount: 1,
+            columns: [
+              { name: "order_id", type: "string" },
+              { name: "amount", type: "real" },
+            ],
+          });
+          onEvent({
+            type: "batch",
+            runId,
+            statementIndex: req.statementIndex ?? 0,
+            batchIndex: 0,
+            rows: 2,
+            payload: batch,
+          });
+          onEvent({
+            type: "resultDone",
+            runId,
+            statementIndex: req.statementIndex ?? 0,
+            rows: 2,
+            truncated: false,
+            durationMs: 3,
+            diagnostics: [],
+          });
+          onEvent({
+            type: "done",
+            runId,
+            ok: true,
+            durationMs: 4,
+            resultCount: 1,
+            bindingsCount: 1,
+            version: 1,
+            diagnostics: [],
+          });
+        });
+        return { runId, cancel: vi.fn() };
+      },
+    );
+
+    const tabs = [makeNotebookTab(cells)];
+    const tabsRef = { current: tabs };
+    const editorHandlesRef = { current: new Map<string, CodeMirrorHandle>() };
+
+    const { result } = renderHook(() =>
+      useCellExecution({
+        runtime: {
+          run: runSpy,
+          lookupCachedOutputs: vi.fn(async () => []),
+          putCachedOutput: putSpy,
+          clearCachedOutputs: clearSpy,
+        },
+        tabs,
+        tabsRef,
+        editorHandlesRef,
+        defaultRowLimit: 10_000,
+      }),
+    );
+
+    // 1. Whole-cell run on multi-statement cell persists once.
+    await act(async () => {
+      await result.current.runCell("tab-nb", "c-multi", { mode: "cell" });
+    });
+    expect(putSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.outputsByTabId["tab-nb"]?.["c-multi"]?.cachedCellIndex).toBe(0);
+
+    // 2. Running one statement at cursor must NOT overwrite or clear the cell's cache,
+    // and must carry `cachedCellIndex` forward.
+    await act(async () => {
+      await result.current.runCell("tab-nb", "c-multi", {
+        mode: "statement",
+        statementIndex: 1,
+      });
+    });
+    expect(putSpy).toHaveBeenCalledTimes(1);
+    expect(clearSpy).not.toHaveBeenCalled();
+    expect(result.current.outputsByTabId["tab-nb"]?.["c-multi"]?.cachedCellIndex).toBe(0);
+
+    // 3. Running `mode: "bindings"` on a cell that also contains query statements must NOT
+    // overwrite the cell's cached query results.
+    await act(async () => {
+      await result.current.runCell("tab-nb", "c-multi", { mode: "bindings" });
+    });
+    expect(putSpy).toHaveBeenCalledTimes(1);
+    expect(clearSpy).not.toHaveBeenCalled();
+
+    // 4. Running `mode: "bindings"` on a `let`-only cell IS a whole-cell run and persists.
+    await act(async () => {
+      await result.current.runCell("tab-nb", "c-let-only", { mode: "bindings" });
+    });
+    expect(putSpy).toHaveBeenCalledTimes(2);
+    expect(putSpy.mock.calls[1]?.[0]).toMatchObject({
+      cellIndex: 1,
+      mode: "bindings",
+      bindingsCount: 1,
+    });
+  });
+
+  it("carries cachedCellIndex across failed/cancelled runs, deletes stale cache on failure, and clears shifted cells safely", async () => {
+    const batch = makeArrowBatch();
+    const initialCells: EditableCell[] = [
+      { id: "c-x", kind: "datascript", text: "from 'orders.csv' | take 2" },
+    ];
+    const fpX = sha256Hex(
+      computeCellRunFingerprint(
+        initialCells.map(({ kind, text }) => ({ kind, text })),
+        0,
+      ),
+    );
+
+    let nextOutcome: "ok" | "fail" = "ok";
+    let runSeq = 0;
+    const putSpy = vi.fn(async (_entry: CachedOutputPutRequest) => {});
+    const clearSpy = vi.fn(async () => ({ clearedEntries: 1, clearedBytes: 20 }));
+    const runSpy = vi.fn(
+      (_req: RunRequest, onEvent: (ev: RunEvent) => void): RunHandle => {
+        runSeq += 1;
+        const runId = `r-shift-${runSeq}`;
+        const outcome = nextOutcome;
+        queueMicrotask(() => {
+          onEvent({ type: "started", runId, nowMicros: 1, rowLimit: 100 });
+          if (outcome === "fail") {
+            onEvent({
+              type: "done",
+              runId,
+              ok: false,
+              durationMs: 2,
+              resultCount: 0,
+              bindingsCount: 0,
+              version: 1,
+              diagnostics: [],
+            });
+            return;
+          }
+          onEvent({
+            type: "resultStarted",
+            runId,
+            statementIndex: 0,
+            sourceCount: 1,
+            columns: [
+              { name: "order_id", type: "string" },
+              { name: "amount", type: "real" },
+            ],
+          });
+          onEvent({
+            type: "batch",
+            runId,
+            statementIndex: 0,
+            batchIndex: 0,
+            rows: 2,
+            payload: batch,
+          });
+          onEvent({
+            type: "resultDone",
+            runId,
+            statementIndex: 0,
+            rows: 2,
+            truncated: false,
+            durationMs: 3,
+            diagnostics: [],
+          });
+          onEvent({
+            type: "done",
+            runId,
+            ok: true,
+            durationMs: 4,
+            resultCount: 1,
+            bindingsCount: 0,
+            version: 1,
+            diagnostics: [],
+          });
+        });
+        return { runId, cancel: vi.fn() };
+      },
+    );
+
+    const runtime = {
+      run: runSpy,
+      lookupCachedOutputs: vi.fn(async () => []),
+      putCachedOutput: putSpy,
+      clearCachedOutputs: clearSpy,
+    };
+
+    const tabsRef = { current: [makeNotebookTab(initialCells)] };
+    const editorHandlesRef = { current: new Map<string, CodeMirrorHandle>() };
+
+    const { result, rerender } = renderHook(
+      ({ tabs }) =>
+        useCellExecution({
+          runtime,
+          tabs,
+          tabsRef,
+          editorHandlesRef,
+          defaultRowLimit: 10_000,
+        }),
+      { initialProps: { tabs: tabsRef.current } },
+    );
+
+    // 1. Run c-x at idx 0 successfully (stored at cellIndex 0).
+    await act(async () => {
+      await result.current.runCell("tab-nb", "c-x");
+    });
+    expect(result.current.outputsByTabId["tab-nb"]?.["c-x"]?.cachedCellIndex).toBe(0);
+
+    // 2. Insert a Markdown cell above so c-x moves to idx 1, then re-run and fail.
+    const movedCells: EditableCell[] = [
+      { id: "c-md", kind: "markdown", text: "# Inserted" },
+      initialCells[0]!,
+    ];
+    tabsRef.current = [makeNotebookTab(movedCells)];
+    rerender({ tabs: tabsRef.current });
+
+    nextOutcome = "fail";
+    await act(async () => {
+      await result.current.runCell("tab-nb", "c-x");
+    });
+
+    // Failing whole-cell re-run deletes the carried-forward cellIndex 0 entry and preserves
+    // cachedCellIndex = 0 on the output so Clear Output also targets cellIndex 0.
+    expect(clearSpy).toHaveBeenLastCalledWith({
+      path: "notebooks/sales.dsnb",
+      fingerprintHash: fpX,
+      cellIndex: 0,
+    });
+    expect(result.current.outputsByTabId["tab-nb"]?.["c-x"]?.cachedCellIndex).toBe(0);
+
+    act(() => {
+      result.current.clearCellOutput("tab-nb", "c-x");
+    });
+    expect(clearSpy).toHaveBeenLastCalledWith({
+      path: "notebooks/sales.dsnb",
+      fingerprintHash: fpX,
+      cellIndex: 0,
+    });
+
+    // 3. Clearing a unique cell with no prior output/cachedCellIndex omits cellIndex so any
+    // shifted entry for (path, fingerprintHash) is removed.
+    act(() => {
+      result.current.clearCellOutput("tab-nb", "c-x");
+    });
+    expect(clearSpy).toHaveBeenLastCalledWith({
+      path: "notebooks/sales.dsnb",
+      fingerprintHash: fpX,
+    });
+
+    // 4. When duplicate cells share the same fingerprint and cachedCellIndex is unknown,
+    // clearCellOutput keeps cellIndex to avoid wiping the sibling duplicate's cache.
+    const dupCells: EditableCell[] = [
+      { id: "c-md", kind: "markdown", text: "# Inserted" },
+      { id: "c-x", kind: "datascript", text: "from 'orders.csv' | take 2" },
+      { id: "c-x-dup", kind: "datascript", text: "from 'orders.csv' | take 2" },
+    ];
+    tabsRef.current = [makeNotebookTab(dupCells)];
+    rerender({ tabs: tabsRef.current });
+
+    act(() => {
+      result.current.clearCellOutput("tab-nb", "c-x-dup");
+    });
+    expect(clearSpy).toHaveBeenLastCalledWith({
+      path: "notebooks/sales.dsnb",
+      fingerprintHash: fpX,
+      cellIndex: 2,
+    });
+  });
 });

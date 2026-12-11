@@ -24,6 +24,7 @@ import {
   computeAllCellRunFingerprints,
   computeCellRunFingerprint,
   selectStatementAtCursor,
+  splitStatements,
 } from "./statementAnalysis.ts";
 import {
   isDataScriptSingleEditorTab,
@@ -34,6 +35,15 @@ import {
 import { computeCheckSignature } from "./useLiveCheck.ts";
 
 export const SCRIPT_OUTPUT_KEY = "__script__";
+
+function isBindingsOnlyCell(cellText: string): boolean {
+  const split = splitStatements(cellText);
+  return (
+    !split.unsplit &&
+    split.statements.length > 0 &&
+    split.statements.every((stmt) => stmt.kind === "let")
+  );
+}
 
 export interface RunTargetOptions {
   readonly mode?: RunMode;
@@ -632,14 +642,15 @@ export function useCellExecution({
     const batches = batchTokenByTabRef.current;
     return () => {
       batches.clear();
-      for (const entry of runs.values()) {
+      const entries = [...runs.values()];
+      runs.clear();
+      for (const entry of entries) {
         if (!entry.settled) {
           entry.settled = true;
           entry.resolve(false);
         }
         entry.handle.cancel();
       }
-      runs.clear();
     };
   }, []);
 
@@ -668,8 +679,22 @@ export function useCellExecution({
         prior.handle.cancel();
       }
 
+      // Only whole-cell runs (`mode === "cell"`, or `mode === "bindings"` on a cell with no query
+      // statements) may write or invalidate the cell's local output cache entry; single-statement
+      // cursor runs must not overwrite a multi-statement cell's cached output.
+      const isWholeCellRun =
+        req.mode === "cell" ||
+        (req.mode === "bindings" && isBindingsOnlyCell(cellTextSnapshot));
       const canPersistCache =
-        cachePath !== null && typeof runtime.putCachedOutput === "function";
+        isWholeCellRun &&
+        cachePath !== null &&
+        typeof runtime.putCachedOutput === "function";
+
+      const priorOutput = outputsByTabIdRef.current[tabId]?.[targetKey];
+      const inheritedCachedCellIndex =
+        priorOutput?.runFingerprint === runFingerprint
+          ? priorOutput.cachedCellIndex
+          : undefined;
 
       return new Promise<boolean>((resolve) => {
         let activeRunId = "";
@@ -681,6 +706,33 @@ export function useCellExecution({
         const rawBatchesByStmt = new Map<number, Uint8Array[]>();
         let accumulatedBatchBytes = 0;
         let tooLargeToCache = false;
+
+        const deleteStaleCachedEntry = () => {
+          if (
+            !isWholeCellRun ||
+            cachePath === null ||
+            typeof runtime.clearCachedOutputs !== "function"
+          ) {
+            return;
+          }
+          if (!entryRef || activeRunsRef.current.get(compoundKey) !== entryRef) {
+            return;
+          }
+          const knownCachedIndex =
+            currentOutput?.cachedCellIndex ??
+            (activeCellIndicesForFingerprint.length > 1
+              ? req.targetCellIndex
+              : undefined);
+          void runtime
+            .clearCachedOutputs({
+              path: cachePath,
+              fingerprintHash: sha256Hex(runFingerprint),
+              ...(knownCachedIndex !== undefined
+                ? { cellIndex: knownCachedIndex }
+                : {}),
+            })
+            .catch(() => {});
+        };
 
         const finish = (ok: boolean) => {
           rawBatchesByStmt.clear();
@@ -788,9 +840,12 @@ export function useCellExecution({
               void runtime.putCachedOutput!(putReq).catch(() => {
                 // Graceful fallback: cache persistence errors never disturb live execution.
               });
+            } else {
+              deleteStaleCachedEntry();
             }
             finish(snapshot.ok);
           } else if (ev.type === "cancelled" || ev.type === "error") {
+            deleteStaleCachedEntry();
             finish(false);
           }
         };
@@ -824,6 +879,9 @@ export function useCellExecution({
           runFingerprint,
           documentSignature,
           exportSnapshot,
+          ...(inheritedCachedCellIndex !== undefined
+            ? { cachedCellIndex: inheritedCachedCellIndex }
+            : {}),
         };
         currentOutput = initialOutput;
         setCellOutput(tabId, targetKey, () => initialOutput);
@@ -1142,6 +1200,7 @@ export function useCellExecution({
       );
       const entry = activeRunsRef.current.get(compoundKey);
       if (entry) {
+        activeRunsRef.current.delete(compoundKey);
         entry.handle.cancel();
       }
       const existingOutput = outputsByTabIdRef.current[tabId]?.[cellId];
@@ -1157,19 +1216,42 @@ export function useCellExecution({
             ? 0
             : tab.cells.findIndex((c) => c.id === cellId);
         if (cellIndex >= 0) {
+          const wireCells: Cell[] =
+            tab.kind === "script"
+              ? [{ kind: "datascript", text: tab.scriptText }]
+              : tab.cells.map(({ kind, text }) => ({ kind, text }));
+          const allFingerprints = computeAllCellRunFingerprints(wireCells);
           const fingerprint =
             existingOutput?.runFingerprint ??
-            computeCellRunFingerprint(
-              tab.kind === "script"
-                ? [{ kind: "datascript", text: tab.scriptText }]
-                : tab.cells.map(({ kind, text }) => ({ kind, text })),
-              cellIndex,
-            );
+            allFingerprints[cellIndex] ??
+            computeCellRunFingerprint(wireCells, cellIndex);
+          const duplicateCount =
+            tab.kind === "script"
+              ? 1
+              : wireCells.reduce(
+                  (acc, c, i) =>
+                    c.kind === "datascript" && allFingerprints[i] === fingerprint
+                      ? acc + 1
+                      : acc,
+                  0,
+                );
+          // Use the known cached index when available. Otherwise, omit `cellIndex` whenever no
+          // duplicate cell shares this fingerprint so clearing a moved cell still removes its
+          // shifted cache entry; keep `cellIndex` when duplicate cells exist to avoid clearing a
+          // sibling duplicate's output.
+          const targetCellIndex =
+            existingOutput?.cachedCellIndex !== undefined
+              ? existingOutput.cachedCellIndex
+              : duplicateCount > 1
+                ? cellIndex
+                : undefined;
           void runtime
             .clearCachedOutputs({
               path: tab.path,
               fingerprintHash: sha256Hex(fingerprint),
-              cellIndex: existingOutput?.cachedCellIndex ?? cellIndex,
+              ...(targetCellIndex !== undefined
+                ? { cellIndex: targetCellIndex }
+                : {}),
             })
             .catch(() => {});
         }

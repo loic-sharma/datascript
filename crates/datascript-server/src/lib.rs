@@ -57,12 +57,12 @@ pub use ide::{
 };
 pub use output_cache::{
     CachedCellMeta, CachedEntryCandidate, CachedResultMeta, DEFAULT_MAX_CACHE_BYTES,
-    DEFAULT_MAX_CACHE_ENTRIES, MAX_CACHE_ENTRY_BYTES, MAX_CACHE_REQUEST_BODY_BYTES,
-    OUTPUT_CACHE_BATCH_MAGIC, OUTPUT_CACHE_ENTRY_MAGIC, OUTPUT_CACHE_SCHEMA_VERSION,
-    OutputCacheClearResponse, OutputCacheConfig, OutputCacheError, OutputCacheLookupCell,
-    OutputCacheLookupRequest, OutputCachePutResponse, OutputCacheStore, decode_cached_cell_frame,
-    decode_lookup_batch_frame, encode_cached_cell_frame, encode_lookup_batch_frame,
-    match_cells_to_cached_entries,
+    DEFAULT_MAX_CACHE_ENTRIES, DEFAULT_MAX_LOOKUP_RESPONSE_BYTES, MAX_CACHE_ENTRY_BYTES,
+    MAX_CACHE_REQUEST_BODY_BYTES, OUTPUT_CACHE_BATCH_MAGIC, OUTPUT_CACHE_ENTRY_MAGIC,
+    OUTPUT_CACHE_SCHEMA_VERSION, OutputCacheClearResponse, OutputCacheConfig, OutputCacheError,
+    OutputCacheLookupCell, OutputCacheLookupRequest, OutputCachePutResponse, OutputCacheStore,
+    decode_cached_cell_frame, decode_lookup_batch_frame, encode_cached_cell_frame,
+    encode_lookup_batch_frame, match_cells_to_cached_entries,
 };
 pub use path_guard::{FileEntryKind, ReadOnlyReason, WorkspaceFileKind};
 pub use prefs::{DEFAULT_ROW_LIMIT, PrefsPatch, Theme, WorkspacePrefs};

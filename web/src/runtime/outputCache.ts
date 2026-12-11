@@ -284,7 +284,10 @@ export function decodeCachedCellFrame(bytes: Uint8Array): {
     if (chunkEnd > bytes.byteLength) {
       throw new Error("Chunk length exceeds cached cell frame size");
     }
-    // Slice standalone buffer copy so callers can hold decoded Arrow chunks independently.
+    // Slice into a standalone buffer copy: `apache-arrow`'s `tableFromIPC` creates zero-copy views
+    // over `chunk.buffer`, so slicing detaches each cell from the shared `DSBATCH1` response buffer
+    // and lets clearing or re-running individual cells free memory independently. Total lookup
+    // response size is capped server-side (`DEFAULT_MAX_LOOKUP_RESPONSE_BYTES`).
     chunks.push(bytes.slice(cursor, chunkEnd));
     cursor = chunkEnd;
   }
