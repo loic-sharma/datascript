@@ -1614,11 +1614,13 @@ export function NotebookCanvas({
                       isNotebook={false}
                       workspaceRowLimit={workspaceRowLimit}
                       canJumpFromRun={
+                        !dedupedScriptOutput.fromCache &&
                         dedupedScriptOutput.documentSignature ===
-                        currentDocumentSignature
+                          currentDocumentSignature
                       }
                       canApplyFix={
                         canApplyFix &&
+                        !dedupedScriptOutput.fromCache &&
                         dedupedScriptOutput.documentSignature ===
                           currentDocumentSignature
                       }
@@ -1892,6 +1894,7 @@ export function NotebookCanvas({
                     );
                     const isRunDocumentFresh = Boolean(
                       dedupedOutput &&
+                        !dedupedOutput.fromCache &&
                         dedupedOutput.documentSignature ===
                           currentDocumentSignature,
                     );

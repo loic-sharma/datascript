@@ -547,7 +547,6 @@ export function useCellExecution({
               : latestTab.cells.map(({ kind, text }) => ({ kind, text }));
           const latestFingerprints =
             computeAllCellRunFingerprints(latestWireCells);
-          const docSignature = computeCheckSignature(latestTab);
 
           const hydratedByTarget: Record<string, CellRunOutput> = {};
           for (const match of matches) {
@@ -585,12 +584,14 @@ export function useCellExecution({
               cells: latestWireCells.map((c) => ({ kind: c.kind, text: c.text })),
               targetCellIndex: cellIdx,
             };
+            // Leave `documentSignature` empty on hydrated outputs: persisted diagnostics carry the
+            // original run's `cellIndex` spans, which may no longer match shifted/reordered cells.
             const hydrated = hydrateCachedMatchToOutput(
               match,
               runId,
               liveWireCell.text,
               liveFp,
-              docSignature,
+              "",
               exportSnapshot,
             );
             if (hydrated) {

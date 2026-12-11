@@ -237,6 +237,9 @@ export class IndexedDbOutputCache {
    * budgets. Silently degrades on quota/IO errors without throwing.
    */
   async put(entry: CachedOutputPutRequest): Promise<void> {
+    if (this.maxEntries <= 0 || this.maxBytes <= 0) {
+      return;
+    }
     const payload = encodeCachedCellFrame(entry);
     const sizeBytes = payload.byteLength;
     if (sizeBytes > this.maxEntryBytes || sizeBytes > this.maxBytes) {

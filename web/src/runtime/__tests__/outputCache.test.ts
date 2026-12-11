@@ -866,4 +866,58 @@ describe("ServerRuntime output cache methods", () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
+
+  it("short-circuits all output cache calls when GET /api/info reports outputCache: false, and IndexedDbOutputCache skips writes when maxEntries <= 0", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/info")) {
+        return new Response(
+          JSON.stringify({
+            rootName: "ws",
+            capabilities: {
+              workspaceFiles: true,
+              streamingExport: true,
+              exportFormats: ["csv"],
+              hostTables: true,
+              outputCache: false,
+            },
+            prefs: { rowLimit: 10_000, theme: "dark" },
+            hostTables: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected network call: ${url}`);
+    });
+
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:9999",
+      fetch: fetchMock as unknown as typeof globalThis.fetch,
+    });
+    await runtime.getInfo();
+
+    const putReq = makePutRequest();
+    await runtime.putCachedOutput(putReq);
+    expect(
+      await runtime.lookupCachedOutputs({
+        path: putReq.path,
+        cells: [{ cellIndex: 0, fingerprintHash: putReq.fingerprintHash }],
+      }),
+    ).toEqual([]);
+    expect(await runtime.clearCachedOutputs()).toEqual({
+      clearedEntries: 0,
+      clearedBytes: 0,
+    });
+    // Only the initial GET /api/info should have fired.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const mock = createMockIndexedDB();
+    const zeroCap = new IndexedDbOutputCache({
+      indexedDB: mock.factory,
+      maxEntries: 0,
+      maxBytes: 10 * 1024 * 1024,
+    });
+    await zeroCap.put(putReq);
+    expect(mock.getRawRecords().size).toBe(0);
+  });
 });

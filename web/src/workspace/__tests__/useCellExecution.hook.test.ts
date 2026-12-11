@@ -19,6 +19,7 @@ import {
   SCRIPT_OUTPUT_KEY,
   useCellExecution,
 } from "../useCellExecution.ts";
+import { computeCheckSignature } from "../useLiveCheck.ts";
 
 function makeArrowBatch(): Uint8Array {
   const table = tableFromArrays({
@@ -175,6 +176,10 @@ describe("useCellExecution local output cache integration (M4-07)", () => {
     });
     const hydrated = result.current.outputsByTabId["tab-nb"]!["c-1"]!;
     expect(hydrated.fromCache).toBe(true);
+    // Hydrated outputs must not match the live document signature so stale cached diagnostic
+    // jump links / Apply fix suggestions cannot target shifted or reordered cells.
+    expect(hydrated.documentSignature).toBe("");
+    expect(hydrated.documentSignature).not.toBe(computeCheckSignature(tabs[0]!));
     expect(hydrated.status).toBe("done");
     expect(hydrated.results).toHaveLength(1);
     expect(hydrated.results[0]!.store.totalRows).toBe(2);

@@ -859,8 +859,15 @@ impl OutputCacheStore {
     ) -> Result<Vec<(usize, Vec<u8>)>, OutputCacheError> {
         let resolved = parse_workspace_path(&self.root, path, false)?;
         let norm_path = resolved.rel_posix;
+        let mut seen_cell_indices = HashSet::with_capacity(cells.len());
         for cell in cells {
             validate_fingerprint_hash(&cell.fingerprint_hash)?;
+            if !seen_cell_indices.insert(cell.cell_index) {
+                return Err(OutputCacheError::Invalid(format!(
+                    "duplicate `cellIndex` {} in output cache lookup request",
+                    cell.cell_index
+                )));
+            }
         }
         if cells.is_empty() {
             return Ok(Vec::new());

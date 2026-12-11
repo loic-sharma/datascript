@@ -558,6 +558,9 @@ export class ServerRuntime implements Runtime {
   async clearCachedOutputs(
     target?: CachedOutputClearTarget,
   ): Promise<CachedOutputClearResult> {
+    if (this.disposed || this.outputCacheDisabledByInfo) {
+      return { clearedEntries: 0, clearedBytes: 0 };
+    }
     const params = new URLSearchParams();
     if (target?.path !== undefined) {
       params.set("path", target.path);
