@@ -1958,6 +1958,36 @@ connected client *except* the originating client, rather than being dropped glob
   WebSocket client, whether or not the socket supplied `?clientId=`.
 *(M4-35, 2026-12-08.)*
 
+### D-082 — Temporary data file tabs that auto-run once on open (M4-28)
+**Accepted.** Single-clicking a supported data file (CSV, Parquet, JSON, NDJSON, …) in the File
+Explorer (or pressing `Enter`/`Space` on it, or selecting it with `Enter` in Quick Open) opens a
+temporary, unsaved one-cell DataScript tab (`from '<rel>'`, with `<rel>` relative to the workspace
+root) and runs that query once automatically on open.
+
+- **Second exception to "Queries never auto-run" (WEB_UI.md §3).** Alongside the Scratchpad and
+  Inspector **Preview**/**Describe** actions, opening a data file tab executes its initial
+  `from '<rel>'` query automatically once under D-066's streaming display cap (default 10,000 rows).
+  The user explicitly clicked a data file expecting to see its rows immediately; subsequent edits
+  to the query (`where`, `sort`, `render`, …) never auto-run and execute only on explicit Run.
+- **Temporary, never saved.** The tab has no backing file on disk (`path: null`), creates no `.dsnb`
+  file, never writes to the data file, has no add-cell dividers (it stays a one-cell view), closes
+  immediately without prompting (even after edits), and is lost on reload without triggering
+  `beforeunload`. It is visibly temporary: italic tab name, a `"Temporary (not saved)"` tooltip, no
+  save-state dot, and no `Save…` header button. Pressing `Cmd/Ctrl+S` shows a short toast
+  (`"Data views aren't saved."`) and creates no file. Clicking or Quick-Opening a data file that
+  already has an open tab focuses that tab and preserves its query edits without re-running.
+- **Replaces double-click-to-insert in the File Explorer.** Double-clicking a data file previously
+  mutated the active notebook unexpectedly. Double-click insert, `Enter`-to-insert, and the inline
+  hover `+` button are removed from data file rows in `FileTreePane.tsx` (attached host tables keep
+  their `+` button and double-click/`Enter` insert behavior). Single-clicking a data file still
+  selects it in the right-hand inspector (`onSelectSource`), keeping its **Source Schema** visible
+  across the initial auto-run (and synced when switching between open data file tabs), so the
+  inspector's **Insert `from '<rel>'`** action (and Quick Open `Shift+Enter`) remain the clean way
+  to insert notebook-relative paths into a notebook or script.
+- **Large files.** Reading goes through the query engine with D-066's row cap; size warnings or
+  caps for very large/wide data files are tracked in M4-29.
+*(M4-28, 2026-12-09.)*
+
 ## Proposed (open questions)
 
 ### Q-005 — Quoted identifiers vs path strings

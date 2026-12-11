@@ -74,7 +74,6 @@ export interface QuickOpenModalProps {
   /** True while the workspace tree scan was truncated and may still be loading deeper folders. */
   treeScanTruncated?: boolean;
   onOpenFile: (entry: FileEntry) => void;
-  onSelectDataFile: (entry: FileEntry) => void;
   onInsertDataFile: (entry: FileEntry) => void;
   onSelectHostTable: (name: string) => void;
   onInsertHostTable: (name: string) => void;
@@ -218,7 +217,6 @@ export function QuickOpenModal({
   showHidden,
   treeScanTruncated = false,
   onOpenFile,
-  onSelectDataFile,
   onInsertDataFile,
   onSelectHostTable,
   onInsertHostTable,
@@ -350,9 +348,9 @@ export function QuickOpenModal({
 
   const activateItem = (item: QuickOpenItem, insertMode: boolean) => {
     // Only suppress prior-focus restoration when the action moves focus itself (inserting into
-    // an editor or opening a file tab); showing Source Schema on Enter keeps prior cell/editor focus.
-    const actionManagesFocus =
-      insertMode || (item.kind === "file" && item.entry.kind !== "data");
+    // an editor or opening a file tab); showing Source Schema for an attached table on Enter
+    // keeps prior cell/editor focus.
+    const actionManagesFocus = insertMode || item.kind === "file";
     if (actionManagesFocus) {
       skipCloseAutoFocusRef.current = true;
     }
@@ -366,12 +364,8 @@ export function QuickOpenModal({
         }
         return;
       }
-      if (item.entry.kind === "data") {
-        if (insertMode) {
-          onInsertDataFile(item.entry);
-        } else {
-          onSelectDataFile(item.entry);
-        }
+      if (item.entry.kind === "data" && insertMode) {
+        onInsertDataFile(item.entry);
         return;
       }
       onOpenFile(item.entry);
@@ -420,9 +414,7 @@ export function QuickOpenModal({
   };
 
   const selectedItem = selectedEntry?.item ?? null;
-  const isSelectedDataOrTable =
-    selectedItem !== null &&
-    (selectedItem.kind === "table" || selectedItem.entry.kind === "data");
+  const isSelectedTable = selectedItem?.kind === "table";
   const insertSnippetPreview =
     selectedItem?.kind === "table"
       ? formatSourceSnippet(
@@ -675,7 +667,7 @@ export function QuickOpenModal({
             {selectedItem && (
               <span className="inline-flex items-center gap-1.5 shrink-0">
                 <Kbd>↵</Kbd>
-                <span>{isSelectedDataOrTable ? "show schema" : "open"}</span>
+                <span>{isSelectedTable ? "show schema" : "open"}</span>
               </span>
             )}
             {insertSnippetPreview && (

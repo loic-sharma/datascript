@@ -305,7 +305,12 @@ restating it.
 
 ### Explicit execution, staleness, `ds run` vs "Run all" & clocks
 
-- Queries **never auto-run** on edit or reorder.
+- Queries **never auto-run** on edit, reorder, or file open—with two explicit-intent exceptions:
+  1. clicking **Preview** (or **Describe**) in the Scratchpad quick-preview strip or Source Schema
+     inspector; and
+  2. opening a **temporary data file tab** from the File Explorer or Quick Open, which runs its
+     initial `from '<rel>'` query once on open under D-066's display cap so the file's rows appear
+     immediately (D-082); subsequent edits in that tab never auto-run.
 - Each cell tracks a fingerprint of its own source plus every upstream `let` statement (the same
   `let`s a run compiles). When either changes after a cell has produced output, the output header
   shows a subtle **Stale** badge.
@@ -480,15 +485,26 @@ clicking a column header's stats trigger.
          left, so the UI can say so instead of claiming nothing happened.
 
       Renaming a folder runs the same verify phase (it never needs the delete phase).
-- **Data file interactions (notebook-relative paths)**:
-  - **Single-click** selects the file and opens its **Source Schema** in the right-hand inspector.
-  - **Double-click** (or inline hover action) inserts `from '<rel>'` (or `'<rel>'` when the cursor
-    is already in a table position, D-036) into the active cell, or creates a preview cell
-    (`from '<rel>' | take 100`), where `<rel>` is the POSIX path **relative to the active
-    notebook's parent directory** (e.g. `../data/orders.parquet` inside `notebooks/sales.dsnb`, or
-    `data/orders.parquet` in a root-level notebook or Scratchpad).
+- **Data file interactions (`M4-28`, D-082)**:
+  - **Single-click** (or `Enter`/`Space` on the focused row, or `Enter` in Quick Open) opens a
+    **temporary data file tab** (or focuses it if already open, preserving query edits) without
+    modifying the previously active notebook, and selects the file in the right-hand inspector so
+    its **Source Schema** stays visible.
+  - Each temporary data file tab holds one DataScript query cell initialized to `from '<rel>'`
+    (with `<rel>` relative to the workspace root, no add-cell dividers), runs automatically once on
+    open under D-066's display cap, and lets the user refine the query (`where`, `sort`, `render`,
+    …) and re-run it manually. The tab is never saved to disk (italic tab title, "Temporary (not
+    saved)" tooltip, no save-state dot, no `Save…` button, closes without prompting, lost on
+    reload; `Cmd/Ctrl+S` shows a short toast and creates no file) and never writes to the data
+    file.
+  - Data file rows in the File Explorer have no inline `+` insert button and do not insert on
+    double-click or `Enter`. To insert a data file into a notebook or script with a path relative
+    to that document's parent directory (e.g. `../data/orders.parquet` inside
+    `notebooks/sales.dsnb`), use the Source Schema inspector's **Insert `from '<rel>'`** action
+    (or `Shift+Enter` in Quick Open).
 - **Attached Tables section**: Shown only when host tables are registered (`ds ui --table ...`),
-  listing their names and schemas (DuckDB UI style).
+  listing their names and schemas (DuckDB UI style). Attached table rows keep their inline `+`
+  button and double-click/`Enter` insert behavior (`from <table>`).
 - **Live workspace sync** (M4-09, over M4-10's file-change events): file additions, renames, and
   deletions on disk update the tree and invalidate `Session`'s schema cache automatically, and an
   external change to the open file shows the "changed on disk" banner right away instead of on the
@@ -497,11 +513,13 @@ clicking a column header's stats trigger.
 ### 4.2 Center Pane — Notebook Canvas
 
 - **Header & tabs** (D-069): the center pane's header is a slim multi-file tab bar, from M4 v1
-  (`M4-02`). Each open notebook, script, plain text file (`M4-26`), or Scratchpad is a tab that
-  keeps its outputs, scroll position, and undo history alive; the tab shows the file's save state
-  (or `Read-only` for read-only text files) and its tooltip the full path (there is no separate
-  path breadcrumb). Tab pinning lands in `M4-17`, Quick Open (`Cmd/Ctrl+P`) in `M4-05` (which also
-  opens and focuses plain text files).
+  (`M4-02`). Each open notebook, script, plain text file (`M4-26`), temporary data file view
+  (`M4-28`, italic title, no save-state dot, "Temporary (not saved)" tooltip, lost on reload), or
+  Scratchpad is a tab that keeps its outputs, scroll position, and undo history alive; the tab
+  shows the file's save state (or `Read-only` for read-only text files, or no dot for temporary
+  data views) and its tooltip the full path (there is no separate path breadcrumb). Tab pinning
+  lands in `M4-17`, Quick Open (`Cmd/Ctrl+P`) in `M4-05` (which also opens and focuses plain text
+  and data files).
 - **Plain text file tabs (`M4-26`)**:
   - **Editor**: a single CodeMirror 6 editor displaying the file as plain text—no syntax
     highlighting, no DataScript live checking (`POST /api/check`), and no Run controls in the tab

@@ -32,6 +32,7 @@ import {
   applySetCellEditing,
   applyTogglePinTab,
   canReplaceInitialScratchpad,
+  createDataFileTab,
   createScratchpadTab,
   getClosableOtherTabIds,
   getClosableUnpinnedTabIds,
@@ -43,6 +44,7 @@ import {
 } from "./tabHelpers.ts";
 import {
   canOpenFileEntry,
+  getTabDisplayPath,
   isNotebookTab,
   isTextDocTab,
   type EditableCell,
@@ -76,6 +78,10 @@ export async function requestTabClose(
 ): Promise<void> {
   const closing = deps.getTabs().find((t) => t.id === tabId);
   if (!closing || closing.pinned) {
+    return;
+  }
+  if (closing.kind === "data") {
+    deps.closeTabImmediately(tabId);
     return;
   }
   if (closing.path === null && !isPristineScratchpad(closing)) {
@@ -174,6 +180,10 @@ export async function requestBatchCloseTabs(
       continue;
     }
 
+    if (tab.kind === "data") {
+      deps.closeTabImmediately(tabId);
+      continue;
+    }
     if (tab.path === null && !isPristineScratchpad(tab)) {
       keptUnsavedCount += 1;
       continue;
@@ -231,6 +241,8 @@ export interface UseOpenTabsOptions {
   readonly showToast: ShowToast;
   /** Optional callback invoked when a workspace file is successfully opened or focused. */
   readonly onFileOpened?: (path: string) => void;
+  /** Optional callback invoked once when a new temporary data file tab is opened (M4-28 auto-run). */
+  readonly onDataTabOpened?: (tab: OpenTab) => void;
 }
 
 export interface SaveActiveTabOptions {
@@ -371,9 +383,12 @@ export function useOpenTabs({
   runtime,
   showToast,
   onFileOpened,
+  onDataTabOpened,
 }: UseOpenTabsOptions): OpenTabsState {
   const onFileOpenedRef = useRef(onFileOpened);
   onFileOpenedRef.current = onFileOpened;
+  const onDataTabOpenedRef = useRef(onDataTabOpened);
+  onDataTabOpenedRef.current = onDataTabOpened;
   const unmountedRef = useRef(false);
   useEffect(() => {
     unmountedRef.current = false;
@@ -545,7 +560,9 @@ export function useOpenTabs({
     () =>
       tabsRef.current.some(
         (tab) =>
-          (tab.path === null && !isPristineScratchpad(tab)) ||
+          (tab.kind === "scratchpad" &&
+            tab.path === null &&
+            !isPristineScratchpad(tab)) ||
           Boolean(tab.autoSaveInitError) ||
           Boolean(tab.unsavedReadOnlyEdits),
       ),
@@ -944,12 +961,33 @@ export function useOpenTabs({
       if (!canOpenFileEntry(entry)) {
         return;
       }
-      const existing = tabsRef.current.find((t) => t.path === entry.path);
+      const existing = tabsRef.current.find(
+        (t) => getTabDisplayPath(t) === entry.path,
+      );
       if (existing) {
         // Reopening a tab whose close flush is still in flight cancels the pending close.
         closingTabIdsRef.current.delete(existing.id);
         activateTab(existing.id);
-        onFileOpenedRef.current?.(existing.path ?? entry.path);
+        onFileOpenedRef.current?.(getTabDisplayPath(existing) ?? entry.path);
+        return;
+      }
+
+      // Data files open immediately as temporary, unsaved one-cell DataScript views (M4-28)
+      // that run once on open without touching disk or modifying the previously active notebook.
+      if (entry.kind === "data") {
+        const newTab = createDataFileTab(entry);
+        const onlyPristineScratchpad = canReplaceInitialScratchpad(
+          tabsRef.current,
+        );
+        if (onlyPristineScratchpad) {
+          disposeTabResources(tabsRef.current[0]!);
+          updateTabs(() => [newTab]);
+        } else {
+          updateTabs((prev) => [...prev, newTab]);
+        }
+        activateTab(newTab.id);
+        onFileOpenedRef.current?.(entry.path);
+        onDataTabOpenedRef.current?.(newTab);
         return;
       }
 
@@ -1414,7 +1452,9 @@ export function useOpenTabs({
           t.id === tabId ? { ...t, scriptText: nextText } : t,
         ),
       );
-      saveQueues.enqueueScript(tabId, nextText);
+      if (tab.kind !== "data") {
+        saveQueues.enqueueScript(tabId, nextText);
+      }
     },
     [updateTabs, saveQueues],
   );
@@ -1768,6 +1808,10 @@ export function useOpenTabs({
       if (!tab || tab.readOnly) {
         return;
       }
+      if (tab.kind === "data") {
+        showToast("Data views aren't saved.", "info");
+        return;
+      }
       if (tab.path === null) {
         if (canSaveScratchpad) {
           onOpenSaveScratchpad();
@@ -1784,7 +1828,7 @@ export function useOpenTabs({
       }
       void queue.flush();
     },
-    [saveQueues, scrollTabToTop],
+    [saveQueues, scrollTabToTop, showToast],
   );
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]!;

@@ -28,11 +28,11 @@ import type {
 export interface OutlineViewProps {
   /** Stable key identifying the active tab (resets search filter on tab switch). */
   readonly tabKey: string;
-  /** `"notebook"` renders notebook headings & cells; `"script"` renders statements; `"text"` shows plain-text empty state. */
-  readonly mode: "notebook" | "script" | "text";
+  /** `"notebook"` renders notebook headings & cells; `"script"` / `"data"` renders statements; `"text"` shows plain-text empty state. */
+  readonly mode: "notebook" | "script" | "data" | "text";
   /** Notebook outline items (used when `mode === "notebook"`). */
   readonly notebookItems: readonly NotebookOutlineItem[];
-  /** Script outline items (used when `mode === "script"`). */
+  /** Script / data-view outline items (used when `mode === "script"` or `"data"`). */
   readonly scriptItems: readonly ScriptOutlineItem[];
   /** Currently focused cell ID in a notebook/scratchpad. */
   readonly activeCellId: string | null;
@@ -148,8 +148,10 @@ export function OutlineView({
     });
   }, [mode, notebookItems, normalizedFilter]);
 
+  const isStatementMode = mode === "script" || mode === "data";
+
   const visibleScriptItems = useMemo(() => {
-    if (mode !== "script" || normalizedFilter.length === 0) {
+    if (!isStatementMode || normalizedFilter.length === 0) {
       return scriptItems;
     }
     return scriptItems.filter(
@@ -157,18 +159,18 @@ export function OutlineView({
         item.label.toLowerCase().includes(normalizedFilter) ||
         (item.subtitle?.toLowerCase().includes(normalizedFilter) ?? false),
     );
-  }, [mode, scriptItems, normalizedFilter]);
+  }, [isStatementMode, scriptItems, normalizedFilter]);
 
   const totalCount =
     mode === "notebook"
       ? notebookItems.length
-      : mode === "script"
+      : isStatementMode
         ? scriptItems.length
         : 0;
   const visibleCount =
     mode === "notebook"
       ? visibleNotebookItems.length
-      : mode === "script"
+      : isStatementMode
         ? visibleScriptItems.length
         : 0;
 
@@ -230,16 +232,18 @@ export function OutlineView({
               title={
                 mode === "text"
                   ? "No outline for plain text"
-                  : mode === "script"
+                  : isStatementMode
                     ? "No statements yet"
                     : "Outline is empty"
               }
               description={
                 mode === "text"
                   ? "Switch to a notebook or DataScript script to browse headings, cells, and statements."
-                  : mode === "script"
-                    ? "Write a let binding or query in this script to jump between statements here."
-                    : "Add Markdown headings (#, ##, ###) or DataScript cells to navigate this notebook."
+                  : mode === "data"
+                    ? "Write a let binding or query in this data view to jump between statements here."
+                    : mode === "script"
+                      ? "Write a let binding or query in this script to jump between statements here."
+                      : "Add Markdown headings (#, ##, ###) or DataScript cells to navigate this notebook."
               }
             />
           </div>
@@ -391,7 +395,10 @@ export function OutlineView({
             })}
           </nav>
         ) : (
-          <nav aria-label="Script outline" className="flex flex-col">
+          <nav
+            aria-label={mode === "data" ? "Query outline" : "Script outline"}
+            className="flex flex-col"
+          >
             {visibleScriptItems.map((item) => {
               const tooltipText = item.subtitle
                 ? `${item.label} — ${item.subtitle} (line ${item.line})`

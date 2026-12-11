@@ -124,6 +124,7 @@ export function buildWorkspaceCommands(
   const isNotebookLike =
     activeTab.kind === "notebook" || activeTab.kind === "scratchpad";
   const isTextTab = activeTab.kind === "text";
+  const isDataTab = activeTab.kind === "data";
   const docReady = !activeTab.loading && activeTab.loadError === null;
   const isSavedFile = activeTab.path !== null;
   const isManageableActiveKind =
@@ -234,15 +235,19 @@ export function buildWorkspaceCommands(
     {
       id: "file.save",
       category: "File",
-      label: activeTab.path === null ? "Save Scratchpad…" : "Save Now",
+      label:
+        activeTab.kind === "scratchpad" && activeTab.path === null
+          ? "Save Scratchpad…"
+          : "Save Now",
       keywords: ["save", "flush", "write"],
       icon: Save,
       shortcut: mod("S"),
       disabled:
         !docReady ||
         Boolean(activeTab.readOnly) ||
+        isDataTab ||
         (activeTab.path === null && !input.workspaceFilesEnabled),
-      managesFocus: activeTab.path === null,
+      managesFocus: activeTab.kind === "scratchpad" && activeTab.path === null,
       run: input.onSave,
     },
     {
@@ -327,9 +332,11 @@ export function buildWorkspaceCommands(
       label:
         activeTab.kind === "script"
           ? "Run Script"
-          : activeCell?.kind === "markdown"
-            ? "Render Markdown Cell"
-            : "Run Cell",
+          : activeTab.kind === "data"
+            ? "Run Query"
+            : activeCell?.kind === "markdown"
+              ? "Render Markdown Cell"
+              : "Run Cell",
       keywords: ["execute", "query", "play"],
       icon: Play,
       shortcut: mod("↵"),
@@ -370,7 +377,12 @@ export function buildWorkspaceCommands(
     {
       id: "run.all",
       category: "Run",
-      label: activeTab.kind === "script" ? "Run Entire Script" : "Run All Cells",
+      label:
+        activeTab.kind === "script"
+          ? "Run Entire Script"
+          : activeTab.kind === "data"
+            ? "Run Entire Query"
+            : "Run All Cells",
       keywords: ["execute", "all", "notebook"],
       icon: Play,
       shortcut: mod("↵", { shift: true }),

@@ -455,6 +455,12 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       await page.getByRole("button", { name: "Clear schema filter" }).click();
       await expect(page.locator('[data-testid^="schema-col-"]')).toHaveCount(6);
 
+      // Switch back to `notebooks/explore.dsnb` (Source Schema stays open for `data/sales.csv`).
+      await page
+        .locator('[data-testid="open-tab"][data-tab-path="notebooks/explore.dsnb"]')
+        .click();
+      await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
+
       // Subfolder-relative `Insert from '../data/sales.csv'` inserts into the active cell.
       const insertBtn = page.getByTestId("schema-insert-button");
       await expect(insertBtn).toContainText("from '../data/sales.csv'");
@@ -640,9 +646,14 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       await page.getByTestId("tree-row-queries/report.ds").click();
       await expect(page.getByTestId("script-run-button")).toBeVisible();
 
-      // Click `data/sales.csv` -> Source Schema shows script-appropriate `Preview query` label.
+      // Click `data/sales.csv` (opens temporary data tab + Source Schema), then return to
+      // `queries/report.ds` -> Source Schema stays open with script-appropriate `Preview query` label.
       await page.getByTestId("tree-row-data").click();
       await page.getByTestId("tree-row-data/sales.csv").click();
+      await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
+      await page
+        .locator('[data-testid="open-tab"][data-tab-path="queries/report.ds"]')
+        .click();
       await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
       await expect(page.getByTestId("schema-preview-button")).toContainText(
         "Preview query",
@@ -684,9 +695,15 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       // rather than switching to the Markdown empty state.
       await page.getByTestId("tree-row-notebooks").click();
       await page.getByTestId("tree-row-notebooks/markdown_first.dsnb").click();
+      await page.getByTestId("tree-row-data/sales.csv").click();
+      await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
+      await page
+        .locator(
+          '[data-testid="open-tab"][data-tab-path="notebooks/markdown_first.dsnb"]',
+        )
+        .click();
       const cells = page.getByTestId("notebook-cell");
       await expect(cells).toHaveCount(2);
-      await page.getByTestId("tree-row-data/sales.csv").click();
       await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
       await cells.nth(0).click();
       await page.getByTestId("run-all-button").click();
@@ -791,13 +808,18 @@ test.describe("M4-04 Contextual Inspector visual baselines", () => {
             );
           }
 
-          // Now click `data/sales.csv` to open Source Schema and capture its baseline.
+          // Now click `data/sales.csv` to open Source Schema, close its temporary tab so
+          // `analysis.dsnb` stays visible alongside Source Schema, and capture its baseline.
           await page.getByTestId("tree-row-data/sales.csv").click();
           await expect(
             page.getByTestId("inspector-source-schema"),
           ).toBeVisible();
           await expect(
             page.getByTestId("schema-col-created_at"),
+          ).toBeVisible();
+          await page.getByRole("button", { name: "Close sales.csv" }).click();
+          await expect(
+            page.getByTestId("inspector-source-schema"),
           ).toBeVisible();
           await page.mouse.move(0, 0);
 

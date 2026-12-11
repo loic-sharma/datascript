@@ -1682,4 +1682,128 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     expect(result.current.activeTab.scriptText).toBe("hello\n");
     expect(onFileOpened).toHaveBeenCalledWith("notes-dir/notes.txt");
   });
+
+  it("opens data files as temporary tabs, fires onDataTabOpened once, deduplicates preserving edits, toasts on Cmd+S, and closes without prompting (M4-28)", async () => {
+    const readFile = vi.fn(
+      async (path: string): Promise<FileDocument> => ({
+        kind: "notebook",
+        path,
+        version: "v1",
+        cells: [{ kind: "datascript", text: "from 'other.csv'" }],
+      }),
+    );
+    const writeFile = vi.fn(async (): Promise<WriteResult> => ({
+      version: "v2",
+    }));
+    const createFile = vi.fn();
+    const showToast = vi.fn<ShowToast>();
+    const onFileOpened = vi.fn();
+    const onDataTabOpened = vi.fn();
+    const runtime = createMockRuntime({ readFile, writeFile, createFile });
+
+    const { result } = renderHook(
+      () =>
+        useOpenTabs({
+          runtime,
+          showToast,
+          onFileOpened,
+          onDataTabOpened,
+        }),
+      { reactStrictMode: true },
+    );
+
+    // Open a real notebook first so opening a data file creates a new tab without altering the notebook.
+    await act(async () => {
+      result.current.handleOpenFile(notebookEntry("notebooks/sales.dsnb"));
+      await Promise.resolve();
+    });
+    const notebookTabId = result.current.activeTabId;
+    expect(result.current.tabs).toHaveLength(1);
+    expect(readFile).toHaveBeenCalledTimes(1);
+
+    // Single-click a data file -> opens a temporary tab, never calls readFile, fires onDataTabOpened once.
+    const orders = dataEntry("data/orders.csv");
+    act(() => {
+      result.current.handleOpenFile(orders);
+    });
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(result.current.tabs).toHaveLength(2);
+    expect(result.current.activeTab.kind).toBe("data");
+    expect(result.current.activeTab.path).toBeNull();
+    expect(result.current.activeTab.sourceEntry?.path).toBe("data/orders.csv");
+    expect(result.current.activeTab.scriptText).toBe("from 'data/orders.csv'");
+    expect(onDataTabOpened).toHaveBeenCalledTimes(1);
+    expect(onFileOpened).toHaveBeenCalledWith("data/orders.csv");
+
+    // Notebook tab is completely untouched.
+    const notebookTab = result.current.tabs.find((t) => t.id === notebookTabId)!;
+    expect(notebookTab.cells).toHaveLength(1);
+    expect(notebookTab.cells[0]!.text).toBe("from 'other.csv'");
+
+    // Edit the data tab query -> never queues saves or writes to disk.
+    const dataTabId = result.current.activeTabId;
+    act(() => {
+      result.current.handleScriptChange(
+        dataTabId,
+        "from 'data/orders.csv' | where amount > 10",
+      );
+    });
+    vi.advanceTimersByTime(1_000);
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(createFile).not.toHaveBeenCalled();
+
+    // Switch back to notebook, then open the same data file again -> focuses existing tab keeping edits, does NOT fire onDataTabOpened again.
+    act(() => {
+      result.current.handleSelectTab(notebookTabId);
+    });
+    expect(result.current.activeTabId).toBe(notebookTabId);
+    act(() => {
+      result.current.handleOpenFile(orders);
+    });
+    expect(result.current.tabs).toHaveLength(2);
+    expect(result.current.activeTabId).toBe(dataTabId);
+    expect(result.current.activeTab.scriptText).toBe(
+      "from 'data/orders.csv' | where amount > 10",
+    );
+    expect(onDataTabOpened).toHaveBeenCalledTimes(1);
+
+    // Cmd/Ctrl+S in a data file tab shows info toast and never calls Save Scratchpad or creates a file.
+    const onOpenSaveScratchpad = vi.fn();
+    act(() => {
+      result.current.handleSaveActiveTab({
+        canSaveScratchpad: true,
+        onOpenSaveScratchpad,
+      });
+    });
+    expect(showToast).toHaveBeenCalledWith("Data views aren't saved.", "info");
+    expect(onOpenSaveScratchpad).not.toHaveBeenCalled();
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(createFile).not.toHaveBeenCalled();
+
+    // Closing the edited data file tab closes immediately without opening the discard prompt.
+    await act(async () => {
+      await result.current.handleCloseTab(dataTabId);
+    });
+    expect(result.current.pendingDiscardTab).toBeNull();
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTabId).toBe(notebookTabId);
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(createFile).not.toHaveBeenCalled();
+
+    // Batch close (`Close other tabs`) also closes edited data tabs without keeping them as unsaved.
+    act(() => {
+      result.current.handleOpenFile(orders);
+      result.current.handleScriptChange(
+        result.current.activeTabId,
+        "from 'data/orders.csv' | take 1",
+      );
+      result.current.handleSelectTab(notebookTabId);
+    });
+    expect(result.current.tabs).toHaveLength(2);
+    await act(async () => {
+      await result.current.handleCloseOtherTabs(notebookTabId);
+    });
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTabId).toBe(notebookTabId);
+  });
 });

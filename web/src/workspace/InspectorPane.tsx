@@ -40,7 +40,11 @@ import {
 } from "../runtime/index.ts";
 import { formatBytes, formatSourceSnippet } from "./paths.ts";
 import { formatShortcutKeys } from "./platform.ts";
-import type { SelectedSource, TabKind } from "./types.ts";
+import {
+  isDataScriptSingleEditorTab,
+  type SelectedSource,
+  type TabKind,
+} from "./types.ts";
 
 export type InspectorTab = "inspector" | "outline" | "scope";
 
@@ -475,9 +479,11 @@ export function InspectorPane({
             mode={
               activeTabKind === "script"
                 ? "script"
-                : activeTabKind === "text"
-                  ? "text"
-                  : "notebook"
+                : activeTabKind === "data"
+                  ? "data"
+                  : activeTabKind === "text"
+                    ? "text"
+                    : "notebook"
             }
             notebookItems={notebookOutlineItems}
             scriptItems={scriptOutlineItems}
@@ -611,7 +617,9 @@ export function InspectorPane({
               previewSnippet={previewSnippet}
               describeSnippet={describeSnippet}
               previewActionLabel={
-                activeTabKind === "script" ? "Preview query" : "New preview cell"
+                isDataScriptSingleEditorTab({ kind: activeTabKind })
+                  ? "Preview query"
+                  : "New preview cell"
               }
               actionsDisabled={activeTabActionsDisabled}
               formattedSize={formattedSize}

@@ -97,14 +97,17 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
         "datascript",
       );
 
-      // Focus cell 2 (third cell) and insert `data/orders.csv` via tree double-click -> `../data/orders.csv`.
+      // Focus cell 2 (third cell) and insert `data/orders.csv` via Source Schema's Insert button -> `../data/orders.csv`.
       const cell2Editor = cells.nth(2).locator(".cm-content");
       await cell2Editor.click();
       await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
       await page.keyboard.press("Backspace");
 
       await page.getByTestId("tree-row-data").click();
-      await page.getByTestId("tree-row-data/orders.csv").dblclick();
+      await page.getByTestId("tree-row-data/orders.csv").click();
+      await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
+      await page.getByRole("button", { name: "Close orders.csv" }).click();
+      await page.getByTestId("schema-insert-button").click();
 
       await expect(cell2Editor).toContainText("from '../data/orders.csv'");
 
@@ -586,14 +589,17 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       await page.getByTestId("dismiss-quick-preview").click();
       await expect(page.getByTestId("quick-preview-strip")).toBeHidden();
 
-      // Open `notes.dsnb`, test table-position insertion (`from ` + dblclick -> `'data/orders.csv'`).
+      // Open `notes.dsnb`, test table-position insertion (`from ` + Source Schema Insert -> `'data/orders.csv'`).
       await page.getByTestId("tree-row-notes.dsnb").click();
+      await page.getByTestId("tree-row-data").click();
+      await page.getByTestId("tree-row-data/orders.csv").click();
+      await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
+      await page.getByRole("button", { name: "Close orders.csv" }).click();
       const editor = page.getByTestId("notebook-cell").first().locator(".cm-content");
       await editor.click();
       await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
       await page.keyboard.type("from ");
-      await page.getByTestId("tree-row-data").click();
-      await page.getByTestId("tree-row-data/orders.csv").dblclick();
+      await page.getByTestId("schema-insert-button").click();
       await expect(editor).toContainText("from 'data/orders.csv'");
 
       // Immediately close the tab BEFORE the 500ms debounce fires -> pending edit flushes to disk!
