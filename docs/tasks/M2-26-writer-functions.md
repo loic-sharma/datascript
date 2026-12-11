@@ -1,8 +1,7 @@
 # M2-26 — `output`: writer functions, options and compression
 
 **Status:** todo
-**Depends on:** M2-25, M2-27 (`write_parquet` needs its Parquet writer), M2-46 (completion for
-writer calls builds on M2-46's `output` completion context)
+**Depends on:** M2-25, M2-27 (`write_parquet` needs its Parquet writer)
 **Crates:** `datascript-compiler`, `datascript-diagnostics`, `datascript-engine`, `datascript-datafusion`, `datascript-lsp`
 **Diagnostic codes:** DS2330–DS2334 (types) (D-018; DS2335–DS2339 went to M2-47 in the 2026-12-11 split). Most errors reuse existing codes (below).
 The new ones are for problems no existing code describes, such as options that conflict
@@ -22,8 +21,10 @@ from 'logs/*.json' | output write_parquet('out/errors.parquet', compression = "z
 Split 2026-12-11: `force_quote`, `timestamp_format` and `write_json(…, format = "array")` are
 [M2-47](M2-47-writer-columns-timestamps-json-array.md)'s, because each needs work beyond the
 catalog (new option syntax, a projection in lowering, a streaming JSON array writer). Until M2-47
-lands, those three options are DS3003 with help saying they are planned (M2-47 removes that
-help).
+lands, those options are DS3003 with help saying they are planned (M2-47 removes that help) when
+their value parses: `force_quote = a`, `timestamp_format = "…"`, `format = "array"`. A column
+list `force_quote = (a, b)` is not an expression, so it is DS0101 until M2-47 adds its syntax;
+the golden case uses `timestamp_format`.
 
 ## Scope
 
@@ -38,7 +39,8 @@ help).
   (`crates/datascript-syntax/src/parser/grammar.rs`), and a writer never starts a pipeline.
 - No syntax change: the parser already accepts any expression after `output` (D-029) and named
   arguments in calls. (`force_quote`'s column lists are M2-47's.)
-- LSP completion, hover and signature help cover the writer functions and their options. If M2-07
+- LSP completion, hover and signature help cover the writer functions and their options, building
+  on M2-25's completion context for the `output` target. If M2-07
   (formatter) is done, format writer calls there too; otherwise M2-07's "Carried over" item covers
   it.
 

@@ -22,7 +22,8 @@ table of `let` names for the whole document with no scopes, so a name in a UDF b
 parameter binds (`let x = 1; let f = (x: long) { x * 2 };`, or a tabular parameter used as
 `from T`) must never count as a reference to an outer `let`. Until M2-56 scopes parameters to the
 body, `prepare_rename` refuses a UDF parameter, and refuses an outer `let` whose name a parameter
-shadows, with a message saying that renaming there comes with M2-56's IDE support.
+shadows: add a `RenameError` variant whose message says renaming a function parameter (or a `let`
+that a parameter shadows) is not supported yet. M2-56 removes the variant.
 
 ## Acceptance criteria
 - [ ] Inlined during planning (no engine support needed).

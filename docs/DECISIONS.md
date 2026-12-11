@@ -359,8 +359,8 @@ right. The cost is a habit KQL users must change, softened by a machine-applicab
   in `datascript-compiler` checks.
 - **Where `from` is not written.** The right side of `join`, `union` and `lookup` is already a
   table position (`join customers on id`); a pipeline there is parenthesized and starts with
-  `from`. Row generators (`range`, `datatable`, `print`, M2-01; M2-52 since the 2026-12-11 split)
-  start a query on their own; until then they are `DS0104` "not available yet" at a pipeline head.
+  `from`. Row generators (`range`, `datatable`, `print`, M2-52) start a query on their own; until
+  M2-52 they are `DS0104` "not available yet" at a pipeline head.
   A parenthesized pipeline starts a query without another `from` (`(from t | where a) | take 5`).
 - **`from` stays contextual** (D-013) and an `IDENT` token (D-029). It is the keyword at a pipeline
   head when an expression start follows it, other than `-` and `not`, so `let y = from - 1` is a
@@ -1645,7 +1645,7 @@ upstream `let` only when the target cell actually uses it, directly or through a
 *(M4-11, 2026-12-02.)*
 
 ### D-077 — snake_case function and operator names, and method calls `a.f(x)` (M2-42…M2-45, M2-54)
-**Accepted.** Closes Q-010. Two deliberate breaks from KQL, landed as one plan in four tasks: every
+**Accepted.** Closes Q-010. Two deliberate breaks from KQL, landed as one plan in four tasks (five since the 2026-12-11 amendment below): every
 function and operator gets a snake_case name, and `a.f(x)` becomes sugar for `f(a, x)`. KQL's old
 spellings stay known, so `tolower(s)` is an error whose fix ends at `s.to_lower()`. DataScript has
 no release yet (M6), so nobody outside the repo sees the break. This supersedes the promise in

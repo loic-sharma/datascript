@@ -13,6 +13,14 @@ M2-50 also edits `builtins.rs` and `catalog.rs`. The two can run in parallel; wh
 second rebases.
 
 ## Scope
+Golden cases may be grouped by function family (several statements in one `.dstest`), as long as
+each function has its happy path, a null argument and a wrong-type argument.
+
+Two candidates need a design decision of their own: time zones (`datetime_utc_to_local`,
+`datetime_local_to_utc`) and `rand`. If deciding them does not fit in this session, list them as
+not yet decided in LANGUAGE.md §7 and hand them to a new task file with an index row (AGENTS.md),
+rather than leaving them here.
+
 Candidate list, written at the split (2026-12-11). Confirm each against KQL's current
 documentation, implement it or add it to M2-06's unsupported table with a reason, and tick it off.
 All datetime functions work in UTC (LANGUAGE.md §7).

@@ -14,7 +14,8 @@ and their parameters.
 ## Scope
 - M2-05 already makes a UDF call resolve to its `let` in `crates/datascript-compiler/src/ide/lets.rs`,
   so rename and references on a UDF name work, and makes `prepare_rename` refuse a UDF parameter
-  and an outer `let` that a parameter shadows. Lift those refusals here.
+  and an outer `let` that a parameter shadows (a `RenameError` variant). Lift those refusals here
+  and remove the variant.
 - Parameters are scoped to the function body: rename and references for a parameter stay inside
   it, and a parameter that shadows a column or `let` resolves to the parameter.
 - Semantic tokens mark UDF calls as functions (not `DEFAULT_LIBRARY`) and parameters as

@@ -1,18 +1,18 @@
-# M2-46 — `output`: cache clearing, long-lived hosts and IDE support
+# M2-46 — `output`: cache clearing and long-lived hosts
 
 **Status:** todo
 **Depends on:** M2-25
-**Crates:** `datascript-engine`, `datascript-datafusion`, `datascript-compiler` (`ide/`), `datascript-cli` (REPL), `datascript-lsp`, `datascript-server`, `editors/vscode` (tests)
+**Crates:** `datascript-engine`, `datascript-datafusion`, `datascript-cli` (REPL), `datascript-lsp`, `datascript-server`, `editors/vscode` (tests)
 **Diagnostic codes:** none expected (I/O errors are M2-25's engine block; the sandbox reuses DS3007). If one turns out to be needed, stop and ask for a block (D-018).
 
 ## Goal
 Split from [M2-25](M2-25-output-operator.md) (2026-12-11). M2-25 makes `output` write files from
 `ds run`. This task makes it correct and safe in every host that keeps a session alive between
-queries, and teaches the IDE about it:
+queries:
 
 - a long-lived session never binds a query against a schema from before a file was rewritten;
 - the language server's background work never writes;
-- VS Code Run, the REPL and WASM write as the CLI does.
+- VS Code Run, the REPL and the in-memory engine (the wasm32 default) write as the CLI does.
 
 ## Scope
 
@@ -30,26 +30,26 @@ nothing). Re-reading schemas on the next query is cheap. Remove M2-25's "known g
   executes `output` like the CLI. Background diagnostics, completion and hover never write.
 - **`ds ui`:** M2-25 already applies the sandbox. Check that a run that writes clears the server
   session's caches, with a test.
-- **WASM (M5-02):** writes go into the registered-file store and the JS API reports them so the UI
-  can offer a download. If M5-02 is not done yet, its "Carried over" item covers this instead.
+- **In-memory engine (WASM):** `DataFusionEngine::new_in_memory` (`Storage::InMemory`, the default
+  on wasm32) writes `output` into its file store (`InMemoryFiles`, the registered-file store) and
+  reports writable formats again (see "Carried over"). Test it natively through `new_in_memory`:
+  write, then read the file back in a later query. Reporting written files through the JS API so
+  the UI can offer a download is M5-02's.
 - **Python and C API (M7-03, M7-04):** no special handling; the summary row comes back as a result.
-
-### IDE
-- LSP completion and hover cover `output` (`datascript_compiler::ide`: `operator_doc`, the
-  completion classifier), with tests in `ide/tests.rs`.
 
 ## Acceptance criteria
 - [ ] In one session (REPL or an engine test), a query writes `x.csv` with a new schema, and the
       next query that reads `x.csv` binds against the new schema.
 - [ ] A test that the LSP's diagnostics, completion and hover never create the file.
 - [ ] A VS Code test (or an LSP test of `datascript/run`) that Run writes the file.
-- [ ] Completion offers `output` after `|`, and hover on `output` shows its doc.
+- [ ] On the in-memory engine, `output 'x.csv'` writes into the file store and a later query reads
+      it back (native test through `new_in_memory`); M2-25's "cannot write" test is updated.
 - [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
       `cargo test --workspace`, and the wasm32 check for the core crates pass.
 
 ## Carried over
 - [ ] (from M2-25) The in-memory engine (`new_in_memory`, the default on wasm32) reports no
-      writable formats until this task. Once `output` writes into its file store, report them, and
-      update or remove M2-25's in-memory capabilities test.
+      writable formats until this task. Make `output` write into its file store, report the
+      formats, and update M2-25's in-memory capabilities test.
 
 ## Follow-ups

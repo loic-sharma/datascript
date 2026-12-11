@@ -1,4 +1,4 @@
-# M2-07 — Formatter (`ds fmt`)
+# M2-07 — Formatter (`ds fmt`): engine, pipeline layout, spacing, comments, LSP
 
 **Status:** todo
 **Depends on:** M1-13

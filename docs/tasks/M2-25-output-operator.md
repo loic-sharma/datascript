@@ -20,8 +20,8 @@ from 'orders.csv' | output 'out/orders.json';       // .json: newline-delimited 
 ```
 
 This task writes uncompressed CSV, TSV and newline-delimited JSON with default settings, and runs
-`output` from the CLI (`ds run`). Clearing schema caches after a write, the long-lived hosts (REPL,
-VS Code, WASM) and IDE support are M2-46's (split 2026-12-11). Parquet,
+`output` from the CLI (`ds run`). Clearing schema caches after a write and the long-lived hosts
+(REPL, VS Code, WASM) are M2-46's (split 2026-12-11). Parquet,
 the check that a query does not overwrite its own input, and the check for reading a file back in
 the same program are M2-27's. Writer functions with options
 (`output write_csv('x.csv', delimiter = ';')`) and compressed output (`'x.csv.gz'`) are M2-26's.
@@ -63,7 +63,9 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
 - `output` is a new operator in `datascript-syntax`, so this task edits the parser (see the
   parallelism note in the task index).
 - The TextMate grammar in `editors/vscode` already highlights any identifier after `|` as an
-  operator, so it needs no change. LSP completion and hover are M2-46's. If M2-07 (formatter) is
+  operator, so it needs no change. Hover covers `output` (`operator_doc` in `ide/mod.rs`), and
+  completion after `| output ` offers a path or a scalar `let` (the target position), with tests
+  in `ide/tests.rs`; M2-26 builds writer-call completion on that context. If M2-07 (formatter) is
   done, format `output` there too; otherwise M2-07's "Carried over" item covers it.
 
 ### Writing
@@ -83,8 +85,8 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
   error everywhere.
 - I/O failures (permission denied, disk full, a directory in the way) are runtime errors from this
   task's engine block that name the path and point at the `output` operator.
-- `check` and `explain` never write; only running does. (The language server and REPL
-  completion are M2-46's.)
+- `check` and `explain` never write; only running does. (Tests that the language server and REPL
+  completion never write are M2-46's.)
 - **Known gap until M2-46:** schema caches are not cleared after a write, so a long-lived session
   (REPL, `ds ui`, VS Code) can bind a later query against a file's schema from before it was
   rewritten. One-shot `ds run` is not affected. M2-46 clears the caches.
@@ -99,7 +101,11 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
   - native hosts write through the shared engine, like the CLI, with the cache gap above;
   - the in-memory engine (`DataFusionEngine::new_in_memory`, `Storage::InMemory`, the default on
     wasm32) reports no writable formats in `Capabilities` until M2-46 makes it write into its
-    file store, so `output` there is a clear check-time error rather than a run-time I/O error.
+    file store, so `output` there is a clear check-time error rather than a run-time I/O error:
+    a code from this task's DS4065–DS4069 block, modelled on DS4001's `format_unsupported`
+    (`crates/datascript-compiler/src/binder/sources.rs`), saying the engine cannot write that
+    format and listing the formats it can write. The SQL backend (M6-03), which reports none, gives
+    the same error.
     `Session::check` uses the engine's capabilities, so a native test through `new_in_memory`
     covers it. The browser editor's own checks (`datascript-wasm-compiler`) use
     `Capabilities::full()`, so they do not show this error; it appears when the query runs.
@@ -121,8 +127,9 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
 - [ ] A test that a cancelled or failed query leaves no file and no temporary file behind.
 - [ ] A test that `check` and `explain` never create the file.
 - [ ] A write outside the sandbox is DS3007, with a test.
-- [ ] `output` on the in-memory engine is a check-time error saying it cannot write files, with a
-      test through `DataFusionEngine::new_in_memory`.
+- [ ] `output` on the in-memory engine is this task's check-time "cannot write" error, with a test
+      through `DataFusionEngine::new_in_memory`.
+- [ ] Hover on `output` shows its doc; completion after `| output ` offers paths and scalar `let`s.
 - [ ] `ds run --format csv` and `output 'x.csv'` produce identical bytes for the fixtures.
 
 ## Carried over

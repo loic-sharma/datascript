@@ -103,7 +103,7 @@ Two shared files are touched by many tasks:
 | [M2-23](M2-23-describe-operator.md) | `describe` operator | M1-13, M2-13 | done |
 | [M2-24](M2-24-excel-reader.md) | Excel reader | M1-13, M2-09, M2-13 | todo |
 | [M2-25](M2-25-output-operator.md) | `output` operator: syntax, writers, CLI | M1-13, M2-13 | todo |
-| [M2-26](M2-26-writer-functions.md) | `output`: writer functions, options and compression | M2-25, M2-27, M2-46 | todo |
+| [M2-26](M2-26-writer-functions.md) | `output`: writer functions, options and compression | M2-25, M2-27 | todo |
 | [M2-27](M2-27-output-parquet-safety.md) | `output`: Parquet, self-overwrite check and read-back check | M2-25 | todo |
 | [M2-28](M2-28-excel-writer.md) | Excel writer | M2-24, M2-26 | todo |
 | [M2-29](M2-29-engine-datafusion-integration-tests.md) | Engine and DataFusion integration tests | M2-15 | done |
@@ -123,7 +123,7 @@ Two shared files are touched by many tasks:
 | [M2-43](M2-43-operator-names.md) | Operator names: snake_case string operators (`starts_with`), `get-schema`; pipe operators keep hyphens (D-079) | M2-42 | todo |
 | [M2-44](M2-44-method-calls.md) | Method calls `a.f(x)`: syntax and binding (both forms accepted) | M2-43 | todo |
 | [M2-45](M2-45-method-call-ide.md) | IDE support for method calls | M2-54 | todo |
-| [M2-46](M2-46-output-caches-hosts.md) | `output`: cache clearing, long-lived hosts and IDE support | M2-25 | todo |
+| [M2-46](M2-46-output-caches-hosts.md) | `output`: cache clearing and long-lived hosts | M2-25 | todo |
 | [M2-47](M2-47-writer-columns-timestamps-json-array.md) | `output`: `force_quote`, `timestamp_format` and JSON arrays | M2-26 | todo |
 | [M2-48](M2-48-formatter-wrapping.md) | Formatter: width-driven wrapping inside a stage | M2-07 | todo |
 | [M2-49](M2-49-infix-string-operators.md) | Infix string operators `has_any`, `has_all`, `has_prefix`, `has_suffix` | M2-54 | todo |
@@ -278,10 +278,10 @@ resolved and read (`sources.rs` gives each JSON source one schema, so `lower.rs:
 with one table), which M2-12 (per-file error attribution) and M2-09 (reader schema overrides;
 M2-33 leaves it a carried-over item) also change, so run M2-12 and M2-09 one at a time with M2-33. M2-33 also edits M5-01's carried-over
 `is_json_array` item. M2-34 waits for M2-33, and M2-33, M2-34 and M2-12 all edit
-`crates/datascript-datafusion/src/errors.rs`, so run them one at a time. M2-23
-(`describe`), M2-25 (`output`) and M2-47 (writer column-list syntax) edit `datascript-syntax`, so
-none of them should run in parallel with M2-01, M2-03, M2-04, M2-05, M2-06, M2-09, M2-36, M2-44,
-M2-49, M2-52, M2-53, M2-54 or each other. M2-09 (the `name: type` list) also edits the parser, so
+`crates/datascript-datafusion/src/errors.rs`, so run them one at a time. M2-25
+(`output`) and M2-47 (writer column-list syntax) edit `datascript-syntax`, so none of them should
+run in parallel with M2-01, M2-03, M2-04, M2-05, M2-06, M2-09, M2-36, M2-44, M2-49, M2-52, M2-53,
+M2-54 or each other. M2-09 (the `name: type` list) also edits the parser, so
 do not run it alongside those tasks either. M7-03 and M7-04 both
 need M7-05 (in-memory host tables) first; once M7-04 is unblocked, the two can run in parallel.
 
@@ -351,10 +351,9 @@ and the first part):
   lint), then M2-54 (one form per function, the `DS1004` fixes and the repo-wide migration).
   M2-54 is now the rewrite the tasks above wait for; M2-44 rewrites only its retired `DS0113`
   cases.
-- M2-25 was split into M2-25 (`output` syntax, writers, CLI, sandbox), then M2-46 (cache clearing,
-  REPL, VS Code, WASM, IDE). M2-26 waits for M2-46 (its writer-call completion builds on M2-46's
-  `output` completion context). M2-27 does not, but M2-46 and M2-27 both touch
-  `datascript-engine`'s run path; prefer one at a time.
+- M2-25 was split into M2-25 (`output` syntax, writers, CLI, sandbox, IDE), then M2-46 (cache
+  clearing, REPL, VS Code, the in-memory engine). M2-26 and M2-27 do not wait for M2-46, but M2-46
+  and M2-27 both touch `datascript-engine`'s run path; prefer one at a time.
 - M2-26 was split into M2-26 (writer catalog, options, compression), then M2-47 (`force_quote`,
   `timestamp_format`, streaming JSON arrays).
 - M2-07 was split into M2-07 (formatter engine, pipeline layout, spacing, comments, `ds fmt`, LSP

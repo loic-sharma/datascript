@@ -12,8 +12,9 @@ Split 2026-12-11: drawing make-series output in the web UI and the VS Code panel
 a screenshot test) is [M2-55](M2-55-make-series-charts.md)'s. This task stays in Rust: the
 operator, its output, and the render semantics (`RenderSpec`) that let `timechart` accept it.
 Until M2-55 lands, the web UI and VS Code panel cannot draw it: check what they do with a
-`RenderSpec` they cannot draw today (fall back to the table, or a message) and make sure it is
-that, with no crash, and say so in LANGUAGE.md §6.2.
+`RenderSpec` they cannot draw today (fall back to the table, or a message) and say so in
+LANGUAGE.md §6.2. Do not edit TypeScript here; if either crashes, add a carried-over item to
+M2-55 to fix it first.
 
 ## Acceptance criteria
 - [ ] Output shape matches KQL (arrays per series, as dynamic). `render timechart` over it checks
