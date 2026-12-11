@@ -21,6 +21,7 @@ import {
 } from "./statementAnalysis.ts";
 import {
   isDataScriptSingleEditorTab,
+  isNonDataScriptTab,
   type EditableCell,
   type OpenTab,
 } from "./types.ts";
@@ -448,7 +449,7 @@ export function useCellExecution({
       if (
         !tab ||
         isDataScriptSingleEditorTab(tab) ||
-        tab.kind === "text" ||
+        isNonDataScriptTab(tab) ||
         tab.loading ||
         tab.loadError
       ) {
@@ -571,7 +572,12 @@ export function useCellExecution({
   const runStatementAtCursor = useCallback(
     async (tabId: string, target: string | "script"): Promise<boolean> => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.kind === "text" || tab.loading || tab.loadError) {
+      if (
+        !tab ||
+        isNonDataScriptTab(tab) ||
+        tab.loading ||
+        tab.loadError
+      ) {
         return false;
       }
 
@@ -646,7 +652,7 @@ export function useCellExecution({
       if (
         !tab ||
         isDataScriptSingleEditorTab(tab) ||
-        tab.kind === "text" ||
+        isNonDataScriptTab(tab) ||
         tab.loading ||
         tab.loadError
       ) {
@@ -695,7 +701,12 @@ export function useCellExecution({
   const runAll = useCallback(
     async (tabId: string): Promise<void> => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.kind === "text" || tab.loading || tab.loadError) {
+      if (
+        !tab ||
+        isNonDataScriptTab(tab) ||
+        tab.loading ||
+        tab.loadError
+      ) {
         return;
       }
       if (isDataScriptSingleEditorTab(tab)) {

@@ -45,6 +45,7 @@ import {
 import {
   canOpenFileEntry,
   getTabDisplayPath,
+  isNonDataScriptTab,
   isNotebookTab,
   isTextDocTab,
   type EditableCell,
@@ -366,6 +367,7 @@ export interface OpenTabsState {
     cellId: string,
     editing: boolean,
   ) => void;
+  readonly handleSetMarkdownEditing: (tabId: string, editing: boolean) => void;
   readonly handleDismissQuickPreview: (tabId: string) => void;
   readonly handleRegisterEditorHandle: (
     editorId: string,
@@ -537,15 +539,20 @@ export function useOpenTabs({
           t.id === tabId ? { ...t, saveState: nextSaveState } : t,
         ),
       );
-      // If a writable text tab's auto-save fails with 403 (`forbidden`, e.g. file became
-      // executable via `chmod +x` or moved under a hidden path), re-read metadata so the tab
-      // flips to read-only with its reason note instead of staying stuck in "Save failed".
+      // If a writable text or Markdown tab's auto-save fails with 403 (`forbidden`, e.g. file
+      // became executable via `chmod +x` or moved under a hidden path), re-read metadata so the
+      // tab flips to read-only with its reason note instead of staying stuck in "Save failed".
       if (
         nextSaveState.status === "error" &&
         nextSaveState.error?.kind === "forbidden"
       ) {
         const latest = tabsRef.current.find((t) => t.id === tabId);
-        if (latest && latest.kind === "text" && latest.path && !latest.readOnly) {
+        if (
+          latest &&
+          isNonDataScriptTab(latest) &&
+          latest.path &&
+          !latest.readOnly
+        ) {
           void syncReadOnlyTabRef.current?.(tabId, latest.path, {
             ignoreTransientErrors: true,
             allowWritable: true,
@@ -675,8 +682,8 @@ export function useOpenTabs({
             ),
           );
           saveQueues.attach(tabId, doc.path, doc.version);
-        } else if (doc.kind === "text") {
-          const textEditorId = nextClientId("text");
+        } else if (doc.kind === "text" || doc.kind === "markdown") {
+          const docEditorId = nextClientId(doc.kind);
           const readOnly = Boolean(doc.readOnly);
           const readOnlyReason = readOnly ? doc.readOnlyReason : undefined;
           if (readOnly) {
@@ -687,14 +694,17 @@ export function useOpenTabs({
               t.id === tabId
                 ? {
                     ...t,
-                    kind: "text",
+                    kind: doc.kind,
                     loading: false,
                     loadError: null,
                     readOnly,
                     readOnlyReason,
                     unsavedReadOnlyEdits: false,
                     scriptText: doc.text,
-                    scriptEditorId: textEditorId,
+                    scriptEditorId: docEditorId,
+                    ...(doc.kind === "markdown"
+                      ? { markdownEditing: false }
+                      : {}),
                     ...(readOnly ? { saveState: null } : {}),
                   }
                 : t,
@@ -703,19 +713,6 @@ export function useOpenTabs({
           if (!readOnly) {
             saveQueues.attach(tabId, doc.path, doc.version);
           }
-        } else {
-          // Markdown file tabs land in M4-27.
-          updateTabs((prev) =>
-            prev.map((t) =>
-              t.id === tabId
-                ? {
-                    ...t,
-                    loading: false,
-                    loadError: "Markdown file tabs are not yet supported.",
-                  }
-                : t,
-            ),
-          );
         }
       } catch (err: unknown) {
         if (loadGenByTabRef.current.get(tabId) !== loadGen) {
@@ -783,7 +780,7 @@ export function useOpenTabs({
           return;
         }
         const pendingEdits = hasPendingWritableEdits(latest);
-        if (doc.kind !== "text") {
+        if (doc.kind !== "text" && doc.kind !== "markdown") {
           if (pendingEdits) {
             return;
           }
@@ -793,10 +790,7 @@ export function useOpenTabs({
                 ? {
                     ...t,
                     loading: false,
-                    loadError:
-                      doc.kind === "markdown"
-                        ? "Markdown file tabs are not yet supported."
-                        : `Could not open ${t.title} as plain text.`,
+                    loadError: `Could not open ${t.title} as ${t.kind === "markdown" ? "Markdown" : "plain text"}.`,
                   }
                 : t,
             ),
@@ -824,6 +818,9 @@ export function useOpenTabs({
                     readOnly: true,
                     readOnlyReason,
                     unsavedReadOnlyEdits: true,
+                    ...(t.kind === "markdown"
+                      ? { markdownEditing: false }
+                      : {}),
                     saveState: null,
                   }
                 : t,
@@ -836,6 +833,7 @@ export function useOpenTabs({
           return;
         }
         if (
+          doc.kind === latest.kind &&
           doc.text === latest.scriptText &&
           isReadOnly === Boolean(latest.readOnly) &&
           readOnlyReason === latest.readOnlyReason &&
@@ -848,18 +846,22 @@ export function useOpenTabs({
         }
         editorStateCacheRef.current.delete(latest.scriptEditorId);
         editorDiagnosticsCacheRef.current.delete(latest.scriptEditorId);
-        const freshEditorId = nextClientId("text");
+        const freshEditorId = nextClientId(doc.kind);
         updateTabs((prev) =>
           prev.map((t) =>
             t.id === tabId
               ? {
                   ...t,
+                  kind: doc.kind,
                   loading: false,
                   loadError: null,
                   readOnly: isReadOnly,
                   readOnlyReason,
                   scriptText: doc.text,
                   scriptEditorId: freshEditorId,
+                  ...(doc.kind === "markdown" && isReadOnly
+                    ? { markdownEditing: false }
+                    : {}),
                   ...(isReadOnly ? { saveState: null } : {}),
                 }
               : t,
@@ -991,13 +993,18 @@ export function useOpenTabs({
         return;
       }
 
-      // Text files (and unprobed `other` entries, M4-31) validate whole-file UTF-8/no-NUL on
-      // `GET /api/file`. Open a `loading: true` tab right away for immediate feedback (e.g. slow
-      // cloud downloads) without replacing a pristine Scratchpad until the fetch succeeds; if the
-      // user switches tabs while loading, keep their focus; if `GET /api/file` fails (e.g. `422`
-      // binary refusal), remove the loading tab and show the error toast so no editor or broken
-      // tab is ever left behind (M4-26).
-      if (entry.kind === "text" || entry.kind === "other") {
+      // Text, Markdown, and unprobed `other` entries (M4-26, M4-27, M4-31) validate whole-file
+      // UTF-8/no-NUL on `GET /api/file`. Open a `loading: true` tab right away for immediate
+      // feedback (e.g. slow cloud downloads) without replacing a pristine Scratchpad until the
+      // fetch succeeds; if the user switches tabs while loading, keep their focus; if
+      // `GET /api/file` fails (e.g. `422` binary refusal), remove the loading tab and show the
+      // error toast so no editor or broken tab is ever left behind.
+      if (
+        entry.kind === "text" ||
+        entry.kind === "markdown" ||
+        entry.kind === "other"
+      ) {
+        const initialKind = entry.kind === "markdown" ? "markdown" : "text";
         const previousActiveTabId = activeTabIdRef.current;
         const scratchpadToReplaceId = canReplaceInitialScratchpad(
           tabsRef.current,
@@ -1006,7 +1013,7 @@ export function useOpenTabs({
           : null;
         const newTab: OpenTab = {
           id: nextClientId("tab"),
-          kind: "text",
+          kind: initialKind,
           path: entry.path,
           title: entry.name || basenamePosix(entry.path),
           loading: true,
@@ -1014,7 +1021,8 @@ export function useOpenTabs({
           readOnly: false,
           cells: [],
           scriptText: "",
-          scriptEditorId: nextClientId("text"),
+          scriptEditorId: nextClientId(initialKind),
+          markdownEditing: false,
           activeCellId: null,
           quickPreviewDismissed: true,
           pinned: false,
@@ -1063,11 +1071,9 @@ export function useOpenTabs({
             if (!stillOpen) {
               return;
             }
-            if (doc.kind !== "text") {
+            if (doc.kind !== "text" && doc.kind !== "markdown") {
               removeLoadingTabWithError(
-                doc.kind === "markdown"
-                  ? "Markdown file tabs are not yet supported."
-                  : `Could not open ${newTab.title} as plain text.`,
+                `Could not open ${newTab.title} as ${initialKind === "markdown" ? "Markdown" : "plain text"}.`,
               );
               return;
             }
@@ -1106,13 +1112,15 @@ export function useOpenTabs({
                   t.id === newTab.id
                     ? {
                         ...t,
+                        kind: doc.kind,
                         path: doc.path,
                         loading: false,
                         loadError: null,
                         readOnly,
                         readOnlyReason,
                         scriptText: doc.text,
-                        scriptEditorId: nextClientId("text"),
+                        scriptEditorId: nextClientId(doc.kind),
+                        markdownEditing: false,
                         saveState: null,
                       }
                     : t,
@@ -1260,7 +1268,7 @@ export function useOpenTabs({
             retargetOps.push({
               tabId: tab.id,
               nextPath,
-              isText: tab.kind === "text",
+              isText: isNonDataScriptTab(tab),
               loading: tab.loading,
             });
             return { ...tab, path: nextPath };
@@ -1289,7 +1297,9 @@ export function useOpenTabs({
           ? "script"
           : renamedEntry.kind === "text"
             ? "text"
-            : "notebook";
+            : renamedEntry.kind === "markdown"
+              ? "markdown"
+              : "notebook";
       const toDispose: OpenTab[] = [];
       const retargetOps: Array<{
         tabId: string;
@@ -1766,6 +1776,19 @@ export function useOpenTabs({
     [updateTabs],
   );
 
+  const handleSetMarkdownEditing = useCallback(
+    (tabId: string, editing: boolean) => {
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId && t.kind === "markdown"
+            ? { ...t, markdownEditing: editing && !t.readOnly }
+            : t,
+        ),
+      );
+    },
+    [updateTabs],
+  );
+
   const handleDismissQuickPreview = useCallback(
     (tabId: string) => {
       updateTabs((prev) =>
@@ -1880,6 +1903,7 @@ export function useOpenTabs({
     handlePasteCell,
     handleUndoCellStructure,
     handleSetCellEditing,
+    handleSetMarkdownEditing,
     handleDismissQuickPreview,
     handleRegisterEditorHandle,
     handleRetryLoad,

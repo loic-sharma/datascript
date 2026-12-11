@@ -39,7 +39,11 @@ import {
 import type { ResolvedTheme } from "../theme/index.ts";
 import type { PaletteCommand } from "./CommandPaletteModal.tsx";
 import { escapeKeyDisplay, formatShortcutKeys } from "./platform.ts";
-import type { EditableCell, OpenTab } from "./types.ts";
+import {
+  isNonDataScriptTab,
+  type EditableCell,
+  type OpenTab,
+} from "./types.ts";
 
 export interface BuildWorkspaceCommandsInput {
   readonly activeTab: OpenTab;
@@ -123,7 +127,7 @@ export function buildWorkspaceCommands(
   const { activeTab, tabs, activeCell, activeCellIndex } = input;
   const isNotebookLike =
     activeTab.kind === "notebook" || activeTab.kind === "scratchpad";
-  const isTextTab = activeTab.kind === "text";
+  const isNonDsTab = isNonDataScriptTab(activeTab);
   const isDataTab = activeTab.kind === "data";
   const docReady = !activeTab.loading && activeTab.loadError === null;
   const isSavedFile = activeTab.path !== null;
@@ -340,7 +344,7 @@ export function buildWorkspaceCommands(
       keywords: ["execute", "query", "play"],
       icon: Play,
       shortcut: mod("↵"),
-      disabled: !docReady || isTextTab || (isNotebookLike && !hasActiveCell),
+      disabled: !docReady || isNonDsTab || (isNotebookLike && !hasActiveCell),
       run: input.onRunActiveCellOrScript,
     },
     {
@@ -362,7 +366,7 @@ export function buildWorkspaceCommands(
       icon: StepForward,
       shortcut: mod("↵", { alt: true }),
       disabled:
-        !docReady || isTextTab || (isNotebookLike && !isActiveDataScriptCell),
+        !docReady || isNonDsTab || (isNotebookLike && !isActiveDataScriptCell),
       run: input.onRunStatementAtCursor,
     },
     {
@@ -386,7 +390,7 @@ export function buildWorkspaceCommands(
       keywords: ["execute", "all", "notebook"],
       icon: Play,
       shortcut: mod("↵", { shift: true }),
-      disabled: !docReady || isTextTab,
+      disabled: !docReady || isNonDsTab,
       run: input.onRunAll,
     },
     {

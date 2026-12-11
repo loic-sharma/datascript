@@ -379,7 +379,7 @@ describe("LiveCheckScheduler & stale-fix guards", () => {
     scheduler.dispose();
   });
 
-  it("never calls runtime.check for plain text tabs", async () => {
+  it("never calls runtime.check for plain text or Markdown tabs", async () => {
     const check = vi.fn();
     const scheduler = new LiveCheckScheduler({
       runtime: { check },
@@ -394,9 +394,18 @@ describe("LiveCheckScheduler & stale-fix guards", () => {
       title: "notes.txt",
       scriptText: "plain text content",
     });
+    const markdownTab = makeScriptTab({
+      id: "tab-md",
+      kind: "markdown",
+      path: "README.md",
+      title: "README.md",
+      scriptText: "# Title\n\n```ds\nfrom 'orders.csv'\n```\n",
+    });
 
     scheduler.schedule(textTab);
     scheduler.schedule(textTab, { forceImmediate: true });
+    scheduler.schedule(markdownTab);
+    scheduler.schedule(markdownTab, { forceImmediate: true });
     vi.advanceTimersByTime(1000);
     await Promise.resolve();
 

@@ -1806,4 +1806,137 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     expect(result.current.tabs).toHaveLength(1);
     expect(result.current.activeTabId).toBe(notebookTabId);
   });
+
+  it("opens Markdown files rendered by default, toggles edit mode, auto-saves and close-flushes, handles read-only and unprobed .md files (M4-27)", async () => {
+    const readFile = vi.fn(async (filePath: string): Promise<FileDocument> => {
+      if (filePath === ".github/README.md") {
+        return {
+          kind: "markdown",
+          path: filePath,
+          version: "v-ro",
+          text: "# Hidden doc\n",
+          readOnly: true,
+          readOnlyReason: "hiddenPath",
+        };
+      }
+      if (filePath === "evicted-binary.md") {
+        throw new RuntimeError(
+          "bad_request",
+          "file `evicted-binary.md` contains NUL bytes and cannot be opened as text",
+          { status: 422 },
+        );
+      }
+      return {
+        kind: "markdown",
+        path: filePath,
+        version: "v1",
+        text: "# Welcome\n\nInitial notes.\n",
+      };
+    });
+    const writeFile = vi.fn(async () => ({ version: "v2" }));
+    const runtime = createMockRuntime({ readFile, writeFile });
+    const showToast = vi.fn<ShowToast>();
+
+    const { result } = renderHook(
+      () => useTabsWithSnippets(runtime, showToast),
+      { reactStrictMode: true },
+    );
+
+    // 1. Opening a `.md` file replaces the pristine Scratchpad and opens rendered by default.
+    const readme: FileEntry = {
+      name: "README.md",
+      path: "README.md",
+      kind: "markdown",
+      isHidden: false,
+    };
+    await act(async () => {
+      result.current.handleOpenFile(readme);
+      await Promise.resolve();
+    });
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTab.kind).toBe("markdown");
+    expect(result.current.activeTab.path).toBe("README.md");
+    expect(result.current.activeTab.markdownEditing).toBe(false);
+    expect(result.current.activeTab.readOnly).toBe(false);
+
+    // 2. Toggle edit mode on, edit, toggle back off — editing still auto-saves on close flush.
+    const mdTabId = result.current.activeTab.id;
+    act(() => {
+      result.current.handleSetMarkdownEditing(mdTabId, true);
+    });
+    expect(result.current.activeTab.markdownEditing).toBe(true);
+
+    act(() => {
+      result.current.handleScriptChange(mdTabId, "# Welcome\n\nUpdated.\n");
+      result.current.handleSetMarkdownEditing(mdTabId, false);
+    });
+    expect(result.current.activeTab.markdownEditing).toBe(false);
+    expect(writeFile).not.toHaveBeenCalled();
+
+    // Closing before debounce flushes the pending save immediately.
+    await act(async () => {
+      await result.current.handleCloseTab(mdTabId);
+    });
+    expect(writeFile).toHaveBeenCalledWith(
+      "README.md",
+      { text: "# Welcome\n\nUpdated.\n" },
+      "v1",
+    );
+
+    // 3. Read-only hidden `.md` opens read-only, refuses entering edit mode, and never saves.
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "README.md",
+        path: ".github/README.md",
+        kind: "markdown",
+        isHidden: true,
+      });
+      await Promise.resolve();
+    });
+    const roTabId = result.current.activeTab.id;
+    expect(result.current.activeTab.kind).toBe("markdown");
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("hiddenPath");
+    expect(result.current.saveQueues.has(roTabId)).toBe(false);
+
+    act(() => {
+      result.current.handleSetMarkdownEditing(roTabId, true);
+      result.current.handleScriptChange(roTabId, "tampered");
+    });
+    expect(result.current.activeTab.markdownEditing).toBe(false);
+    expect(result.current.activeTab.scriptText).toBe("# Hidden doc\n");
+
+    // 4. Unprobed `.md` (`kind: "other", probed: false`) opens in a Markdown tab when valid,
+    // and surfaces 422 toast without opening a tab when binary (M4-31 carry-over).
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "evicted-binary.md",
+        path: "evicted-binary.md",
+        kind: "other",
+        probed: false,
+        isHidden: false,
+      });
+      await Promise.resolve();
+    });
+    expect(showToast).toHaveBeenCalledWith(
+      "file `evicted-binary.md` contains NUL bytes and cannot be opened as text",
+      "error",
+    );
+    expect(result.current.tabs).toHaveLength(1);
+
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "cloud.md",
+        path: "cloud.md",
+        kind: "other",
+        probed: false,
+        isHidden: false,
+      });
+      await Promise.resolve();
+    });
+    expect(result.current.tabs).toHaveLength(2);
+    expect(result.current.activeTab.kind).toBe("markdown");
+    expect(result.current.activeTab.path).toBe("cloud.md");
+    expect(result.current.activeTab.markdownEditing).toBe(false);
+  });
 });

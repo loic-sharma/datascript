@@ -757,4 +757,98 @@ describe("retryTabSave", () => {
       "error",
     );
   });
+
+  it("handles reload and read-only transition for conflicted Markdown tabs (M4-27)", async () => {
+    const writeFile = vi.fn(async (): Promise<WriteResult> => {
+      throw new RuntimeError("conflict", "409");
+    });
+    const queue = new FileSaveQueue({
+      runtime: { writeFile },
+      path: "README.md",
+      initialVersion: "v1",
+      debounceMs: 500,
+    });
+    queue.enqueue({ text: "# Local edit\n" });
+    await queue.flush();
+    expect(queue.getState().status).toBe("conflict");
+
+    let tabs: OpenTab[] = [
+      makeTab({
+        kind: "markdown",
+        path: "README.md",
+        title: "README.md",
+        cells: [],
+        scriptText: "# Local edit\n",
+        markdownEditing: true,
+        readOnly: false,
+      }),
+    ];
+    const updateTabs = (updater: (prev: OpenTab[]) => OpenTab[]) => {
+      tabs = updater(tabs);
+    };
+    const showToast = vi.fn();
+    const dispose = vi.fn();
+
+    // Overwrite refuses when Markdown file became read-only on disk.
+    await overwriteTabOnDisk("tab-1", {
+      runtime: {
+        readFile: vi.fn(
+          async (): Promise<FileDocument> => ({
+            kind: "markdown",
+            path: "README.md",
+            version: "v2",
+            text: "# Now read-only\n",
+            readOnly: true,
+            readOnlyReason: "executable",
+          }),
+        ),
+      },
+      getTabs: () => tabs,
+      saveQueues: {
+        get: () => queue,
+        has: () => true,
+        attach: vi.fn(),
+      },
+      setTabConflictBusy: vi.fn(),
+      showToast,
+    });
+    expect(showToast).toHaveBeenCalledWith(
+      "Could not overwrite README.md: this file is now read-only on disk. Reload from disk to view the latest version.",
+      "error",
+    );
+
+    // Reload from disk adopts the read-only state and exits edit mode.
+    const reloaded = await reloadTabFromDisk("tab-1", {
+      runtime: {
+        readFile: vi.fn(
+          async (): Promise<FileDocument> => ({
+            kind: "markdown",
+            path: "README.md",
+            version: "v2",
+            text: "# Now read-only\n",
+            readOnly: true,
+            readOnlyReason: "executable",
+          }),
+        ),
+      },
+      getTabs: () => tabs,
+      updateTabs,
+      saveQueues: {
+        get: () => queue,
+        has: () => true,
+        attach: vi.fn(),
+        dispose,
+      },
+      editorStateCache: new Map(),
+      setTabConflictBusy: vi.fn(),
+      showToast,
+    });
+    expect(reloaded).toBe(true);
+    expect(dispose).toHaveBeenCalledWith("tab-1");
+    expect(tabs[0]!.readOnly).toBe(true);
+    expect(tabs[0]!.readOnlyReason).toBe("executable");
+    expect(tabs[0]!.markdownEditing).toBe(false);
+    expect(tabs[0]!.scriptText).toBe("# Now read-only\n");
+    queue.dispose();
+  });
 });

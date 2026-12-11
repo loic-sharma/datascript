@@ -280,6 +280,57 @@ describe("buildWorkspaceCommands", () => {
     expect(cmds.get("cell.insert-ds-below")?.disabled).toBe(true);
     expect(cmds.get("cell.delete")?.disabled).toBe(true);
   });
+
+  it("disables Run, cell, and Rename/Delete commands for Markdown file tabs and disables Save when read-only (M4-27)", () => {
+    const base = makeInput();
+    const mdTab: OpenTab = {
+      ...base.activeTab,
+      id: "tab-md",
+      kind: "markdown",
+      path: "README.md",
+      title: "README.md",
+      cells: [],
+      scriptText: "# Notes\n",
+      readOnly: false,
+    };
+    const cmds = new Map(
+      buildWorkspaceCommands({
+        ...base,
+        activeTab: mdTab,
+        tabs: [mdTab],
+        activeCell: null,
+        activeCellIndex: -1,
+      }).map((c) => [c.id, c]),
+    );
+
+    expect(cmds.get("file.save")?.label).toBe("Save Now");
+    expect(cmds.get("file.save")?.disabled).toBe(false);
+    expect(cmds.get("file.rename-active")?.disabled).toBe(true);
+    expect(cmds.get("file.delete-active")?.disabled).toBe(true);
+    expect(cmds.get("run.cell-or-script")?.disabled).toBe(true);
+    expect(cmds.get("run.statement-at-cursor")?.disabled).toBe(true);
+    expect(cmds.get("run.all")?.disabled).toBe(true);
+    expect(cmds.get("cell.insert-ds-below")?.disabled).toBe(true);
+
+    const readOnlyMdTab: OpenTab = {
+      ...mdTab,
+      path: ".github/README.md",
+      readOnly: true,
+      readOnlyReason: "hiddenPath",
+    };
+    const readOnlyCmds = new Map(
+      buildWorkspaceCommands({
+        ...base,
+        activeTab: readOnlyMdTab,
+        tabs: [readOnlyMdTab],
+        activeCell: null,
+        activeCellIndex: -1,
+      }).map((c) => [c.id, c]),
+    );
+
+    expect(readOnlyCmds.get("file.save")?.disabled).toBe(true);
+    expect(readOnlyCmds.get("run.all")?.disabled).toBe(true);
+  });
 });
 
 describe("hasCollapsibleCellOutput", () => {

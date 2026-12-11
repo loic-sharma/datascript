@@ -449,11 +449,13 @@ export function ScopeView({
   );
 
   const isTextFile = activeTabKind === "text";
+  const isMarkdownFile = activeTabKind === "markdown";
+  const isNonDsFile = isTextFile || isMarkdownFile;
   const isSingleEditorDs = isDataScriptSingleEditorTab({
     kind: activeTabKind,
   });
   const isMarkdownCell =
-    !isSingleEditorDs && !isTextFile && activeCellKind === "markdown";
+    !isSingleEditorDs && !isNonDsFile && activeCellKind === "markdown";
 
   return (
     <div
@@ -461,7 +463,7 @@ export function ScopeView({
       className="flex-1 min-h-0 flex flex-col"
     >
       {/* Filter input (shown when bindings exist) */}
-      {!isTextFile && !isMarkdownCell && lets.length > 0 && (
+      {!isNonDsFile && !isMarkdownCell && lets.length > 0 && (
         <div className="px-3 py-2 border-b border-border-subtle shrink-0">
           <TextInput
             aria-label="Filter bindings in scope"
@@ -494,11 +496,11 @@ export function ScopeView({
               description={loadError}
             />
           </div>
-        ) : isTextFile ? (
+        ) : isNonDsFile ? (
           <div className="p-3 h-full flex flex-col justify-center">
             <EmptyState
               icon={Braces}
-              title="Plain text file"
+              title={isMarkdownFile ? "Markdown file" : "Plain text file"}
               description="Switch to a notebook or DataScript script to inspect let bindings in scope."
             />
           </div>
@@ -691,14 +693,16 @@ export function ScopeView({
               ? "Loading…"
               : loadError
                 ? "Unavailable"
-                : isTextFile
-                  ? "Plain text file"
-                  : checking
-                    ? "Updating scope…"
-                    : `Visible in ${contextLabel}`}
+                : isMarkdownFile
+                  ? "Markdown file"
+                  : isTextFile
+                    ? "Plain text file"
+                    : checking
+                      ? "Updating scope…"
+                      : `Visible in ${contextLabel}`}
           </span>
         </span>
-        {!loading && !loadError && !isTextFile && !isMarkdownCell && (
+        {!loading && !loadError && !isNonDsFile && !isMarkdownCell && (
           <span className="shrink-0">
             {trimmedFilter.length > 0
               ? `${filteredLets.length} of ${lets.length}`

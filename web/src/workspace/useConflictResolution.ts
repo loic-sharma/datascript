@@ -51,7 +51,9 @@ export async function reloadTabFromDisk(
     deps.editorStateCache.delete(latestTab.scriptEditorId);
     deps.editorDiagnosticsCache?.delete(latestTab.scriptEditorId);
 
-    const isReadOnly = freshDoc.kind === "text" && Boolean(freshDoc.readOnly);
+    const isReadOnly =
+      (freshDoc.kind === "text" || freshDoc.kind === "markdown") &&
+      Boolean(freshDoc.readOnly);
     const readOnlyReason = isReadOnly ? freshDoc.readOnlyReason : undefined;
     if (freshDoc.kind === "notebook") {
       const freshCells: EditableCell[] = freshDoc.cells.map((c) => ({
@@ -74,7 +76,11 @@ export async function reloadTabFromDisk(
       );
     } else {
       const freshScriptEditorId = nextClientId(
-        freshDoc.kind === "text" ? "text" : "script",
+        freshDoc.kind === "markdown"
+          ? "markdown"
+          : freshDoc.kind === "text"
+            ? "text"
+            : "script",
       );
       if (isReadOnly) {
         deps.saveQueues.dispose?.(tabId);
@@ -89,6 +95,9 @@ export async function reloadTabFromDisk(
                 unsavedReadOnlyEdits: false,
                 scriptText: freshDoc.text,
                 scriptEditorId: freshScriptEditorId,
+                ...(freshDoc.kind === "markdown" && isReadOnly
+                  ? { markdownEditing: false }
+                  : {}),
                 ...(isReadOnly ? { saveState: null } : {}),
               }
             : t,
@@ -149,7 +158,10 @@ export async function overwriteTabOnDisk(
     ) {
       return;
     }
-    if (freshDoc.kind === "text" && freshDoc.readOnly) {
+    if (
+      (freshDoc.kind === "text" || freshDoc.kind === "markdown") &&
+      freshDoc.readOnly
+    ) {
       deps.showToast(
         `Could not overwrite ${latestTab.title}: this file is now read-only on disk. Reload from disk to view the latest version.`,
         "error",
@@ -223,7 +235,10 @@ export async function retryTabSave(
     ) {
       return;
     }
-    if (fresh.kind === "text" && fresh.readOnly) {
+    if (
+      (fresh.kind === "text" || fresh.kind === "markdown") &&
+      fresh.readOnly
+    ) {
       deps.saveQueues.dispose?.(tabId);
       deps.updateTabs((prev) =>
         prev.map((t) =>
@@ -234,6 +249,7 @@ export async function retryTabSave(
                 readOnlyReason: fresh.readOnlyReason,
                 unsavedReadOnlyEdits: true,
                 autoSaveInitError: null,
+                ...(t.kind === "markdown" ? { markdownEditing: false } : {}),
                 saveState: null,
               }
             : t,

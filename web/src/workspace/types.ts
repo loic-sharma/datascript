@@ -5,7 +5,13 @@ import type {
 } from "../runtime/types.ts";
 import type { SaveQueueState } from "../runtime/saveQueue.ts";
 
-export type TabKind = "notebook" | "script" | "text" | "data" | "scratchpad";
+export type TabKind =
+  | "notebook"
+  | "script"
+  | "text"
+  | "markdown"
+  | "data"
+  | "scratchpad";
 
 export interface EditableCell {
   /** Stable client-side key for React reconciliation and CodeMirror state persistence. */
@@ -53,10 +59,12 @@ export interface OpenTab {
   readonly unsavedReadOnlyEdits?: boolean;
   /** Cells for `notebook` and `scratchpad` tabs. */
   readonly cells: readonly EditableCell[];
-  /** Text content for single-editor tabs (`script` `.ds` files and plain `text` files). */
+  /** Text content for single-editor tabs (`script` `.ds`, plain `text`, `markdown` `.md`, and `data` views). */
   readonly scriptText: string;
   /** Stable CodeMirror state key for single-editor tabs (changes on Reload from disk). */
   readonly scriptEditorId: string;
+  /** For `markdown` file tabs: `true` when editing raw source in CodeMirror; `false`/omitted when rendered. */
+  readonly markdownEditing?: boolean;
   /** Currently focused cell ID (for notebook/scratchpad tabs). */
   readonly activeCellId: string | null;
   /** Whether the Scratchpad quick-preview strip has been dismissed. */
@@ -76,9 +84,19 @@ export function isNotebookTab(tab: Pick<OpenTab, "kind">): boolean {
   return tab.kind === "notebook" || tab.kind === "scratchpad";
 }
 
-/** Returns `true` when `tab` is a single-editor text document (`.ds` script or plain text file). */
+/** Returns `true` when `tab` is a single-editor disk-backed text document (`.ds`, plain text, or `.md`). */
 export function isTextDocTab(tab: Pick<OpenTab, "kind">): boolean {
-  return tab.kind === "script" || tab.kind === "text";
+  return (
+    tab.kind === "script" || tab.kind === "text" || tab.kind === "markdown"
+  );
+}
+
+/**
+ * Returns `true` when `tab` is a non-DataScript text document (`text` or `markdown` file tab):
+ * no DataScript live check, no Run controls, no snippet insertion, and supports `readOnly`.
+ */
+export function isNonDataScriptTab(tab: Pick<OpenTab, "kind">): boolean {
+  return tab.kind === "text" || tab.kind === "markdown";
 }
 
 /**
@@ -101,16 +119,11 @@ export function getTabDisplayPath(
   return tab.path ?? tab.sourceEntry?.path ?? null;
 }
 
-function isMarkdownFilename(name: string): boolean {
-  const dot = name.lastIndexOf(".");
-  return dot > 0 && name.slice(dot + 1).toLowerCase() === "md";
-}
-
 /**
  * Returns `true` when clicking or pressing `Enter`/`Space` on `entry` in the File Explorer should
- * open it in a tab. Includes `.dsnb` notebooks, `.ds` scripts, plain `text` files, supported
- * `data` files (temporary data view tabs, M4-28), and unprobed non-`.md` `other` entries
- * (`probed === false`, e.g. macOS `SF_DATALESS` cloud placeholders or files past
+ * open it in a tab. Includes `.dsnb` notebooks, `.ds` scripts, plain `text` files, `.md` Markdown
+ * files (M4-27), supported `data` files (temporary data view tabs, M4-28), and unprobed `other`
+ * entries (`probed === false`, e.g. macOS `SF_DATALESS` cloud placeholders or files past
  * `MAX_TEXT_PROBES_PER_LISTING`) so `GET /api/file` can validate/download on demand.
  */
 export function canOpenFileEntry(entry: FileEntry): boolean {
@@ -118,15 +131,12 @@ export function canOpenFileEntry(entry: FileEntry): boolean {
     entry.kind === "notebook" ||
     entry.kind === "script" ||
     entry.kind === "text" ||
+    entry.kind === "markdown" ||
     entry.kind === "data"
   ) {
     return true;
   }
-  return (
-    entry.kind === "other" &&
-    entry.probed === false &&
-    !isMarkdownFilename(entry.name)
-  );
+  return entry.kind === "other" && entry.probed === false;
 }
 
 /** Maps a tab's `FileSaveQueue` state to its simplified visual status for the tab bar. */
