@@ -45,7 +45,7 @@ documentation, implement it or add it to M2-06's unsupported table with a reason
       (`DS2104`). Mark them
       ≠ KQL in LANGUAGE.md §7.
 - [ ] (from D-077, via M2-06) Name new functions by D-077 (snake_case; for example KQL's
-      `countof` → `count_of`, `isnan` → `is_nan`), set the method flag by its rule, and add each
+      `countof` → `count_of`), set the method flag by its rule, and add each
       KQL name that differs to the old-name table (`FOREIGN_NAMES`, functions only). Write calls in
       method form where the flag is set.
 

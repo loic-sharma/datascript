@@ -1,8 +1,7 @@
 # M2-48 — Formatter: width-driven wrapping inside a stage
 
 **Status:** todo
-**Depends on:** M2-07 (and M2-44 for the method-chain rule: the formatter works on the syntax
-tree alone, which already holds method calls, but the rule is easier to choose once they bind)
+**Depends on:** M2-07
 **Crates:** `datascript-syntax`, `datascript-cli` (tests)
 **Diagnostic codes:** none.
 
@@ -23,8 +22,9 @@ re-bless the M2-07 examples that change (M2-07's §5 split-stage example and §9
 ## Acceptance criteria
 - [ ] Every example below is a formatter golden case, and M2-07's idempotency, token-preservation
       and corpus tests still pass.
-- [ ] The rule for long method chains (`s.to_lower().replace_string(...).substring(...)`, M2-44) is
-      written below, with a golden case.
+- [ ] The rule for long method chains (`s.to_lower().replace_string(...).substring(...)`) is
+      written below, with a golden case. The formatter works on the syntax tree, where the parser
+      already builds method calls (D-033), so this does not wait for M2-44.
 - [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
       `cargo test --workspace`, and the wasm32 check for the core crates pass.
 
@@ -32,7 +32,7 @@ re-bless the M2-07 examples that change (M2-07's §5 split-stage example and §9
 - [ ] (from M2-19, via M2-07) Treat a trailing `,` as a magic trailing comma that formats its list
       multi-line (never collapsing it onto one line) and keeps the `,` attached to the last item's
       line before `)`, `;`, `by`, or the next `|`. Never add or remove the `,` itself.
-- [ ] (from D-077, via M2-07) After M2-44, decide how a long method chain
+- [ ] (from D-077, via M2-07) Decide how a long method chain
       (`s.to_lower().replace_string(...).substring(...)`) wraps, and record it in this task's
       rules.
 

@@ -450,7 +450,7 @@ clicking a column header's stats trigger.
     Creating (`POST`), folder creation, rename, and delete (`M4-16`) continue allowing only
     `.dsnb`/`.ds` files.
   - **The workspace file API never writes, renames, or deletes data files** (explicit query
-    `output` operators from M2-25…M2-28 may still write data files inside the D-016 sandbox):
+    `output` operators from M2-25…M2-28, M2-46 and M2-47 may still write data files inside the D-016 sandbox):
     - All mutating endpoints (`POST`, `PUT`, and M4-16's `POST /api/dir`, `PATCH`, `DELETE`) check
       every path component under the root via `symlink_metadata` and open the final path with
       `O_NOFOLLOW`, refusing any in-root symlink (such as `notes.ds -> data/orders.csv`). *(The

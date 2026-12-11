@@ -52,7 +52,7 @@ Math:
       `ArityError::diagnostic` (`crates/datascript-compiler/src/catalog.rs`, matching the existing
       `count(x)` pattern) instead of a bare arity error.
 - [ ] (from D-077, via M2-06) Name new functions by D-077 (snake_case; for example KQL's
-      `countof` → `count_of`, `isnan` → `is_nan`), set the method flag by its rule, and add each
+      `isnan` → `is_nan`, `dayofmonth` → `day_of_month`), set the method flag by its rule, and add each
       KQL name that differs to the old-name table (`FOREIGN_NAMES`, functions only). Write calls in
       method form where the flag is set.
 

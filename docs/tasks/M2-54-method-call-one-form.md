@@ -5,15 +5,14 @@
 **Crates:** `datascript-syntax` (targeted errors), `datascript-compiler` (binder, catalog, lints),
 `datascript-diagnostics`, `datascript-tests`, `datascript-cli`/`datascript-lsp`/`datascript-server`
 (tests), `web`, `editors/vscode`
-**Diagnostic codes:** DS0315–DS0319 (syntax), DS2350–DS2359 (types), DS2105 (the `dynamic` lint, in
-the lint range) (D-018).
+**Diagnostic codes:** DS0315–DS0319 (syntax), DS2350–DS2359 (types) (D-018).
 
 ## Goal
 Part 3 of 4 of [D-077](../DECISIONS.md), second half. Split from [M2-44](M2-44-method-calls.md)
 (2026-12-11). M2-44 makes `a.f(x)` work and accepts both forms for methods. This task makes each
 function have **one** form: calling a method in function form is an error with a
 machine-applicable fix, every fix the compiler offers writes the target's form, and every call in
-the repo moves to its one form.
+the repo moves to its one form. (The `dynamic` lint, `DS2105`, is M2-44's.)
 
 Like M2-42 and M2-43, this rewrites most golden files: nothing else that adds or edits many
 `.dstest` cases should run alongside it (see the task index).
@@ -30,11 +29,6 @@ Like M2-42 and M2-43, this rewrites most golden files: nothing else that adds or
   KQL name, another `FOREIGN_NAMES` entry or a single similar name: `tolower(s)` → `s.to_lower()`,
   `lower(s)` and `len(s)` → `s.to_lower()` and `s.length()`, `to_lowr(s)` → `s.to_lower()`,
   `x.dcount()` → `count_distinct(x)`, `x.sm()` → `sum(x)`. One fix leaves no second error.
-- **`dynamic` lint.** A field access on a `dynamic` value whose name is a method name containing
-  an underscore (`d.to_string`) warns and suggests `d.to_string()` or `d['to_string']`. One-word
-  method names (`length`, `log`, `exp`, …) never warn (D-077). Bracket access never warns. It is
-  `DS2105`, a row of `lints::LINTS`, using the expression hook M2-42 adds so scalar `let` values
-  are checked too. (M2-44 already gives `DS2012` the `()` help on a non-`dynamic` value.)
 - **Help text in Rust code.** Diagnostic help and fixes that write a call (`swap_with` in
   `catalog.rs`, which formats `f(a, b)`; conversion hints in `catalog.rs`, `binder.rs` and
   `operators.rs`; `lexer.rs`'s help for `^`, which suggests `pow(x, y)`) use method form for
@@ -50,13 +44,12 @@ Like M2-42 and M2-43, this rewrites most golden files: nothing else that adds or
   Re-bless and review the diff. Leave the IDE tests that complete, hover or show signatures for
   functions (`ide/tests.rs`, `crates/datascript-lsp/tests/lsp.rs`) to M2-45: hover and signature
   help do not understand method calls until then. Rewrite only what stops compiling or checking.
-- **Spec.** LANGUAGE.md §4 (each function has one form), §5.2 (field versus call on `dynamic`, the
-  lint), §7 (examples in method form); DIAGNOSTICS.md (new codes, the lint).
+- **Spec.** LANGUAGE.md §4 (each function has one form; remove M2-44's "until M2-54" note), §7
+  (examples in method form); DIAGNOSTICS.md (new codes).
 
 ## Acceptance criteria
 - [ ] `to_lower(s)`, `(a + b)` and `-1` receivers each have a golden case with the wrong-form error
       and the exact fix.
-- [ ] `d.to_string` on a `dynamic` warns; `d.length`, `d['to_string']` and `d.to_string()` do not.
 - [ ] `tolower(s)`, `lower(s)` and `to_lowr(s)` each have one machine-applicable fix to
       `s.to_lower()`; `x.dcount()` and `x.sm()` have one fix each to `count_distinct(x)` and
       `sum(x)`.

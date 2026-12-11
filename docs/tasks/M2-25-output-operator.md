@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M1-13, M2-13
-**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-engine`, `datascript-datafusion`, `datascript-cli`, `datascript-lsp`, `datascript-tests`, `datascript-diagnostics`
+**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-engine`, `datascript-datafusion`, `datascript-cli`, `datascript-tests`, `datascript-diagnostics`
 **Diagnostic codes:** DS0295–DS0299 (syntax), DS3090–DS3092 (sources), DS4065–DS4069 (engine) (D-018)
 
 ## Goal
@@ -95,7 +95,11 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
 - Sandbox: every host shares the engine, so the sandbox check lands here, not in M2-46: writes go
   through D-016's sandbox (`ExecContext::sandbox`), so in `ds ui` only paths under the root are
   allowed (DS3007). See "Carried over".
-- REPL, VS Code, WASM and the Python/C APIs are M2-46's.
+- REPL, VS Code, WASM and the Python/C APIs are M2-46's. Until then:
+  - native hosts write through the shared engine, like the CLI, with the cache gap above;
+  - the wasm32 build has no file system to write to, so its `Capabilities` reports no writable
+    formats until M2-46, and `output` there is a clear check-time error rather than a run-time
+    I/O error. Add a test that checks this through the capabilities.
 
 ### Tests and docs
 - Golden tests must read a written file back, which cannot happen in the same program

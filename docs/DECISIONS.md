@@ -359,8 +359,8 @@ right. The cost is a habit KQL users must change, softened by a machine-applicab
   in `datascript-compiler` checks.
 - **Where `from` is not written.** The right side of `join`, `union` and `lookup` is already a
   table position (`join customers on id`); a pipeline there is parenthesized and starts with
-  `from`. Row generators (`range`, `datatable`, `print`, M2-01) start a query on their own; until
-  M2-01 they are `DS0104` "not available yet" at a pipeline head. A parenthesized pipeline starts a
+  `from`. Row generators (`range`, `datatable`, `print`, M2-01; M2-52 since the 2026-12-11 split)
+  start a query on their own; until then they are `DS0104` "not available yet" at a pipeline head. A parenthesized pipeline starts a
   query without another `from` (`(from t | where a) | take 5`).
 - **`from` stays contextual** (D-013) and an `IDENT` token (D-029). It is the keyword at a pipeline
   head when an expression start follows it, other than `-` and `not`, so `let y = from - 1` is a
@@ -1811,6 +1811,11 @@ with the migration to method form; M2-45 IDE support (completion after `x.`, hov
 help with a receiver). Every task that adds or changes functions or operators (M2-01, M2-04,
 M2-05, M2-06, M2-10, M2-20, M2-35, M2-36) waits for M2-44, so none runs alongside a rewrite and
 each writes new code in its final form.
+*(Amended 2026-12-11, when M2-44 was split so each part fits one session: M2-44 adds method calls
+and accepts both forms for a method; M2-54 then makes each function have one form, writes every
+fix in the target's form and does the migration. The tasks above wait for M2-54. Accepting both
+forms is a temporary state between two tasks, not a release: the language still starts strict, as
+this decision says.)*
 
 ### D-078 — VS Code results panel, Arrow `datascript/run` format, and keeping CLI wording in terminal mode (M3-06)
 **Accepted.**

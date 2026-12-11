@@ -5,7 +5,8 @@
 **Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-engine`, `datascript-datafusion`, `datascript-lsp`
 **Diagnostic codes:** DS2335–DS2339 (types) (D-018), for problems no existing code describes, such
 as a column-list option naming a column the writer cannot apply it to. A malformed column list
-(`force_quote = (a,, b)`) is the generic DS0101, so no syntax block is needed.
+(`force_quote = (a,, b)`) is DS0101, as a double comma is in every other list
+(`tests/cases/errors/syntax/trailing_comma_double.dstest`), so no syntax block is needed.
 
 ## Goal
 Split from [M2-26](M2-26-writer-functions.md) (2026-12-11). The three writer options that need

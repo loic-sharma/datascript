@@ -38,7 +38,7 @@ to running a cell and seeing a grid.
     against current disk files), started from a programmatic `<a download>` click so the page
     never unloads; show `POST` diagnostics and `exportFailed` WS events in the cell footer.
   - The menu lists exactly `Runtime.capabilities.exportFormats` (from
-    `GET /api/info`; v1: CSV, NDJSON; JSON, Parquet and `.xlsx` once M2-26 / M2-27 / M2-28 land),
+    `GET /api/info`; v1: CSV, NDJSON; JSON, Parquet and `.xlsx` once M2-47 / M2-27 / M2-28 land),
     never a hard-coded list.
 
 ## Acceptance criteria

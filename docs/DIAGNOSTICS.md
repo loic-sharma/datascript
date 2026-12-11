@@ -126,7 +126,7 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS1030–DS1049, DS2030–DS2039 | M1-16 operator schemas and joins (also implements the registered DS1005, DS1007) |
 | DS2040–DS2049 | M1-17 source resolution and capability pass (also implements the registered DS2008, DS3006, DS4001, and builds DS3002 and DS3003 in the binder, D-041) |
 | DS2050–DS2059 | M1-13 M1 acceptance and polish |
-| DS2100–DS2149 | M1-14 lints (every lint takes its code here: DS2104 is M2-42's `trim` warning, DS2105 M2-54's `dynamic` lint) |
+| DS2100–DS2149 | M1-14 lints (every lint takes its code here: DS2104 is M2-42's `trim` warning, DS2105 M2-44's `dynamic` lint) |
 | DS3001–DS3049 | M1-08 sources (DS3007 reserved for M4-12) |
 | DS4001–DS4049 | M1-07 / M1-09 engine |
 | DS5001–DS5049 | M1-10 render |
@@ -162,8 +162,8 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS3075–DS3079 | M2-34 JSON/NDJSON read diagnostics (none expected; DS3008 is reused) |
 | DS2104 | M2-42 `trim` argument-order warning (old function names reuse DS1004) |
 | DS0300–DS0309 | M2-43 operator names (old and underscore spellings, D-079) |
-| DS0310–DS0314, DS2345–DS2349 | M2-44 method calls: syntax and binding (also retires DS0113) |
-| DS0315–DS0319, DS2105, DS2350–DS2359 | M2-54 method calls: one form per function |
+| DS0310–DS0314, DS2105, DS2345–DS2349 | M2-44 method calls: syntax and binding (also retires DS0113) |
+| DS0315–DS0319, DS2350–DS2359 | M2-54 method calls: one form per function |
 | DS3100–DS3119 | M7-01 HTTPS sources |
 | DS3120–DS3139 | M7-02 S3, GCS and Azure sources |
 

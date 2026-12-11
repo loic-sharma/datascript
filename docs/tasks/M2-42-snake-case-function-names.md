@@ -42,7 +42,7 @@ the new names.
   `trim("  x  ", chars)` is valid. Add it as a row of `lints::LINTS` (DIAGNOSTICS.md; the test
   `lints_match_the_registry` keeps every lint in DS2100–DS2149). Make the lint pass visit scalar
   `let` values too: `lints.rs` skips `LetValue::Scalar` today, and `Lint::check` takes only a
-  `&Stage`, so add a hook that sees expressions (M2-54's `dynamic` lint uses it too).
+  `&Stage`, so add a hook that sees expressions (M2-44's `dynamic` lint uses it too).
 - **`datetime_part` part names.** `arg_values.rs` accepts only `"dayofyear"` today, and
   `datetime_diff` shares the table. Accept `"day_of_year"` as well, list it (not `dayofyear`) in
   `DATETIME_PARTS`/`DATETIME_PART_NAMES` so `DS4004` notes and did-you-mean suggest it, and keep

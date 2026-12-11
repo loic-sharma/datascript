@@ -82,7 +82,7 @@ Two shared files are touched by many tasks:
 | [M2-02](M2-02-parse-operator.md) | `parse` operator | M1-13, M2-13 | todo |
 | [M2-03](M2-03-dynamic-type.md) | `dynamic` type: representation, literals, access, sources | M1-13, M2-13 | done |
 | [M2-04](M2-04-make-series.md) | `make-series` | M2-03, M2-35, M2-13, M2-54 | todo |
-| [M2-05](M2-05-user-defined-functions.md) | User-defined functions | M1-13, M2-13, M2-54 | todo |
+| [M2-05](M2-05-user-defined-functions.md) | User-defined functions | M1-13, M2-09, M2-13, M2-54 | todo |
 | [M2-06](M2-06-function-library.md) | Function library: aggregates, `arg_max(x, *)`, unsupported functions | M1-13, M2-13, M2-54 | todo |
 | [M2-07](M2-07-formatter.md) | Formatter (`ds fmt`): engine, pipeline layout, spacing, comments, LSP | M1-13 | todo |
 | [M2-08](M2-08-error-explanations.md) | Long-form error explanations | M1-13, M2-13 | todo |
@@ -103,7 +103,7 @@ Two shared files are touched by many tasks:
 | [M2-23](M2-23-describe-operator.md) | `describe` operator | M1-13, M2-13 | done |
 | [M2-24](M2-24-excel-reader.md) | Excel reader | M1-13, M2-09, M2-13 | todo |
 | [M2-25](M2-25-output-operator.md) | `output` operator: syntax, writers, CLI | M1-13, M2-13 | todo |
-| [M2-26](M2-26-writer-functions.md) | `output`: writer functions, options and compression | M2-25, M2-27 | todo |
+| [M2-26](M2-26-writer-functions.md) | `output`: writer functions, options and compression | M2-25, M2-27, M2-46 | todo |
 | [M2-27](M2-27-output-parquet-safety.md) | `output`: Parquet, self-overwrite check and read-back check | M2-25 | todo |
 | [M2-28](M2-28-excel-writer.md) | Excel writer | M2-24, M2-26 | todo |
 | [M2-29](M2-29-engine-datafusion-integration-tests.md) | Engine and DataFusion integration tests | M2-15 | done |
@@ -129,7 +129,7 @@ Two shared files are touched by many tasks:
 | [M2-49](M2-49-infix-string-operators.md) | Infix string operators `has_any`, `has_all`, `has_prefix`, `has_suffix` | M2-54 | todo |
 | [M2-50](M2-50-string-functions.md) | String functions | M2-06 | todo |
 | [M2-51](M2-51-datetime-math-functions.md) | Datetime and math functions | M2-06 | todo |
-| [M2-52](M2-52-row-generators.md) | Row generators: `range`, `datatable`, `print` | M1-13, M2-13, M2-54 | todo |
+| [M2-52](M2-52-row-generators.md) | Row generators: `range`, `datatable`, `print` | M1-13, M2-09, M2-13, M2-54 | todo |
 | [M2-53](M2-53-union-withsource.md) | `union withsource = <col>` | M1-13, M2-13, M2-54 | todo |
 | [M2-54](M2-54-method-call-one-form.md) | Method calls: one form per function, and the migration | M2-44 | todo |
 | [M2-55](M2-55-make-series-charts.md) | Charts for `make-series` output | M2-04 | todo |
@@ -271,7 +271,7 @@ After M1, milestones M2–M8 are largely independent tracks (language, editor, w
 proceed in parallel. Keep wasm32 compatibility (checked in CI) intact on every track so M5 doesn't
 turn into a big-bang port.
 
-M2-22, M2-24…M2-28, M2-33, M2-47, M7-01 and M7-02 all touch source resolution or the reader and writer
+M2-22, M2-24…M2-28, M2-33, M2-46, M2-47, M7-01 and M7-02 all touch source resolution or the reader and writer
 catalogs (`source::READERS`, `is_glob`, `SourceRef::for_path` and the DataFusion source code); run
 them one at a time, or keep each to its own modules. M2-33 also changes how JSON sources are
 resolved and read (`sources.rs` gives each JSON source one schema, so `lower.rs::scan` reads it
@@ -280,8 +280,8 @@ M2-33 leaves it a carried-over item) also change, so run M2-12 and M2-09 one at 
 `is_json_array` item. M2-34 waits for M2-33, and M2-33, M2-34 and M2-12 all edit
 `crates/datascript-datafusion/src/errors.rs`, so run them one at a time. M2-23
 (`describe`), M2-25 (`output`) and M2-47 (writer column-list syntax) edit `datascript-syntax`, so
-none of them should run in parallel with M2-01, M2-03, M2-04, M2-05, M2-36, M2-44, M2-49, M2-52,
-M2-53, M2-54 or each other. M7-03 and M7-04 both
+none of them should run in parallel with M2-01, M2-03, M2-04, M2-05, M2-06, M2-36, M2-44, M2-49,
+M2-52, M2-53, M2-54 or each other. M7-03 and M7-04 both
 need M7-05 (in-memory host tables) first; once M7-04 is unblocked, the two can run in parallel.
 
 Within M2, M2-19 edits `list()` in `datascript-syntax` (`grammar.rs`) and should not run in parallel
@@ -337,8 +337,8 @@ M2-42…M2-45 and M2-54 carry out D-077 (closes Q-010), amended by D-079: snake_
 (M2-42), operator names (M2-43; pipe operators keep hyphens), method calls (M2-44 for the syntax,
 M2-54 for one form per function and the migration) and their IDE support (M2-45). They run one
 after another, in the order M2-42, M2-43, M2-44, M2-54, M2-45. M2-42, M2-43 and M2-54 each rewrite
-most golden files (M2-44 adds cases but rewrites none), and nothing else that
-adds or edits many `.dstest` cases should run alongside them; an open branch that adds golden cases
+most golden files (M2-44 adds cases and rewrites only the `DS0113` cases it retires), and nothing
+else that adds or edits many `.dstest` cases should run alongside them; an open branch that adds golden cases
 applies the same rewrite when it rebases. Every task that adds or changes functions or operators
 (M2-01, M2-04, M2-05, M2-06, M2-10, M2-20, M2-35, M2-36, M2-49, M2-52, M2-53, and through M2-06
 also M2-50 and M2-51) waits for M2-54, so none runs alongside a rewrite and each writes its code in
@@ -346,12 +346,13 @@ the final form (snake_case names, method calls).
 
 Eight tasks were split on 2026-12-11 so each fits in one session (the original task keeps its id
 and the first part):
-- M2-44 was split into M2-44 (method-call syntax and binding, both forms accepted), then M2-54
-  (one form per function, the `DS1004` fixes, the `dynamic` lint and the repo-wide migration).
+- M2-44 was split into M2-44 (method-call syntax and binding, both forms accepted, the `dynamic`
+  lint), then M2-54 (one form per function, the `DS1004` fixes and the repo-wide migration).
   M2-54 is now the rewrite the tasks above wait for; M2-44 itself rewrites no golden files.
 - M2-25 was split into M2-25 (`output` syntax, writers, CLI, sandbox), then M2-46 (cache clearing,
-  REPL, VS Code, WASM, IDE). Neither M2-26 nor M2-27 needs M2-46, so they can run alongside it,
-  but M2-46 and M2-27 both touch `datascript-engine`'s run path; prefer one at a time.
+  REPL, VS Code, WASM, IDE). M2-26 waits for M2-46 (its writer-call completion builds on M2-46's
+  `output` completion context). M2-27 does not, but M2-46 and M2-27 both touch
+  `datascript-engine`'s run path; prefer one at a time.
 - M2-26 was split into M2-26 (writer catalog, options, compression), then M2-47 (`force_quote`,
   `timestamp_format`, streaming JSON arrays).
 - M2-07 was split into M2-07 (formatter engine, pipeline layout, spacing, comments, `ds fmt`, LSP
@@ -369,7 +370,12 @@ and the first part):
 - M2-05 was split into M2-05 (the language feature), then M2-56 (IDE support).
 
 M2-52 (`datatable`), M2-09 (`schema = (…)`) and M2-05 (tabular parameter schemas) all need a
-`name: type` list in the parser; whichever lands first builds it, and the others reuse it.
+`name: type` list in the parser. M2-09 builds it (it is unblocked first); M2-52 and M2-05 wait for
+M2-09 and reuse it.
+
+M2-07 and M2-48 (the formatter) each add many formatter `.dstest` cases that name functions and
+operators: do not run them alongside M2-42, M2-43, M2-44 or M2-54, and when one lands after a
+rename, apply the same rewrite to its cases.
 
 M2-29, M2-31, M2-32 and M3-10 can run in parallel: they touch `datascript-datafusion`/
 `datascript-engine` tests; `datascript-cli`; `datascript-compiler`/`datascript-diagnostics` (and

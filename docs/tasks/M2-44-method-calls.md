@@ -2,10 +2,11 @@
 
 **Status:** todo
 **Depends on:** M2-43
-**Crates:** `datascript-syntax` (parser, targeted errors), `datascript-compiler` (binder),
+**Crates:** `datascript-syntax` (parser, targeted errors), `datascript-compiler` (binder, lints),
 `datascript-diagnostics`, `datascript-tests`
-**Diagnostic codes:** DS0310–DS0314 (syntax), DS2345–DS2349 (types) (D-018). Retires `DS0113`.
-The rest of the original block (DS0315–DS0319, DS2350–DS2359 and the lint DS2105) went to M2-54.
+**Diagnostic codes:** DS0310–DS0314 (syntax), DS2345–DS2349 (types), DS2105 (the `dynamic` lint,
+in the lint range) (D-018). Retires `DS0113`. The rest of the original block (DS0315–DS0319,
+DS2350–DS2359) went to M2-54.
 
 ## Goal
 Part 3 of 4 of [D-077](../DECISIONS.md), first half. `a.f(x)` is sugar for `f(a, x)` for functions
@@ -13,8 +14,8 @@ with the method flag (set by M2-42). In this task **both forms are accepted** fo
 (`to_lower(s)` and `s.to_lower()`), so no existing call breaks and no migration is needed.
 
 Split 2026-12-11: the one-form rule (a method called in function form is an error with a fix),
-the `DS1004` fixes in the target's form, the `dynamic` lint, Rust help text in method form, and the
-repo-wide migration are [M2-54](M2-54-method-call-one-form.md)'s. Keeping the migration out of
+the `DS1004` fixes in the target's form, Rust help text in method form, and the repo-wide
+migration are [M2-54](M2-54-method-call-one-form.md)'s. Keeping the migration out of
 this task keeps the semantic change reviewable apart from a diff that touches most golden files.
 
 ## Scope
@@ -51,11 +52,18 @@ this task keeps the semantic change reviewable apart from a diff that touches mo
   `.` (`NAME_START`), so restrict the method-call path to `IDENT`. A quoted name followed by `(`
   is an error; it never reaches the catalog (D-077).
 - **Precedence.** `-x.abs()` is `-(x.abs())`; `2.abs()` lexes as `2` `.` `abs`. Add golden cases.
+- **`dynamic` lint.** A field access on a `dynamic` value whose name is a method name containing
+  an underscore (`d.to_string`) warns and suggests `d.to_string()` or `d['to_string']`. One-word
+  method names (`length`, `log`, `exp`, …) never warn (D-077). Bracket access never warns. It is
+  `DS2105`, a row of `lints::LINTS`, using the expression hook M2-42 adds so scalar `let` values
+  are checked too.
 - **`DS2012` help.** On a non-`dynamic` value, `DS2012` suggests adding `()` when the name is a
   method (`s.to_lower` → `s.to_lower()`).
-- **Spec.** LANGUAGE.md §4 (replace "There are no methods" with the method rule and precedence),
-  §7 (mark each method), §8 grammar; DIAGNOSTICS.md (new codes, `DS0113` retired, `DS2012` help).
-  §5.2 and method-form examples are M2-54's.
+- **Spec.** LANGUAGE.md §4 (replace "There are no methods" with the method rule and precedence,
+  and say that a method can also be called in function form until M2-54 makes each function have
+  one form; D-077's 2026-12-11 amendment records this), §5.2 (field versus call on `dynamic`, the
+  lint), §7 (mark each method), §8 grammar; DIAGNOSTICS.md (new codes, `DS0113` retired, `DS2012`
+  help, the lint). Method-form examples are M2-54's.
 
 ## Acceptance criteria
 - [ ] `s.to_lower().replace_string(' ', '_').substring(0, 10)` runs, with a golden case.
@@ -68,6 +76,7 @@ this task keeps the semantic change reviewable apart from a diff that touches mo
 - [ ] `x.count()`, `x.not(1)` and `s.starts_with()` give their errors with no fix;
       `s.starts_with('x') == false` gets the parenthesized fix.
 - [ ] `s.to_lower` (no parentheses, `s: string`) gets `DS2012` with help to add `()`.
+- [ ] `d.to_string` on a `dynamic` warns; `d.length`, `d['to_string']` and `d.to_string()` do not.
 - [ ] `s.['to_lower']()` is an error, not a call, with a golden case.
 - [ ] `x.sm()` gives `DS1004` with no fix, and `s.to_lowr()` gives a fix to `s.to_lower()`, with
       golden cases.

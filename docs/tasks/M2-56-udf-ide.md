@@ -12,8 +12,9 @@ hover and signature help for UDF calls, and go to definition, find references an
 and their parameters.
 
 ## Scope
-- `crates/datascript-compiler/src/ide/lets.rs` treats a call's callee as never a `let` (its comment
-  says so, until UDFs); make UDF names resolve to their definition there.
+- M2-05 already makes a UDF call resolve to its `let` in `crates/datascript-compiler/src/ide/lets.rs`,
+  so rename and references on a UDF name work, and makes `prepare_rename` refuse a UDF parameter.
+  Lift that refusal here.
 - Parameters are scoped to the function body: rename and references for a parameter stay inside
   it, and a parameter that shadows a column or `let` resolves to the parameter.
 - Semantic tokens mark UDF calls as functions (not `DEFAULT_LIBRARY`) and parameters as

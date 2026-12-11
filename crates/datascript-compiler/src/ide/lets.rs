@@ -304,7 +304,7 @@ fn classify_let_ref(
         return RefStatus::NotLet;
     };
     match parent.kind() {
-        // Function call callee (`f(...)`): never a `let` (until UDFs: M2-05, with IDE support in M2-56).
+        // Function call callee (`f(...)`): never a `let` (until UDFs, M2-05).
         SyntaxKind::CALL_EXPR if parent.children().next().as_ref() == Some(name_ref) => {
             return RefStatus::NotLet;
         }

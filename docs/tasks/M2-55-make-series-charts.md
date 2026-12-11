@@ -15,6 +15,7 @@ them).
 - [ ] The web charts draw a `make-series` result with one and several series (`by` keys), with
       unit tests in `web/src/components/results/` and a Playwright screenshot test.
 - [ ] Missing buckets show as the `default=` value M2-04 filled in, not as gaps.
+- [ ] Remove the "cannot draw it yet" note M2-04 adds to LANGUAGE.md §6.2.
 - [ ] The VS Code panel draws the same chart (its existing chart tests cover it).
 - [ ] The web and VS Code test suites pass.
 

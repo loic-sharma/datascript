@@ -1,7 +1,7 @@
 # M2-52 — Row generators: `range`, `datatable`, `print`
 
 **Status:** todo
-**Depends on:** M1-13, M2-13, M2-54
+**Depends on:** M1-13, M2-09, M2-13, M2-54
 **Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-diagnostics`, `datascript-datafusion`, `editors/vscode` (TextMate grammar)
 **Diagnostic codes:** DS0210–DS0219 (syntax), DS2210–DS2219 (types) (D-018)
 
@@ -18,9 +18,7 @@ print greeting = 'hello', answer = 42
 They share the parser's generator-at-head path (`grammar::generator`, `Parser::at_generator`), so
 they are one task.
 
-`datatable` needs a `name: type` list. M2-09 (`schema = (price: real)`) and M2-05 (tabular
-parameter schemas) need the same syntax; whichever of the three lands first builds it so the
-others can reuse it.
+`datatable` needs a `name: type` list; reuse the one M2-09 (`schema = (price: real)`) builds.
 
 ## Acceptance criteria
 - [ ] Parser, binder, IR (extend the IR only if desugaring isn't possible), and lowering for each

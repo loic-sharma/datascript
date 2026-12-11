@@ -1,7 +1,8 @@
 # M2-26 — `output`: writer functions, options and compression
 
 **Status:** todo
-**Depends on:** M2-25, M2-27 (`write_parquet` needs its Parquet writer)
+**Depends on:** M2-25, M2-27 (`write_parquet` needs its Parquet writer), M2-46 (completion for
+writer calls builds on M2-46's `output` completion context)
 **Crates:** `datascript-compiler`, `datascript-diagnostics`, `datascript-engine`, `datascript-datafusion`, `datascript-lsp`
 **Diagnostic codes:** DS2330–DS2334 (types) (D-018; DS2335–DS2339 went to M2-47 in the 2026-12-11 split). Most errors reuse existing codes (below).
 The new ones are for problems no existing code describes, such as options that conflict
