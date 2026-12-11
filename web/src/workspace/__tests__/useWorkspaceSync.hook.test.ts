@@ -1986,4 +1986,195 @@ describe("useWorkspaceSync — cross-window rename provenance (M4-37)", () => {
       "v1",
     );
   });
+
+  it("skips rescan re-fetches and preserves large read-only/plain-text and gated tabs across rescan and folder rename (M4-29)", async () => {
+    let capturedOnEvent: ((ev: WorkspaceEvent) => void) | undefined;
+    const readFile = vi.fn(async (filePath: string): Promise<FileDocument> => {
+      if (filePath.endsWith(".md")) {
+        return {
+          path: filePath,
+          kind: "markdown",
+          version: "v-md",
+          text: "# Big doc\n",
+          readOnly: false,
+        };
+      }
+      return {
+        path: filePath,
+        kind: "text",
+        version: "v-txt",
+        text: "big log line\n",
+        readOnly: false,
+      };
+    });
+    const runtime = createMockRuntime({
+      readFile,
+      subscribeWorkspace: (onEvent) => {
+        capturedOnEvent = onEvent;
+        return () => {};
+      },
+    });
+
+    const { result } = renderHook(() => {
+      const tabsState = useOpenTabs({ runtime, showToast: vi.fn() });
+      useWorkspaceSync({
+        runtime,
+        enabled: true,
+        tabsRef: tabsState.tabsRef,
+        activeTabIdRef: tabsState.activeTabIdRef,
+        saveQueues: tabsState.saveQueues,
+        scanWorkspaceTree: vi.fn(async () => {}),
+        refreshDirsForChanges: vi.fn(async () => {}),
+        triggerImmediateCheck: vi.fn(),
+        retargetTabsForRename: tabsState.retargetTabsForRename,
+        syncReadOnlyTabFromDisk: tabsState.syncReadOnlyTabFromDisk,
+      });
+      return tabsState;
+    });
+
+    // Open: (a) large text opened read-only, (b) large Markdown opened as plain text,
+    // (c) gated confirm_open file, (d) gated too_large file — all under `docs/`.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "big.log",
+        path: "docs/big.log",
+        kind: "text",
+        sizeBytes: 3 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const logTabId = result.current.activeTab.id;
+    await act(async () => {
+      result.current.handleConfirmOpenLargeFile(logTabId, { readOnly: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    act(() => {
+      result.current.handleOpenFile({
+        name: "huge.md",
+        path: "docs/huge.md",
+        kind: "markdown",
+        sizeBytes: 512 * 1024,
+        isHidden: false,
+      });
+    });
+    const mdTabId = result.current.activeTab.id;
+    await act(async () => {
+      result.current.handleConfirmOpenLargeFile(mdTabId, {
+        asPlainText: true,
+        readOnly: true,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    act(() => {
+      result.current.handleOpenFile({
+        name: "pending.log",
+        path: "docs/pending.log",
+        kind: "text",
+        sizeBytes: 4 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const confirmTabId = result.current.activeTab.id;
+
+    act(() => {
+      result.current.handleOpenFile({
+        name: "giant.log",
+        path: "docs/giant.log",
+        kind: "text",
+        sizeBytes: 20 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const tooLargeTabId = result.current.activeTab.id;
+
+    expect(readFile).toHaveBeenCalledTimes(2);
+    readFile.mockClear();
+
+    // 1. WebSocket reconnect / overflow `ev.rescan` must NOT re-fetch any of these tabs,
+    // must keep `largeFile` / `largeMarkdown` read-only without save queues, and keep `huge.md`
+    // in plain-text (`kind: "text"`) mode.
+    await act(async () => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        rescan: true,
+        changes: [],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(readFile).not.toHaveBeenCalled();
+    const logTabAfterRescan = result.current.tabs.find((t) => t.id === logTabId)!;
+    expect(logTabAfterRescan.readOnly).toBe(true);
+    expect(logTabAfterRescan.readOnlyReason).toBe("largeFile");
+    expect(result.current.saveQueues.has(logTabId)).toBe(false);
+
+    const mdTabAfterRescan = result.current.tabs.find((t) => t.id === mdTabId)!;
+    expect(mdTabAfterRescan.kind).toBe("text");
+    expect(mdTabAfterRescan.readOnly).toBe(true);
+    expect(mdTabAfterRescan.readOnlyReason).toBe("largeMarkdown");
+    expect(result.current.saveQueues.has(mdTabId)).toBe(false);
+
+    expect(
+      result.current.tabs.find((t) => t.id === confirmTabId)?.largeFileGate
+        ?.kind,
+    ).toBe("confirm_open");
+    expect(
+      result.current.tabs.find((t) => t.id === tooLargeTabId)?.largeFileGate,
+    ).toEqual({
+      kind: "too_large",
+      sizeBytes: 20 * 1024 * 1024,
+      maxBytes: 16 * 1024 * 1024,
+    });
+
+    // 2. Ancestor folder rename (`docs` -> `archive`, even paired with `rescan: true`) updates
+    // paths in place without calling `readFile`, attaching save queues, or clearing gates/mode.
+    await act(async () => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        rescan: true,
+        changes: [
+          { path: "archive", kind: "created", renamedFrom: "docs" },
+          { path: "docs", kind: "removed" },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(readFile).not.toHaveBeenCalled();
+    const renamedLog = result.current.tabs.find((t) => t.id === logTabId)!;
+    expect(renamedLog.path).toBe("archive/big.log");
+    expect(renamedLog.readOnly).toBe(true);
+    expect(renamedLog.readOnlyReason).toBe("largeFile");
+    expect(result.current.saveQueues.has(logTabId)).toBe(false);
+
+    const renamedMd = result.current.tabs.find((t) => t.id === mdTabId)!;
+    expect(renamedMd.path).toBe("archive/huge.md");
+    expect(renamedMd.kind).toBe("text");
+    expect(renamedMd.readOnly).toBe(true);
+    expect(renamedMd.readOnlyReason).toBe("largeMarkdown");
+    expect(result.current.saveQueues.has(mdTabId)).toBe(false);
+
+    const renamedConfirm = result.current.tabs.find(
+      (t) => t.id === confirmTabId,
+    )!;
+    expect(renamedConfirm.path).toBe("archive/pending.log");
+    expect(renamedConfirm.largeFileGate?.kind).toBe("confirm_open");
+    expect(result.current.saveQueues.has(confirmTabId)).toBe(false);
+
+    const renamedTooLarge = result.current.tabs.find(
+      (t) => t.id === tooLargeTabId,
+    )!;
+    expect(renamedTooLarge.path).toBe("archive/giant.log");
+    expect(renamedTooLarge.largeFileGate).toEqual({
+      kind: "too_large",
+      sizeBytes: 20 * 1024 * 1024,
+      maxBytes: 16 * 1024 * 1024,
+    });
+  });
 });

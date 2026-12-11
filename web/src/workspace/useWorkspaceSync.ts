@@ -9,6 +9,7 @@ import {
   type WorkspaceFileChange,
 } from "../runtime/index.ts";
 import { basenamePosix } from "./paths.ts";
+import { isClientLargeReadOnlyReason } from "./largeFileGuard.ts";
 import { isNonDataScriptTab, isTextDocTab, type OpenTab } from "./types.ts";
 import type { SaveQueuesHandle } from "./useSaveQueues.ts";
 
@@ -418,13 +419,16 @@ export function useWorkspaceSync({
         void callbacksRef.current.scanWorkspaceTree();
         // Verify every open disk-backed tab's on-disk version after a watcher overflow/reconnect.
         for (const tab of tabsRef.current) {
-          if (!tab.path || tab.loading) {
+          if (!tab.path || tab.loading || tab.largeFileGate) {
             continue;
           }
           if (tab.readOnly) {
             // Skip duplicate fetch for read-only text tabs whose ancestor-folder retarget above
-            // already triggered `syncReadOnlyTabFromDisk`.
+            // already triggered `syncReadOnlyTabFromDisk`, and skip client-side large-file
+            // read-only tabs so reconnects never re-fetch multi-MiB files or revert plain-text
+            // large Markdown back to rendered Markdown.
             if (
+              !isClientLargeReadOnlyReason(tab.readOnlyReason) &&
               !renamingTabIdsRef?.current.has(tab.id) &&
               !(isNonDataScriptTab(tab) && folderRemappedTabIds.has(tab.id))
             ) {
@@ -534,7 +538,7 @@ export function useWorkspaceSync({
           ev.changes.find(
             (c) => c.kind === "removed" && tab.path!.startsWith(`${c.path}/`),
           );
-        if (!match || tab.loading) {
+        if (!match || tab.loading || tab.largeFileGate) {
           continue;
         }
         if (tab.readOnly) {
@@ -543,7 +547,7 @@ export function useWorkspaceSync({
           }
           if (match.kind === "removed") {
             callbacksRef.current.markReadOnlyTabRemoved?.(tab.id, tab.path);
-          } else {
+          } else if (!isClientLargeReadOnlyReason(tab.readOnlyReason)) {
             void callbacksRef.current.syncReadOnlyTabFromDisk?.(
               tab.id,
               tab.path,

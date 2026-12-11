@@ -78,7 +78,7 @@ export function canApplySuggestionForTab(
   tab: OpenTab,
   checkState: TabCheckState | undefined,
 ): boolean {
-  if (tab.loading || tab.loadError || !checkState) {
+  if (tab.loading || tab.loadError || tab.largeFileGate || !checkState) {
     return false;
   }
   return (
@@ -131,6 +131,7 @@ export class LiveCheckScheduler {
       this.disposed ||
       tab.loading ||
       tab.loadError ||
+      tab.largeFileGate ||
       isNonDataScriptTab(tab)
     ) {
       return;

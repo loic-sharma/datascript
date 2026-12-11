@@ -186,7 +186,7 @@ Two shared files are touched by many tasks:
 | [M4-26](M4-26-web-text-file-tabs.md) | Web UI: plain text file tabs | M4-25 | done |
 | [M4-27](M4-27-web-markdown-file-tabs.md) | Web UI: Markdown file tabs | M4-26, M4-15 | done |
 | [M4-28](M4-28-web-data-file-tabs.md) | Web UI: data file tabs (temporary, run on open) | M4-09 | done |
-| [M4-29](M4-29-web-large-file-guard.md) | Web UI: size cap or warning for large text, Markdown and data files | M4-26, M4-27, M4-28 | todo |
+| [M4-29](M4-29-web-large-file-guard.md) | Web UI: size cap or warning for large text, Markdown and data files | M4-26, M4-27, M4-28 | done |
 | [M4-30](M4-30-web-hook-integration-tests.md) | Web UI: `renderHook` unit tests for workspace hooks | M4-24 | done |
 | [M4-31](M4-31-server-text-file-followups.md) | Local server: text file watcher & listing performance follow-ups | M4-25 | done |
 | [M4-34](M4-34-windows-sandbox-handle-opens.md) | Windows handle-relative sandboxed opens (`SandboxedObjectStore`) | M4-19 | done |

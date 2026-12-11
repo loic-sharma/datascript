@@ -1,6 +1,6 @@
 # M4-29 — Web UI: size cap or warning for large text, Markdown and data files
 
-**Status:** todo
+**Status:** done — added pre-fetch & HTTP `413` (`payload_too_large`) large-file safeguards (16 MiB cap with no editor, 2 MiB text/script/notebook warning, 256 KiB Markdown warning, 50 MiB data-tab auto-run guard, and 1M-cell Result Profiler guard), recorded empirical Chromium measurements in `docs/WEB_UI.md`, and added unit, hook, E2E, and visual baseline tests.
 **Depends on:** M4-26, M4-27, M4-28
 **Crates:** `web/` (and `datascript-server` only if the data-tab check needs it)
 **Diagnostic codes:** none
@@ -20,11 +20,11 @@ of the File Explorer click feedback (2026-11-29), which left very large files ou
 - Record the thresholds in WEB_UI.md.
 
 ## Acceptance criteria
-- [ ] Playwright tests: a text file above the warning threshold shows the warning; a file above
+- [x] Playwright tests: a text file above the warning threshold shows the warning; a file above
       `MAX_EDITABLE_FILE_BYTES` shows a clear message and no editor.
-- [ ] The chosen thresholds and how they were measured are written in the PR and WEB_UI.md.
+- [x] The chosen thresholds and how they were measured are written in the PR and WEB_UI.md.
 
 ## Carried over
-- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+- [x] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
 
 ## Follow-ups

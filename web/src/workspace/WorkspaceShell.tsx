@@ -56,6 +56,7 @@ import {
   type FocusCellFrameOptions,
   type FocusTabContentTarget,
 } from "./NotebookCanvas.tsx";
+import { formatDataFileSnippet } from "./paths.ts";
 import { QuickOpenModal } from "./QuickOpenModal.tsx";
 import { ShortcutsCheatSheetModal } from "./ShortcutsCheatSheetModal.tsx";
 import { TabBar } from "./TabBar.tsx";
@@ -298,6 +299,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     ),
     onRunScriptAfterSnippet: inspector.withProfileFocusReset(
       (tabId, scriptTextOverride, mode, statementIndex) => {
+        tabsState.handleDismissLargeDataWarning(tabId);
         void execution.runScript(tabId, {
           mode,
           statementIndex,
@@ -1433,12 +1435,13 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
 
   const handleRunStatementAtCursorWithExpand = useCallback(
     (tabId: string, target: string | "script") => {
+      tabsState.handleDismissLargeDataWarning(tabId);
       if (target !== "script") {
         expandCellOutput(tabId, target);
       }
       inspector.handleRunStatementAtCursorWithInspector(tabId, target);
     },
-    [expandCellOutput, inspector],
+    [tabsState, expandCellOutput, inspector],
   );
 
   const handleRunCellAndBelowWithExpand = useCallback(
@@ -1483,6 +1486,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
 
   const handleRunAllWithExpand = useCallback(
     (tabId: string) => {
+      tabsState.handleDismissLargeDataWarning(tabId);
       setCollapsedOutputsByTab((prev) => {
         if (!(tabId in prev)) {
           return prev;
@@ -1493,7 +1497,57 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       });
       inspector.handleRunAllWithInspector(tabId);
     },
-    [inspector],
+    [tabsState, inspector],
+  );
+
+  const handleRunScriptWithDismiss = useCallback(
+    (tabId: string) => {
+      tabsState.handleDismissLargeDataWarning(tabId);
+      inspector.handleRunScriptWithInspector(tabId);
+    },
+    [tabsState, inspector],
+  );
+
+  const handlePreviewLargeDataFile = useCallback(
+    (tabId: string) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab || tab.kind !== "data" || !tab.sourceEntry) {
+        return;
+      }
+      const previewQuery = formatDataFileSnippet(null, tab.sourceEntry.path, {
+        preview: true,
+      });
+      tabsState.handleDismissLargeDataWarning(tabId);
+      const handle = editorHandlesRef.current.get(tab.scriptEditorId);
+      if (handle) {
+        handle.replaceDoc(previewQuery);
+      } else {
+        editorStateCacheRef.current.delete(tab.scriptEditorId);
+        editorDiagnosticsCacheRef.current.delete(tab.scriptEditorId);
+        handleScriptChange(tabId, previewQuery);
+      }
+      void execution.runScript(tabId, {
+        mode: "cell",
+        scriptTextOverride: previewQuery,
+      });
+    },
+    [
+      tabsRef,
+      tabsState,
+      editorHandlesRef,
+      editorStateCacheRef,
+      editorDiagnosticsCacheRef,
+      handleScriptChange,
+      execution,
+    ],
+  );
+
+  const handleRunLargeDataFile = useCallback(
+    (tabId: string) => {
+      tabsState.handleDismissLargeDataWarning(tabId);
+      void execution.runScript(tabId, { mode: "cell" });
+    },
+    [tabsState, execution],
   );
 
   const handleClearCellOutputWithExpand = useCallback(
@@ -1659,7 +1713,11 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       : null;
 
   const notebookOutlineItems = useMemo(() => {
-    if (!inspector.rightOpen || inspector.inspectorTab !== "outline") {
+    if (
+      !inspector.rightOpen ||
+      inspector.inspectorTab !== "outline" ||
+      activeTabForInspector.largeFileGate
+    ) {
       return [];
     }
     if (activeTabForInspector.kind === "markdown") {
@@ -1712,6 +1770,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   }, [
     inspector.rightOpen,
     inspector.inspectorTab,
+    activeTabForInspector.largeFileGate,
     activeTabForInspector.kind,
     activeTabForInspector.cells,
     activeTabForInspector.scriptEditorId,
@@ -1724,6 +1783,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     if (
       !inspector.rightOpen ||
       inspector.inspectorTab !== "outline" ||
+      activeTabForInspector.largeFileGate ||
       !isDataScriptSingleEditorTab({ kind: activeTabForInspector.kind })
     ) {
       return [];
@@ -1732,6 +1792,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   }, [
     inspector.rightOpen,
     inspector.inspectorTab,
+    activeTabForInspector.largeFileGate,
     activeTabForInspector.kind,
     activeTabForInspector.scriptText,
   ]);
@@ -1992,7 +2053,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             return;
           }
           if (isDataScriptSingleEditorTab(activeTabForInspector)) {
-            inspector.handleRunScriptWithInspector(activeTabForInspector.id);
+            handleRunScriptWithDismiss(activeTabForInspector.id);
           } else if (activeCell) {
             if (activeCell.kind === "markdown") {
               tabsState.handleSetCellEditing(
@@ -2278,6 +2339,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       openDeleteDialog,
       openSaveScratchpadDialog,
       handleRunCellWithExpand,
+      handleRunScriptWithDismiss,
       handleRunStatementAtCursorWithExpand,
       handleRunCellAndBelowWithExpand,
       handleRunAllWithExpand,
@@ -2425,7 +2487,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           }}
           onSaveScratchpad={openSaveScratchpadDialog}
           onRunAll={
-            isNonDataScriptTab(activeTab)
+            isNonDataScriptTab(activeTab) || Boolean(activeTab.largeFileGate)
               ? undefined
               : () => handleRunAllWithExpand(activeTab.id)
           }
@@ -2488,7 +2550,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onRunCell={handleRunCellWithExpand}
           onRunStatementAtCursor={handleRunStatementAtCursorWithExpand}
           onRunCellAndBelow={handleRunCellAndBelowWithExpand}
-          onRunScript={inspector.handleRunScriptWithInspector}
+          onRunScript={handleRunScriptWithDismiss}
           onCancelRun={execution.cancelTarget}
           onClearCellOutput={handleClearCellOutputWithExpand}
           onSortInQuery={handleSortInQuery}
@@ -2519,6 +2581,14 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onRetrySave={(id) => void conflict.handleRetrySave(id)}
           onRetryLoad={tabsState.handleRetryLoad}
           onRetryCheck={liveCheck.triggerImmediateCheck}
+          onConfirmOpenLargeFile={tabsState.handleConfirmOpenLargeFile}
+          onRecheckTooLargeFile={tabsState.handleRecheckTooLargeFile}
+          onCloseTab={(id) => {
+            inspector.clearFocusedColumn();
+            void tabsState.handleCloseTab(id);
+          }}
+          onPreviewLargeDataFile={handlePreviewLargeDataFile}
+          onRunLargeDataFile={handleRunLargeDataFile}
           getIdeProvider={getIdeProvider}
         />
       </main>
@@ -2555,6 +2625,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             activeTabActionsDisabled={
               activeTab.loading ||
               activeTab.loadError !== null ||
+              Boolean(activeTab.largeFileGate) ||
               isNonDataScriptTab(activeTab)
             }
             notebookOutlineItems={notebookOutlineItems}

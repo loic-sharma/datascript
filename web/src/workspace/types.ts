@@ -1,9 +1,11 @@
 import type {
   CellKind,
   FileEntry,
-  ReadOnlyReason,
 } from "../runtime/types.ts";
 import type { SaveQueueState } from "../runtime/saveQueue.ts";
+import type { LargeFileGate, TabReadOnlyReason } from "./largeFileGuard.ts";
+
+export type { LargeFileGate, TabReadOnlyReason };
 
 export type TabKind =
   | "notebook"
@@ -28,6 +30,8 @@ export type TabSaveStatus =
   | "conflict"
   | "error"
   | "load_error"
+  | "too_large"
+  | "large_warning"
   | "unsaved"
   | "read_only"
   | "temporary";
@@ -45,12 +49,25 @@ export interface OpenTab {
   readonly loading: boolean;
   /** Error message if `readFile` failed. */
   readonly loadError: string | null;
+  /**
+   * Non-null when this tab is gated by M4-29's large-file safeguard:
+   * - `"too_large"`: file exceeds `MAX_EDITABLE_FILE_BYTES` (16 MiB) pre-fetch or via HTTP `413`;
+   *   no editor is mounted.
+   * - `"confirm_open"`: file exceeds the responsiveness warning threshold (2 MiB text/script/notebook
+   *   or 256 KiB Markdown); waiting for explicit user choice before fetching.
+   */
+  readonly largeFileGate?: LargeFileGate | null;
+  /**
+   * Set on temporary `data` file tabs when `sizeBytes` exceeded `LARGE_DATA_AUTORUN_BYTES` (50 MiB)
+   * so automatic execution on open was skipped (M4-29). Cleared once the user runs or previews.
+   */
+  readonly largeDataWarningBytes?: number;
   /** Error message if a newly created file exists on disk but auto-save queue init failed. */
   readonly autoSaveInitError?: string | null;
-  /** True when the server marks this text file read-only (hidden/clutter path or Unix executable). */
+  /** True when this text/Markdown tab is read-only (hidden/executable or large-file read-only). */
   readonly readOnly?: boolean;
-  /** Server-supplied reason why this tab is read-only; omitted when writable. */
-  readonly readOnlyReason?: ReadOnlyReason;
+  /** Why this tab is read-only; omitted when writable. */
+  readonly readOnlyReason?: TabReadOnlyReason;
   /**
    * True when a writable tab flipped to read-only while local edits were unsaved (e.g. `chmod +x`
    * before debounce), so close and page-unload guards still warn before discarding the edits on
@@ -149,6 +166,11 @@ export function getTabSaveStatus(tab: OpenTab): TabSaveStatus {
   if (tab.path === null) {
     return "unsaved";
   }
+  if (tab.largeFileGate) {
+    return tab.largeFileGate.kind === "too_large"
+      ? "too_large"
+      : "large_warning";
+  }
   if (tab.loadError !== null) {
     return "load_error";
   }
@@ -188,6 +210,10 @@ export function getTabSaveStatusLabel(status: TabSaveStatus): string {
       return "Save failed";
     case "load_error":
       return "Could not open";
+    case "too_large":
+      return "File too large";
+    case "large_warning":
+      return "Large file — confirm to open";
     case "unsaved":
       return "Unsaved";
     case "read_only":

@@ -11,6 +11,7 @@ import {
   isRuntimeError,
   type CellDiagnostic,
   type CellKind,
+  type FileDocument,
   type FileDocumentInput,
   type FileEntry,
   type Runtime,
@@ -22,7 +23,15 @@ import {
   pushCellUndoEntry,
   type CellStructureUndoEntry,
 } from "./cellStructureUndo.ts";
-import { basenamePosix } from "./paths.ts";
+import {
+  classifyFileOpenGuard,
+  editableWarningThresholdFor,
+  isClientLargeReadOnlyReason,
+  MAX_EDITABLE_FILE_BYTES,
+  type ConfirmLargeFileOptions,
+  type LargeFileGate,
+} from "./largeFileGuard.ts";
+import { basenamePosix, dirnamePosix } from "./paths.ts";
 import {
   applyAddCell,
   applyCellChange,
@@ -53,6 +62,29 @@ import {
 } from "./types.ts";
 import { useSaveQueues, type SaveQueuesHandle } from "./useSaveQueues.ts";
 
+interface FetchIntoTabOptions extends ConfirmLargeFileOptions {
+  /** Close the tab and show an error toast on HTTP `422` (e.g. unprobed binary file). */
+  readonly closeOn422?: boolean;
+  /** Restrict accepted document kinds to `"text" | "markdown"` (closing + toasting otherwise). */
+  readonly expectTextOrMarkdown?: "text" | "markdown";
+  /** Notify `onFileOpened` with the loaded document path once loaded. */
+  readonly notifyOpened?: boolean;
+  /**
+   * When `true`, check the loaded document's UTF-8 byte size against the responsiveness warning
+   * thresholds before mounting an editor or rendering Markdown (safe fallback when
+   * `handleRecheckTooLargeFile` could not obtain fresh metadata from `listFiles`).
+   */
+  readonly guardLoadedSize?: boolean;
+}
+
+function estimateLoadedDocumentBytes(doc: FileDocument): number {
+  const encoder = new TextEncoder();
+  if (doc.kind === "notebook") {
+    return encoder.encode(JSON.stringify(doc.cells)).byteLength;
+  }
+  return encoder.encode(doc.text).byteLength;
+}
+
 export interface RequestTabCloseDeps {
   readonly getTabs: () => readonly OpenTab[];
   readonly saveQueues: Pick<SaveQueuesHandle, "get">;
@@ -81,7 +113,7 @@ export async function requestTabClose(
   if (!closing || closing.pinned) {
     return;
   }
-  if (closing.kind === "data") {
+  if (closing.kind === "data" || closing.largeFileGate) {
     deps.closeTabImmediately(tabId);
     return;
   }
@@ -181,7 +213,7 @@ export async function requestBatchCloseTabs(
       continue;
     }
 
-    if (tab.kind === "data") {
+    if (tab.kind === "data" || tab.largeFileGate) {
       deps.closeTabImmediately(tabId);
       continue;
     }
@@ -390,6 +422,15 @@ export interface OpenTabsState {
     handle: CodeMirrorHandle | null,
   ) => void;
   readonly handleRetryLoad: (tabId: string) => void;
+  /** Proceeds past an in-tab large-file warning (`confirm_open`) and fetches the file (M4-29). */
+  readonly handleConfirmOpenLargeFile: (
+    tabId: string,
+    options?: ConfirmLargeFileOptions,
+  ) => void;
+  /** Re-checks a `too_large` (`> 16 MiB` / `413`) file in case it was trimmed on disk (M4-29). */
+  readonly handleRecheckTooLargeFile: (tabId: string) => void;
+  /** Clears the large data file auto-run warning banner on a temporary data tab (M4-29). */
+  readonly handleDismissLargeDataWarning: (tabId: string) => void;
   readonly handleSaveActiveTab: (options: SaveActiveTabOptions) => void;
 }
 
@@ -731,22 +772,100 @@ export function useOpenTabs({
   // Tab lifecycle: open, switch, close, create Scratchpad
   // ---------------------------------------------------------------------------
 
+  const closeTabImmediately = useCallback(
+    (tabId: string) => {
+      const closed = removeTabOnClose(
+        tabsRef.current,
+        tabId,
+        activeTabIdRef.current,
+      );
+      if (!closed) {
+        return;
+      }
+      disposeTabResources(closed.closing);
+
+      if (closed.nextActiveId === null) {
+        const scratch = createScratchpadTab();
+        updateTabs(() => [scratch]);
+        activateTab(scratch.id);
+        return;
+      }
+
+      updateTabs(() => closed.remaining);
+      if (activeTabIdRef.current === tabId) {
+        activateTab(closed.nextActiveId);
+      }
+    },
+    [disposeTabResources, updateTabs, activateTab],
+  );
+
+  const markTabTooLarge = useCallback(
+    (tabId: string, serverMessage?: string, sizeBytes?: number) => {
+      const existing = tabsRef.current.find((t) => t.id === tabId);
+      if (!existing) {
+        return;
+      }
+      saveQueues.dispose(tabId);
+      clearCellUndoHistory(tabId);
+      for (const cell of existing.cells) {
+        editorStateCacheRef.current.delete(cell.id);
+        editorDiagnosticsCacheRef.current.delete(cell.id);
+      }
+      editorStateCacheRef.current.delete(existing.scriptEditorId);
+      editorDiagnosticsCacheRef.current.delete(existing.scriptEditorId);
+      updateTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                loading: false,
+                loadError: null,
+                largeFileGate: {
+                  kind: "too_large",
+                  ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+                  maxBytes: MAX_EDITABLE_FILE_BYTES,
+                  ...(serverMessage ? { serverMessage } : {}),
+                },
+                readOnly: false,
+                readOnlyReason: undefined,
+                unsavedReadOnlyEdits: false,
+                cells: [],
+                scriptText: "",
+                activeCellId: null,
+                saveState: null,
+              }
+            : t,
+        ),
+      );
+    },
+    [saveQueues, clearCellUndoHistory, updateTabs],
+  );
+
   const fetchIntoTab = useCallback(
-    async (tabId: string, filePath: string) => {
+    async (
+      tabId: string,
+      filePath: string,
+      options?: FetchIntoTabOptions,
+    ) => {
       const loadGen = (loadGenByTabRef.current.get(tabId) ?? 0) + 1;
       loadGenByTabRef.current.set(tabId, loadGen);
       clearCellUndoHistory(tabId);
 
       updateTabs((prev) =>
         prev.map((t) =>
-          t.id === tabId ? { ...t, loading: true, loadError: null } : t,
+          t.id === tabId
+            ? { ...t, loading: true, loadError: null, largeFileGate: null }
+            : t,
         ),
       );
 
       try {
         const doc = await runtime.readFile(filePath);
         // Ignore if superseded by a newer fetch (e.g. kind-changing rename) or if the tab closed.
-        if (loadGenByTabRef.current.get(tabId) !== loadGen) {
+        if (
+          unmountedRef.current ||
+          loadGenByTabRef.current.get(tabId) !== loadGen
+        ) {
           return;
         }
         const latest = tabsRef.current.find((t) => t.id === tabId);
@@ -754,8 +873,57 @@ export function useOpenTabs({
           return;
         }
         if (latest.path && latest.path !== filePath) {
-          void fetchIntoTab(tabId, latest.path);
+          void fetchIntoTab(tabId, latest.path, options);
           return;
+        }
+        if (
+          options?.expectTextOrMarkdown &&
+          doc.kind !== "text" &&
+          doc.kind !== "markdown"
+        ) {
+          closeTabImmediately(tabId);
+          showToast(
+            `Could not open ${latest.title} as ${options.expectTextOrMarkdown === "markdown" ? "Markdown" : "plain text"}.`,
+            "error",
+          );
+          return;
+        }
+        if (options?.guardLoadedSize) {
+          const loadedBytes = estimateLoadedDocumentBytes(doc);
+          if (loadedBytes > MAX_EDITABLE_FILE_BYTES) {
+            markTabTooLarge(tabId, undefined, loadedBytes);
+            return;
+          }
+          const thresholdBytes = editableWarningThresholdFor(doc.kind);
+          if (loadedBytes > thresholdBytes) {
+            saveQueues.dispose(tabId);
+            updateTabs((prev) =>
+              prev.map((t) =>
+                t.id === tabId
+                  ? {
+                      ...t,
+                      kind: doc.kind,
+                      loading: false,
+                      loadError: null,
+                      largeFileGate: {
+                        kind: "confirm_open",
+                        fileKind: doc.kind,
+                        sizeBytes: loadedBytes,
+                        thresholdBytes,
+                      },
+                      readOnly: false,
+                      readOnlyReason: undefined,
+                      unsavedReadOnlyEdits: false,
+                      cells: [],
+                      scriptText: "",
+                      activeCellId: null,
+                      saveState: null,
+                    }
+                  : t,
+              ),
+            );
+            return;
+          }
         }
 
         if (doc.kind === "notebook") {
@@ -772,7 +940,9 @@ export function useOpenTabs({
                     kind: "notebook",
                     loading: false,
                     loadError: null,
+                    largeFileGate: null,
                     readOnly: false,
+                    readOnlyReason: undefined,
                     cells,
                     activeCellId: cells[0]?.id ?? null,
                     loadSeq: (t.loadSeq ?? 0) + 1,
@@ -781,6 +951,9 @@ export function useOpenTabs({
             ),
           );
           saveQueues.attach(tabId, doc.path, doc.version);
+          if (options?.notifyOpened) {
+            onFileOpenedRef.current?.(doc.path);
+          }
         } else if (doc.kind === "script") {
           const scriptEditorId = nextClientId("script");
           updateTabs((prev) =>
@@ -791,6 +964,7 @@ export function useOpenTabs({
                     kind: "script",
                     loading: false,
                     loadError: null,
+                    largeFileGate: null,
                     readOnly: false,
                     readOnlyReason: undefined,
                     scriptText: doc.text,
@@ -801,10 +975,24 @@ export function useOpenTabs({
             ),
           );
           saveQueues.attach(tabId, doc.path, doc.version);
+          if (options?.notifyOpened) {
+            onFileOpenedRef.current?.(doc.path);
+          }
         } else if (doc.kind === "text" || doc.kind === "markdown") {
-          const docEditorId = nextClientId(doc.kind);
-          const readOnly = Boolean(doc.readOnly);
-          const readOnlyReason = readOnly ? doc.readOnlyReason : undefined;
+          const openAsPlainText =
+            doc.kind === "markdown" && Boolean(options?.asPlainText);
+          const resolvedKind = openAsPlainText ? "text" : doc.kind;
+          const docEditorId = nextClientId(resolvedKind);
+          const serverReadOnly = Boolean(doc.readOnly);
+          const readOnly =
+            serverReadOnly || openAsPlainText || Boolean(options?.readOnly);
+          const readOnlyReason = serverReadOnly
+            ? doc.readOnlyReason
+            : openAsPlainText
+              ? "largeMarkdown"
+              : options?.readOnly
+                ? "largeFile"
+                : undefined;
           if (readOnly) {
             saveQueues.dispose(tabId);
           }
@@ -813,15 +1001,16 @@ export function useOpenTabs({
               t.id === tabId
                 ? {
                     ...t,
-                    kind: doc.kind,
+                    kind: resolvedKind,
                     loading: false,
                     loadError: null,
+                    largeFileGate: null,
                     readOnly,
                     readOnlyReason,
                     unsavedReadOnlyEdits: false,
                     scriptText: doc.text,
                     scriptEditorId: docEditorId,
-                    ...(doc.kind === "markdown"
+                    ...(resolvedKind === "markdown"
                       ? { markdownEditing: false }
                       : {}),
                     ...(readOnly ? { saveState: null } : {}),
@@ -831,6 +1020,9 @@ export function useOpenTabs({
           );
           if (!readOnly) {
             saveQueues.attach(tabId, doc.path, doc.version);
+          }
+          if (options?.notifyOpened) {
+            onFileOpenedRef.current?.(doc.path);
           }
         }
         const hadPendingFocus = consumePendingFocusOnOpen(tabId);
@@ -845,7 +1037,10 @@ export function useOpenTabs({
           }
         }
       } catch (err: unknown) {
-        if (loadGenByTabRef.current.get(tabId) !== loadGen) {
+        if (
+          unmountedRef.current ||
+          loadGenByTabRef.current.get(tabId) !== loadGen
+        ) {
           return;
         }
         const focusWasOnLoading =
@@ -858,7 +1053,20 @@ export function useOpenTabs({
           return;
         }
         if (latest.path && latest.path !== filePath) {
-          void fetchIntoTab(tabId, latest.path);
+          void fetchIntoTab(tabId, latest.path, options);
+          return;
+        }
+        if (isRuntimeError(err) && err.kind === "payload_too_large") {
+          markTabTooLarge(tabId, err.message);
+          return;
+        }
+        if (
+          options?.closeOn422 &&
+          isRuntimeError(err) &&
+          err.status === 422
+        ) {
+          closeTabImmediately(tabId);
+          showToast(err.message, "error");
           return;
         }
         updateTabs((prev) =>
@@ -867,6 +1075,7 @@ export function useOpenTabs({
               ? {
                   ...t,
                   loading: false,
+                  largeFileGate: null,
                   loadError:
                     err instanceof Error ? err.message : String(err),
                 }
@@ -888,6 +1097,9 @@ export function useOpenTabs({
       clearCellUndoHistory,
       consumePendingFocusOnOpen,
       clearPendingFocusOnOpenForTab,
+      markTabTooLarge,
+      closeTabImmediately,
+      showToast,
     ],
   );
 
@@ -900,11 +1112,18 @@ export function useOpenTabs({
         readonly allowWritable?: boolean;
       },
     ) => {
+      const initialTab = tabsRef.current.find((t) => t.id === tabId);
+      if (
+        !initialTab ||
+        initialTab.path !== expectedPath ||
+        initialTab.largeFileGate ||
+        isClientLargeReadOnlyReason(initialTab.readOnlyReason)
+      ) {
+        return;
+      }
       const loadGen = (loadGenByTabRef.current.get(tabId) ?? 0) + 1;
       loadGenByTabRef.current.set(tabId, loadGen);
-      const initialScriptText = tabsRef.current.find(
-        (t) => t.id === tabId,
-      )?.scriptText;
+      const initialScriptText = initialTab.scriptText;
       const hasPendingWritableEdits = (tab: OpenTab): boolean =>
         !tab.readOnly &&
         (Boolean(saveQueues.get(tabId)?.getState().hasUnsavedChanges) ||
@@ -922,6 +1141,8 @@ export function useOpenTabs({
         if (
           !latest ||
           latest.path !== expectedPath ||
+          latest.largeFileGate ||
+          isClientLargeReadOnlyReason(latest.readOnlyReason) ||
           latest.unsavedReadOnlyEdits ||
           (!latest.readOnly && !options?.allowWritable)
         ) {
@@ -1041,7 +1262,8 @@ export function useOpenTabs({
           (!isRuntimeError(err) ||
             (err.kind !== "not_found" &&
               err.kind !== "bad_request" &&
-              err.kind !== "forbidden"))
+              err.kind !== "forbidden" &&
+              err.kind !== "payload_too_large"))
         ) {
           return;
         }
@@ -1049,10 +1271,16 @@ export function useOpenTabs({
         if (
           !latest ||
           latest.path !== expectedPath ||
+          latest.largeFileGate ||
+          isClientLargeReadOnlyReason(latest.readOnlyReason) ||
           latest.unsavedReadOnlyEdits ||
           (!latest.readOnly && !options?.allowWritable) ||
           hasPendingWritableEdits(latest)
         ) {
+          return;
+        }
+        if (isRuntimeError(err) && err.kind === "payload_too_large") {
+          markTabTooLarge(tabId, err.message);
           return;
         }
         const message =
@@ -1074,7 +1302,7 @@ export function useOpenTabs({
         );
       }
     },
-    [runtime, updateTabs, saveQueues, showToast],
+    [runtime, updateTabs, saveQueues, showToast, markTabTooLarge],
   );
   syncReadOnlyTabRef.current = syncReadOnlyTabFromDisk;
 
@@ -1138,10 +1366,17 @@ export function useOpenTabs({
         return;
       }
 
-      // Data files open immediately as temporary, unsaved one-cell DataScript views (M4-28)
-      // that run once on open without touching disk or modifying the previously active notebook.
+      const guardDecision = classifyFileOpenGuard(entry);
+
+      // Data files open immediately as temporary, unsaved one-cell DataScript views (M4-28).
+      // Above `LARGE_DATA_AUTORUN_BYTES` (50 MiB, M4-29), skip auto-run and show a warning banner
+      // offering **Preview 100 rows** and **Run query** so wide/large-row files never stall the tab.
       if (entry.kind === "data") {
-        const newTab = createDataFileTab(entry);
+        const largeDataWarningBytes =
+          guardDecision.kind === "warn_data"
+            ? guardDecision.sizeBytes
+            : undefined;
+        const newTab = createDataFileTab(entry, { largeDataWarningBytes });
         const onlyPristineScratchpad = canReplaceInitialScratchpad(
           tabsRef.current,
         );
@@ -1153,7 +1388,73 @@ export function useOpenTabs({
         }
         activateTab(newTab.id);
         onFileOpenedRef.current?.(entry.path);
-        onDataTabOpenedRef.current?.(newTab);
+        if (largeDataWarningBytes === undefined) {
+          onDataTabOpenedRef.current?.(newTab);
+        }
+        if (focusDocument) {
+          onFocusTabDocumentRef.current?.(newTab);
+        }
+        return;
+      }
+
+      // Pre-fetch size guard using `sizeBytes` from `GET /api/files` (M4-29):
+      // - Above `MAX_EDITABLE_FILE_BYTES` (16 MiB): show a clear oversized-file screen without
+      //   calling `GET /api/file` and without mounting an editor.
+      // - Above the responsiveness warning threshold (2 MiB text/script/notebook; 256 KiB Markdown):
+      //   show an in-tab confirmation card before fetching so the user can open read-only/plain text
+      //   or cancel.
+      if (
+        guardDecision.kind === "too_large" ||
+        guardDecision.kind === "warn_editable"
+      ) {
+        const initialKind =
+          entry.kind === "notebook" ||
+          entry.kind === "script" ||
+          entry.kind === "markdown"
+            ? entry.kind
+            : guardDecision.kind === "warn_editable"
+              ? guardDecision.fileKind
+              : "text";
+        const newTab: OpenTab = {
+          id: nextClientId("tab"),
+          kind: initialKind,
+          path: entry.path,
+          title: entry.name || basenamePosix(entry.path),
+          loading: false,
+          loadError: null,
+          largeFileGate:
+            guardDecision.kind === "too_large"
+              ? {
+                  kind: "too_large",
+                  sizeBytes: guardDecision.sizeBytes,
+                  maxBytes: guardDecision.maxBytes,
+                }
+              : {
+                  kind: "confirm_open",
+                  fileKind: guardDecision.fileKind,
+                  sizeBytes: guardDecision.sizeBytes,
+                  thresholdBytes: guardDecision.thresholdBytes,
+                },
+          readOnly: false,
+          cells: [],
+          scriptText: "",
+          scriptEditorId: nextClientId(initialKind),
+          markdownEditing: false,
+          activeCellId: null,
+          quickPreviewDismissed: true,
+          pinned: false,
+          saveState: null,
+        };
+        const onlyPristineScratchpad = canReplaceInitialScratchpad(
+          tabsRef.current,
+        );
+        if (onlyPristineScratchpad) {
+          disposeTabResources(tabsRef.current[0]!);
+          updateTabs(() => [newTab]);
+        } else {
+          updateTabs((prev) => [...prev, newTab]);
+        }
+        activateTab(newTab.id);
         if (focusDocument) {
           onFocusTabDocumentRef.current?.(newTab);
         }
@@ -1354,6 +1655,32 @@ export function useOpenTabs({
             ) {
               return;
             }
+            if (isRuntimeError(err) && err.kind === "payload_too_large") {
+              const scratchpadTab =
+                scratchpadToReplaceId !== null &&
+                activeTabIdRef.current === newTab.id
+                  ? tabsRef.current.find(
+                      (t) =>
+                        t.id === scratchpadToReplaceId &&
+                        isPristineScratchpad(t),
+                    )
+                  : undefined;
+              if (scratchpadTab) {
+                disposeTabResources(scratchpadTab);
+                updateTabs((prev) =>
+                  prev.filter((t) => t.id !== scratchpadTab.id),
+                );
+              }
+              markTabTooLarge(
+                newTab.id,
+                err.message,
+                entry.sizeBytes !== undefined &&
+                  entry.sizeBytes > MAX_EDITABLE_FILE_BYTES
+                  ? entry.sizeBytes
+                  : undefined,
+              );
+              return;
+            }
             const message = err instanceof Error ? err.message : String(err);
             removeLoadingTabWithError(message);
           });
@@ -1412,6 +1739,7 @@ export function useOpenTabs({
       armPendingFocusForLoadingTab,
       consumePendingFocusOnOpen,
       clearPendingFocusOnOpenForTab,
+      markTabTooLarge,
     ],
   );
 
@@ -1423,33 +1751,6 @@ export function useOpenTabs({
       pendingFocusEditorIdRef.current = scratch.activeCellId;
     }
   }, [updateTabs, activateTab]);
-
-  const closeTabImmediately = useCallback(
-    (tabId: string) => {
-      const closed = removeTabOnClose(
-        tabsRef.current,
-        tabId,
-        activeTabIdRef.current,
-      );
-      if (!closed) {
-        return;
-      }
-      disposeTabResources(closed.closing);
-
-      if (closed.nextActiveId === null) {
-        const scratch = createScratchpadTab();
-        updateTabs(() => [scratch]);
-        activateTab(scratch.id);
-        return;
-      }
-
-      updateTabs(() => closed.remaining);
-      if (activeTabIdRef.current === tabId) {
-        activateTab(closed.nextActiveId);
-      }
-    },
-    [disposeTabResources, updateTabs, activateTab],
-  );
 
   const handleCloseTab = useCallback(
     async (tabId: string) => {
@@ -1482,6 +1783,7 @@ export function useOpenTabs({
           nextPath: string;
           isText: boolean;
           loading: boolean;
+          skipSync: boolean;
         }> = [];
         const prefix = `${oldPath}/`;
         updateTabs((prev) =>
@@ -1495,6 +1797,9 @@ export function useOpenTabs({
               nextPath,
               isText: isNonDataScriptTab(tab),
               loading: tab.loading,
+              skipSync:
+                Boolean(tab.largeFileGate) ||
+                isClientLargeReadOnlyReason(tab.readOnlyReason),
             });
             return { ...tab, path: nextPath };
           }),
@@ -1506,6 +1811,7 @@ export function useOpenTabs({
           if (
             op.isText &&
             !op.loading &&
+            !op.skipSync &&
             !saveQueues.get(op.tabId)?.getState().hasUnsavedChanges
           ) {
             void syncReadOnlyTabFromDisk(op.tabId, op.nextPath, {
@@ -1542,9 +1848,48 @@ export function useOpenTabs({
           const nextTitle =
             renamedEntry.name || basenamePosix(renamedEntry.path);
           if (tab.kind !== nextKind) {
+            // Gated tabs (`confirm_open` / `too_large`) have not been confirmed/loaded yet:
+            // update their path, title, kind, and gate metadata in place without fetching.
+            if (tab.largeFileGate) {
+              const nextGate: LargeFileGate =
+                tab.largeFileGate.kind === "confirm_open"
+                  ? (() => {
+                      const nextThreshold =
+                        editableWarningThresholdFor(nextKind);
+                      return {
+                        ...tab.largeFileGate,
+                        fileKind: nextKind,
+                        thresholdBytes:
+                          tab.largeFileGate.sizeBytes > nextThreshold
+                            ? nextThreshold
+                            : tab.largeFileGate.thresholdBytes,
+                      };
+                    })()
+                  : tab.largeFileGate;
+              return {
+                ...tab,
+                kind: nextKind,
+                path: renamedEntry.path,
+                title: nextTitle,
+                largeFileGate: nextGate,
+                markdownEditing: nextKind === "markdown" ? false : undefined,
+              };
+            }
             const isTextMarkdownSwitch =
               (tab.kind === "text" && nextKind === "markdown") ||
               (tab.kind === "markdown" && nextKind === "text");
+            // Keep large-file read-only / plain-text Markdown mode on rename instead of
+            // refetching multi-MiB files or switching back to rendered Markdown.
+            if (
+              isTextMarkdownSwitch &&
+              isClientLargeReadOnlyReason(tab.readOnlyReason)
+            ) {
+              return {
+                ...tab,
+                path: renamedEntry.path,
+                title: nextTitle,
+              };
+            }
             if (
               isTextMarkdownSwitch &&
               saveQueues.get(tab.id)?.getState().hasUnsavedChanges
@@ -1689,7 +2034,7 @@ export function useOpenTabs({
   const handleCellChange = useCallback(
     (tabId: string, cellId: string, nextText: string) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab) {
+      if (!tab || tab.largeFileGate) {
         return;
       }
       const nextCells = applyCellChange(tab.cells, cellId, nextText);
@@ -1704,7 +2049,7 @@ export function useOpenTabs({
   const handleScriptChange = useCallback(
     (tabId: string, nextText: string) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.readOnly) {
+      if (!tab || tab.readOnly || tab.largeFileGate) {
         return;
       }
       updateTabs((prev) =>
@@ -1740,7 +2085,7 @@ export function useOpenTabs({
       options?: AddCellOptions,
     ): string | null => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab) {
+      if (!tab || !isNotebookTab(tab) || tab.largeFileGate) {
         return null;
       }
       const { nextCells, newCell } = applyAddCell(tab.cells, kind, afterIndex);
@@ -1912,7 +2257,7 @@ export function useOpenTabs({
     ): string | null => {
       const clip = cellClipboardRef.current;
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!clip || !tab || !isNotebookTab(tab)) {
+      if (!clip || !tab || !isNotebookTab(tab) || tab.largeFileGate) {
         return null;
       }
       const newCell: EditableCell = {
@@ -2075,10 +2420,176 @@ export function useOpenTabs({
     [fetchIntoTab],
   );
 
+  const handleConfirmOpenLargeFile = useCallback(
+    (tabId: string, options?: ConfirmLargeFileOptions) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab?.path || tab.largeFileGate?.kind !== "confirm_open") {
+        return;
+      }
+      const targetPath = tab.path;
+      const gateKind = tab.largeFileGate.fileKind;
+      if (gateKind === "notebook" || gateKind === "script") {
+        onFileOpenedRef.current?.(targetPath);
+        void fetchIntoTab(tab.id, targetPath, options);
+        return;
+      }
+      void fetchIntoTab(tab.id, targetPath, {
+        ...options,
+        closeOn422: true,
+        expectTextOrMarkdown: gateKind,
+        notifyOpened: true,
+      });
+    },
+    [fetchIntoTab],
+  );
+
+  const recheckTooLargeTab = useCallback(
+    async (tabId: string, targetPath: string): Promise<void> => {
+      const loadGen = (loadGenByTabRef.current.get(tabId) ?? 0) + 1;
+      loadGenByTabRef.current.set(tabId, loadGen);
+
+      if (runtime.capabilities.workspaceFiles) {
+        updateTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId ? { ...t, loading: true, loadError: null } : t,
+          ),
+        );
+        try {
+          const entries = await runtime.listFiles(dirnamePosix(targetPath), {
+            includeHidden: true,
+          });
+          if (
+            unmountedRef.current ||
+            loadGenByTabRef.current.get(tabId) !== loadGen
+          ) {
+            return;
+          }
+          const latest = tabsRef.current.find((t) => t.id === tabId);
+          if (!latest) {
+            return;
+          }
+          if (latest.path && latest.path !== targetPath) {
+            void recheckTooLargeTab(tabId, latest.path);
+            return;
+          }
+          const entry = entries.find((e) => e.path === targetPath);
+          if (entry) {
+            const decision = classifyFileOpenGuard(entry);
+            if (decision.kind === "too_large") {
+              markTabTooLarge(tabId, undefined, decision.sizeBytes);
+              return;
+            }
+            if (decision.kind === "warn_editable") {
+              saveQueues.dispose(tabId);
+              clearCellUndoHistory(tabId);
+              updateTabs((prev) =>
+                prev.map((t) =>
+                  t.id === tabId
+                    ? {
+                        ...t,
+                        kind: decision.fileKind,
+                        loading: false,
+                        loadError: null,
+                        largeFileGate: {
+                          kind: "confirm_open",
+                          fileKind: decision.fileKind,
+                          sizeBytes: decision.sizeBytes,
+                          thresholdBytes: decision.thresholdBytes,
+                        },
+                        readOnly: false,
+                        readOnlyReason: undefined,
+                        unsavedReadOnlyEdits: false,
+                        cells: [],
+                        scriptText: "",
+                        activeCellId: null,
+                        saveState: null,
+                      }
+                    : t,
+                ),
+              );
+              return;
+            }
+          }
+        } catch {
+          if (
+            unmountedRef.current ||
+            loadGenByTabRef.current.get(tabId) !== loadGen
+          ) {
+            return;
+          }
+          const latest = tabsRef.current.find((t) => t.id === tabId);
+          if (!latest) {
+            return;
+          }
+          if (latest.path && latest.path !== targetPath) {
+            void recheckTooLargeTab(tabId, latest.path);
+            return;
+          }
+        }
+      }
+
+      const latest = tabsRef.current.find((t) => t.id === tabId);
+      if (!latest) {
+        return;
+      }
+      const resolvedPath = latest.path ?? targetPath;
+      const isTextOrMarkdown =
+        latest.kind === "text" || latest.kind === "markdown";
+      void fetchIntoTab(tabId, resolvedPath, {
+        guardLoadedSize: true,
+        closeOn422: isTextOrMarkdown,
+        notifyOpened: true,
+      });
+    },
+    [
+      runtime,
+      updateTabs,
+      markTabTooLarge,
+      saveQueues,
+      clearCellUndoHistory,
+      fetchIntoTab,
+    ],
+  );
+
+  const handleRecheckTooLargeFile = useCallback(
+    (tabId: string) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (
+        !tab?.path ||
+        tab.loading ||
+        tab.largeFileGate?.kind !== "too_large"
+      ) {
+        return;
+      }
+      void recheckTooLargeTab(tab.id, tab.path);
+    },
+    [recheckTooLargeTab],
+  );
+
+  const handleDismissLargeDataWarning = useCallback(
+    (tabId: string) => {
+      updateTabs((prev) => {
+        if (
+          !prev.some(
+            (t) => t.id === tabId && t.largeDataWarningBytes !== undefined,
+          )
+        ) {
+          return prev;
+        }
+        return prev.map((t) =>
+          t.id === tabId && t.largeDataWarningBytes !== undefined
+            ? { ...t, largeDataWarningBytes: undefined }
+            : t,
+        );
+      });
+    },
+    [updateTabs],
+  );
+
   const handleSaveActiveTab = useCallback(
     ({ canSaveScratchpad, onOpenSaveScratchpad }: SaveActiveTabOptions) => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab || tab.readOnly) {
+      if (!tab || tab.readOnly || tab.largeFileGate) {
         return;
       }
       if (tab.kind === "data") {
@@ -2158,6 +2669,9 @@ export function useOpenTabs({
     handleDismissQuickPreview,
     handleRegisterEditorHandle,
     handleRetryLoad,
+    handleConfirmOpenLargeFile,
+    handleRecheckTooLargeFile,
+    handleDismissLargeDataWarning,
     handleSaveActiveTab,
   };
 }

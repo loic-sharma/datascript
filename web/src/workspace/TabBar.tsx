@@ -109,24 +109,34 @@ function renderTabStatusIndicator(
       </span>
     );
   }
-  if (status === "conflict") {
+  if (status === "conflict" || status === "large_warning") {
     return (
       <span
         data-testid="tab-status-icon"
-        data-status="conflict"
-        aria-label="Changed on disk"
+        data-status={status}
+        aria-label={
+          status === "large_warning"
+            ? "Large file — confirm to open"
+            : "Changed on disk"
+        }
         className={cn("inline-grid place-items-center text-warning", fadeCls)}
       >
         <Icon icon={AlertTriangle} size={12} />
       </span>
     );
   }
-  if (status === "error" || status === "load_error") {
+  if (status === "error" || status === "load_error" || status === "too_large") {
     return (
       <span
         data-testid="tab-status-icon"
         data-status={status}
-        aria-label={status === "load_error" ? "Could not open" : "Save failed"}
+        aria-label={
+          status === "too_large"
+            ? "File too large"
+            : status === "load_error"
+              ? "Could not open"
+              : "Save failed"
+        }
         className={cn("inline-grid place-items-center text-error", fadeCls)}
       >
         <Icon icon={AlertCircle} size={12} />
@@ -712,7 +722,8 @@ export function TabBar({
 
       {/* Right-aligned header actions */}
       <div className="flex items-center gap-1 shrink-0 pl-1">
-        {(!activeTab || !isNonDataScriptTab(activeTab)) &&
+        {(!activeTab ||
+          (!isNonDataScriptTab(activeTab) && !activeTab.largeFileGate)) &&
           (isActiveTabRunning && onCancelActiveTab ? (
             <Tooltip
               content="Stop running query"
@@ -751,7 +762,11 @@ export function TabBar({
                   variant="ghost"
                   size="sm"
                   data-testid="run-all-button"
-                  disabled={Boolean(activeTab?.loading || activeTab?.loadError)}
+                  disabled={Boolean(
+                    activeTab?.loading ||
+                      activeTab?.loadError ||
+                      activeTab?.largeFileGate,
+                  )}
                   leadingIcon={<Icon icon={Play} size={12} />}
                   onClick={onRunAll}
                 >

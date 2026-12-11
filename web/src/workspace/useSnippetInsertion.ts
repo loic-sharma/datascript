@@ -93,6 +93,7 @@ export function useSnippetInsertion({
         !tab ||
         tab.loading ||
         tab.loadError ||
+        tab.largeFileGate ||
         isNonDataScriptTab(tab)
       ) {
         return;
@@ -196,6 +197,7 @@ export function useSnippetInsertion({
         !tab ||
         tab.loading ||
         tab.loadError ||
+        tab.largeFileGate ||
         isNonDataScriptTab(tab)
       ) {
         return;

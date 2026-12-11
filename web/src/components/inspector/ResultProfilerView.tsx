@@ -1,9 +1,11 @@
 import { ArrowUpDown, Columns3, Loader2, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { WIDE_RESULT_PROFILE_CELLS } from "../../workspace/largeFileGuard.ts";
 import type { ArrowResultStore } from "../results/arrowFormat.ts";
 import { cn } from "../ui/cn.ts";
 import {
   Badge,
+  Banner,
   Button,
   EmptyState,
   Icon,
@@ -497,6 +499,7 @@ export function ResultProfilerView({
 }: ResultProfilerViewProps) {
   const [filterQuery, setFilterQuery] = useState("");
   const [sortOrder, setSortOrder] = useState<ProfilerSortOrder>("default");
+  const [confirmedWideKey, setConfirmedWideKey] = useState<string | null>(null);
   const [selectedCol, setSelectedCol] = useState<{
     readonly index: number;
     readonly name: string;
@@ -566,11 +569,19 @@ export function ResultProfilerView({
     onConsumeRef.current?.();
   }, [focusedColName, focusedColIndexProp, focusedColNonce, store.columns]);
 
-  // Skip full-store profiling while batches are actively streaming so large queries don't
-  // recompute O(batches * rows * columns) synchronously on the main thread.
+  const needsWideConfirm =
+    !streaming &&
+    store.columns.length * store.totalRows > WIDE_RESULT_PROFILE_CELLS &&
+    confirmedWideKey !== resultKey;
+
+  // Skip full-store profiling while batches are actively streaming or when a very wide result
+  // exceeds `WIDE_RESULT_PROFILE_CELLS` (M4-29) so large queries don't freeze the main thread.
   const profile = useMemo(
-    () => (streaming ? null : profileArrowStore(store, { truncated, rowLimit })),
-    [streaming, store, truncated, rowLimit],
+    () =>
+      streaming || needsWideConfirm
+        ? null
+        : profileArrowStore(store, { truncated, rowLimit }),
+    [streaming, needsWideConfirm, store, truncated, rowLimit],
   );
 
   // Scroll the requested column row into view once the profiler rows are rendered.
@@ -653,7 +664,7 @@ export function ResultProfilerView({
             aria-label="Filter columns"
             data-testid="profiler-filter-input"
             placeholder="Filter columns"
-            disabled={streaming}
+            disabled={streaming || needsWideConfirm}
             value={filterQuery}
             onChange={(e) => setFilterQuery(e.target.value)}
             onClear={() => setFilterQuery("")}
@@ -663,7 +674,7 @@ export function ResultProfilerView({
           />
           <Select
             value={sortOrder}
-            disabled={streaming}
+            disabled={streaming || needsWideConfirm}
             onValueChange={(v) => setSortOrder(v as ProfilerSortOrder)}
           >
             <SelectTrigger
@@ -685,7 +696,7 @@ export function ResultProfilerView({
       </div>
 
       {/* Column header row */}
-      {!streaming && columnCount > 0 && (
+      {!streaming && !needsWideConfirm && columnCount > 0 && (
         <div className="grid grid-cols-[20px_minmax(0,1fr)_52px_44px_64px] gap-x-2 px-3 h-7 items-center font-sans text-[11px] font-medium leading-4 text-text-tertiary border-b border-border-subtle shrink-0 select-none">
           <span aria-hidden="true" />
           <span>Column</span>
@@ -697,7 +708,25 @@ export function ResultProfilerView({
 
       {/* Scrollable column profile list */}
       <div className="flex-1 min-h-0 overflow-y-auto">
-        {streaming || !profile ? (
+        {needsWideConfirm ? (
+          <div data-testid="profiler-wide-warning" className="p-3">
+            <Banner
+              severity="warning"
+              title={`Large result (${columnCount.toLocaleString("en-US")} columns × ${totalRows.toLocaleString("en-US")} rows).`}
+              description="Profiling all columns at once may briefly pause the tab."
+              actions={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="profiler-wide-confirm"
+                  onClick={() => setConfirmedWideKey(resultKey)}
+                >
+                  Profile anyway
+                </Button>
+              }
+            />
+          </div>
+        ) : streaming || !profile ? (
           <div
             data-testid="profiler-streaming"
             className="px-3 py-6 flex items-center justify-center gap-2 font-sans text-[12px] leading-4 text-text-tertiary"
