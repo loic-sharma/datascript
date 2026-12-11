@@ -10,8 +10,8 @@
 ## Goal
 Part 1 of 4 of [D-077](../DECISIONS.md) (closes Q-010). Every function takes its snake_case name,
 the old KQL names become `DS1004` errors with a machine-applicable fix, the catalog gains the
-method flag (read by M2-44 and M2-45, not used for calls yet), and `trim` takes its source first.
-This lands before M2-06, M2-10 and M2-35 so the functions they add start with the new names.
+method flag (read by M2-44, M2-54 and M2-45, not used for calls yet), and `trim` takes its source first.
+This lands before M2-06, M2-50, M2-51, M2-10 and M2-35 so the functions they add start with the new names.
 
 ## Scope
 - **Rename** every function in D-077's table in `crates/datascript-compiler/src/builtins.rs`,
@@ -29,7 +29,7 @@ This lands before M2-06, M2-10 and M2-35 so the functions they add start with th
   string literal (`catalog.rs`: the `count_if(is_not_null(...))` hint, conversion hints in
   `ArgTypeError`; `binder.rs`; `operators.rs`, which suggests `toreal(x)`/`tostring(x)`) use the
   new names. The migration script does not see Rust strings, so `git grep` for each old name in
-  `crates/*/src`. M2-44 later moves these to method form.
+  `crates/*/src`. M2-54 later moves these to method form.
 - **`PREDICATE_FUNCTIONS`** (`crates/datascript-syntax/src/parser/targeted.rs`) gains `count_if`
   and `sum_if` and keeps `countif`, `sumif` and `iif`, so `countif(x = 1)` still gets `DS0110`.
 - **Method flag.** A boolean on `FunctionDef`, set for exactly the methods D-077 lists. Nothing
@@ -41,7 +41,7 @@ This lands before M2-06, M2-10 and M2-35 so the functions they add start with th
   `trim("  x  ", chars)` is valid. Add it as a row of `lints::LINTS` (DIAGNOSTICS.md; the test
   `lints_match_the_registry` keeps every lint in DS2100–DS2149). Make the lint pass visit scalar
   `let` values too: `lints.rs` skips `LetValue::Scalar` today, and `Lint::check` takes only a
-  `&Stage`, so add a hook that sees expressions (M2-44's `dynamic` lint uses it too).
+  `&Stage`, so add a hook that sees expressions (M2-54's `dynamic` lint uses it too).
 - **`datetime_part` part names.** `arg_values.rs` accepts only `"dayofyear"` today, and
   `datetime_diff` shares the table. Accept `"day_of_year"` as well, list it (not `dayofyear`) in
   `DATETIME_PARTS`/`DATETIME_PART_NAMES` so `DS4004` notes and did-you-mean suggest it, and keep

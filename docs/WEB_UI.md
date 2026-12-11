@@ -368,7 +368,7 @@ restating it.
   → one-shot `GET /api/export/<ticket>`, §6) streaming uncapped rows through
   `datascript_engine::writers`; a failed export is reported, never saved as a file that looks
   complete (§6). **v1 formats** are CSV and NDJSON, the existing streaming row
-  writers, so M4-14 adds no writer. JSON is offered once M2-26 makes `write_json` stream (today it
+  writers, so M4-14 adds no writer. JSON is offered once M2-47 makes `write_json` stream (today it
   takes every batch at once), Parquet once M2-27 lands, and `.xlsx` once M2-28 lands; new formats
   come from the `output` operator's writers, never from export-only code. The export menu lists
   only the formats the running server can write.

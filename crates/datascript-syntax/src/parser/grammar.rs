@@ -521,7 +521,7 @@ fn is_paren_pipeline(p: &Parser<'_>, source: CompletedMarker, start: usize) -> b
     source.kind(p) == PAREN_EXPR && p.paren_pipeline == Some(start)
 }
 
-/// A row generator at a pipeline head. None is available yet (M2-01 adds their grammar): the
+/// A row generator at a pipeline head. None is available yet (M2-52 adds their grammar): the
 /// generator is reported and skipped, and the operators after it parsed. The current token is
 /// the generator's name.
 fn generator(p: &mut Parser<'_>) {

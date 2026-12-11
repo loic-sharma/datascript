@@ -25,7 +25,7 @@ for the VS Code results panel.
     custom LSP request writing directly to a user-chosen path from `vscode.window.showSaveDialog`,
     using the immutable run-time document snapshot and `nowMicros` per D-015/D-066).
   - Support CSV and NDJSON (matching the streaming writers available in `datascript_engine::writers`,
-    plus any additional formats landed by M2-26/M2-27/M2-28).
+    plus any additional formats landed by M2-26/M2-27/M2-28/M2-47).
   - Wire the export handler into `ResultsWebviewApp` and `CellResultsView` so truncated and
     non-truncated results can export full results without buffering in webview memory.
 - **Tests:**

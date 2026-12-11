@@ -126,19 +126,24 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS1030–DS1049, DS2030–DS2039 | M1-16 operator schemas and joins (also implements the registered DS1005, DS1007) |
 | DS2040–DS2049 | M1-17 source resolution and capability pass (also implements the registered DS2008, DS3006, DS4001, and builds DS3002 and DS3003 in the binder, D-041) |
 | DS2050–DS2059 | M1-13 M1 acceptance and polish |
-| DS2100–DS2149 | M1-14 lints (every lint takes its code here: DS2104 is M2-42's `trim` warning, DS2105 M2-44's `dynamic` lint) |
+| DS2100–DS2149 | M1-14 lints (every lint takes its code here: DS2104 is M2-42's `trim` warning, DS2105 M2-54's `dynamic` lint) |
 | DS3001–DS3049 | M1-08 sources (DS3007 reserved for M4-12) |
 | DS4001–DS4049 | M1-07 / M1-09 engine |
 | DS5001–DS5049 | M1-10 render |
 | DS0004, DS9001 | M0-02 diagnostics core |
-| DS0200–DS0219, DS1050–DS1059, DS2200–DS2219 | M2-01 remaining tabular operators |
+| DS0200–DS0209, DS1050–DS1054, DS2200–DS2209 | M2-01 remaining tabular operators (`lookup`, `as`, `sample`, `project-reorder`) |
+| DS0210–DS0219, DS2210–DS2219 | M2-52 row generators (`range`, `datatable`, `print`) |
+| DS1055–DS1059 | M2-53 `union withsource` |
 | DS0220–DS0229, DS2220–DS2229, DS4050–DS4054 | M2-02 `parse` operator |
 | DS0230–DS0236, DS2230–DS2239 | M2-03 `dynamic` type (also rewords the registered DS2012) |
 | DS2240–DS2244, DS4070–DS4074 | M2-35 `dynamic` functions |
 | DS0237–DS0239, DS2245–DS2249 | M2-36 `mv-expand` |
 | DS0240–DS0249, DS2250–DS2259, DS5050–DS5054 | M2-04 `make-series` |
 | DS0250–DS0269, DS1060–DS1079, DS2260–DS2279 | M2-05 user-defined functions |
-| DS0270–DS0279, DS2280–DS2299, DS4055–DS4059 | M2-06 function library |
+| DS0275–DS0279, DS2280–DS2284 | M2-06 function library: aggregates, `arg_max(x, *)`, unsupported functions |
+| DS0270–DS0274 | M2-49 infix string operators (`has_any`, `has_all`, `has_prefix`, `has_suffix`) |
+| DS2285–DS2289, DS4055–DS4056 | M2-50 string functions |
+| DS2290–DS2299, DS4057–DS4059 | M2-51 datetime and math functions |
 | DS0280–DS0289, DS1080–DS1084, DS2300–DS2309, DS3050–DS3059 | M2-09 reader schema overrides |
 | DS2310–DS2319 | M2-10 `decimal` and `guid` |
 | DS2320–DS2329 | M2-20 conversions that can never succeed |
@@ -150,13 +155,15 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS0290–DS0294 | M2-23 `describe` operator |
 | DS3080–DS3084 | M2-24 Excel reader |
 | DS0295–DS0299, DS3090–DS3092, DS4065–DS4069 | M2-25 `output` operator |
-| DS2330–DS2339 | M2-26 `output` writer functions, options and compression |
+| DS2330–DS2334 | M2-26 `output` writer functions, options and compression |
+| DS2335–DS2339 | M2-47 `output`: `force_quote`, `timestamp_format` and JSON arrays |
 | DS3093–DS3099 | M2-27 `output`: Parquet, self-overwrite check and read-back check |
 | DS3085–DS3089 | M2-28 Excel writer |
 | DS3075–DS3079 | M2-34 JSON/NDJSON read diagnostics (none expected; DS3008 is reused) |
 | DS2104 | M2-42 `trim` argument-order warning (old function names reuse DS1004) |
 | DS0300–DS0309 | M2-43 operator names (old and underscore spellings, D-079) |
-| DS0310–DS0319, DS2105, DS2345–DS2359 | M2-44 method calls (also retires DS0113) |
+| DS0310–DS0314, DS2345–DS2349 | M2-44 method calls: syntax and binding (also retires DS0113) |
+| DS0315–DS0319, DS2105, DS2350–DS2359 | M2-54 method calls: one form per function |
 | DS3100–DS3119 | M7-01 HTTPS sources |
 | DS3120–DS3139 | M7-02 S3, GCS and Azure sources |
 
@@ -191,7 +198,7 @@ design decision and implemented by the task named in the allocation table.
 | DS0101 | error | expected X, found Y (generic parse error, used as a last resort) |
 | DS0102 | error | missing `|` between operators |
 | DS0103 | error | pipe with no operator after it |
-| DS0104 | error | unknown operator (with did-you-mean; also `project - away` with spaces, D-026, and a row generator such as `range` before M2-01) |
+| DS0104 | error | unknown operator (with did-you-mean; also `project - away` with spaces, D-026, and a row generator such as `range` before M2-52) |
 | DS0105 | error | SQL keyword used (`SELECT ... FROM`, rewritten as a `from` pipeline; `GROUP BY`, `WHERE` and `AND`/`OR`/`NOT` in caps, `DESC`, `IS NULL`, `LIKE`, `AS`, …), with the DataScript equivalent |
 | DS0106 | error | missing `;` between statements (machine-applicable fix, except after an operator that takes a list, where `,` is offered too and neither is certain, and before a `from` on the same line; a `from` first on its line always makes `;` certain, D-037) |
 | DS0107 | error | `<>` used instead of `!=` |

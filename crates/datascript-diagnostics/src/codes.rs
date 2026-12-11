@@ -71,7 +71,7 @@ pub const DS0101: Code = Code::new(101);
 pub const DS0102: Code = Code::new(102);
 /// pipe with no operator after it
 pub const DS0103: Code = Code::new(103);
-/// unknown operator (with did-you-mean; also `project - away` with spaces, D-026, and a row generator such as `range` before M2-01)
+/// unknown operator (with did-you-mean; also `project - away` with spaces, D-026, and a row generator such as `range` before M2-52)
 pub const DS0104: Code = Code::new(104);
 /// SQL keyword used (`SELECT ... FROM`, rewritten as a `from` pipeline; `GROUP BY`, `WHERE` and `AND`/`OR`/`NOT` in caps, `DESC`, `IS NULL`, `LIKE`, `AS`, …), with the DataScript equivalent
 pub const DS0105: Code = Code::new(105);
@@ -311,7 +311,7 @@ pub const REGISTRY: &[CodeInfo] = &[
     CodeInfo {
         code: DS0104,
         severity: Some(Severity::Error),
-        summary: "unknown operator (with did-you-mean; also `project - away` with spaces, D-026, and a row generator such as `range` before M2-01)",
+        summary: "unknown operator (with did-you-mean; also `project - away` with spaces, D-026, and a row generator such as `range` before M2-52)",
         status: CodeStatus::Active,
     },
     CodeInfo {

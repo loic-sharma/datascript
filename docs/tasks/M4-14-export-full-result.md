@@ -28,7 +28,7 @@ to running a cell and seeing a grid.
     `Diagnostic` ([WEB_UI.md §6](../WEB_UI.md#server-auth-csp--api-contract-datascript-server-m4-01-m4-10-m4-14-m4-04--m4-16)).
   - **Formats.** v1 export offers `csv` and `ndjson`, the existing streaming row writers in
     `writers.rs`; this task adds no writer. `json` is added by the carried-over item below once
-    M2-26 makes `write_json` stream (today it takes every batch at once), `parquet` once M2-27
+    M2-47 makes `write_json` stream (today it takes every batch at once), `parquet` once M2-27
     lands, and `xlsx` once M2-28 lands. Add `exportFormats` to `GET /api/info`: the formats this
     server can write.
 - **UI: Export full result** (`web/`, D-066):

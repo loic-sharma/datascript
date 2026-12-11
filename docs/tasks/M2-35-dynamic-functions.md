@@ -1,7 +1,7 @@
 # M2-35 — `dynamic` functions
 
 **Status:** todo
-**Depends on:** M2-03, M2-44
+**Depends on:** M2-03, M2-54
 **Crates:** `datascript-compiler` (catalog), `datascript-datafusion`, `datascript-tests`
 **Diagnostic codes:** DS2240–DS2244 (types), DS4070–DS4074 (runtime) (D-018)
 

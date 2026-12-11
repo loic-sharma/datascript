@@ -1,7 +1,7 @@
 # M2-05 — User-defined functions
 
 **Status:** todo
-**Depends on:** M1-13, M2-13, M2-44
+**Depends on:** M1-13, M2-13, M2-54
 **Crates:** `datascript-syntax`, `datascript-compiler`
 **Diagnostic codes:** DS0250–DS0269 (syntax), DS1060–DS1079 (names), DS2260–DS2279 (types) (D-018)
 
@@ -9,6 +9,11 @@
 `let f = (x: long, y: real = 1.0) { x * y };` for scalar functions, and tabular functions
 `let recent = (T: (timestamp: datetime)) { from T | where timestamp > ago(1d) };` (a pipeline
 starts with `from`, D-036, including one over a tabular parameter).
+
+Split 2026-12-11: language-server and editor support for UDFs (completion, hover, signature help,
+go to definition, find references, rename) is [M2-56](M2-56-udf-ide.md)'s. Tabular parameter
+schemas use the same `name: type` list as M2-52's `datatable` and M2-09's `schema = (…)`; whichever
+lands first builds it so the others can reuse it.
 
 ## Acceptance criteria
 - [ ] Inlined during planning (no engine support needed).
@@ -19,8 +24,6 @@ starts with `from`, D-036, including one over a tabular parameter).
       after inlining. Source resolution stays in the binder; no pre-pass.
 
 ## Carried over
-- [ ] (from planning, 2026-11-22) If M3-02 or M3-03 is done, extend the language server to UDFs: completion and signature help for UDF calls, and go to definition, find references and rename for UDFs and their parameters, each with an LSP test.
-- [ ] (from M3-02) Offer user-defined functions in completion (expression contexts in `datascript_compiler::ide::complete`), with hover and signature help from their definitions.
 - [ ] (from M2-19) Accept optional trailing commas in UDF parameter lists (`(x: long, y: real = 1.0,)`) and tabular parameter schema lists (`(timestamp: datetime,)`) by parsing them with `list()` (or matching terminator logic).
 - [ ] (from D-077) Old KQL names are not catalog names, so a UDF may be called `strlen`, and calls
       then reach the UDF instead of the old-name `DS1004` (M2-42); add a golden case.
