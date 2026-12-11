@@ -425,20 +425,21 @@ clicking a column header's stats trigger.
 - **Visual distinction**: Monochrome SVG file icons distinguish `.dsnb` notebooks, `.ds` scripts,
   supported data files (`.parquet`, `.csv`, `.tsv`, `.json`, `.jsonl`, `.ndjson`, `.xlsx`),
   plain UTF-8 text files (`FileText` icon with visible extension label, un-dimmed in `M4-26`) and
-  Markdown `.md` files (detected by inspecting the first 8 KiB for valid UTF-8 without NUL bytes;
-  data files take precedence over text so `.csv`/`.json` stay data, D-071), folders, and
-  other/binary files (subtly dimmed).
-- **Text and other file interactions (`M4-26`)**:
+  Markdown `.md` files (`BookOpen` icon with visible `MD` extension label, un-dimmed in `M4-27`;
+  both detected by inspecting the first 8 KiB for valid UTF-8 without NUL bytes; data files take
+  precedence over text so `.csv`/`.json` stay data, D-071), folders, and other/binary files (subtly
+  dimmed).
+- **Text, Markdown and other file interactions (`M4-26`, `M4-27`)**:
   - **Single-click** (or `Enter`/`Space` on the focused row) on a `text` entry opens it in a plain
-    text file tab (or focuses the existing tab if already open). Unprobed non-`.md` `other` entries
-    (`probed: false`, such as macOS `SF_DATALESS` cloud placeholders or unclassified files past
-    `MAX_TEXT_PROBES_PER_LISTING` = 1,000, D-071) also call `GET /api/file` on click so valid text
-    files open on demand and binary files report `422` without opening an editor (`.md` entries
-    stay unopenable until `M4-27`).
+    text file tab, and on a `markdown` entry opens it in a Markdown file tab (or focuses the
+    existing tab if already open). Unprobed `other` entries (`probed: false`, such as macOS
+    `SF_DATALESS` cloud placeholders or unclassified files past `MAX_TEXT_PROBES_PER_LISTING` =
+    1,000, D-071) also call `GET /api/file` on click so valid text and Markdown files open on
+    demand and binary files report `422` without opening an editor.
   - Probed `other` entries (binary, non-UTF-8, or containing a NUL byte) stay dimmed and do nothing
     on click, `Enter`, or `Space`.
   - Rename and Delete actions in the tree remain restricted to `.dsnb`/`.ds` files and safe folders
-    (never shown on plain text or data files).
+    (never shown on plain text, Markdown, or data files).
 - **Safe file CRUD** (confined strictly to the workspace root, D-016):
   - M4 v1 (`M4-20`, `M4-21`, `M4-02`) supports creating and saving `.dsnb`/`.ds` files; `M4-25`
     adds reading and saving existing non-data UTF-8 text and Markdown files (preserving dominant
@@ -513,13 +514,13 @@ clicking a column header's stats trigger.
 ### 4.2 Center Pane — Notebook Canvas
 
 - **Header & tabs** (D-069): the center pane's header is a slim multi-file tab bar, from M4 v1
-  (`M4-02`). Each open notebook, script, plain text file (`M4-26`), temporary data file view
-  (`M4-28`, italic title, no save-state dot, "Temporary (not saved)" tooltip, lost on reload), or
-  Scratchpad is a tab that keeps its outputs, scroll position, and undo history alive; the tab
-  shows the file's save state (or `Read-only` for read-only text files, or no dot for temporary
-  data views) and its tooltip the full path (there is no separate path breadcrumb). Tab pinning
-  lands in `M4-17`, Quick Open (`Cmd/Ctrl+P`) in `M4-05` (which also opens and focuses plain text
-  and data files).
+  (`M4-02`). Each open notebook, script, plain text file (`M4-26`), Markdown file (`M4-27`),
+  temporary data file view (`M4-28`, italic title, no save-state dot, "Temporary (not saved)"
+  tooltip, lost on reload), or Scratchpad is a tab that keeps its outputs, scroll position, and
+  undo history alive; the tab shows the file's save state (or `Read-only` for read-only text and
+  Markdown files, or no dot for temporary data views) and its tooltip the full path (there is no
+  separate path breadcrumb). Tab pinning lands in `M4-17`, Quick Open (`Cmd/Ctrl+P`) in `M4-05`
+  (which also opens and focuses plain text, Markdown, and data files).
 - **Plain text file tabs (`M4-26`)**:
   - **Editor**: a single CodeMirror 6 editor displaying the file as plain text—no syntax
     highlighting, no DataScript live checking (`POST /api/check`), and no Run controls in the tab
@@ -537,6 +538,26 @@ clicking a column header's stats trigger.
   - **Binary refusal (`422`)**: if `GET /api/file` rejects a file with `422` (e.g. a file whose
     first 8 KiB were valid UTF-8 but which contains a NUL byte or invalid UTF-8 later, or an
     unprobed binary file), the UI displays the server's error message without opening an editor.
+- **Markdown file tabs (`M4-27`)**:
+  - **Reuse & view**: `.md` files reuse the same standalone Markdown viewer/editor component as
+    notebook Markdown cells (`M4-15`: GFM + DOMPurify with the same inline-image rules). The tab
+    opens **rendered by default**; clicking the **pencil (Edit)** button (or clicking the prose)
+    switches to edit mode in CodeMirror with Markdown syntax highlighting; clicking the **check
+    (Render)** button, `Cmd/Ctrl+Enter`, or `Esc` returns to the rendered view. Notebook-only
+    shortcuts (`Shift+Enter` advancing to the next cell, cell kind switching) and Run controls do
+    not apply, and `POST /api/check` is never called.
+  - **Plain code fences**: ```` ```ds ```` fences inside a `.md` file render as plain code blocks
+    with no Run controls—they are never parsed as notebook cells or executed.
+  - **Outline**: the right-hand **Outline** tab lists the `.md` file's Markdown headings (`#`,
+    `##`, `###`, …) for quick jumping in both rendered and edit modes.
+  - **Auto-save, read-only & binary refusal**: the check button only switches the view (it is not a
+    manual save button). Edits auto-save with the standard debounce through the same
+    `FileSaveQueue` / `ServerRuntime` path as plain text tabs (`Cmd/Ctrl+S` flushes immediately,
+    closing a tab flushes pending edits, `409`/external edits show the conflict banner, and dominant
+    CRLF / UTF-8 BOM are preserved). Files the server marks `readOnly: true` (hidden/clutter paths
+    or Unix executable files) omit the pencil button, ignore clicks to edit, show the same quiet
+    read-only note, and never queue saves. Binary `422` refusals show the error message without
+    opening a tab.
 - **Cell list & reordering**:
   - Every cell has a quiet left gutter drag handle supporting pointer drag-and-drop reordering and
     `ArrowUp`/`ArrowDown` keyboard reordering when the handle is focused, plus **Move cell up**,

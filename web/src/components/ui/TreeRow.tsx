@@ -68,8 +68,7 @@ export const TreeRow = forwardRef<HTMLDivElement, TreeRowProps>(
     ref,
   ) {
     const isFolder = kind === "directory" || kind === "folder";
-    // Keep markdown dimmed alongside `other` until M4-27 makes `.md` files openable.
-    const isOther = kind === "other" || kind === "markdown";
+    const isOther = kind === "other";
     const { stem, extension } = splitFileExtension(name, kind);
     const paddingLeft = 8 + depth * 12;
     const tooltipContent = tooltip === false ? undefined : (tooltip ?? name);

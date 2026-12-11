@@ -295,7 +295,7 @@ describe("tabHelpers", () => {
     ).toBe(false);
   });
 
-  it("classifies openable explorer entries including text and unprobed non-.md other files", () => {
+  it("classifies openable explorer entries including text, markdown, and unprobed other files", () => {
     expect(
       canOpenFileEntry({ name: "a.dsnb", path: "a.dsnb", kind: "notebook", isHidden: false }),
     ).toBe(true);
@@ -310,7 +310,7 @@ describe("tabHelpers", () => {
     ).toBe(true);
     expect(
       canOpenFileEntry({ name: "README.md", path: "README.md", kind: "markdown", isHidden: false }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       canOpenFileEntry({ name: "orders.csv", path: "orders.csv", kind: "data", isHidden: false }),
     ).toBe(true);
@@ -330,7 +330,7 @@ describe("tabHelpers", () => {
         isHidden: false,
       }),
     ).toBe(false);
-    // Unprobed `other` (`probed: false`) opens on demand unless `.md` (M4-27).
+    // Unprobed `other` (`probed: false`) opens on demand, including `.md` (M4-27 / M4-31).
     expect(
       canOpenFileEntry({
         name: "cloud.txt",
@@ -348,7 +348,7 @@ describe("tabHelpers", () => {
         probed: false,
         isHidden: false,
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       canOpenFileEntry({
         name: "NOTES.MD",
@@ -357,7 +357,7 @@ describe("tabHelpers", () => {
         probed: false,
         isHidden: false,
       }),
-    ).toBe(false);
+    ).toBe(true);
     // A bare `.md` dotfile is NOT a Markdown extension (matches server logic).
     expect(
       canOpenFileEntry({

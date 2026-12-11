@@ -43,6 +43,7 @@ import {
   getTabDisplayPath,
   getTabSaveStatus,
   getTabSaveStatusLabel,
+  isNonDataScriptTab,
   type OpenTab,
   type TabSaveStatus,
 } from "./types.ts";
@@ -75,6 +76,9 @@ function tabFileIconKind(tab: OpenTab): FileIconKind {
   }
   if (tab.kind === "text") {
     return "text";
+  }
+  if (tab.kind === "markdown") {
+    return "markdown";
   }
   if (tab.kind === "data") {
     return "data";
@@ -708,7 +712,7 @@ export function TabBar({
 
       {/* Right-aligned header actions */}
       <div className="flex items-center gap-1 shrink-0 pl-1">
-        {activeTab?.kind !== "text" &&
+        {(!activeTab || !isNonDataScriptTab(activeTab)) &&
           (isActiveTabRunning && onCancelActiveTab ? (
             <Tooltip
               content="Stop running query"

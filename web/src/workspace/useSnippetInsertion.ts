@@ -12,6 +12,7 @@ import { selectStatementAtCursor } from "./statementAnalysis.ts";
 import { findSnippetTargetCell, nextClientId } from "./tabHelpers.ts";
 import {
   isDataScriptSingleEditorTab,
+  isNonDataScriptTab,
   type EditableCell,
   type OpenTab,
   type SelectedSource,
@@ -88,7 +89,12 @@ export function useSnippetInsertion({
       ) => string,
     ) => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab || tab.loading || tab.loadError || tab.kind === "text") {
+      if (
+        !tab ||
+        tab.loading ||
+        tab.loadError ||
+        isNonDataScriptTab(tab)
+      ) {
         return;
       }
 
@@ -186,7 +192,12 @@ export function useSnippetInsertion({
   const runSourceQuery = useCallback(
     (source: SelectedSource, mode: "preview" | "describe") => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab || tab.loading || tab.loadError || tab.kind === "text") {
+      if (
+        !tab ||
+        tab.loading ||
+        tab.loadError ||
+        isNonDataScriptTab(tab)
+      ) {
         return;
       }
 

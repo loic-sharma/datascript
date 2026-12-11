@@ -66,6 +66,7 @@ import {
 import {
   getTabDisplayPath,
   isDataScriptSingleEditorTab,
+  isNonDataScriptTab,
   isNotebookTab,
   type OpenTab,
   type SelectedSource,
@@ -370,7 +371,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleApplyFix = useCallback(
     (tabId: string, suggestion: CellSuggestion, originCellIndex?: number) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.kind === "text" || suggestion.edits.length === 0) {
+      if (!tab || isNonDataScriptTab(tab) || suggestion.edits.length === 0) {
         return;
       }
       const tabCheck = checkByTabIdRef.current[tabId];
@@ -433,7 +434,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const jumpToSpanUnchecked = useCallback(
     (tabId: string, span: CellUtf16Span) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.kind === "text") {
+      if (!tab || isNonDataScriptTab(tab)) {
         return;
       }
 
@@ -473,7 +474,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleJumpToSpanFromRun = useCallback(
     (tabId: string, span: CellUtf16Span, runDocumentSignature?: string) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.kind === "text") {
+      if (!tab || isNonDataScriptTab(tab)) {
         return;
       }
       if (
@@ -492,7 +493,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleJumpToSpan = useCallback(
     (tabId: string, span: CellUtf16Span) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.kind === "text") {
+      if (!tab || isNonDataScriptTab(tab)) {
         return;
       }
       if (!canApplySuggestionForTab(tab, checkByTabIdRef.current[tabId])) {
@@ -547,7 +548,35 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleJumpToHeading = useCallback(
     (item: NotebookHeadingOutlineItem) => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab || !isNotebookTab(tab)) {
+      if (!tab) {
+        return;
+      }
+      if (tab.kind === "markdown") {
+        if (tab.markdownEditing && !tab.readOnly) {
+          const handle = editorHandlesRef.current.get(tab.scriptEditorId);
+          if (handle) {
+            // `GET /api/file` keeps disk CRLF line endings in `tab.scriptText` until the first
+            // edit, whereas CodeMirror normalizes `\r\n` to `\n`. Map `item.offset` to LF so
+            // jumping to a lower heading before editing lands at the exact heading start.
+            const lfOffset = tab.scriptText
+              .slice(0, item.offset)
+              .replace(/\r\n/g, "\n").length;
+            handle.selectRange(lfOffset, lfOffset);
+            return;
+          }
+        }
+        const container = canvasScrollRef.current;
+        if (!container) {
+          return;
+        }
+        const headings = container.querySelectorAll(
+          '[data-testid="markdown-file-card"] [data-testid="markdown-rendered"] h1, [data-testid="markdown-file-card"] [data-testid="markdown-rendered"] h2, [data-testid="markdown-file-card"] [data-testid="markdown-rendered"] h3, [data-testid="markdown-file-card"] [data-testid="markdown-rendered"] h4, [data-testid="markdown-file-card"] [data-testid="markdown-rendered"] h5, [data-testid="markdown-file-card"] [data-testid="markdown-rendered"] h6',
+        );
+        const headingEl = headings[item.headingIndexInCell] ?? null;
+        scrollCanvasToElement(headingEl);
+        return;
+      }
+      if (!isNotebookTab(tab)) {
         return;
       }
       const targetCell = tab.cells.find((c) => c.id === item.cellId);
@@ -577,6 +606,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     [
       tabsRef,
       activeTabIdRef,
+      canvasScrollRef,
       handleFocusCellWithInspector,
       editorHandlesRef,
       findCellElement,
@@ -624,7 +654,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleJumpToLet = useCallback(
     (letSummary: LetSummary) => {
       const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-      if (!tab || tab.kind === "text") {
+      if (!tab || isNonDataScriptTab(tab)) {
         return;
       }
       // Reject stale jumps whose cell indices predate a reorder, insert, delete, or failed check.
@@ -688,7 +718,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       runStatementIndex?: number,
     ) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.kind === "text") {
+      if (!tab || isNonDataScriptTab(tab)) {
         return;
       }
 
@@ -788,7 +818,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       runStatementIndex?: number,
     ) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.kind === "text") {
+      if (!tab || isNonDataScriptTab(tab)) {
         return;
       }
 
@@ -1415,11 +1445,19 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       : null;
 
   const notebookOutlineItems = useMemo(() => {
-    if (
-      !inspector.rightOpen ||
-      inspector.inspectorTab !== "outline" ||
-      !isNotebookTab(activeTabForInspector)
-    ) {
+    if (!inspector.rightOpen || inspector.inspectorTab !== "outline") {
+      return [];
+    }
+    if (activeTabForInspector.kind === "markdown") {
+      return extractNotebookOutline([
+        {
+          id: activeTabForInspector.scriptEditorId,
+          kind: "markdown",
+          text: activeTabForInspector.scriptText,
+        },
+      ]);
+    }
+    if (!isNotebookTab(activeTabForInspector)) {
       return [];
     }
     const renderTitleByCellId: Record<string, string | undefined> = {};
@@ -1462,6 +1500,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     inspector.inspectorTab,
     activeTabForInspector.kind,
     activeTabForInspector.cells,
+    activeTabForInspector.scriptEditorId,
+    activeTabForInspector.scriptText,
     activeTabOutputsForOutline,
     activeTabCheckState.diagnosticsByCellId,
   ]);
@@ -1485,16 +1525,18 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const scopeContextLabel =
     activeTabForInspector.kind === "text"
       ? "text file"
-      : activeTabForInspector.kind === "script"
-        ? "script"
-        : activeTabForInspector.kind === "data"
-          ? "data view"
-          : activeCellIndex >= 0
-            ? `cell ${activeCellIndex + 1}`
-            : "notebook";
+      : activeTabForInspector.kind === "markdown"
+        ? "Markdown file"
+        : activeTabForInspector.kind === "script"
+          ? "script"
+          : activeTabForInspector.kind === "data"
+            ? "data view"
+            : activeCellIndex >= 0
+              ? `cell ${activeCellIndex + 1}`
+              : "notebook";
 
   const scopeLets = useMemo(() => {
-    if (activeTabForInspector.kind === "text") {
+    if (isNonDataScriptTab(activeTabForInspector)) {
       return [];
     }
     if (isDataScriptSingleEditorTab({ kind: activeTabForInspector.kind })) {
@@ -1507,7 +1549,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   }, [activeTabForInspector.kind, activeTabCheckState, activeCell]);
 
   const scopeCheckStale =
-    activeTabForInspector.kind !== "text" &&
+    !isNonDataScriptTab(activeTabForInspector) &&
     !activeTabForInspector.loading &&
     activeTabForInspector.loadError === null &&
     !canApplySuggestionForTab(activeTabForInspector, activeTabCheckState);
@@ -1703,7 +1745,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           }
         },
         onRunActiveCellOrScript: () => {
-          if (activeTabForInspector.kind === "text") {
+          if (isNonDataScriptTab(activeTabForInspector)) {
             return;
           }
           if (isDataScriptSingleEditorTab(activeTabForInspector)) {
@@ -1753,7 +1795,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           }
         },
         onRunStatementAtCursor: () => {
-          if (activeTabForInspector.kind === "text") {
+          if (isNonDataScriptTab(activeTabForInspector)) {
             return;
           }
           if (isDataScriptSingleEditorTab(activeTabForInspector)) {
@@ -2129,7 +2171,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           }}
           onSaveScratchpad={openSaveScratchpadDialog}
           onRunAll={
-            activeTab.kind === "text"
+            isNonDataScriptTab(activeTab)
               ? undefined
               : () => handleRunAllWithExpand(activeTab.id)
           }
@@ -2183,6 +2225,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           onToggleCollapseOutput={handleToggleCollapseOutput}
           onOpenShortcutsSheet={openShortcutsSheet}
           onSetCellEditing={tabsState.handleSetCellEditing}
+          onSetMarkdownEditing={tabsState.handleSetMarkdownEditing}
           onApplyFix={handleApplyFix}
           onJumpToSpan={handleJumpToSpan}
           onJumpToSpanFromRun={handleJumpToSpanFromRun}
@@ -2256,7 +2299,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             activeTabActionsDisabled={
               activeTab.loading ||
               activeTab.loadError !== null ||
-              activeTab.kind === "text"
+              isNonDataScriptTab(activeTab)
             }
             notebookOutlineItems={notebookOutlineItems}
             scriptOutlineItems={scriptOutlineItems}

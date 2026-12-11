@@ -9,7 +9,7 @@ import {
   type WorkspaceFileChange,
 } from "../runtime/index.ts";
 import { basenamePosix } from "./paths.ts";
-import { isTextDocTab, type OpenTab } from "./types.ts";
+import { isNonDataScriptTab, isTextDocTab, type OpenTab } from "./types.ts";
 import type { SaveQueuesHandle } from "./useSaveQueues.ts";
 
 export interface UseWorkspaceSyncOptions {
@@ -122,7 +122,17 @@ function inferRenamedFileEntryKind(
   if (lower.endsWith(".ds")) {
     return "script";
   }
-  return fallbackTabKind === "scratchpad" ? "notebook" : fallbackTabKind;
+  const base = basenamePosix(lower);
+  if (base.endsWith(".md") && base !== ".md") {
+    return "markdown";
+  }
+  if (fallbackTabKind === "scratchpad") {
+    return "notebook";
+  }
+  if (fallbackTabKind === "markdown") {
+    return "text";
+  }
+  return fallbackTabKind;
 }
 
 function entryKindToTabKind(kind: FileEntryKind): OpenTab["kind"] {
@@ -131,6 +141,9 @@ function entryKindToTabKind(kind: FileEntryKind): OpenTab["kind"] {
   }
   if (kind === "text") {
     return "text";
+  }
+  if (kind === "markdown") {
+    return "markdown";
   }
   return "notebook";
 }
@@ -305,8 +318,12 @@ export function useWorkspaceSync({
             const nextEntryKind = inferRenamedFileEntryKind(exact.path, tab.kind);
             const nextTabKind = entryKindToTabKind(nextEntryKind);
             const isKindChange = tab.kind !== nextTabKind;
+            const isTextMarkdownSwitch =
+              (tab.kind === "text" && nextTabKind === "markdown") ||
+              (tab.kind === "markdown" && nextTabKind === "text");
             if (
               isKindChange &&
+              !isTextMarkdownSwitch &&
               saveQueues.get(tab.id)?.getState().hasUnsavedChanges
             ) {
               // Do not silently reload over unsaved edits when another window changes the file
@@ -314,9 +331,10 @@ export function useWorkspaceSync({
               continue;
             }
             remappedTabIds.add(tab.id);
+            const shouldCancelRuns = isKindChange && !isTextMarkdownSwitch;
             const existingOp = exactByOldPath.get(exact.renamedFrom);
             if (existingOp) {
-              if (isKindChange) {
+              if (shouldCancelRuns) {
                 existingOp.cancelTabIds.push(tab.id);
               }
             } else {
@@ -332,7 +350,7 @@ export function useWorkspaceSync({
                     ? { version: exact.version }
                     : {}),
                 },
-                cancelTabIds: isKindChange ? [tab.id] : [],
+                cancelTabIds: shouldCancelRuns ? [tab.id] : [],
               };
               exactByOldPath.set(exact.renamedFrom, op);
               exactRenames.push(op);
@@ -408,7 +426,7 @@ export function useWorkspaceSync({
             // already triggered `syncReadOnlyTabFromDisk`.
             if (
               !renamingTabIdsRef?.current.has(tab.id) &&
-              !(tab.kind === "text" && folderRemappedTabIds.has(tab.id))
+              !(isNonDataScriptTab(tab) && folderRemappedTabIds.has(tab.id))
             ) {
               void callbacksRef.current.syncReadOnlyTabFromDisk?.(
                 tab.id,
@@ -439,7 +457,10 @@ export function useWorkspaceSync({
                 latestQueue === queue &&
                 latestQueue.getVersionSeq() === capturedVersionSeq
               ) {
-                if (fresh.kind === "text" && fresh.readOnly) {
+                if (
+                  (fresh.kind === "text" || fresh.kind === "markdown") &&
+                  fresh.readOnly
+                ) {
                   void callbacksRef.current.syncReadOnlyTabFromDisk?.(
                     tabId,
                     filePath,
@@ -540,7 +561,7 @@ export function useWorkspaceSync({
         // directly transitions them to read-only or `loadError` (for files previously saved in this
         // session, `chmod +x` is suppressed by `has_last_written` and handled on 403 save failure).
         if (
-          tab.kind === "text" &&
+          isNonDataScriptTab(tab) &&
           match.kind !== "removed" &&
           match.version === undefined &&
           !queue.getState().hasUnsavedChanges &&

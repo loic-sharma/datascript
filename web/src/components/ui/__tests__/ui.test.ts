@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  BookOpen,
   Database,
   File,
   FileCode,
@@ -47,6 +48,7 @@ describe("FileIcon helpers", () => {
     expect(getFileKindIcon("folder", false)).toBe(Folder);
     expect(getFileKindIcon("folder", true)).toBe(FolderOpen);
     expect(getFileKindIcon("text")).toBe(FileText);
+    expect(getFileKindIcon("markdown")).toBe(BookOpen);
     expect(getFileKindIcon("other")).toBe(File);
     expect(getFileKindIcon("table")).toBe(Database);
   });
@@ -94,6 +96,14 @@ describe("FileIcon helpers", () => {
     ).toEqual({
       stem: "events_2026-09-30_export_from_segment_full",
       extension: "ndjson",
+    });
+    expect(splitFileExtension("README.md", "markdown")).toEqual({
+      stem: "README",
+      extension: "md",
+    });
+    expect(splitFileExtension(".notes.md", "markdown")).toEqual({
+      stem: ".notes",
+      extension: "md",
     });
     expect(splitFileExtension("README.md", "other")).toEqual({
       stem: "README.md",

@@ -10,7 +10,11 @@ import {
   mapCheckResponseToCells,
   type MappedNotebookDiagnostics,
 } from "./diagnosticMapping.ts";
-import { isDataScriptSingleEditorTab, type OpenTab } from "./types.ts";
+import {
+  isDataScriptSingleEditorTab,
+  isNonDataScriptTab,
+  type OpenTab,
+} from "./types.ts";
 
 export const DEFAULT_CHECK_DEBOUNCE_MS = 250;
 
@@ -52,7 +56,7 @@ export const EMPTY_TAB_CHECK_STATE: TabCheckState = {
  * `cellIndex`es, whereas editing prose text never changes compilation results).
  */
 export function computeCheckSignature(tab: OpenTab): string {
-  if (tab.kind === "text") {
+  if (isNonDataScriptTab(tab)) {
     return "";
   }
   if (isDataScriptSingleEditorTab(tab)) {
@@ -127,7 +131,7 @@ export class LiveCheckScheduler {
       this.disposed ||
       tab.loading ||
       tab.loadError ||
-      tab.kind === "text"
+      isNonDataScriptTab(tab)
     ) {
       return;
     }
@@ -375,7 +379,7 @@ export function useLiveCheck({
     activeTab &&
     !activeTab.loading &&
     !activeTab.loadError &&
-    activeTab.kind !== "text"
+    !isNonDataScriptTab(activeTab)
       ? computeCheckSignature(activeTab)
       : null;
 

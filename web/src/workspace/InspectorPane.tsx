@@ -63,6 +63,7 @@ export type ProfileEmptyReason =
   | "running"
   | "let_only"
   | "markdown"
+  | "markdown_file"
   | "text_file"
   | "error"
   | "cancelled"
@@ -483,7 +484,9 @@ export function InspectorPane({
                   ? "data"
                   : activeTabKind === "text"
                     ? "text"
-                    : "notebook"
+                    : activeTabKind === "markdown"
+                      ? "markdown"
+                      : "notebook"
             }
             notebookItems={notebookOutlineItems}
             scriptItems={scriptOutlineItems}
@@ -674,6 +677,12 @@ export function InspectorPane({
                   icon={PanelRight}
                   title="Markdown cell"
                   description="Focus a DataScript cell with query results to profile its output, or select a data file in the left tree to inspect its schema."
+                />
+              ) : activeProfileContext?.emptyReason === "markdown_file" ? (
+                <EmptyState
+                  icon={PanelRight}
+                  title="Markdown file"
+                  description="Open a notebook or DataScript script to profile query results, or select a data file in the left tree to inspect its schema."
                 />
               ) : activeProfileContext?.emptyReason === "text_file" ? (
                 <EmptyState

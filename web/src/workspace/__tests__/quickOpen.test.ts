@@ -18,7 +18,7 @@ function entry(
 }
 
 describe("collectQuickOpenItems", () => {
-  it("collects notebooks, scripts, text files, data files, and host tables while excluding non-actionable files", () => {
+  it("collects notebooks, scripts, text files, Markdown files, data files, and host tables while excluding non-actionable files", () => {
     const entriesByDir: Readonly<Record<string, readonly FileEntry[]>> = {
       "": [
         entry("notebooks", "directory"),
@@ -54,6 +54,7 @@ describe("collectQuickOpenItems", () => {
       "file:notebooks/overview.dsnb",
       "file:notebooks/sales.dsnb",
       "file:notes.txt",
+      "file:README.md",
       "file:root_query.ds",
       "table:alpha_table",
       "table:live_metrics",

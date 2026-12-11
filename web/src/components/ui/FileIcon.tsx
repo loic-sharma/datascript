@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Database,
   File,
   FileCode,
@@ -67,8 +68,8 @@ export function getFileKindIcon(
       return Database;
     case "text":
       return FileText;
-    // M4-27 adds Markdown tab UI and dedicated tree styling.
     case "markdown":
+      return BookOpen;
     case "other":
       return File;
   }
@@ -107,7 +108,8 @@ export function FileIcon({
 
 /**
  * Splits a file name into display stem and uppercase extension label for recognized workspace
- * file kinds (`notebook`, `script`, `data`, `text`), keeping hidden files and `other` files intact.
+ * file kinds (`notebook`, `script`, `data`, `text`, `markdown`), keeping hidden files and `other`
+ * files intact.
  */
 export function splitFileExtension(
   name: string,
@@ -117,7 +119,6 @@ export function splitFileExtension(
     kind === "directory" ||
     kind === "folder" ||
     kind === "table" ||
-    kind === "markdown" ||
     kind === "other"
   ) {
     return { stem: name, extension: null };

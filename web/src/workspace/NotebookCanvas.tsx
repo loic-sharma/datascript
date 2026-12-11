@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
@@ -72,6 +73,7 @@ import type {
   CellSuggestion,
   CellUtf16Span,
   FileEntry,
+  ReadOnlyReason,
   RenderKind,
   RunMode,
 } from "../runtime/types.ts";
@@ -94,7 +96,11 @@ import {
 } from "./platform.ts";
 import { computeAllCellRunFingerprints } from "./statementAnalysis.ts";
 import { resolveDragMove } from "./tabHelpers.ts";
-import { isDataScriptSingleEditorTab, type OpenTab } from "./types.ts";
+import {
+  isDataScriptSingleEditorTab,
+  isNonDataScriptTab,
+  type OpenTab,
+} from "./types.ts";
 import type { CellExportHandle } from "./useCellExport.ts";
 import type { AddCellOptions, ConvertCellKindOptions } from "./useOpenTabs.ts";
 import {
@@ -106,6 +112,16 @@ import {
 
 const EMPTY_CELL_DIAGNOSTICS: readonly CellDiagnostic[] = [];
 const EMPTY_OUTPUTS_BY_CELL: Readonly<Record<string, CellRunOutput>> = {};
+
+function formatReadOnlyNote(reason?: ReadOnlyReason): string {
+  if (reason === "executable") {
+    return "Executable files cannot be edited in the web UI.";
+  }
+  if (reason === "hiddenPath") {
+    return "Files under hidden or system paths cannot be edited in the web UI.";
+  }
+  return "This file cannot be edited in the web UI.";
+}
 
 function diagnosticIdentityKey(d: CellDiagnostic): string {
   return `${d.code}\0${d.message}\0${d.primary?.span.start ?? -1}\0${d.primary?.span.end ?? -1}`;
@@ -355,6 +371,7 @@ export interface NotebookCanvasProps {
   onToggleCollapseOutput?: (tabId: string, cellId: string) => void;
   onOpenShortcutsSheet?: () => void;
   onSetCellEditing: (tabId: string, cellId: string, editing: boolean) => void;
+  onSetMarkdownEditing?: (tabId: string, editing: boolean) => void;
   onApplyFix: (
     tabId: string,
     suggestion: CellSuggestion,
@@ -579,6 +596,7 @@ export function NotebookCanvas({
   onToggleCollapseOutput,
   onOpenShortcutsSheet,
   onSetCellEditing,
+  onSetMarkdownEditing,
   onApplyFix,
   onJumpToSpan,
   onJumpToSpanFromRun,
@@ -625,7 +643,7 @@ export function NotebookCanvas({
 
   const wireCells = useMemo<readonly Cell[]>(
     () =>
-      tab.kind === "text"
+      isNonDataScriptTab(tab)
         ? []
         : isDataScriptSingleEditorTab({ kind: tab.kind })
           ? [{ kind: "datascript", text: tab.scriptText }]
@@ -645,6 +663,7 @@ export function NotebookCanvas({
   const cellNodeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const dragHandleRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const emptyCanvasRef = useRef<HTMLDivElement | null>(null);
+  const markdownFileContainerRef = useRef<HTMLDivElement | null>(null);
   const pendingFocusHandleCellIdRef = useRef<string | null>(null);
   const pendingFocusFrameCellIdRef = useRef<string | null>(null);
   const pendingFocusEmptyCanvasRef = useRef(false);
@@ -1170,8 +1189,8 @@ export function NotebookCanvas({
             </div>
           )}
 
-          {/* Live check transport/version error banner (if any; never shown for plain text tabs) */}
-          {tab.kind !== "text" && checkState.checkError && (
+          {/* Live check transport/version error banner (if any; never shown for plain text or Markdown tabs) */}
+          {!isNonDataScriptTab(tab) && checkState.checkError && (
             <div
               data-testid="check-error-banner"
               className={cn("mb-4", isNotebookLike && "ml-7")}
@@ -1227,12 +1246,7 @@ export function NotebookCanvas({
             /* Plain text file editor (M4-26: no highlighting, no DataScript check, no Run controls) */
             (() => {
               const isReadOnly = Boolean(tab.readOnly);
-              const readOnlyNote =
-                tab.readOnlyReason === "executable"
-                  ? "Executable files cannot be edited in the web UI."
-                  : tab.readOnlyReason === "hiddenPath"
-                    ? "Files under hidden or system paths cannot be edited in the web UI."
-                    : "This file cannot be edited in the web UI.";
+              const readOnlyNote = formatReadOnlyNote(tab.readOnlyReason);
               return (
                 <div
                   data-testid="text-editor-card"
@@ -1285,6 +1299,104 @@ export function NotebookCanvas({
                     registerHandle={onRegisterEditorHandle}
                     className="min-h-[240px]"
                   />
+                </div>
+              );
+            })()
+          ) : tab.kind === "markdown" ? (
+            /* Standalone `.md` file tab (M4-27: reuses M4-15's MarkdownEditable unchanged) */
+            (() => {
+              const isReadOnly = Boolean(tab.readOnly);
+              const isEditing = Boolean(tab.markdownEditing) && !isReadOnly;
+              const readOnlyNote = formatReadOnlyNote(tab.readOnlyReason);
+              return (
+                <div
+                  ref={markdownFileContainerRef}
+                  tabIndex={-1}
+                  data-testid="markdown-file-card"
+                  data-readonly={isReadOnly ? "true" : "false"}
+                  data-editing={isEditing ? "true" : "false"}
+                  onKeyDown={(e) => {
+                    if (
+                      e.target !== e.currentTarget ||
+                      e.nativeEvent.isComposing ||
+                      e.keyCode === 229 ||
+                      e.metaKey ||
+                      e.ctrlKey ||
+                      e.altKey ||
+                      e.shiftKey
+                    ) {
+                      return;
+                    }
+                    if (e.key === "Enter" && !isReadOnly && !isEditing) {
+                      e.preventDefault();
+                      onSetMarkdownEditing?.(tab.id, true);
+                    }
+                  }}
+                  className="outline-none focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-1 rounded-md"
+                >
+                  {isReadOnly && (
+                    <div
+                      data-testid="markdown-readonly-note"
+                      role="note"
+                      className="mb-4 flex items-center gap-2 rounded-md border border-border-subtle bg-surface-sunken px-3 py-2 font-sans text-[12px] leading-4 text-text-secondary"
+                    >
+                      <Badge variant="neutral">
+                        <span
+                          data-testid="markdown-readonly-badge"
+                          className="inline-flex items-center gap-1"
+                        >
+                          <Icon icon={Lock} size={12} />
+                          Read-only
+                        </span>
+                      </Badge>
+                      <span>{readOnlyNote}</span>
+                    </div>
+                  )}
+                  <div
+                    className={cn(
+                      "relative min-w-0 rounded-md border transition-[border-color,background-color] duration-100 ease-ds",
+                      isEditing
+                        ? "overflow-hidden bg-surface-raised border-border-default focus-within:border-border-strong"
+                        : isReadOnly
+                          ? "bg-transparent border-transparent"
+                          : "bg-transparent border-border-subtle hover:border-border-default",
+                    )}
+                  >
+                    <MarkdownEditable
+                      value={tab.scriptText}
+                      editing={isEditing}
+                      onEditingChange={(nextEditing) =>
+                        onSetMarkdownEditing?.(tab.id, nextEditing)
+                      }
+                      onChange={(nextText) => onScriptChange(tab.id, nextText)}
+                      editorId={tab.scriptEditorId}
+                      stateCache={editorStateCache}
+                      ariaLabel={`Markdown editor for ${tab.title}`}
+                      placeholder="# Heading or notes…"
+                      emptyPlaceholder={
+                        isReadOnly
+                          ? "Empty Markdown file"
+                          : "Empty Markdown file — click to edit"
+                      }
+                      readOnly={isReadOnly}
+                      isFocused={!isReadOnly}
+                      onEscapeToView={() => {
+                        markdownFileContainerRef.current?.focus();
+                      }}
+                      registerHandle={onRegisterEditorHandle}
+                      editHeaderLeading={
+                        <span className="inline-flex items-center gap-1.5 font-sans text-[11px] font-medium leading-4 text-text-tertiary">
+                          <Icon
+                            icon={BookOpen}
+                            size={12}
+                            className="text-text-tertiary"
+                          />
+                          <span>Markdown</span>
+                        </span>
+                      }
+                      editorClassName="min-h-[240px]"
+                    />
+                  </div>
                 </div>
               );
             })()

@@ -17,6 +17,7 @@ import type {
 } from "./InspectorPane.tsx";
 import {
   isDataScriptSingleEditorTab,
+  isNonDataScriptTab,
   isNotebookTab,
   type OpenTab,
   type SelectedSource,
@@ -401,7 +402,7 @@ export function useInspectorState({
   const handleRunAllWithInspector = useCallback(
     (tabId: string) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || tab.kind === "text") {
+      if (!tab || isNonDataScriptTab(tab)) {
         return;
       }
       setFocusedProfileColumn(null);
@@ -460,6 +461,16 @@ export function useInspectorState({
         rowLimit: defaultRowLimit,
         streaming: false,
         emptyReason: "text_file",
+      };
+    }
+    if (activeTab.kind === "markdown") {
+      return {
+        label: "Markdown file",
+        resultKey: `${activeTab.id}:markdown`,
+        result: null,
+        rowLimit: defaultRowLimit,
+        streaming: false,
+        emptyReason: "markdown_file",
       };
     }
     if (isDataScriptSingleEditorTab(activeTab)) {

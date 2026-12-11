@@ -28,9 +28,9 @@ import type {
 export interface OutlineViewProps {
   /** Stable key identifying the active tab (resets search filter on tab switch). */
   readonly tabKey: string;
-  /** `"notebook"` renders notebook headings & cells; `"script"` / `"data"` renders statements; `"text"` shows plain-text empty state. */
-  readonly mode: "notebook" | "script" | "data" | "text";
-  /** Notebook outline items (used when `mode === "notebook"`). */
+  /** `"notebook"` renders notebook headings & cells; `"markdown"` renders Markdown file headings; `"script"` / `"data"` renders statements; `"text"` shows plain-text empty state. */
+  readonly mode: "notebook" | "script" | "data" | "text" | "markdown";
+  /** Notebook or Markdown file outline items (used when `mode === "notebook"` or `"markdown"`). */
   readonly notebookItems: readonly NotebookOutlineItem[];
   /** Script / data-view outline items (used when `mode === "script"` or `"data"`). */
   readonly scriptItems: readonly ScriptOutlineItem[];
@@ -110,8 +110,22 @@ export function OutlineView({
     );
   }, [activeCellId]);
 
+  const isHeadingListMode = mode === "notebook" || mode === "markdown";
+
   const activeHeadingItemId = useMemo(() => {
-    if (mode !== "notebook" || !activeCellId) {
+    if (!isHeadingListMode) {
+      return null;
+    }
+    if (mode === "markdown") {
+      if (
+        selectedHeading &&
+        notebookItems.some((it) => it.id === selectedHeading.itemId)
+      ) {
+        return selectedHeading.itemId;
+      }
+      return null;
+    }
+    if (!activeCellId) {
       return null;
     }
     if (
@@ -125,13 +139,13 @@ export function OutlineView({
       (it) => it.kind === "heading" && it.cellId === activeCellId,
     );
     return firstInCell?.id ?? null;
-  }, [mode, activeCellId, selectedHeading, notebookItems]);
+  }, [isHeadingListMode, mode, activeCellId, selectedHeading, notebookItems]);
 
   const trimmedFilter = filterQuery.trim();
   const normalizedFilter = trimmedFilter.toLowerCase();
 
   const visibleNotebookItems = useMemo(() => {
-    if (mode !== "notebook" || normalizedFilter.length === 0) {
+    if (!isHeadingListMode || normalizedFilter.length === 0) {
       return notebookItems;
     }
     return notebookItems.filter((item) => {
@@ -144,9 +158,9 @@ export function OutlineView({
       ) {
         return true;
       }
-      return `cell ${item.cellIndex + 1}`.includes(normalizedFilter);
+      return mode === "notebook" && `cell ${item.cellIndex + 1}`.includes(normalizedFilter);
     });
-  }, [mode, notebookItems, normalizedFilter]);
+  }, [isHeadingListMode, mode, notebookItems, normalizedFilter]);
 
   const isStatementMode = mode === "script" || mode === "data";
 
@@ -161,30 +175,29 @@ export function OutlineView({
     );
   }, [isStatementMode, scriptItems, normalizedFilter]);
 
-  const totalCount =
-    mode === "notebook"
-      ? notebookItems.length
-      : isStatementMode
-        ? scriptItems.length
-        : 0;
-  const visibleCount =
-    mode === "notebook"
-      ? visibleNotebookItems.length
-      : isStatementMode
-        ? visibleScriptItems.length
-        : 0;
+  const totalCount = isHeadingListMode
+    ? notebookItems.length
+    : isStatementMode
+      ? scriptItems.length
+      : 0;
+  const visibleCount = isHeadingListMode
+    ? visibleNotebookItems.length
+    : isStatementMode
+      ? visibleScriptItems.length
+      : 0;
 
   const headingCount = useMemo(
     () =>
-      mode === "notebook"
+      isHeadingListMode
         ? notebookItems.reduce(
             (n, item) => n + (item.kind === "heading" ? 1 : 0),
             0,
           )
         : 0,
-    [mode, notebookItems],
+    [isHeadingListMode, notebookItems],
   );
-  const cellCount = mode === "notebook" ? notebookItems.length - headingCount : 0;
+  const cellCount =
+    mode === "notebook" ? notebookItems.length - headingCount : 0;
 
   return (
     <div
@@ -232,18 +245,22 @@ export function OutlineView({
               title={
                 mode === "text"
                   ? "No outline for plain text"
-                  : isStatementMode
-                    ? "No statements yet"
-                    : "Outline is empty"
+                  : mode === "markdown"
+                    ? "No headings yet"
+                    : isStatementMode
+                      ? "No statements yet"
+                      : "Outline is empty"
               }
               description={
                 mode === "text"
-                  ? "Switch to a notebook or DataScript script to browse headings, cells, and statements."
-                  : mode === "data"
-                    ? "Write a let binding or query in this data view to jump between statements here."
-                    : mode === "script"
-                      ? "Write a let binding or query in this script to jump between statements here."
-                      : "Add Markdown headings (#, ##, ###) or DataScript cells to navigate this notebook."
+                  ? "Switch to a notebook, Markdown file, or DataScript script to browse headings, cells, and statements."
+                  : mode === "markdown"
+                    ? "Add Markdown headings (#, ##, ###) to navigate this file."
+                    : mode === "data"
+                      ? "Write a let binding or query in this data view to jump between statements here."
+                      : mode === "script"
+                        ? "Write a let binding or query in this script to jump between statements here."
+                        : "Add Markdown headings (#, ##, ###) or DataScript cells to navigate this notebook."
               }
             />
           </div>
@@ -252,7 +269,11 @@ export function OutlineView({
             <EmptyState
               icon={Search}
               title={`No matches for “${trimmedFilter}”`}
-              description="Try a different heading, cell label, or cell number."
+              description={
+                mode === "markdown"
+                  ? "Try a different heading."
+                  : "Try a different heading, cell label, or cell number."
+              }
               action={
                 <Button
                   variant="secondary"
@@ -264,8 +285,13 @@ export function OutlineView({
               }
             />
           </div>
-        ) : mode === "notebook" ? (
-          <nav aria-label="Notebook outline" className="flex flex-col">
+        ) : isHeadingListMode ? (
+          <nav
+            aria-label={
+              mode === "markdown" ? "Markdown outline" : "Notebook outline"
+            }
+            className="flex flex-col"
+          >
             {visibleNotebookItems.map((item) => {
               const isSelected =
                 item.kind === "heading"
@@ -274,7 +300,10 @@ export function OutlineView({
               const paddingLeft = 12 + item.indent * 12;
 
               if (item.kind === "heading") {
-                const tooltipText = `H${item.level}: ${item.label} (cell ${item.cellIndex + 1})`;
+                const tooltipText =
+                  mode === "markdown"
+                    ? `H${item.level}: ${item.label}`
+                    : `H${item.level}: ${item.label} (cell ${item.cellIndex + 1})`;
                 return (
                   <Tooltip key={item.id} content={tooltipText} side="left">
                     <button
@@ -449,9 +478,11 @@ export function OutlineView({
               ? "Unavailable"
               : mode === "text"
                 ? "Plain text file"
-                : mode === "script"
-                  ? `${scriptItems.length} ${scriptItems.length === 1 ? "statement" : "statements"}`
-                  : `${headingCount} ${headingCount === 1 ? "heading" : "headings"} · ${cellCount} ${cellCount === 1 ? "cell" : "cells"}`}
+                : mode === "markdown"
+                  ? `${headingCount} ${headingCount === 1 ? "heading" : "headings"}`
+                  : mode === "script"
+                    ? `${scriptItems.length} ${scriptItems.length === 1 ? "statement" : "statements"}`
+                    : `${headingCount} ${headingCount === 1 ? "heading" : "headings"} · ${cellCount} ${cellCount === 1 ? "cell" : "cells"}`}
         </span>
         {!loading && !loadError && trimmedFilter.length > 0 && (
           <span className="shrink-0">
