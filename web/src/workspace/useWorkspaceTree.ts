@@ -413,6 +413,14 @@ export interface WorkspaceTreeState {
   readonly refreshDirsForChanges: (
     changes: readonly WorkspaceFileChange[],
   ) => Promise<void>;
+  /**
+   * Synchronously remaps `expandedDirs` from any `renamedFrom` entries in `changes` (used before
+   * `scanWorkspaceTree()` on `rescan: true` large folder renames so expanded folders stay open and
+   * stale deleted paths are not re-queried; M4-37).
+   */
+  readonly remapExpandedDirsForChanges: (
+    changes: readonly WorkspaceFileChange[],
+  ) => void;
   /** Returns `true` once the initial workspace tree scan has finished (M4-09 cold-start sync). */
   readonly hasInitialScanCompleted: () => boolean;
   /**
@@ -437,6 +445,50 @@ export interface WorkspaceTreeState {
     deletedPaths: readonly string[],
     refreshDirs?: readonly string[],
   ) => Promise<void>;
+}
+
+/**
+ * Extracts `{ from, to }` rename pairs from `workspaceChanged` entries carrying `renamedFrom`.
+ */
+function extractRenamePairs(
+  changes: readonly WorkspaceFileChange[],
+): Array<{ readonly from: string; readonly to: string }> {
+  const pairs: Array<{ readonly from: string; readonly to: string }> = [];
+  for (const change of changes) {
+    if (
+      change.kind === "created" &&
+      typeof change.renamedFrom === "string" &&
+      change.renamedFrom.length > 0 &&
+      change.renamedFrom !== change.path
+    ) {
+      pairs.push({ from: change.renamedFrom, to: change.path });
+    }
+  }
+  return pairs;
+}
+
+/**
+ * Remaps `dir` through the longest matching rename pair (exact match or ancestor prefix),
+ * returning `null` if `dir` is unaffected.
+ */
+function mapDirThroughRenames(
+  dir: string,
+  renamePairs: ReadonlyArray<{ readonly from: string; readonly to: string }>,
+): string | null {
+  let best: { readonly from: string; readonly to: string } | undefined;
+  for (const pair of renamePairs) {
+    if (dir === pair.from || dir.startsWith(`${pair.from}/`)) {
+      if (!best || pair.from.length > best.from.length) {
+        best = pair;
+      }
+    }
+  }
+  if (!best) {
+    return null;
+  }
+  return dir === best.from
+    ? best.to
+    : `${best.to}${dir.slice(best.from.length)}`;
 }
 
 /**
@@ -832,10 +884,51 @@ export function useWorkspaceTree({
     [runtime],
   );
 
+  const remapExpandedDirsWithPairs = useCallback(
+    (
+      renamePairs: ReadonlyArray<{ readonly from: string; readonly to: string }>,
+    ): string[] => {
+      if (renamePairs.length === 0) {
+        return [];
+      }
+      const remappedTargets: string[] = [];
+      let expandedChanged = false;
+      const nextExpanded = new Set<string>();
+      for (const dir of expandedDirsRef.current) {
+        const mapped = mapDirThroughRenames(dir, renamePairs);
+        if (mapped !== null) {
+          expandedChanged = true;
+          nextExpanded.add(mapped);
+          remappedTargets.push(mapped);
+        } else {
+          nextExpanded.add(dir);
+        }
+      }
+      if (expandedChanged) {
+        expandedDirsRef.current = nextExpanded;
+        setExpandedDirs(nextExpanded);
+      }
+      return remappedTargets;
+    },
+    [],
+  );
+
+  const remapExpandedDirsForChanges = useCallback(
+    (changes: readonly WorkspaceFileChange[]) => {
+      const renamePairs = extractRenamePairs(changes);
+      if (renamePairs.length === 0) {
+        return;
+      }
+      remapExpandedDirsWithPairs(renamePairs);
+    },
+    [remapExpandedDirsWithPairs],
+  );
+
   const refreshDirsForChanges = useCallback(
     async (changes: readonly WorkspaceFileChange[]) => {
       const dirsToRefresh = new Set<string>();
       const removedPrefixes: string[] = [];
+      const renamePairs = extractRenamePairs(changes);
       const loaded = entriesByDirRef.current;
 
       for (const change of changes) {
@@ -859,6 +952,20 @@ export function useWorkspaceTree({
         }
         if (change.kind === "removed") {
           removedPrefixes.push(change.path);
+        }
+      }
+
+      // Remap expanded and cached directories when another window renames a folder so the File
+      // Explorer stays open and populated at the new path (M4-37).
+      if (renamePairs.length > 0) {
+        for (const mapped of remapExpandedDirsWithPairs(renamePairs)) {
+          dirsToRefresh.add(mapped);
+        }
+        for (const dir of Object.keys(loaded)) {
+          const mapped = mapDirThroughRenames(dir, renamePairs);
+          if (mapped !== null) {
+            dirsToRefresh.add(mapped);
+          }
         }
       }
 
@@ -903,7 +1010,7 @@ export function useWorkspaceTree({
 
       await refreshDirs([...dirsToRefresh]);
     },
-    [refreshDirs],
+    [refreshDirs, remapExpandedDirsWithPairs],
   );
 
   const handleFolderRenamed = useCallback(
@@ -1049,6 +1156,7 @@ export function useWorkspaceTree({
     expandAndRefreshParentChain,
     refreshDirs,
     refreshDirsForChanges,
+    remapExpandedDirsForChanges,
     hasInitialScanCompleted,
     getInitialScanListedDirs,
     onInitialScanFinish,

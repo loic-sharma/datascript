@@ -181,7 +181,7 @@ Two shared files are touched by many tasks:
 | [M4-34](M4-34-windows-sandbox-handle-opens.md) | Windows handle-relative sandboxed opens (`SandboxedObjectStore`) | M4-19 | done |
 | [M4-35](M4-35-web-file-management-followups.md) | Web UI & server: file management follow-ups | M4-16 | done |
 | [M4-36](M4-36-web-file-tree-keyboard.md) | Web UI: keyboard navigation in the File Explorer | M4-16, M4-05 | todo |
-| [M4-37](M4-37-web-multi-window-rename-sync.md) | Web UI & server: multi-window rename tab remapping & file-identity case check | M4-35 | todo |
+| [M4-37](M4-37-web-multi-window-rename-sync.md) | Web UI & server: multi-window rename tab remapping & file-identity case check | M4-35 | done |
 
 ## M5 — In-browser runtime (WASM)
 

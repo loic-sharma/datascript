@@ -127,7 +127,43 @@ impl BroadcastWorkspaceEvent {
     /// Constructs a server-mutation broadcast from a list of **distinct** path changes.
     /// Collapses bursts exceeding [`MAX_BATCH_PATHS`] into `rescan: true`.
     pub(crate) fn server_mutation(
+        changes: Vec<WorkspaceFileChange>,
+        origin_client_id: Option<String>,
+    ) -> Option<Self> {
+        Self::server_mutation_with_rescan_changes(changes, Vec::new(), origin_client_id)
+    }
+
+    /// Constructs a server-mutation broadcast for a folder rename, collapsing bursts exceeding
+    /// [`MAX_BATCH_PATHS`] into `rescan: true` while preserving the top-level folder rename pair
+    /// (`old_dir` removed + `new_dir` created with `renamedFrom`) so other windows can remap open
+    /// tabs under the renamed folder before rescanning (M4-37).
+    pub(crate) fn server_folder_rename(
+        old_dir: String,
+        new_dir: String,
+        changes: Vec<WorkspaceFileChange>,
+        origin_client_id: Option<String>,
+    ) -> Option<Self> {
+        let mut rescan_changes = vec![
+            WorkspaceFileChange {
+                path: old_dir.clone(),
+                kind: FileChangeKind::Removed,
+                version: None,
+                renamed_from: None,
+            },
+            WorkspaceFileChange {
+                path: new_dir,
+                kind: FileChangeKind::Created,
+                version: None,
+                renamed_from: Some(old_dir),
+            },
+        ];
+        rescan_changes.sort_by(|a, b| a.path.cmp(&b.path));
+        Self::server_mutation_with_rescan_changes(changes, rescan_changes, origin_client_id)
+    }
+
+    fn server_mutation_with_rescan_changes(
         mut changes: Vec<WorkspaceFileChange>,
+        rescan_changes: Vec<WorkspaceFileChange>,
         origin_client_id: Option<String>,
     ) -> Option<Self> {
         if changes.is_empty() {
@@ -141,7 +177,7 @@ impl BroadcastWorkspaceEvent {
         changes.dedup_by(|a, b| a.path == b.path);
         let event = if changes.len() > MAX_BATCH_PATHS {
             WorkspaceChangedEvent {
-                changes: Vec::new(),
+                changes: rescan_changes,
                 rescan: true,
             }
         } else {
@@ -201,6 +237,11 @@ pub struct WorkspaceFileChange {
     /// hidden/clutter or Unix executable text files, oversized files, and macOS dataless files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Previous workspace-relative POSIX path when this `created` entry was produced by a
+    /// server-initiated `PATCH /api/file` rename of a file or folder, allowing other open browser
+    /// windows to remap matching open tabs instead of marking them deleted (M4-37).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from: Option<String>,
 }
 
 /// Broadcast payload emitted over `WS /api/ws` when workspace files change externally or via
@@ -673,6 +714,7 @@ async fn evaluate_path_change(
                         path: rel,
                         kind: FileChangeKind::Removed,
                         version: None,
+                        renamed_from: None,
                     },
                     invalidate_schemas: true,
                 };
@@ -693,6 +735,7 @@ async fn evaluate_path_change(
                         path: rel,
                         kind: FileChangeKind::Removed,
                         version: None,
+                        renamed_from: None,
                     },
                     invalidate_schemas: true,
                 };
@@ -725,6 +768,7 @@ async fn evaluate_path_change(
                             path: rel,
                             kind: FileChangeKind::Created,
                             version: None,
+                            renamed_from: None,
                         },
                         invalidate_schemas: true,
                     }
@@ -771,6 +815,7 @@ async fn evaluate_path_change(
                 path: rel,
                 kind,
                 version,
+                renamed_from: None,
             },
             invalidate_schemas: true,
         }
@@ -806,6 +851,7 @@ async fn evaluate_metadata_only_change(
                         path: rel,
                         kind: FileChangeKind::Removed,
                         version: None,
+                        renamed_from: None,
                     },
                     invalidate_schemas: true,
                 };
@@ -825,6 +871,7 @@ async fn evaluate_metadata_only_change(
                         path: rel,
                         kind: FileChangeKind::Removed,
                         version: None,
+                        renamed_from: None,
                     },
                     invalidate_schemas: true,
                 };
@@ -850,6 +897,7 @@ async fn evaluate_metadata_only_change(
                             path: rel,
                             kind: FileChangeKind::Created,
                             version: None,
+                            renamed_from: None,
                         },
                         invalidate_schemas: true,
                     }
@@ -876,6 +924,7 @@ async fn evaluate_metadata_only_change(
                 path: rel,
                 kind,
                 version: None,
+                renamed_from: None,
             },
             invalidate_schemas: true,
         }
@@ -1433,6 +1482,7 @@ mod tests {
             path: "sales.dsnb".into(),
             kind: FileChangeKind::Removed,
             version: None,
+            renamed_from: None,
         };
 
         // External disk changes are delivered to every client (named or unnamed).
@@ -1466,6 +1516,7 @@ mod tests {
                 path: format!("bulk/f_{i:04}.dsnb"),
                 kind: FileChangeKind::Removed,
                 version: None,
+                renamed_from: None,
             })
             .collect();
         let huge =
@@ -1474,5 +1525,43 @@ mod tests {
         let for_b = huge.for_client(Some("win-b")).unwrap();
         assert!(for_b.rescan);
         assert!(for_b.changes.is_empty());
+
+        // Large folder renames exceeding `MAX_BATCH_PATHS` collapse to `rescan: true` while
+        // preserving the top-level folder rename provenance so other windows remap open tabs.
+        let huge_rename_changes: Vec<WorkspaceFileChange> = (0..=MAX_BATCH_PATHS)
+            .map(|i| WorkspaceFileChange {
+                path: format!("new_bulk/f_{i:04}.dsnb"),
+                kind: FileChangeKind::Created,
+                version: None,
+                renamed_from: Some(format!("old_bulk/f_{i:04}.dsnb")),
+            })
+            .collect();
+        let huge_rename = BroadcastWorkspaceEvent::server_folder_rename(
+            "old_bulk".into(),
+            "new_bulk".into(),
+            huge_rename_changes,
+            Some("win-a".into()),
+        )
+        .unwrap();
+        assert!(huge_rename.for_client(Some("win-a")).is_none());
+        let rename_for_b = huge_rename.for_client(Some("win-b")).unwrap();
+        assert!(rename_for_b.rescan);
+        assert_eq!(
+            rename_for_b.changes,
+            vec![
+                WorkspaceFileChange {
+                    path: "new_bulk".into(),
+                    kind: FileChangeKind::Created,
+                    version: None,
+                    renamed_from: Some("old_bulk".into()),
+                },
+                WorkspaceFileChange {
+                    path: "old_bulk".into(),
+                    kind: FileChangeKind::Removed,
+                    version: None,
+                    renamed_from: None,
+                },
+            ]
+        );
     }
 }

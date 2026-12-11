@@ -2,10 +2,13 @@ import { useEffect, useRef, type RefObject } from "react";
 import {
   isRuntimeError,
   type FileDocumentInput,
+  type FileEntry,
+  type FileEntryKind,
   type Runtime,
   type WorkspaceEvent,
   type WorkspaceFileChange,
 } from "../runtime/index.ts";
+import { basenamePosix } from "./paths.ts";
 import { isTextDocTab, type OpenTab } from "./types.ts";
 import type { SaveQueuesHandle } from "./useSaveQueues.ts";
 
@@ -23,6 +26,13 @@ export interface UseWorkspaceSyncOptions {
   readonly refreshDirsForChanges: (
     changes: readonly WorkspaceFileChange[],
   ) => Promise<void>;
+  /**
+   * Synchronously remaps `expandedDirs` from any `renamedFrom` entries in `changes` before
+   * `scanWorkspaceTree()` runs on `rescan: true` large folder renames (M4-37).
+   */
+  readonly remapExpandedDirsForChanges?: (
+    changes: readonly WorkspaceFileChange[],
+  ) => void;
   readonly triggerImmediateCheck: (tabId: string) => void;
   /**
    * Returns `true` when the initial `GET /api/files` tree scan has already finished.
@@ -66,6 +76,19 @@ export interface UseWorkspaceSyncOptions {
     tabId: string,
     expectedPath: string,
   ) => void;
+  /**
+   * Remaps open tabs (and their save queues) when another window renames a file or folder via
+   * `PATCH /api/file` (M4-37).
+   */
+  readonly retargetTabsForRename?: (
+    oldPath: string,
+    renamedEntry: FileEntry,
+  ) => void;
+  /**
+   * Cancels in-flight runs on a tab before a cross-window `.dsnb` <-> `.ds` rename reloads it
+   * under the new kind (M4-37).
+   */
+  readonly cancelTabRuns?: (tabId: string) => void;
 }
 
 function tabToDocInput(tab: OpenTab): FileDocumentInput {
@@ -75,6 +98,41 @@ function tabToDocInput(tab: OpenTab): FileDocumentInput {
   return {
     cells: tab.cells.map(({ kind, text }) => ({ kind, text })),
   };
+}
+
+function isHiddenName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    name.startsWith(".") ||
+    name === "node_modules" ||
+    name === "target" ||
+    lower === "thumbs.db" ||
+    lower === "desktop.ini"
+  );
+}
+
+function inferRenamedFileEntryKind(
+  filePath: string,
+  fallbackTabKind: OpenTab["kind"],
+): FileEntryKind {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".dsnb")) {
+    return "notebook";
+  }
+  if (lower.endsWith(".ds")) {
+    return "script";
+  }
+  return fallbackTabKind === "scratchpad" ? "notebook" : fallbackTabKind;
+}
+
+function entryKindToTabKind(kind: FileEntryKind): OpenTab["kind"] {
+  if (kind === "script") {
+    return "script";
+  }
+  if (kind === "text") {
+    return "text";
+  }
+  return "notebook";
 }
 
 /**
@@ -95,6 +153,7 @@ export function useWorkspaceSync({
   scanWorkspaceTree,
   refreshDirs,
   refreshDirsForChanges,
+  remapExpandedDirsForChanges,
   triggerImmediateCheck,
   hasInitialScanCompleted,
   getInitialScanListedDirs,
@@ -102,11 +161,14 @@ export function useWorkspaceSync({
   onWorkspaceChanged,
   syncReadOnlyTabFromDisk,
   markReadOnlyTabRemoved,
+  retargetTabsForRename,
+  cancelTabRuns,
 }: UseWorkspaceSyncOptions): void {
   const callbacksRef = useRef({
     scanWorkspaceTree,
     refreshDirs,
     refreshDirsForChanges,
+    remapExpandedDirsForChanges,
     triggerImmediateCheck,
     hasInitialScanCompleted,
     getInitialScanListedDirs,
@@ -114,11 +176,14 @@ export function useWorkspaceSync({
     onWorkspaceChanged,
     syncReadOnlyTabFromDisk,
     markReadOnlyTabRemoved,
+    retargetTabsForRename,
+    cancelTabRuns,
   });
   callbacksRef.current = {
     scanWorkspaceTree,
     refreshDirs,
     refreshDirsForChanges,
+    remapExpandedDirsForChanges,
     triggerImmediateCheck,
     hasInitialScanCompleted,
     getInitialScanListedDirs,
@@ -126,6 +191,8 @@ export function useWorkspaceSync({
     onWorkspaceChanged,
     syncReadOnlyTabFromDisk,
     markReadOnlyTabRemoved,
+    retargetTabsForRename,
+    cancelTabRuns,
   };
 
   useEffect(() => {
@@ -184,7 +251,152 @@ export function useWorkspaceSync({
 
       callbacksRef.current.onWorkspaceChanged?.(ev);
 
+      // Apply server-emitted rename provenance (`renamedFrom`, M4-37) BEFORE rescan or conflict
+      // checks so open tabs (including nested tabs under a renamed folder) remap to their new
+      // paths and keep their save queues intact rather than raising deleted-on-disk conflicts.
+      const remappedTabIds = new Set<string>();
+      const folderRemappedTabIds = new Set<string>();
+      const retarget = callbacksRef.current.retargetTabsForRename;
+      if (retarget && ev.changes.length > 0) {
+        const renameByOldPath = new Map<
+          string,
+          WorkspaceFileChange & { readonly renamedFrom: string }
+        >();
+        for (const change of ev.changes) {
+          if (
+            change.kind === "created" &&
+            typeof change.renamedFrom === "string" &&
+            change.renamedFrom.length > 0 &&
+            change.renamedFrom !== change.path
+          ) {
+            renameByOldPath.set(change.renamedFrom, {
+              ...change,
+              renamedFrom: change.renamedFrom,
+            });
+          }
+        }
+
+        if (renameByOldPath.size > 0) {
+          // Pass 1: Direct file renames (exact `tab.path === change.renamedFrom`). Running exact
+          // matches before ancestor-folder matches ensures per-file `version` tokens are checked
+          // against each tab's save queue.
+          const exactRenames: Array<{
+            readonly oldPath: string;
+            readonly entry: FileEntry;
+            readonly cancelTabIds: string[];
+          }> = [];
+          const exactByOldPath = new Map<
+            string,
+            {
+              readonly oldPath: string;
+              readonly entry: FileEntry;
+              readonly cancelTabIds: string[];
+            }
+          >();
+
+          for (const tab of [...tabsRef.current]) {
+            if (!tab.path || renamingTabIdsRef?.current.has(tab.id)) {
+              continue;
+            }
+            const exact = renameByOldPath.get(tab.path);
+            if (!exact) {
+              continue;
+            }
+            const nextEntryKind = inferRenamedFileEntryKind(exact.path, tab.kind);
+            const nextTabKind = entryKindToTabKind(nextEntryKind);
+            const isKindChange = tab.kind !== nextTabKind;
+            if (
+              isKindChange &&
+              saveQueues.get(tab.id)?.getState().hasUnsavedChanges
+            ) {
+              // Do not silently reload over unsaved edits when another window changes the file
+              // extension across `.dsnb` <-> `.ds`; let conflict handling keep those edits safe.
+              continue;
+            }
+            remappedTabIds.add(tab.id);
+            const existingOp = exactByOldPath.get(exact.renamedFrom);
+            if (existingOp) {
+              if (isKindChange) {
+                existingOp.cancelTabIds.push(tab.id);
+              }
+            } else {
+              const name = basenamePosix(exact.path);
+              const op = {
+                oldPath: exact.renamedFrom,
+                entry: {
+                  name,
+                  path: exact.path,
+                  kind: nextEntryKind,
+                  isHidden: isHiddenName(name),
+                  ...(exact.version !== undefined
+                    ? { version: exact.version }
+                    : {}),
+                },
+                cancelTabIds: isKindChange ? [tab.id] : [],
+              };
+              exactByOldPath.set(exact.renamedFrom, op);
+              exactRenames.push(op);
+            }
+          }
+
+          for (const op of exactRenames) {
+            for (const cancelId of op.cancelTabIds) {
+              callbacksRef.current.cancelTabRuns?.(cancelId);
+            }
+            retarget(op.oldPath, op.entry);
+          }
+
+          // Pass 2: Ancestor folder renames for any remaining open tabs under a renamed folder
+          // (e.g. large folder renames collapsed to `rescan: true` with top-level folder provenance,
+          // or non-editable clutter text tabs inside a renamed folder).
+          const folderRenamesToApply = new Map<
+            string,
+            WorkspaceFileChange & { readonly renamedFrom: string }
+          >();
+          for (const tab of [...tabsRef.current]) {
+            if (
+              !tab.path ||
+              remappedTabIds.has(tab.id) ||
+              renamingTabIdsRef?.current.has(tab.id)
+            ) {
+              continue;
+            }
+            let bestMatch:
+              | (WorkspaceFileChange & { readonly renamedFrom: string })
+              | undefined;
+            for (const candidate of renameByOldPath.values()) {
+              if (tab.path.startsWith(`${candidate.renamedFrom}/`)) {
+                if (
+                  !bestMatch ||
+                  candidate.renamedFrom.length > bestMatch.renamedFrom.length
+                ) {
+                  bestMatch = candidate;
+                }
+              }
+            }
+            if (bestMatch) {
+              remappedTabIds.add(tab.id);
+              folderRemappedTabIds.add(tab.id);
+              folderRenamesToApply.set(bestMatch.renamedFrom, bestMatch);
+            }
+          }
+
+          for (const folderChange of folderRenamesToApply.values()) {
+            const name = basenamePosix(folderChange.path);
+            retarget(folderChange.renamedFrom, {
+              name,
+              path: folderChange.path,
+              kind: "directory",
+              isHidden: isHiddenName(name),
+            });
+          }
+        }
+      }
+
       if (ev.rescan) {
+        if (ev.changes.length > 0) {
+          callbacksRef.current.remapExpandedDirsForChanges?.(ev.changes);
+        }
         void callbacksRef.current.scanWorkspaceTree();
         // Verify every open disk-backed tab's on-disk version after a watcher overflow/reconnect.
         for (const tab of tabsRef.current) {
@@ -192,7 +404,12 @@ export function useWorkspaceSync({
             continue;
           }
           if (tab.readOnly) {
-            if (!renamingTabIdsRef?.current.has(tab.id)) {
+            // Skip duplicate fetch for read-only text tabs whose ancestor-folder retarget above
+            // already triggered `syncReadOnlyTabFromDisk`.
+            if (
+              !renamingTabIdsRef?.current.has(tab.id) &&
+              !(tab.kind === "text" && folderRemappedTabIds.has(tab.id))
+            ) {
               void callbacksRef.current.syncReadOnlyTabFromDisk?.(
                 tab.id,
                 tab.path,
@@ -288,6 +505,9 @@ export function useWorkspaceSync({
           continue;
         }
         openPaths.add(tab.path);
+        if (remappedTabIds.has(tab.id)) {
+          continue;
+        }
         const match =
           changeByPath.get(tab.path) ??
           ev.changes.find(

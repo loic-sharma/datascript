@@ -337,12 +337,15 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     scanWorkspaceTree: tree.scanWorkspaceTree,
     refreshDirs: tree.refreshDirs,
     refreshDirsForChanges: tree.refreshDirsForChanges,
+    remapExpandedDirsForChanges: tree.remapExpandedDirsForChanges,
     triggerImmediateCheck: liveCheck.triggerImmediateCheck,
     hasInitialScanCompleted: tree.hasInitialScanCompleted,
     getInitialScanListedDirs: tree.getInitialScanListedDirs,
     onInitialScanFinish: tree.onInitialScanFinish,
     syncReadOnlyTabFromDisk: tabsState.syncReadOnlyTabFromDisk,
     markReadOnlyTabRemoved: tabsState.markReadOnlyTabRemoved,
+    retargetTabsForRename: tabsState.retargetTabsForRename,
+    cancelTabRuns: execution.cancelTabRuns,
     onWorkspaceChanged: inspector.handleWorkspaceChanged,
   });
 

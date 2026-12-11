@@ -8,7 +8,9 @@ import {
   type FileEntry,
   type SubscribeWorkspaceOptions,
   type WorkspaceEvent,
+  type WriteResult,
 } from "../../runtime/index.ts";
+import { useOpenTabs } from "../useOpenTabs.ts";
 import { useWorkspaceSync } from "../useWorkspaceSync.ts";
 import { useWorkspaceTree } from "../useWorkspaceTree.ts";
 import type { OpenTab } from "../types.ts";
@@ -846,5 +848,848 @@ describe("useWorkspaceSync — rescan during rename vs real deletion (M4-16)", (
       { ignoreTransientErrors: true, allowWritable: true },
     );
     queue.dispose();
+  });
+});
+
+describe("useWorkspaceSync — cross-window rename provenance (M4-37)", () => {
+  it("remaps open clean and dirty file tabs and save queue targets without flagging them as deleted", async () => {
+    let capturedOnEvent: ((ev: WorkspaceEvent) => void) | undefined;
+    const writeFile = vi.fn(
+      async (): Promise<WriteResult> => ({ version: "v2" }),
+    );
+    const readFile = vi.fn(async (path: string): Promise<FileDocument> => {
+      if (path === "sales.dsnb") {
+        return {
+          kind: "notebook",
+          path,
+          version: "v1",
+          cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        };
+      }
+      return {
+        kind: "script",
+        path,
+        version: "v10",
+        text: "let x = 1;\n",
+      };
+    });
+    const runtime = createMockRuntime({
+      readFile,
+      writeFile,
+      subscribeWorkspace: (onEvent) => {
+        capturedOnEvent = onEvent;
+        return () => {};
+      },
+    });
+    const triggerImmediateCheck = vi.fn();
+
+    const { result } = renderHook(() => {
+      const tabsState = useOpenTabs({ runtime, showToast: vi.fn() });
+      useWorkspaceSync({
+        runtime,
+        enabled: true,
+        tabsRef: tabsState.tabsRef,
+        activeTabIdRef: tabsState.activeTabIdRef,
+        saveQueues: tabsState.saveQueues,
+        scanWorkspaceTree: vi.fn(async () => {}),
+        refreshDirsForChanges: vi.fn(async () => {}),
+        triggerImmediateCheck,
+        retargetTabsForRename: tabsState.retargetTabsForRename,
+      });
+      return tabsState;
+    });
+
+    // Open both a clean script tab and a notebook tab, then make the notebook tab dirty.
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "query.ds",
+        path: "query.ds",
+        kind: "script",
+        isHidden: false,
+      });
+      result.current.handleOpenFile({
+        name: "sales.dsnb",
+        path: "sales.dsnb",
+        kind: "notebook",
+        isHidden: false,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const salesTab = result.current.tabs.find((t) => t.path === "sales.dsnb")!;
+    const queryTab = result.current.tabs.find((t) => t.path === "query.ds")!;
+    act(() => {
+      result.current.handleCellChange(
+        salesTab.id,
+        salesTab.cells[0]!.id,
+        "from 'orders.csv' | take 5",
+      );
+    });
+    expect(
+      result.current.saveQueues.get(salesTab.id)?.getState().hasUnsavedChanges,
+    ).toBe(true);
+
+    // Another window renames `sales.dsnb` -> `revenue.dsnb` (unchanged disk version `v1`).
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [
+          {
+            path: "revenue.dsnb",
+            kind: "created",
+            version: "v1",
+            renamedFrom: "sales.dsnb",
+          },
+          { path: "sales.dsnb", kind: "removed" },
+        ],
+      });
+    });
+
+    const renamedSales = result.current.tabs.find((t) => t.id === salesTab.id)!;
+    expect(renamedSales.path).toBe("revenue.dsnb");
+    expect(renamedSales.title).toBe("revenue.dsnb");
+    expect(renamedSales.saveState?.path).toBe("revenue.dsnb");
+    expect(renamedSales.saveState?.status).toBe("pending");
+    expect(renamedSales.saveState?.hasUnsavedChanges).toBe(true);
+    expect(renamedSales.saveState?.version).toBe("v1");
+
+    // Flushing the dirty tab writes directly to the new path with preserved `expectedVersion`.
+    await act(async () => {
+      await result.current.saveQueues.get(salesTab.id)?.flush();
+    });
+    expect(writeFile).toHaveBeenCalledWith(
+      "revenue.dsnb",
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv' | take 5" }],
+      },
+      "v1",
+    );
+    expect(
+      result.current.saveQueues.get(salesTab.id)?.getState().status,
+    ).toBe("idle");
+
+    // Another window renames the clean script `query.ds` -> `analysis.ds` with unchanged version.
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [
+          {
+            path: "analysis.ds",
+            kind: "created",
+            version: "v10",
+            renamedFrom: "query.ds",
+          },
+          { path: "query.ds", kind: "removed" },
+        ],
+      });
+    });
+
+    const renamedQuery = result.current.tabs.find((t) => t.id === queryTab.id)!;
+    expect(renamedQuery.path).toBe("analysis.ds");
+    expect(renamedQuery.title).toBe("analysis.ds");
+    expect(renamedQuery.saveState?.path).toBe("analysis.ds");
+    expect(renamedQuery.saveState?.status).toBe("idle");
+    expect(renamedQuery.saveState?.version).toBe("v10");
+    // Renames re-trigger live checking so relative source paths re-resolve against the new directory.
+    expect(triggerImmediateCheck).toHaveBeenCalledTimes(2);
+  });
+
+  it("remaps open tabs inside a renamed folder, preserves dirty state, and remaps expanded tree folders", async () => {
+    let capturedOnEvent: ((ev: WorkspaceEvent) => void) | undefined;
+    const writeFile = vi.fn(
+      async (): Promise<WriteResult> => ({ version: "v2" }),
+    );
+    const readFile = vi.fn(async (path: string): Promise<FileDocument> => {
+      if (path.endsWith(".dsnb")) {
+        return {
+          kind: "notebook",
+          path,
+          version: "v1",
+          cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        };
+      }
+      if (path.endsWith(".ds")) {
+        return {
+          kind: "script",
+          path,
+          version: "v5",
+          text: "print 1\n",
+        };
+      }
+      return {
+        kind: "text",
+        path,
+        version: "v9",
+        text: "[.ShellClassInfo]\n",
+        readOnly: true,
+        readOnlyReason: "hiddenPath",
+      };
+    });
+    const listFiles = vi.fn(async (dir = ""): Promise<FileEntry[]> => {
+      if (dir === "") {
+        return [
+          {
+            name: "archive_reports",
+            path: "archive_reports",
+            kind: "directory",
+            isHidden: false,
+          },
+        ];
+      }
+      if (dir === "reports") {
+        return [
+          {
+            name: "sub",
+            path: "reports/sub",
+            kind: "directory",
+            isHidden: false,
+          },
+          {
+            name: "sales.dsnb",
+            path: "reports/sales.dsnb",
+            kind: "notebook",
+            isHidden: false,
+          },
+        ];
+      }
+      if (dir === "archive_reports") {
+        return [
+          {
+            name: "sub",
+            path: "archive_reports/sub",
+            kind: "directory",
+            isHidden: false,
+          },
+          {
+            name: "sales.dsnb",
+            path: "archive_reports/sales.dsnb",
+            kind: "notebook",
+            isHidden: false,
+          },
+        ];
+      }
+      if (dir === "archive_reports/sub") {
+        return [
+          {
+            name: "q1.ds",
+            path: "archive_reports/sub/q1.ds",
+            kind: "script",
+            isHidden: false,
+          },
+        ];
+      }
+      return [];
+    });
+
+    const runtime = createMockRuntime({
+      readFile,
+      writeFile,
+      listFiles,
+      subscribeWorkspace: (onEvent) => {
+        capturedOnEvent = onEvent;
+        return () => {};
+      },
+    });
+
+    const { result } = renderHook(() => {
+      const tree = useWorkspaceTree({ runtime, showToast: vi.fn() });
+      const tabsState = useOpenTabs({ runtime, showToast: vi.fn() });
+      useWorkspaceSync({
+        runtime,
+        enabled: true,
+        tabsRef: tabsState.tabsRef,
+        activeTabIdRef: tabsState.activeTabIdRef,
+        saveQueues: tabsState.saveQueues,
+        scanWorkspaceTree: tree.scanWorkspaceTree,
+        refreshDirsForChanges: tree.refreshDirsForChanges,
+        triggerImmediateCheck: vi.fn(),
+        syncReadOnlyTabFromDisk: tabsState.syncReadOnlyTabFromDisk,
+        markReadOnlyTabRemoved: tabsState.markReadOnlyTabRemoved,
+        retargetTabsForRename: tabsState.retargetTabsForRename,
+      });
+      return { tree, tabsState };
+    });
+
+    // Expand `reports` in the tree and open a notebook, a dirty nested script, and a read-only clutter text tab.
+    await act(async () => {
+      await result.current.tree.handleToggleDir("reports");
+      result.current.tabsState.handleOpenFile({
+        name: "sales.dsnb",
+        path: "reports/sales.dsnb",
+        kind: "notebook",
+        isHidden: false,
+      });
+      result.current.tabsState.handleOpenFile({
+        name: "q1.ds",
+        path: "reports/sub/q1.ds",
+        kind: "script",
+        isHidden: false,
+      });
+      result.current.tabsState.handleOpenFile({
+        name: "desktop.ini",
+        path: "reports/desktop.ini",
+        kind: "text",
+        isHidden: true,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.tree.expandedDirs.has("reports")).toBe(true);
+    const salesTab = result.current.tabsState.tabs.find(
+      (t) => t.path === "reports/sales.dsnb",
+    )!;
+    const scriptTab = result.current.tabsState.tabs.find(
+      (t) => t.path === "reports/sub/q1.ds",
+    )!;
+    const clutterTab = result.current.tabsState.tabs.find(
+      (t) => t.path === "reports/desktop.ini",
+    )!;
+
+    // Make the nested script dirty.
+    act(() => {
+      result.current.tabsState.handleScriptChange(scriptTab.id, "print 2\n");
+    });
+    expect(
+      result.current.tabsState.saveQueues.get(scriptTab.id)?.getState()
+        .hasUnsavedChanges,
+    ).toBe(true);
+
+    // Another window renames `reports` -> `archive_reports`.
+    await act(async () => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [
+          {
+            path: "archive_reports",
+            kind: "created",
+            renamedFrom: "reports",
+          },
+          {
+            path: "archive_reports/sales.dsnb",
+            kind: "created",
+            version: "v1",
+            renamedFrom: "reports/sales.dsnb",
+          },
+          {
+            path: "archive_reports/sub",
+            kind: "created",
+            renamedFrom: "reports/sub",
+          },
+          {
+            path: "archive_reports/sub/q1.ds",
+            kind: "created",
+            version: "v5",
+            renamedFrom: "reports/sub/q1.ds",
+          },
+          { path: "reports", kind: "removed" },
+          { path: "reports/sales.dsnb", kind: "removed" },
+          { path: "reports/sub", kind: "removed" },
+          { path: "reports/sub/q1.ds", kind: "removed" },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const nextSales = result.current.tabsState.tabs.find(
+      (t) => t.id === salesTab.id,
+    )!;
+    const nextScript = result.current.tabsState.tabs.find(
+      (t) => t.id === scriptTab.id,
+    )!;
+    const nextClutter = result.current.tabsState.tabs.find(
+      (t) => t.id === clutterTab.id,
+    )!;
+
+    expect(nextSales.path).toBe("archive_reports/sales.dsnb");
+    expect(nextSales.saveState?.path).toBe("archive_reports/sales.dsnb");
+    expect(nextSales.saveState?.status).toBe("idle");
+
+    expect(nextScript.path).toBe("archive_reports/sub/q1.ds");
+    expect(nextScript.saveState?.path).toBe("archive_reports/sub/q1.ds");
+    expect(nextScript.saveState?.status).toBe("pending");
+    expect(nextScript.saveState?.hasUnsavedChanges).toBe(true);
+
+    // Read-only clutter text tab (not emitted as a per-file change) remapped via ancestor folder!
+    expect(nextClutter.path).toBe("archive_reports/desktop.ini");
+    expect(nextClutter.loadError).toBeNull();
+
+    // Expanded folder in the File Explorer remapped from `reports` -> `archive_reports`.
+    expect(result.current.tree.expandedDirs.has("reports")).toBe(false);
+    expect(result.current.tree.expandedDirs.has("archive_reports")).toBe(true);
+    expect(
+      result.current.tree.entriesByDir["archive_reports"]?.map((e) => e.path),
+    ).toEqual(["archive_reports/sub", "archive_reports/sales.dsnb"]);
+
+    // Saving the dirty nested script targets the new path cleanly.
+    await act(async () => {
+      await result.current.tabsState.saveQueues.get(scriptTab.id)?.flush();
+    });
+    expect(writeFile).toHaveBeenCalledWith(
+      "archive_reports/sub/q1.ds",
+      { text: "print 2\n" },
+      "v5",
+    );
+  });
+
+  it("remaps open tabs and expanded folders before rescanning on a large folder rename (rescan: true with top-level provenance)", async () => {
+    let capturedOnEvent: ((ev: WorkspaceEvent) => void) | undefined;
+    const writeFile = vi.fn(
+      async (): Promise<WriteResult> => ({ version: "v11" }),
+    );
+    const readFile = vi.fn(async (path: string): Promise<FileDocument> => {
+      if (path === "old_big/sales.dsnb") {
+        return {
+          kind: "notebook",
+          path,
+          version: "v1",
+          cells: [{ kind: "datascript", text: "print 1" }],
+        };
+      }
+      if (path === "old_big/sub/dirty.ds") {
+        return {
+          kind: "script",
+          path,
+          version: "v10",
+          text: "print 10\n",
+        };
+      }
+      if (path === "old_big/stale.dsnb") {
+        return {
+          kind: "notebook",
+          path,
+          version: "v1",
+          cells: [{ kind: "datascript", text: "print 2" }],
+        };
+      }
+      if (path === "old_big/desktop.ini") {
+        return {
+          kind: "text",
+          path,
+          version: "v9",
+          text: "[.ShellClassInfo]\n",
+          readOnly: true,
+          readOnlyReason: "hiddenPath",
+        };
+      }
+      throw new RuntimeError("not_found", `${path} not found`);
+    });
+    const listCalls: string[] = [];
+    let renamedOnDisk = false;
+    const listFiles = vi.fn(async (dir = ""): Promise<FileEntry[]> => {
+      listCalls.push(dir);
+      if (!renamedOnDisk) {
+        if (dir === "") {
+          return [
+            {
+              name: "old_big",
+              path: "old_big",
+              kind: "directory",
+              isHidden: false,
+            },
+          ];
+        }
+        if (dir === "old_big") {
+          return [
+            {
+              name: "sub",
+              path: "old_big/sub",
+              kind: "directory",
+              isHidden: false,
+            },
+            {
+              name: "sales.dsnb",
+              path: "old_big/sales.dsnb",
+              kind: "notebook",
+              isHidden: false,
+            },
+          ];
+        }
+        if (dir === "old_big/sub") {
+          return [
+            {
+              name: "dirty.ds",
+              path: "old_big/sub/dirty.ds",
+              kind: "script",
+              isHidden: false,
+            },
+          ];
+        }
+        return [];
+      }
+      if (dir === "") {
+        return [
+          {
+            name: "new_big",
+            path: "new_big",
+            kind: "directory",
+            isHidden: false,
+          },
+        ];
+      }
+      if (dir === "new_big") {
+        return [
+          {
+            name: "sub",
+            path: "new_big/sub",
+            kind: "directory",
+            isHidden: false,
+          },
+          {
+            name: "sales.dsnb",
+            path: "new_big/sales.dsnb",
+            kind: "notebook",
+            isHidden: false,
+          },
+        ];
+      }
+      if (dir === "new_big/sub") {
+        return [
+          {
+            name: "dirty.ds",
+            path: "new_big/sub/dirty.ds",
+            kind: "script",
+            isHidden: false,
+          },
+        ];
+      }
+      throw new RuntimeError("not_found", `${dir} not found`);
+    });
+    const runtime = createMockRuntime({
+      readFile,
+      writeFile,
+      listFiles,
+      subscribeWorkspace: (onEvent) => {
+        capturedOnEvent = onEvent;
+        return () => {};
+      },
+    });
+
+    const { result } = renderHook(() => {
+      const tree = useWorkspaceTree({ runtime, showToast: vi.fn() });
+      const tabsState = useOpenTabs({ runtime, showToast: vi.fn() });
+      useWorkspaceSync({
+        runtime,
+        enabled: true,
+        tabsRef: tabsState.tabsRef,
+        activeTabIdRef: tabsState.activeTabIdRef,
+        saveQueues: tabsState.saveQueues,
+        scanWorkspaceTree: tree.scanWorkspaceTree,
+        refreshDirsForChanges: tree.refreshDirsForChanges,
+        remapExpandedDirsForChanges: tree.remapExpandedDirsForChanges,
+        triggerImmediateCheck: vi.fn(),
+        syncReadOnlyTabFromDisk: tabsState.syncReadOnlyTabFromDisk,
+        markReadOnlyTabRemoved: tabsState.markReadOnlyTabRemoved,
+        retargetTabsForRename: tabsState.retargetTabsForRename,
+      });
+      return { tree, tabsState };
+    });
+
+    await act(async () => {
+      await result.current.tree.handleToggleDir("old_big");
+      await result.current.tree.handleToggleDir("old_big/sub");
+      result.current.tabsState.handleOpenFile({
+        name: "sales.dsnb",
+        path: "old_big/sales.dsnb",
+        kind: "notebook",
+        isHidden: false,
+      });
+      result.current.tabsState.handleOpenFile({
+        name: "dirty.ds",
+        path: "old_big/sub/dirty.ds",
+        kind: "script",
+        isHidden: false,
+      });
+      result.current.tabsState.handleOpenFile({
+        name: "stale.dsnb",
+        path: "old_big/stale.dsnb",
+        kind: "notebook",
+        isHidden: false,
+      });
+      result.current.tabsState.handleOpenFile({
+        name: "desktop.ini",
+        path: "old_big/desktop.ini",
+        kind: "text",
+        isHidden: true,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const dirtyTab = result.current.tabsState.tabs.find(
+      (t) => t.path === "old_big/sub/dirty.ds",
+    )!;
+    act(() => {
+      result.current.tabsState.handleScriptChange(dirtyTab.id, "print 11\n");
+    });
+
+    expect(result.current.tree.expandedDirs.has("old_big")).toBe(true);
+    expect(result.current.tree.expandedDirs.has("old_big/sub")).toBe(true);
+
+    readFile.mockClear();
+    listCalls.length = 0;
+    renamedOnDisk = true;
+    // Simulate `old_big` no longer existing on disk after the large folder rename (`stale.dsnb`
+    // also diverged to `v2` on disk).
+    readFile.mockImplementation(async (path: string) => {
+      if (path === "new_big/sales.dsnb") {
+        return {
+          kind: "notebook",
+          path,
+          version: "v1",
+          cells: [{ kind: "datascript", text: "print 1" }],
+        };
+      }
+      if (path === "new_big/sub/dirty.ds") {
+        return {
+          kind: "script",
+          path,
+          version: "v10",
+          text: "print 10\n",
+        };
+      }
+      if (path === "new_big/stale.dsnb") {
+        return {
+          kind: "notebook",
+          path,
+          version: "v2",
+          cells: [{ kind: "datascript", text: "print 200" }],
+        };
+      }
+      if (path === "new_big/desktop.ini") {
+        return {
+          kind: "text",
+          path,
+          version: "v9",
+          text: "[.ShellClassInfo]\n",
+          readOnly: true,
+          readOnlyReason: "hiddenPath",
+        };
+      }
+      throw new RuntimeError("not_found", `${path} not found`);
+    });
+
+    await act(async () => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        rescan: true,
+        changes: [
+          { path: "new_big", kind: "created", renamedFrom: "old_big" },
+          { path: "old_big", kind: "removed" },
+        ],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    // Expanded dirs remapped BEFORE `scanWorkspaceTree()` ran, so `old_big` is never queried.
+    expect(result.current.tree.expandedDirs.has("old_big")).toBe(false);
+    expect(result.current.tree.expandedDirs.has("old_big/sub")).toBe(false);
+    expect(result.current.tree.expandedDirs.has("new_big")).toBe(true);
+    expect(result.current.tree.expandedDirs.has("new_big/sub")).toBe(true);
+    expect(listCalls).not.toContain("old_big");
+    expect(listCalls).not.toContain("old_big/sub");
+    expect(listCalls).toContain("new_big");
+    expect(listCalls).toContain("new_big/sub");
+
+    // Clean, dirty, diverged, and read-only tabs all remapped to `new_big/...` without stale reads.
+    expect(readFile).toHaveBeenCalledWith("new_big/sales.dsnb");
+    expect(readFile).toHaveBeenCalledWith("new_big/sub/dirty.ds");
+    expect(readFile).toHaveBeenCalledWith("new_big/stale.dsnb");
+    // Read-only text tab fetched only once (from directory retarget, not duplicated by rescan).
+    expect(
+      readFile.mock.calls.filter(([p]) => p === "new_big/desktop.ini"),
+    ).toHaveLength(1);
+    expect(
+      readFile.mock.calls.some(([p]) => p.startsWith("old_big/")),
+    ).toBe(false);
+
+    const cleanTab = result.current.tabsState.tabs.find(
+      (t) => t.path === "new_big/sales.dsnb",
+    )!;
+    expect(cleanTab.saveState?.path).toBe("new_big/sales.dsnb");
+    expect(cleanTab.saveState?.status).toBe("idle");
+
+    const nextDirty = result.current.tabsState.tabs.find(
+      (t) => t.id === dirtyTab.id,
+    )!;
+    expect(nextDirty.path).toBe("new_big/sub/dirty.ds");
+    expect(nextDirty.saveState?.path).toBe("new_big/sub/dirty.ds");
+    expect(nextDirty.saveState?.status).toBe("pending");
+    expect(nextDirty.saveState?.hasUnsavedChanges).toBe(true);
+
+    const staleTab = result.current.tabsState.tabs.find(
+      (t) => t.path === "new_big/stale.dsnb",
+    )!;
+    expect(staleTab.saveState?.path).toBe("new_big/stale.dsnb");
+    expect(staleTab.saveState?.status).toBe("conflict");
+
+    const readOnlyTab = result.current.tabsState.tabs.find(
+      (t) => t.path === "new_big/desktop.ini",
+    )!;
+    expect(readOnlyTab.loadError).toBeNull();
+
+    // Flushing the dirty tab writes to the remapped path with preserved version.
+    await act(async () => {
+      await result.current.tabsState.saveQueues.get(dirtyTab.id)?.flush();
+    });
+    expect(writeFile).toHaveBeenCalledWith(
+      "new_big/sub/dirty.ds",
+      { text: "print 11\n" },
+      "v10",
+    );
+  });
+
+  it("surfaces a conflict at the new path when disk version diverged, and handles kind-changing renames safely", async () => {
+    let capturedOnEvent: ((ev: WorkspaceEvent) => void) | undefined;
+    const readFile = vi.fn(async (path: string): Promise<FileDocument> => {
+      if (path.endsWith(".ds")) {
+        return {
+          kind: "script",
+          path,
+          version: "v2",
+          text: "print 1\n",
+        };
+      }
+      return {
+        kind: "notebook",
+        path,
+        version: "v1",
+        cells: [{ kind: "datascript", text: "print 1" }],
+      };
+    });
+    const runtime = createMockRuntime({
+      readFile,
+      subscribeWorkspace: (onEvent) => {
+        capturedOnEvent = onEvent;
+        return () => {};
+      },
+    });
+    const cancelTabRuns = vi.fn();
+
+    const { result } = renderHook(() => {
+      const tabsState = useOpenTabs({ runtime, showToast: vi.fn() });
+      useWorkspaceSync({
+        runtime,
+        enabled: true,
+        tabsRef: tabsState.tabsRef,
+        activeTabIdRef: tabsState.activeTabIdRef,
+        saveQueues: tabsState.saveQueues,
+        scanWorkspaceTree: vi.fn(async () => {}),
+        refreshDirsForChanges: vi.fn(async () => {}),
+        triggerImmediateCheck: vi.fn(),
+        retargetTabsForRename: tabsState.retargetTabsForRename,
+        cancelTabRuns,
+      });
+      return tabsState;
+    });
+
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "stale.dsnb",
+        path: "stale.dsnb",
+        kind: "notebook",
+        isHidden: false,
+      });
+      result.current.handleOpenFile({
+        name: "clean_convert.dsnb",
+        path: "clean_convert.dsnb",
+        kind: "notebook",
+        isHidden: false,
+      });
+      result.current.handleOpenFile({
+        name: "dirty_convert.dsnb",
+        path: "dirty_convert.dsnb",
+        kind: "notebook",
+        isHidden: false,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const staleTab = result.current.tabs.find((t) => t.path === "stale.dsnb")!;
+    const cleanConvertTab = result.current.tabs.find(
+      (t) => t.path === "clean_convert.dsnb",
+    )!;
+    const dirtyConvertTab = result.current.tabs.find(
+      (t) => t.path === "dirty_convert.dsnb",
+    )!;
+
+    // Make `dirty_convert.dsnb` dirty before another window converts it to `.ds`.
+    act(() => {
+      result.current.handleCellChange(
+        dirtyConvertTab.id,
+        dirtyConvertTab.cells[0]!.id,
+        "print 999",
+      );
+    });
+
+    // 1. Diverged version rename (`v2 !== v1`): remaps to new path AND enters conflict there.
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [
+          {
+            path: "renamed_stale.dsnb",
+            kind: "created",
+            version: "v2",
+            renamedFrom: "stale.dsnb",
+          },
+          { path: "stale.dsnb", kind: "removed" },
+        ],
+      });
+    });
+    const nextStale = result.current.tabs.find((t) => t.id === staleTab.id)!;
+    expect(nextStale.path).toBe("renamed_stale.dsnb");
+    expect(nextStale.saveState?.path).toBe("renamed_stale.dsnb");
+    expect(nextStale.saveState?.status).toBe("conflict");
+
+    // 2. Clean `.dsnb` -> `.ds` rename: cancels runs and reloads cleanly as script.
+    await act(async () => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [
+          {
+            path: "clean_convert.ds",
+            kind: "created",
+            version: "v2",
+            renamedFrom: "clean_convert.dsnb",
+          },
+          { path: "clean_convert.dsnb", kind: "removed" },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(cancelTabRuns).toHaveBeenCalledWith(cleanConvertTab.id);
+    const nextClean = result.current.tabs.find(
+      (t) => t.id === cleanConvertTab.id,
+    )!;
+    expect(nextClean.kind).toBe("script");
+    expect(nextClean.path).toBe("clean_convert.ds");
+    expect(nextClean.saveState?.status).toBe("idle");
+
+    // 3. Dirty `.dsnb` -> `.ds` rename: preserves unsaved edits in conflict instead of silently discarding them.
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [
+          {
+            path: "dirty_convert.ds",
+            kind: "created",
+            version: "v2",
+            renamedFrom: "dirty_convert.dsnb",
+          },
+          { path: "dirty_convert.dsnb", kind: "removed" },
+        ],
+      });
+    });
+    const nextDirty = result.current.tabs.find(
+      (t) => t.id === dirtyConvertTab.id,
+    )!;
+    expect(nextDirty.kind).toBe("notebook");
+    expect(nextDirty.cells[0]?.text).toBe("print 999");
+    expect(nextDirty.saveState?.status).toBe("conflict");
   });
 });

@@ -952,11 +952,20 @@ mod tests {
     #[test]
     fn workspace_changed_message_serializes_as_tagged_camel_case_json() {
         let msg = WsServerMessage::WorkspaceChanged(WorkspaceChangedEvent {
-            changes: vec![WorkspaceFileChange {
-                path: "notebooks/sales.dsnb".into(),
-                kind: FileChangeKind::Modified,
-                version: Some("v1:1.0:abc".into()),
-            }],
+            changes: vec![
+                WorkspaceFileChange {
+                    path: "notebooks/revenue.dsnb".into(),
+                    kind: FileChangeKind::Created,
+                    version: Some("v1:1.0:def".into()),
+                    renamed_from: Some("notebooks/draft.dsnb".into()),
+                },
+                WorkspaceFileChange {
+                    path: "notebooks/sales.dsnb".into(),
+                    kind: FileChangeKind::Modified,
+                    version: Some("v1:1.0:abc".into()),
+                    renamed_from: None,
+                },
+            ],
             rescan: false,
         });
         let value = serde_json::to_value(&msg).unwrap();
@@ -965,6 +974,12 @@ mod tests {
             serde_json::json!({
                 "type": "workspaceChanged",
                 "changes": [
+                    {
+                        "path": "notebooks/revenue.dsnb",
+                        "kind": "created",
+                        "version": "v1:1.0:def",
+                        "renamedFrom": "notebooks/draft.dsnb"
+                    },
                     {
                         "path": "notebooks/sales.dsnb",
                         "kind": "modified",
