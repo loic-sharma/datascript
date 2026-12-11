@@ -306,6 +306,13 @@ export function useCellExecution({
   // Tracks the last `(path, loadSeq)` hydrated from local output cache per tab so normal edits
   // never re-trigger cache hydration while initial opens and disk reloads hydrate once (M4-07).
   const hydratedLoadKeyByTabRef = useRef<Map<string, string>>(new Map());
+  // Tracks the last loaded `(scriptEditorId, loadSeq)` per single-editor tab so reloading a `.ds`
+  // script from disk prunes its stale `SCRIPT_OUTPUT_KEY` output before re-hydrating from cache.
+  const lastScriptLoadKeyByTabRef = useRef<Map<string, string>>(new Map());
+  // Monotonic clear generations guarding against an in-flight `lookupCachedOutputs` resurrecting
+  // outputs cleared by "Clear Local Output Cache" or `clearCellOutput`.
+  const cacheClearGenRef = useRef(0);
+  const cellClearGenRef = useRef<Map<string, number>>(new Map());
   const cachedRunSeqRef = useRef(0);
   const outputsByTabIdRef = useRef(outputsByTabId);
   outputsByTabIdRef.current = outputsByTabId;
@@ -334,14 +341,49 @@ export function useCellExecution({
     [],
   );
 
-  // Prune outputs & cancel active runs for closed tabs or deleted cells.
+  // Prune outputs & cancel active runs for closed tabs, deleted cells, or reloaded `.ds` scripts.
   useEffect(() => {
     const openTabMap = new Map<string, OpenTab>();
     for (const t of tabs) {
       openTabMap.set(t.id, t);
     }
 
-    // Cancel runs belonging to closed tabs or deleted cells.
+    // Detect single-editor `.ds` script tabs that reloaded from disk (`scriptEditorId`/`loadSeq`
+    // changed) so their `SCRIPT_OUTPUT_KEY` output is pruned just like freshly minted notebook
+    // `cell.id`s.
+    const reloadedScriptTabIds = new Set<string>();
+    for (const tabId of [...lastScriptLoadKeyByTabRef.current.keys()]) {
+      const tab = openTabMap.get(tabId);
+      if (!tab || !isDataScriptSingleEditorTab(tab)) {
+        lastScriptLoadKeyByTabRef.current.delete(tabId);
+      }
+    }
+    for (const tab of tabs) {
+      if (
+        !isDataScriptSingleEditorTab(tab) ||
+        tab.loading ||
+        tab.loadError !== null
+      ) {
+        continue;
+      }
+      const nextKey = `${tab.scriptEditorId}\0${tab.loadSeq ?? 0}`;
+      const prevKey = lastScriptLoadKeyByTabRef.current.get(tab.id);
+      if (prevKey !== undefined && prevKey !== nextKey) {
+        reloadedScriptTabIds.add(tab.id);
+      }
+      lastScriptLoadKeyByTabRef.current.set(tab.id, nextKey);
+    }
+
+    // Prune per-cell clear generation entries for closed tabs.
+    for (const compoundKey of [...cellClearGenRef.current.keys()]) {
+      const sep = compoundKey.indexOf("\0");
+      const tabId = compoundKey.slice(0, sep);
+      if (!openTabMap.has(tabId)) {
+        cellClearGenRef.current.delete(compoundKey);
+      }
+    }
+
+    // Cancel runs belonging to closed tabs, deleted cells, or reloaded scripts.
     for (const [compoundKey, entry] of [...activeRunsRef.current.entries()]) {
       const sep = compoundKey.indexOf("\0");
       const tabId = compoundKey.slice(0, sep);
@@ -350,7 +392,7 @@ export function useCellExecution({
       const stillExists =
         tab !== undefined &&
         (targetKey === SCRIPT_OUTPUT_KEY
-          ? isDataScriptSingleEditorTab(tab)
+          ? isDataScriptSingleEditorTab(tab) && !reloadedScriptTabIds.has(tabId)
           : tab.cells.some((c) => c.id === targetKey));
       if (!stillExists) {
         activeRunsRef.current.delete(compoundKey);
@@ -372,7 +414,17 @@ export function useCellExecution({
           continue;
         }
         if (isDataScriptSingleEditorTab(tab)) {
-          next[tabId] = tabOutputs;
+          if (
+            reloadedScriptTabIds.has(tabId) &&
+            SCRIPT_OUTPUT_KEY in tabOutputs
+          ) {
+            changed = true;
+            const filtered = { ...tabOutputs };
+            delete filtered[SCRIPT_OUTPUT_KEY];
+            next[tabId] = filtered;
+          } else {
+            next[tabId] = tabOutputs;
+          }
           continue;
         }
         const validCellIds = new Set(tab.cells.map((c) => c.id));
@@ -450,11 +502,31 @@ export function useCellExecution({
       const tabId = tab.id;
       const tabPath = tab.path;
       const tabKind = tab.kind;
+      const clearGenAtStart = cacheClearGenRef.current;
+      const cellClearGenAtStart = new Map<string, number>();
+      if (tab.kind === "script") {
+        cellClearGenAtStart.set(
+          SCRIPT_OUTPUT_KEY,
+          cellClearGenRef.current.get(`${tabId}\0${SCRIPT_OUTPUT_KEY}`) ?? 0,
+        );
+      } else {
+        for (const c of tab.cells) {
+          if (c.kind === "datascript") {
+            cellClearGenAtStart.set(
+              c.id,
+              cellClearGenRef.current.get(`${tabId}\0${c.id}`) ?? 0,
+            );
+          }
+        }
+      }
 
       void lookupCachedOutputs
         .call(runtime, { path: tabPath, cells: lookupCells })
         .then((matches) => {
-          if (matches.length === 0) {
+          if (
+            matches.length === 0 ||
+            cacheClearGenRef.current !== clearGenAtStart
+          ) {
             return;
           }
           const latestTab = tabsRef.current.find((t) => t.id === tabId);
@@ -495,6 +567,14 @@ export function useCellExecution({
                 ? SCRIPT_OUTPUT_KEY
                 : latestTab.cells[cellIdx]?.id;
             if (!targetKey) {
+              continue;
+            }
+            const currentCellClearGen =
+              cellClearGenRef.current.get(`${tabId}\0${targetKey}`) ?? 0;
+            if (
+              currentCellClearGen !== (cellClearGenAtStart.get(targetKey) ?? 0)
+            ) {
+              // Cell output was explicitly cleared while the lookup was in flight.
               continue;
             }
 
@@ -1055,6 +1135,10 @@ export function useCellExecution({
       // Cancel only this cell's own active run (if any); do not abort a running batch on
       // another cell in the same tab.
       const compoundKey = `${tabId}\0${cellId}`;
+      cellClearGenRef.current.set(
+        compoundKey,
+        (cellClearGenRef.current.get(compoundKey) ?? 0) + 1,
+      );
       const entry = activeRunsRef.current.get(compoundKey);
       if (entry) {
         entry.handle.cancel();
@@ -1095,6 +1179,7 @@ export function useCellExecution({
   );
 
   const clearCachedOutputsInMemory = useCallback(() => {
+    cacheClearGenRef.current += 1;
     setOutputsByTabId((prev) => {
       let changed = false;
       const next: Record<string, Record<string, CellRunOutput>> = {};

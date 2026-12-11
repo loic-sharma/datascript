@@ -293,11 +293,19 @@ export function decodeCachedCellFrame(bytes: Uint8Array): {
     throw new Error("Unexpected trailing bytes in cached cell frame");
   }
 
-  for (const res of meta.results ?? []) {
-    const end = res.batchChunkStart + res.batchChunkCount;
-    if (res.batchChunkStart < 0 || res.batchChunkCount < 0 || end > chunks.length) {
+  if (!Array.isArray(meta.results)) {
+    throw new Error("Cached cell metadata `results` must be an array");
+  }
+  for (const res of meta.results) {
+    if (
+      !Number.isInteger(res.batchChunkStart) ||
+      !Number.isInteger(res.batchChunkCount) ||
+      res.batchChunkStart < 0 ||
+      res.batchChunkCount < 0 ||
+      res.batchChunkStart + res.batchChunkCount > chunks.length
+    ) {
       throw new Error(
-        `Result ${res.statementIndex} references out-of-range chunks ${res.batchChunkStart}..${end}`,
+        `Result ${res.statementIndex} references out-of-range chunks ${res.batchChunkStart}..${res.batchChunkStart + res.batchChunkCount}`,
       );
     }
   }
@@ -411,7 +419,7 @@ export function matchCellsToCachedEntries(
       (a, b) =>
         a.cellIndex - b.cellIndex ||
         b.accessSeq - a.accessSeq ||
-        a.entryId.localeCompare(b.entryId),
+        (a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0),
     );
 
     if (liveIndices.length === sortedCached.length) {

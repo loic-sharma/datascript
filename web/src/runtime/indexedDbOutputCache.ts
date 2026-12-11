@@ -156,10 +156,38 @@ export class IndexedDbOutputCache {
               });
             }
           };
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => resolve(null);
-          req.onblocked = () => resolve(null);
+          let settled = false;
+          req.onsuccess = () => {
+            const db = req.result;
+            if (settled) {
+              db.close();
+              return;
+            }
+            settled = true;
+            db.onversionchange = () => {
+              db.close();
+              this.dbPromise = null;
+            };
+            resolve(db);
+          };
+          req.onerror = () => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            this.dbPromise = null;
+            resolve(null);
+          };
+          req.onblocked = () => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            this.dbPromise = null;
+            resolve(null);
+          };
         } catch {
+          this.dbPromise = null;
           resolve(null);
         }
       });
@@ -169,9 +197,11 @@ export class IndexedDbOutputCache {
 
   private async readGlobalMaxAccessSeq(store: IDBObjectStore): Promise<number> {
     if (store.indexNames.contains(IDX_ACCESS_SEQ)) {
-      const cursor = await idbRequest(
-        store.index(IDX_ACCESS_SEQ).openCursor(null, "prev"),
-      );
+      const idx = store.index(IDX_ACCESS_SEQ);
+      const cursor: IDBCursor | null =
+        typeof idx.openKeyCursor === "function"
+          ? await idbRequest(idx.openKeyCursor(null, "prev"))
+          : await idbRequest(idx.openCursor(null, "prev"));
       const key = cursor?.key;
       return typeof key === "number" && Number.isFinite(key) ? key : 0;
     }

@@ -62,13 +62,14 @@ test.describe("M4-07 local output cache across ds ui restarts", () => {
       const cells1 = page.getByTestId("notebook-cell");
       await expect(cells1).toHaveCount(4);
 
-      const cachePuts: Promise<unknown>[] = [];
+      let cachePutCount = 0;
       page.on("response", (resp) => {
         if (
           resp.url().includes("/api/output-cache") &&
-          resp.request().method() === "PUT"
+          resp.request().method() === "PUT" &&
+          resp.status() === 200
         ) {
-          cachePuts.push(Promise.resolve(resp.status()));
+          cachePutCount += 1;
         }
       });
 
@@ -95,7 +96,7 @@ test.describe("M4-07 local output cache across ds ui restarts", () => {
 
       // Wait until all 3 PUT /api/output-cache requests have persisted to the OS cache dir.
       await expect
-        .poll(() => cachePuts.length, { timeout: 5_000 })
+        .poll(() => cachePutCount, { timeout: 5_000 })
         .toBeGreaterThanOrEqual(3);
 
       // Verify `.dsnb` on disk is byte-for-byte unchanged and no cache files exist in workspaceDir.

@@ -238,6 +238,7 @@ export class ServerRuntime implements Runtime {
   private inFlightExportRequests = 0;
   private readonly wsOpenWaiters = new Set<() => void>();
   private inFlightKeepaliveBytes = 0;
+  private outputCacheDisabledByInfo = false;
   private disposed = false;
 
   constructor(options: ServerRuntimeOptions = {}) {
@@ -267,6 +268,7 @@ export class ServerRuntime implements Runtime {
     const info = await this.requestJson<WorkspaceInfo>("/api/info", {
       method: "GET",
     });
+    this.outputCacheDisabledByInfo = info.capabilities.outputCache === false;
     this.currentCapabilities = {
       workspaceFiles: info.capabilities.workspaceFiles,
       streamingExport: info.capabilities.streamingExport,
@@ -504,7 +506,7 @@ export class ServerRuntime implements Runtime {
   }
 
   async putCachedOutput(entry: CachedOutputPutRequest): Promise<void> {
-    if (this.disposed) {
+    if (this.disposed || this.outputCacheDisabledByInfo) {
       return;
     }
     const frame = encodeCachedCellFrame(entry);
@@ -512,31 +514,44 @@ export class ServerRuntime implements Runtime {
       return;
     }
     const body = new Uint8Array(frame);
-    await this.requestRaw("/api/output-cache", {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/octet-stream",
-        Accept: "application/json",
+    await this.requestRaw(
+      "/api/output-cache",
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          Accept: "application/json",
+        },
+        body,
       },
-      body,
-    });
+      async (response) => {
+        await response.body?.cancel().catch(() => {});
+      },
+    );
   }
 
   async lookupCachedOutputs(
     req: CachedOutputLookupRequest,
   ): Promise<CachedOutputMatch[]> {
-    if (this.disposed || req.cells.length === 0) {
+    if (
+      this.disposed ||
+      this.outputCacheDisabledByInfo ||
+      req.cells.length === 0
+    ) {
       return [];
     }
-    const response = await this.requestRaw("/api/output-cache/lookup", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/octet-stream",
+    const buf = await this.requestRaw(
+      "/api/output-cache/lookup",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/octet-stream",
+        },
+        body: JSON.stringify(req),
       },
-      body: JSON.stringify(req),
-    });
-    const buf = await response.arrayBuffer();
+      (response) => response.arrayBuffer(),
+    );
     return decodeLookupBatchFrame(buf);
   }
 
@@ -1254,7 +1269,7 @@ export class ServerRuntime implements Runtime {
     }
   }
 
-  private async requestRaw(
+  private async requestRaw<T>(
     path: string,
     options: {
       method: string;
@@ -1262,7 +1277,8 @@ export class ServerRuntime implements Runtime {
       body?: BodyInit;
       signal?: AbortSignal;
     },
-  ): Promise<Response> {
+    readBody: (response: Response) => Promise<T>,
+  ): Promise<T> {
     if (options.signal?.aborted) {
       throw new RuntimeError("aborted", `Request to ${path} was aborted`);
     }
@@ -1330,7 +1346,16 @@ export class ServerRuntime implements Runtime {
         throw err;
       }
 
-      return response;
+      try {
+        return await readBody(response);
+      } catch (cause) {
+        if (callerAborted) {
+          throw new RuntimeError("aborted", `Request to ${path} was aborted`, {
+            cause,
+          });
+        }
+        throw this.classifyTransportError(path, timedOut, cause);
+      }
     } finally {
       if (timeoutHandle !== undefined) {
         clearTimeout(timeoutHandle);
