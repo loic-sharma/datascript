@@ -122,7 +122,8 @@ function inferRenamedFileEntryKind(
   if (lower.endsWith(".ds")) {
     return "script";
   }
-  if (lower.endsWith(".md")) {
+  const base = basenamePosix(lower);
+  if (base.endsWith(".md") && base !== ".md") {
     return "markdown";
   }
   return fallbackTabKind === "scratchpad" ? "notebook" : fallbackTabKind;

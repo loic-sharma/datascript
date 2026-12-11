@@ -269,7 +269,11 @@ export function OutlineView({
             <EmptyState
               icon={Search}
               title={`No matches for “${trimmedFilter}”`}
-              description="Try a different heading, cell label, or cell number."
+              description={
+                mode === "markdown"
+                  ? "Try a different heading."
+                  : "Try a different heading, cell label, or cell number."
+              }
               action={
                 <Button
                   variant="secondary"

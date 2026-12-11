@@ -1692,4 +1692,105 @@ describe("useWorkspaceSync — cross-window rename provenance (M4-37)", () => {
     expect(nextDirty.cells[0]?.text).toBe("print 999");
     expect(nextDirty.saveState?.status).toBe("conflict");
   });
+
+  it("quietly transitions a clean Markdown tab to read-only on modified without version and refreshes on rescan", async () => {
+    let capturedOnEvent: ((ev: WorkspaceEvent) => void) | undefined;
+    const readFile = vi
+      .fn<() => Promise<FileDocument>>()
+      .mockResolvedValueOnce({
+        path: "README.md",
+        kind: "markdown",
+        version: "v1",
+        text: "# Initial\n",
+      })
+      .mockResolvedValueOnce({
+        path: "README.md",
+        kind: "markdown",
+        version: "v2",
+        text: "# Executable now\n",
+        readOnly: true,
+        readOnlyReason: "executable",
+      })
+      .mockResolvedValueOnce({
+        path: "README.md",
+        kind: "markdown",
+        version: "v3",
+        text: "# Updated on disk\n",
+        readOnly: true,
+        readOnlyReason: "executable",
+      });
+    const runtime = createMockRuntime({
+      readFile,
+      subscribeWorkspace: (onEvent) => {
+        capturedOnEvent = onEvent;
+        return () => {};
+      },
+    });
+
+    const { result } = renderHook(() => {
+      const tabsState = useOpenTabs({ runtime, showToast: vi.fn() });
+      useWorkspaceSync({
+        runtime,
+        enabled: true,
+        tabsRef: tabsState.tabsRef,
+        activeTabIdRef: tabsState.activeTabIdRef,
+        saveQueues: tabsState.saveQueues,
+        scanWorkspaceTree: vi.fn(async () => {}),
+        refreshDirsForChanges: vi.fn(async () => {}),
+        triggerImmediateCheck: vi.fn(),
+        syncReadOnlyTabFromDisk: tabsState.syncReadOnlyTabFromDisk,
+      });
+      return tabsState;
+    });
+
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "README.md",
+        path: "README.md",
+        kind: "markdown",
+        isHidden: false,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const tabId = result.current.tabs.find((t) => t.path === "README.md")!.id;
+    act(() => {
+      result.current.handleSetMarkdownEditing(tabId, true);
+    });
+    expect(result.current.tabs.find((t) => t.id === tabId)?.markdownEditing).toBe(
+      true,
+    );
+
+    // 1. Metadata-only change (`chmod +x` -> `modified` without `version`): flips clean `.md` tab to read-only and exits edit mode.
+    await act(async () => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [{ path: "README.md", kind: "modified" }],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const roTab = result.current.tabs.find((t) => t.id === tabId)!;
+    expect(roTab.readOnly).toBe(true);
+    expect(roTab.readOnlyReason).toBe("executable");
+    expect(roTab.markdownEditing).toBe(false);
+    expect(roTab.scriptText).toBe("# Executable now\n");
+
+    // 2. Rescan refreshes an open read-only Markdown tab quietly from disk.
+    await act(async () => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        rescan: true,
+        changes: [],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const refreshedTab = result.current.tabs.find((t) => t.id === tabId)!;
+    expect(refreshedTab.readOnly).toBe(true);
+    expect(refreshedTab.scriptText).toBe("# Updated on disk\n");
+  });
 });

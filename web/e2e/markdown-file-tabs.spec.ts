@@ -371,7 +371,7 @@ test.describe("M4-27 Markdown file tabs (real ds ui)", () => {
       ).toHaveAttribute("aria-selected", "true");
       await expect(page.getByTestId("open-tab")).toHaveCount(2);
 
-      // 3. Outline inspector lists Markdown headings for `.md` file tabs.
+      // 3. Outline inspector lists Markdown headings, uses Markdown empty-filter copy, and jumps in rendered & edit modes.
       await page.getByTestId("toggle-right-pane").click();
       await page.getByTestId("inspector-tab-outline").click();
       const outlineItems = page
@@ -383,6 +383,40 @@ test.describe("M4-27 Markdown file tabs (real ds ui)", () => {
       await expect(page.getByTestId("outline-footer")).toContainText(
         "2 headings",
       );
+      await page.getByTestId("outline-filter-input").fill("no-such-heading");
+      await expect(page.getByTestId("inspector-outline")).toContainText(
+        "Try a different heading.",
+      );
+      await page.getByTestId("outline-filter-input").fill("");
+      await expect(outlineItems).toHaveCount(2);
+
+      // Jump in rendered mode.
+      await outlineItems.nth(1).click();
+      await expect(
+        page
+          .getByTestId("markdown-file-card")
+          .getByTestId("markdown-rendered")
+          .locator("h2", { hasText: "Details" }),
+      ).toBeInViewport();
+
+      // Jump in edit mode moves CodeMirror caret onto the target heading line.
+      const outlineMdCard = page.getByTestId("markdown-file-card");
+      await outlineMdCard.getByTestId("markdown-edit-button").click();
+      await expect(outlineMdCard).toHaveAttribute("data-editing", "true");
+      await outlineItems.nth(1).click();
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const sel = window.getSelection();
+            const node = sel?.anchorNode;
+            const el =
+              node instanceof Element ? node : (node?.parentElement ?? null);
+            return el?.closest(".cm-line")?.textContent ?? "";
+          }),
+        )
+        .toBe("## Details");
+      await outlineMdCard.getByTestId("markdown-render-button").click();
+      await expect(outlineMdCard).toHaveAttribute("data-editing", "false");
       await page.getByTestId("close-right-pane").click();
 
       // 4. External change on disk shows the conflict banner on `.md` tabs.
