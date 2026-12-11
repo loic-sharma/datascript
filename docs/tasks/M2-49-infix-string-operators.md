@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M2-54
-**Crates:** `datascript-syntax` (lexer, parser), `datascript-compiler` (binder, `ide/`), `datascript-datafusion`, `editors/vscode` (TextMate grammar), `web` (editor grammar)
+**Crates:** `datascript-syntax` (lexer, parser), `datascript-compiler` (binder, `ide/`), `datascript-diagnostics`, `datascript-datafusion`, `editors/vscode` (TextMate grammar), `web` (editor grammar)
 **Diagnostic codes:** DS0270–DS0274 (syntax) (D-018). Old spellings reuse M2-43's old-operator
 code.
 

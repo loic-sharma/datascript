@@ -25,6 +25,9 @@ they are one task.
       generator.
 - [ ] Golden happy-path and error cases per generator, including a `datatable` value of the wrong
       type, a row with the wrong number of values, and `range` with a zero or wrong-signed step.
+      Either require constant bounds and step (check-time errors from this task's block) or, if
+      computed values are allowed, stop and ask for a runtime block (D-018); record the choice in
+      LANGUAGE.md.
 - [ ] LANGUAGE.md marks them ●, and DS0104's "row generator … before M2-52" wording is removed
       from DIAGNOSTICS.md and `codes.rs`.
 - [ ] Completion and hover know the generators (`ide/complete.rs`, `operator_doc` in `ide/mod.rs`),

@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M2-06
-**Crates:** `datascript-compiler` (catalog, builtins, `arg_values.rs`), `datascript-datafusion` (UDFs), `datascript-tests`
+**Crates:** `datascript-compiler` (catalog, builtins, `arg_values.rs`), `datascript-diagnostics`, `datascript-datafusion` (UDFs), `datascript-tests`
 **Diagnostic codes:** DS2290–DS2299 (types), DS4057–DS4059 (runtime) (D-018)
 
 ## Goal

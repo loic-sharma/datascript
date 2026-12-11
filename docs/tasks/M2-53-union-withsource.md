@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M1-13, M2-13, M2-54
-**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-datafusion`, `editors/vscode` (TextMate grammar)
+**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-diagnostics`, `datascript-datafusion`, `editors/vscode` (TextMate grammar)
 **Diagnostic codes:** DS1055–DS1059 (names) (D-018). A malformed `withsource =` clause is the
 generic DS0101; if a targeted syntax error turns out to be needed, stop and ask for a block.
 
@@ -28,6 +28,8 @@ from 'logs/*.parquet' | union withsource = file (from 'archive.parquet')
 - [ ] Golden `run` cases: two files, a `let`, a parenthesized pipeline, and a glob (one value per
       matched file, if that is the decision).
 - [ ] Golden `check` cases for each new error.
+- [ ] Completion offers `withsource` after `| union`, and the TextMate grammar highlights it (see
+      "Carried over").
 - [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
       `cargo test --workspace`, and the wasm32 check for the core crates pass.
 

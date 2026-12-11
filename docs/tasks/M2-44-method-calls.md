@@ -82,7 +82,8 @@ this task keeps the semantic change reviewable apart from a diff that touches mo
       golden cases.
 - [ ] No `DS0113` is produced anywhere; it is listed as retired.
 - [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
-      crates, and the web and VS Code test suites pass.
+      crates, and the web and VS Code test suites pass (as a regression check; this task changes
+      no web or VS Code code).
 
 ## Carried over
 

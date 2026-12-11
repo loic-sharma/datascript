@@ -1236,7 +1236,7 @@ current disk files) over a two-step cookie+ticket download (`POST /api/export` �
 `GET /api/export/<ticket>`, [WEB_UI.md §6](WEB_UI.md#server-auth-csp--api-contract-datascript-server-m4-01-m4-10-m4-14-m4-04--m4-16))
 so `datascript_engine::writers` streams straight to disk without buffering in browser memory.
 v1 export formats are CSV and NDJSON (the existing streaming writers, so M4-14 adds none); JSON,
-Parquet and `.xlsx` appear once M2-26, M2-27 and M2-28 add or stream those writers for the `output`
+Parquet and `.xlsx` appear once M2-47, M2-27 and M2-28 add or stream those writers for the `output`
 operator, and the menu lists only what the server can write.
 *(Web UI design session, 2026-11-27.)*
 
@@ -1645,7 +1645,8 @@ upstream `let` only when the target cell actually uses it, directly or through a
 *(M4-11, 2026-12-02.)*
 
 ### D-077 — snake_case function and operator names, and method calls `a.f(x)` (M2-42…M2-45, M2-54)
-**Accepted.** Closes Q-010. Two deliberate breaks from KQL, landed as one plan in four tasks (five since the 2026-12-11 amendment below): every
+**Accepted.** Closes Q-010. Two deliberate breaks from KQL, landed as one plan in five tasks (four
+until M2-44 was split, see the amendment under "Tasks"): every
 function and operator gets a snake_case name, and `a.f(x)` becomes sugar for `f(a, x)`. KQL's old
 spellings stay known, so `tolower(s)` is an error whose fix ends at `s.to_lower()`. DataScript has
 no release yet (M6), so nobody outside the repo sees the break. This supersedes the promise in
@@ -1701,7 +1702,7 @@ and let completion after `x.` list only the functions that take `x`'s type.
   `!` and `_cs` forms; `getschema` → `get_schema`; `project-away`, `project-rename`,
   `project-reorder`, `make-series`, `mv-expand` → `project_away`, `project_rename`,
   `project_reorder`, `make_series`, `mv_expand`; and the planned string operators `hasprefix` and
-  `hassuffix` become `has_prefix` and `has_suffix` (M2-06). `has`, `contains`, `matches regex`,
+  `hassuffix` become `has_prefix` and `has_suffix` (M2-49). `has`, `contains`, `matches regex`,
   `has_any` and `has_all` are already words. *(Amended by D-079: pipe operators keep hyphens and
   `getschema` becomes `get-schema`; the rest of this bullet about hyphenated names no longer
   applies. The string-operator renames stand.)* With no hyphenated names left, D-026's joining rule
@@ -1733,7 +1734,7 @@ and let completion after `x.` list only the functions that take `x`'s type.
   `count_distinct(x)` → `count_distinct_x`, and `countif(qty > 1)` → `countif_` becomes
   `count_if_`. Queries that read the old generated names need renaming when pasted from Kusto.
 - **`trim` takes the source first.** `trim(source [, regex])`, with the regex defaulting to
-  whitespace, and the same for `trim_start`/`trim_end` when M2-06 adds them. D-031 kept KQL's
+  whitespace, and the same for `trim_start`/`trim_end` when M2-50 adds them. D-031 kept KQL's
   `(regex, source)` order to match KQL; once the names break with KQL that reason is gone, and the
   method form needs the source first (`s.trim()`, `s.trim(@"[-_]+")`). Both arguments are strings,
   so the old order cannot be detected by type: when the first argument is a constant and the

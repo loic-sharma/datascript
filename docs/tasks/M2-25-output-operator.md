@@ -74,8 +74,12 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
 - Values are written as the CLI's CSV and JSON writers print them today (`datascript_engine::writers`,
   D-043, streaming since D-055), so `ds run --format csv` and `output 'x.csv'` give the same bytes.
 - Lower to a sink node in the IR; the DataFusion backend streams batches into the writer (D-055),
-  so a large result is never buffered. `Capabilities` gains the formats a backend can write; the
-  SQL backend (M6-03) reports none until it can.
+  so a large result is never buffered. `Capabilities`
+  (`crates/datascript-compiler/src/capabilities.rs`) has only the readable `formats` today: add a
+  field for the formats a backend can write (e.g. `write_formats: BTreeSet<SourceFormat>`).
+  `Capabilities::full()` includes every writable format; `DataFusionEngine` fills it per
+  `Storage` (empty for the in-memory engine until M2-46); the SQL backend (M6-03) reports none
+  until it can.
 - Write to a temporary file in the target directory and rename it when done (DuckDB's
   `USE_TMP_FILE`), so a failed or cancelled query never leaves a half-written file. Create missing
   parent directories (decide, and say so in LANGUAGE.md).
@@ -100,7 +104,7 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
 - REPL, VS Code, WASM and the Python/C APIs are M2-46's. Until then:
   - native hosts write through the shared engine, like the CLI, with the cache gap above;
   - the in-memory engine (`DataFusionEngine::new_in_memory`, `Storage::InMemory`, the default on
-    wasm32) reports no writable formats in `Capabilities` until M2-46 makes it write into its
+    wasm32) reports no writable formats until M2-46 makes it write into its
     file store, so `output` there is a clear check-time error rather than a run-time I/O error:
     a code from this task's DS4065–DS4069 block, modelled on DS4001's `format_unsupported`
     (`crates/datascript-compiler/src/binder/sources.rs`), saying the engine cannot write that

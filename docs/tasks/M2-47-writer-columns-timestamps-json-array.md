@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M2-26
-**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-engine`, `datascript-datafusion`, `datascript-lsp`
+**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-diagnostics`, `datascript-engine`, `datascript-datafusion`, `datascript-lsp`, `datascript-server`
 **Diagnostic codes:** DS2335–DS2339 (types) (D-018), for problems no existing code describes, such
 as a column-list option naming a column the writer cannot apply it to. A malformed column list
 (`force_quote = (a,, b)`) is DS0101, as a double comma is in every other list
@@ -47,8 +47,8 @@ this needs no code moved, and the output matches `format_datetime` exactly.
 ### `write_json(…, format = "ndjson" | "array")`
 The `read_json` option name (DuckDB's `ARRAY`). `"array"` needs a streaming JSON array writer:
 `writers::write_json` still collects every row into a `Vec<Value>`. Make it stream (sharing the
-code with `printer.rs`). If M4-14 is done, add `json` to its export formats (D-066) with a
-read-back test; update `crates/datascript-server/src/export.rs` and WEB_UI.md accordingly.
+code with `printer.rs`). Add `json` to M4-14's export formats (D-066) with a read-back test, and
+update `crates/datascript-server/src/export.rs` and WEB_UI.md accordingly.
 
 ### Docs and IDE
 - Remove M2-26's "planned" help for these three options.

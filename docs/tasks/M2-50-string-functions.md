@@ -2,13 +2,13 @@
 
 **Status:** todo
 **Depends on:** M2-06
-**Crates:** `datascript-compiler` (catalog, builtins), `datascript-datafusion` (UDFs), `datascript-tests`
+**Crates:** `datascript-compiler` (catalog, builtins), `datascript-diagnostics`, `datascript-datafusion` (UDFs), `datascript-tests`
 **Diagnostic codes:** DS2285–DS2289 (types), DS4055–DS4056 (runtime) (D-018)
 
 ## Goal
 Split from [M2-06](M2-06-function-library.md) (2026-12-11). Add the commonly used KQL string
 functions DataScript does not have yet. Functions that return `dynamic` (`extract_all`,
-`parse_url`, `parse_csv`, …) are not in this task; they come after M2-35 (add a task if wanted).
+`parse_url`, `parse_csv`, …) are not in this task; M2-35 owns them (see its "Carried over").
 
 M2-51 also edits `builtins.rs` and `catalog.rs`. The two can run in parallel; whichever lands
 second rebases.
@@ -21,7 +21,8 @@ documentation, implement it or add it to M2-06's unsupported table with a reason
 - [ ] `reverse`
 - [ ] `strcat_delim`
 - [ ] `strrep`
-- [ ] `countof` (plain and `kind=regex`)
+- [ ] `countof` (plain and `kind=regex`; named arguments are `DS2011` today, so decide first how
+      the regex mode is spelled, e.g. a separate function or a positional argument)
 - [ ] `replace_regex`
 - [ ] `strcmp`
 - [ ] `string_size` (bytes, beside `length` in characters)

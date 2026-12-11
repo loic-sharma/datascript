@@ -32,9 +32,12 @@ nothing). Re-reading schemas on the next query is cheap. Remove M2-25's "known g
   session's caches, with a test.
 - **In-memory engine (WASM):** `DataFusionEngine::new_in_memory` (`Storage::InMemory`, the default
   on wasm32) writes `output` into its file store (`InMemoryFiles`, the registered-file store) and
-  reports writable formats again (see "Carried over"). Test it natively through `new_in_memory`:
-  write, then read the file back in a later query. Reporting written files through the JS API so
-  the UI can offer a download is M5-02's.
+  reports its writable formats (see "Carried over"). Test it natively through `new_in_memory`:
+  write, then read the file back in a later query.
+- **JS API (M5-02):** reporting written files from `run` in the JS API (path, format, rows), so the
+  UI can offer a download, is done by whichever of this task and M5-02 lands second. If M5-02 is
+  done, do it here, with a Vitest test (and add `crates/datascript-wasm-engine` and `web` to this
+  task's crates); otherwise M5-02's "Carried over" item covers it.
 - **Python and C API (M7-03, M7-04):** no special handling; the summary row comes back as a result.
 
 ## Acceptance criteria
@@ -42,6 +45,7 @@ nothing). Re-reading schemas on the next query is cheap. Remove M2-25's "known g
       next query that reads `x.csv` binds against the new schema.
 - [ ] A test that the LSP's diagnostics, completion and hover never create the file.
 - [ ] A VS Code test (or an LSP test of `datascript/run`) that Run writes the file.
+- [ ] A `datascript-server` test that a run that writes clears the server session's caches.
 - [ ] On the in-memory engine, `output 'x.csv'` writes into the file store and a later query reads
       it back (native test through `new_in_memory`); M2-25's "cannot write" test is updated.
 - [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,

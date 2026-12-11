@@ -280,8 +280,8 @@ M2-33 leaves it a carried-over item) also change, so run M2-12 and M2-09 one at 
 `is_json_array` item. M2-34 waits for M2-33, and M2-33, M2-34 and M2-12 all edit
 `crates/datascript-datafusion/src/errors.rs`, so run them one at a time. M2-25
 (`output`) and M2-47 (writer column-list syntax) edit `datascript-syntax`, so none of them should
-run in parallel with M2-01, M2-03, M2-04, M2-05, M2-06, M2-09, M2-36, M2-44, M2-49, M2-52, M2-53,
-M2-54 or each other. M2-09 (the `name: type` list) also edits the parser, so
+run in parallel with M2-01, M2-02, M2-03, M2-04, M2-05, M2-06, M2-07, M2-09, M2-36, M2-44, M2-48,
+M2-49, M2-52, M2-53, M2-54 or each other. M2-09 (the `name: type` list) also edits the parser, so
 do not run it alongside those tasks either. M7-03 and M7-04 both
 need M7-05 (in-memory host tables) first; once M7-04 is unblocked, the two can run in parallel.
 
