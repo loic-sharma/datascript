@@ -555,7 +555,13 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         if (tab.markdownEditing && !tab.readOnly) {
           const handle = editorHandlesRef.current.get(tab.scriptEditorId);
           if (handle) {
-            handle.selectRange(item.offset, item.offset);
+            // `GET /api/file` keeps disk CRLF line endings in `tab.scriptText` until the first
+            // edit, whereas CodeMirror normalizes `\r\n` to `\n`. Map `item.offset` to LF so
+            // jumping to a lower heading before editing lands at the exact heading start.
+            const lfOffset = tab.scriptText
+              .slice(0, item.offset)
+              .replace(/\r\n/g, "\n").length;
+            handle.selectRange(lfOffset, lfOffset);
             return;
           }
         }

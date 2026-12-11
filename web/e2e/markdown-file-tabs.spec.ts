@@ -79,7 +79,8 @@ const PARITY_SOURCE = [
   "```",
 ].join("\n");
 
-const SAMPLE_CRLF_MD = "# Windows doc\r\n\r\nFirst line\r\nSecond line\r\n";
+const SAMPLE_CRLF_MD =
+  "# Windows doc\r\n\r\nFirst line\r\nSecond line\r\n\r\n## Lower section\r\n\r\nDetails after heading.\r\n";
 
 test.describe("M4-27 Markdown file tabs (real ds ui)", () => {
   test("opens .md rendered by default, renders ```ds as plain code block with no Run, matches notebook cell rendering, and focuses already-open tabs", async ({
@@ -269,9 +270,41 @@ test.describe("M4-27 Markdown file tabs (real ds ui)", () => {
         "# Saved on close before debounce\n",
       );
 
-      // 5. Editing a CRLF `.md` file preserves CRLF line endings on disk.
+      // 5. Opening a CRLF `.md` file: Outline jump in edit mode before editing lands at the exact
+      //    heading start (no CRLF overshoot), and editing preserves CRLF line endings on disk.
       await page.getByTestId("tree-row-windows.md").click();
       await mdCard.getByTestId("markdown-edit-button").click();
+      await expect(mdCard).toHaveAttribute("data-editing", "true");
+      await page.getByTestId("toggle-right-pane").click();
+      await page.getByTestId("inspector-tab-outline").click();
+      const crlfOutlineItems = page
+        .getByTestId("inspector-outline")
+        .getByTestId("outline-item");
+      await expect(crlfOutlineItems).toHaveCount(2);
+      await crlfOutlineItems.nth(1).click();
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const sel = window.getSelection();
+            const node = sel?.anchorNode;
+            const el =
+              node instanceof Element ? node : (node?.parentElement ?? null);
+            const line = el?.closest(".cm-line");
+            if (!line || !sel?.anchorNode) {
+              return { lineText: "", offsetInLine: -1 };
+            }
+            const range = document.createRange();
+            range.setStart(line, 0);
+            range.setEnd(sel.anchorNode, sel.anchorOffset);
+            return {
+              lineText: line.textContent ?? "",
+              offsetInLine: range.toString().length,
+            };
+          }),
+        )
+        .toEqual({ lineText: "## Lower section", offsetInLine: 0 });
+      await page.getByTestId("close-right-pane").click();
+
       const winCm = mdCard.getByTestId("cm-editor").locator(".cm-content");
       await winCm.click();
       await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
