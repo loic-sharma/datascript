@@ -1793,4 +1793,197 @@ describe("useWorkspaceSync — cross-window rename provenance (M4-37)", () => {
     expect(refreshedTab.readOnly).toBe(true);
     expect(refreshedTab.scriptText).toBe("# Updated on disk\n");
   });
+
+  it("handles cross-window .md <-> .txt renames cleanly and preserves unsaved edits on dirty text/markdown switches", async () => {
+    let capturedOnEvent: ((ev: WorkspaceEvent) => void) | undefined;
+    const readFile = vi.fn(async (filePath: string): Promise<FileDocument> => {
+      if (filePath.endsWith(".md")) {
+        return {
+          kind: "markdown",
+          path: filePath,
+          version: "v1",
+          text: `# ${filePath}\n`,
+        };
+      }
+      return {
+        kind: "text",
+        path: filePath,
+        version: "v1",
+        text: `plain ${filePath}\n`,
+      };
+    });
+    const writeFile = vi.fn(
+      async (filePath: string): Promise<{ version: string }> => ({
+        version: `saved:${filePath}`,
+      }),
+    );
+    const runtime = createMockRuntime({
+      readFile,
+      writeFile,
+      subscribeWorkspace: (onEvent) => {
+        capturedOnEvent = onEvent;
+        return () => {};
+      },
+    });
+
+    const { result } = renderHook(() => {
+      const tabsState = useOpenTabs({ runtime, showToast: vi.fn() });
+      useWorkspaceSync({
+        runtime,
+        enabled: true,
+        tabsRef: tabsState.tabsRef,
+        activeTabIdRef: tabsState.activeTabIdRef,
+        saveQueues: tabsState.saveQueues,
+        scanWorkspaceTree: vi.fn(async () => {}),
+        refreshDirsForChanges: vi.fn(async () => {}),
+        triggerImmediateCheck: vi.fn(),
+        retargetTabsForRename: tabsState.retargetTabsForRename,
+      });
+      return tabsState;
+    });
+
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "clean.md",
+        path: "clean.md",
+        kind: "markdown",
+        isHidden: false,
+      });
+      result.current.handleOpenFile({
+        name: "clean.txt",
+        path: "clean.txt",
+        kind: "text",
+        isHidden: false,
+      });
+      result.current.handleOpenFile({
+        name: "dirty.txt",
+        path: "dirty.txt",
+        kind: "text",
+        isHidden: false,
+      });
+      result.current.handleOpenFile({
+        name: "dirty.md",
+        path: "dirty.md",
+        kind: "markdown",
+        isHidden: false,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const cleanMdId = result.current.tabs.find((t) => t.path === "clean.md")!.id;
+    const cleanTxtId = result.current.tabs.find((t) => t.path === "clean.txt")!.id;
+    const dirtyTxtId = result.current.tabs.find((t) => t.path === "dirty.txt")!.id;
+    const dirtyMdId = result.current.tabs.find((t) => t.path === "dirty.md")!.id;
+
+    // Make `dirty.txt` and `dirty.md` have pending unsaved edits.
+    act(() => {
+      result.current.handleScriptChange(dirtyTxtId, "# Draft heading\n");
+      result.current.handleScriptChange(dirtyMdId, "Edited markdown as text\n");
+    });
+
+    // 1. Clean `.md` -> `.txt` switches kind to `"text"` and reloads as text.
+    await act(async () => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [
+          {
+            path: "clean_now.txt",
+            kind: "created",
+            version: "v1",
+            renamedFrom: "clean.md",
+          },
+          { path: "clean.md", kind: "removed" },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const nextCleanMd = result.current.tabs.find((t) => t.id === cleanMdId)!;
+    expect(nextCleanMd.kind).toBe("text");
+    expect(nextCleanMd.path).toBe("clean_now.txt");
+    expect(nextCleanMd.markdownEditing).toBeUndefined();
+
+    // 2. Clean `.txt` -> `.md` switches kind to `"markdown"` (rendered by default).
+    await act(async () => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [
+          {
+            path: "clean_now.md",
+            kind: "created",
+            version: "v1",
+            renamedFrom: "clean.txt",
+          },
+          { path: "clean.txt", kind: "removed" },
+        ],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const nextCleanTxt = result.current.tabs.find((t) => t.id === cleanTxtId)!;
+    expect(nextCleanTxt.kind).toBe("markdown");
+    expect(nextCleanTxt.path).toBe("clean_now.md");
+    expect(nextCleanTxt.markdownEditing).toBe(false);
+
+    // 3. Dirty `.txt` -> `.md` remaps path & save queue, switches kind in place, and flushes to `.md`.
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [
+          {
+            path: "dirty_now.md",
+            kind: "created",
+            version: "v1",
+            renamedFrom: "dirty.txt",
+          },
+          { path: "dirty.txt", kind: "removed" },
+        ],
+      });
+    });
+    const nextDirtyTxt = result.current.tabs.find((t) => t.id === dirtyTxtId)!;
+    expect(nextDirtyTxt.kind).toBe("markdown");
+    expect(nextDirtyTxt.path).toBe("dirty_now.md");
+    expect(nextDirtyTxt.markdownEditing).toBe(true);
+    expect(nextDirtyTxt.scriptText).toBe("# Draft heading\n");
+
+    await act(async () => {
+      await result.current.saveQueues.get(dirtyTxtId)?.flush();
+    });
+    expect(writeFile).toHaveBeenCalledWith(
+      "dirty_now.md",
+      { text: "# Draft heading\n" },
+      "v1",
+    );
+
+    // 4. Dirty `.md` -> `.txt` remaps path & save queue, switches kind in place, and flushes to `.txt`.
+    act(() => {
+      capturedOnEvent?.({
+        type: "workspaceChanged",
+        changes: [
+          {
+            path: "dirty_now.txt",
+            kind: "created",
+            version: "v1",
+            renamedFrom: "dirty.md",
+          },
+          { path: "dirty.md", kind: "removed" },
+        ],
+      });
+    });
+    const nextDirtyMd = result.current.tabs.find((t) => t.id === dirtyMdId)!;
+    expect(nextDirtyMd.kind).toBe("text");
+    expect(nextDirtyMd.path).toBe("dirty_now.txt");
+    expect(nextDirtyMd.markdownEditing).toBeUndefined();
+    expect(nextDirtyMd.scriptText).toBe("Edited markdown as text\n");
+
+    await act(async () => {
+      await result.current.saveQueues.get(dirtyMdId)?.flush();
+    });
+    expect(writeFile).toHaveBeenCalledWith(
+      "dirty_now.txt",
+      { text: "Edited markdown as text\n" },
+      "v1",
+    );
+  });
 });

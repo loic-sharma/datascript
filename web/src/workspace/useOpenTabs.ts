@@ -1317,6 +1317,30 @@ export function useOpenTabs({
           const nextTitle =
             renamedEntry.name || basenamePosix(renamedEntry.path);
           if (tab.kind !== nextKind) {
+            const isTextMarkdownSwitch =
+              (tab.kind === "text" && nextKind === "markdown") ||
+              (tab.kind === "markdown" && nextKind === "text");
+            if (
+              isTextMarkdownSwitch &&
+              saveQueues.get(tab.id)?.getState().hasUnsavedChanges
+            ) {
+              // Both `"text"` and `"markdown"` are `{ text }` documents, so retarget in place
+              // and preserve unsaved edits + the active save queue rather than reloading.
+              const updatedTab: OpenTab = {
+                ...tab,
+                kind: nextKind,
+                path: renamedEntry.path,
+                title: nextTitle,
+                markdownEditing: nextKind === "markdown" ? true : undefined,
+              };
+              retargetOps.push({
+                tabId: tab.id,
+                nextPath: renamedEntry.path,
+                diskVersion: renamedEntry.version,
+                fallbackTab: updatedTab,
+              });
+              return updatedTab;
+            }
             toDispose.push(tab);
             reloadTargets.push({ tabId: tab.id, newPath: renamedEntry.path });
             return {
@@ -1324,6 +1348,7 @@ export function useOpenTabs({
               kind: nextKind,
               path: renamedEntry.path,
               title: nextTitle,
+              markdownEditing: nextKind === "markdown" ? false : undefined,
               saveState: null,
             };
           }

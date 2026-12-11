@@ -126,7 +126,13 @@ function inferRenamedFileEntryKind(
   if (base.endsWith(".md") && base !== ".md") {
     return "markdown";
   }
-  return fallbackTabKind === "scratchpad" ? "notebook" : fallbackTabKind;
+  if (fallbackTabKind === "scratchpad") {
+    return "notebook";
+  }
+  if (fallbackTabKind === "markdown") {
+    return "text";
+  }
+  return fallbackTabKind;
 }
 
 function entryKindToTabKind(kind: FileEntryKind): OpenTab["kind"] {
@@ -312,8 +318,12 @@ export function useWorkspaceSync({
             const nextEntryKind = inferRenamedFileEntryKind(exact.path, tab.kind);
             const nextTabKind = entryKindToTabKind(nextEntryKind);
             const isKindChange = tab.kind !== nextTabKind;
+            const isTextMarkdownSwitch =
+              (tab.kind === "text" && nextTabKind === "markdown") ||
+              (tab.kind === "markdown" && nextTabKind === "text");
             if (
               isKindChange &&
+              !isTextMarkdownSwitch &&
               saveQueues.get(tab.id)?.getState().hasUnsavedChanges
             ) {
               // Do not silently reload over unsaved edits when another window changes the file
@@ -321,9 +331,10 @@ export function useWorkspaceSync({
               continue;
             }
             remappedTabIds.add(tab.id);
+            const shouldCancelRuns = isKindChange && !isTextMarkdownSwitch;
             const existingOp = exactByOldPath.get(exact.renamedFrom);
             if (existingOp) {
-              if (isKindChange) {
+              if (shouldCancelRuns) {
                 existingOp.cancelTabIds.push(tab.id);
               }
             } else {
@@ -339,7 +350,7 @@ export function useWorkspaceSync({
                     ? { version: exact.version }
                     : {}),
                 },
-                cancelTabIds: isKindChange ? [tab.id] : [],
+                cancelTabIds: shouldCancelRuns ? [tab.id] : [],
               };
               exactByOldPath.set(exact.renamedFrom, op);
               exactRenames.push(op);
