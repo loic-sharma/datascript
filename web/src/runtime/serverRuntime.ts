@@ -1,5 +1,15 @@
 import { RuntimeError, responseToRuntimeError } from "./errors.ts";
+import {
+  MAX_CACHE_ENTRY_BYTES,
+  decodeLookupBatchFrame,
+  encodeCachedCellFrame,
+} from "./outputCache.ts";
 import type {
+  CachedOutputClearResult,
+  CachedOutputClearTarget,
+  CachedOutputLookupRequest,
+  CachedOutputMatch,
+  CachedOutputPutRequest,
   CheckRequest,
   CheckResponse,
   CompletionResponse,
@@ -210,6 +220,7 @@ export class ServerRuntime implements Runtime {
     streamingExport: false,
     exportFormats: [],
     hostTables: true,
+    outputCache: false,
   };
 
   private ws: WebSocketLike | null = null;
@@ -261,6 +272,9 @@ export class ServerRuntime implements Runtime {
       streamingExport: info.capabilities.streamingExport,
       exportFormats: [...info.capabilities.exportFormats],
       hostTables: info.capabilities.hostTables,
+      ...(info.capabilities.outputCache !== undefined
+        ? { outputCache: info.capabilities.outputCache }
+        : {}),
     };
     return info;
   }
@@ -487,6 +501,64 @@ export class ServerRuntime implements Runtime {
         this.closeSocketCleanly();
       }
     };
+  }
+
+  async putCachedOutput(entry: CachedOutputPutRequest): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    const frame = encodeCachedCellFrame(entry);
+    if (frame.byteLength > MAX_CACHE_ENTRY_BYTES) {
+      return;
+    }
+    const body = new Uint8Array(frame);
+    await this.requestRaw("/api/output-cache", {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        Accept: "application/json",
+      },
+      body,
+    });
+  }
+
+  async lookupCachedOutputs(
+    req: CachedOutputLookupRequest,
+  ): Promise<CachedOutputMatch[]> {
+    if (this.disposed || req.cells.length === 0) {
+      return [];
+    }
+    const response = await this.requestRaw("/api/output-cache/lookup", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/octet-stream",
+      },
+      body: JSON.stringify(req),
+    });
+    const buf = await response.arrayBuffer();
+    return decodeLookupBatchFrame(buf);
+  }
+
+  async clearCachedOutputs(
+    target?: CachedOutputClearTarget,
+  ): Promise<CachedOutputClearResult> {
+    const params = new URLSearchParams();
+    if (target?.path !== undefined) {
+      params.set("path", target.path);
+    }
+    if (target?.fingerprintHash !== undefined) {
+      params.set("fingerprintHash", target.fingerprintHash);
+    }
+    if (target?.cellIndex !== undefined) {
+      params.set("cellIndex", String(target.cellIndex));
+    }
+    const query = params.toString();
+    const urlPath =
+      query.length > 0 ? `/api/output-cache?${query}` : "/api/output-cache";
+    return this.requestJson<CachedOutputClearResult>(urlPath, {
+      method: "DELETE",
+    });
   }
 
   /** Closes the multiplexed WebSocket and stops reconnect timers (primarily for tests/teardown). */
@@ -1173,6 +1245,93 @@ export class ServerRuntime implements Runtime {
           this.inFlightKeepaliveBytes - reservedKeepaliveBytes,
         );
       }
+      if (timeoutHandle !== undefined) {
+        clearTimeout(timeoutHandle);
+      }
+      if (options.signal && onCallerAbort) {
+        options.signal.removeEventListener("abort", onCallerAbort);
+      }
+    }
+  }
+
+  private async requestRaw(
+    path: string,
+    options: {
+      method: string;
+      headers?: Record<string, string>;
+      body?: BodyInit;
+      signal?: AbortSignal;
+    },
+  ): Promise<Response> {
+    if (options.signal?.aborted) {
+      throw new RuntimeError("aborted", `Request to ${path} was aborted`);
+    }
+
+    const url = `${this.baseUrl}${path}`;
+    const init: RequestInit = {
+      method: options.method,
+      credentials: "same-origin",
+      headers: options.headers,
+      body: options.body,
+    };
+
+    let controller: AbortController | undefined;
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    let callerAborted = false;
+    let onCallerAbort: (() => void) | undefined;
+
+    const hasTimeout = this.timeoutMs > 0 && Number.isFinite(this.timeoutMs);
+    if (hasTimeout || options.signal) {
+      controller = new AbortController();
+      init.signal = controller.signal;
+      if (hasTimeout) {
+        timeoutHandle = setTimeout(() => {
+          timedOut = true;
+          controller?.abort();
+        }, this.timeoutMs);
+      }
+      if (options.signal) {
+        onCallerAbort = () => {
+          callerAborted = true;
+          controller?.abort();
+        };
+        options.signal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+    }
+
+    try {
+      let response: Response;
+      try {
+        response = await this.fetchImpl(url, init);
+      } catch (cause) {
+        if (callerAborted) {
+          throw new RuntimeError("aborted", `Request to ${path} was aborted`, {
+            cause,
+          });
+        }
+        throw this.classifyTransportError(path, timedOut, cause);
+      }
+
+      if (!response.ok) {
+        const err = await responseToRuntimeError(response);
+        if (callerAborted) {
+          throw new RuntimeError("aborted", `Request to ${path} was aborted`, {
+            cause: err,
+          });
+        }
+        if (timedOut) {
+          throw new RuntimeError(
+            "timeout",
+            `Request to ${path} timed out after ${this.timeoutMs}ms`,
+            { cause: err },
+          );
+        }
+        throw err;
+      }
+
+      return response;
+    } finally {
       if (timeoutHandle !== undefined) {
         clearTimeout(timeoutHandle);
       }

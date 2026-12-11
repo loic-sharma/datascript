@@ -6,16 +6,22 @@ import {
   type ExportSnapshot,
   type StatementResultState,
 } from "../components/results/index.ts";
-import type {
-  Cell,
-  RunEvent,
-  RunHandle,
-  RunMode,
-  RunRequest,
-  Runtime,
+import {
+  MAX_CACHE_ENTRY_BYTES,
+  sha256Hex,
+  type CachedOutputLookupCell,
+  type CachedOutputMatch,
+  type CachedOutputPutRequest,
+  type Cell,
+  type RunEvent,
+  type RunHandle,
+  type RunMode,
+  type RunRequest,
+  type Runtime,
 } from "../runtime/index.ts";
 import type { CodeMirrorHandle } from "./CodeMirrorEditor.tsx";
 import {
+  computeAllCellRunFingerprints,
   computeCellRunFingerprint,
   selectStatementAtCursor,
 } from "./statementAnalysis.ts";
@@ -41,7 +47,10 @@ export interface RunTargetOptions {
 }
 
 export interface UseCellExecutionOptions {
-  readonly runtime: Pick<Runtime, "run">;
+  readonly runtime: Pick<
+    Runtime,
+    "run" | "putCachedOutput" | "lookupCachedOutputs" | "clearCachedOutputs"
+  >;
   readonly tabs: readonly OpenTab[];
   readonly tabsRef: RefObject<OpenTab[]>;
   readonly editorHandlesRef: RefObject<Map<string, CodeMirrorHandle>>;
@@ -73,6 +82,76 @@ export interface CellExecutionHandle {
   readonly cancelTarget: (tabId: string, target: string | "script") => void;
   readonly cancelTabRuns: (tabId: string) => void;
   readonly clearCellOutput: (tabId: string, cellId: string) => void;
+  /** Removes all hydrated `fromCache` outputs from in-memory state across open tabs (M4-07). */
+  readonly clearCachedOutputsInMemory: () => void;
+}
+
+/**
+ * Reconstructs a `CellRunOutput` from a cached `CachedOutputMatch`, marking `fromCache: true` so
+ * the cell renders with a **Stale** badge until re-run (M4-07). Returns `null` if any stored Arrow
+ * IPC batch fails to decode.
+ */
+export function hydrateCachedMatchToOutput(
+  match: CachedOutputMatch,
+  runId: string,
+  cellTextSnapshot: string,
+  runFingerprint: string,
+  documentSignature: string,
+  exportSnapshot: ExportSnapshot,
+): CellRunOutput | null {
+  const { meta, chunks } = match;
+  const results: StatementResultState[] = [];
+
+  for (const resMeta of meta.results) {
+    let store = createEmptyArrowStore(resMeta.columns);
+    const start = resMeta.batchChunkStart;
+    const end = start + resMeta.batchChunkCount;
+    try {
+      for (let i = start; i < end; i += 1) {
+        const chunk = chunks[i];
+        if (!chunk) {
+          return null;
+        }
+        store = appendArrowIpcBatch(store, chunk);
+      }
+    } catch {
+      return null;
+    }
+    results.push({
+      statementIndex: resMeta.statementIndex,
+      sourceCount: resMeta.sourceCount,
+      store,
+      ...(resMeta.render !== undefined ? { render: resMeta.render } : {}),
+      rows: resMeta.rows,
+      truncated: resMeta.truncated,
+      durationMs: resMeta.durationMs,
+      done: true,
+      diagnostics: resMeta.diagnostics,
+    });
+  }
+
+  return {
+    runId,
+    mode: meta.mode,
+    ...(meta.statementIndex !== undefined
+      ? { statementIndex: meta.statementIndex }
+      : {}),
+    status: "done",
+    nowMicros: meta.nowMicros,
+    rowLimit: meta.rowLimit,
+    durationMs: meta.durationMs,
+    ok: true,
+    bindingsCount: meta.bindingsCount,
+    results,
+    diagnostics: meta.diagnostics,
+    transportError: null,
+    cellTextSnapshot,
+    runFingerprint,
+    documentSignature,
+    exportSnapshot,
+    fromCache: true,
+    cachedCellIndex: meta.cellIndex,
+  };
 }
 
 interface ActiveRunEntry {
@@ -224,6 +303,12 @@ export function useCellExecution({
   const activeBatchCellByTabRef = useRef<Map<string, string>>(new Map());
   const defaultRowLimitRef = useRef(defaultRowLimit);
   defaultRowLimitRef.current = defaultRowLimit;
+  // Tracks the last `(path, loadSeq)` hydrated from local output cache per tab so normal edits
+  // never re-trigger cache hydration while initial opens and disk reloads hydrate once (M4-07).
+  const hydratedLoadKeyByTabRef = useRef<Map<string, string>>(new Map());
+  const cachedRunSeqRef = useRef(0);
+  const outputsByTabIdRef = useRef(outputsByTabId);
+  outputsByTabIdRef.current = outputsByTabId;
 
   const setCellOutput = useCallback(
     (
@@ -311,6 +396,155 @@ export function useCellExecution({
     });
   }, [tabs]);
 
+  // Hydrate matching cells from local output cache when a disk-backed notebook or script loads
+  // (M4-07). Restored outputs are marked `fromCache: true` (Stale badge) and never overwrite live
+  // or currently running outputs.
+  useEffect(() => {
+    const openIds = new Set(tabs.map((t) => t.id));
+    for (const tabId of [...hydratedLoadKeyByTabRef.current.keys()]) {
+      if (!openIds.has(tabId)) {
+        hydratedLoadKeyByTabRef.current.delete(tabId);
+      }
+    }
+
+    const lookupCachedOutputs = runtime.lookupCachedOutputs;
+    if (typeof lookupCachedOutputs !== "function") {
+      return;
+    }
+
+    for (const tab of tabs) {
+      if (
+        (tab.kind !== "notebook" && tab.kind !== "script") ||
+        tab.path === null ||
+        tab.loading ||
+        tab.loadError !== null
+      ) {
+        continue;
+      }
+
+      const loadSeq = tab.loadSeq ?? 0;
+      const loadKey = `${tab.path}\0${loadSeq}`;
+      if (hydratedLoadKeyByTabRef.current.get(tab.id) === loadKey) {
+        continue;
+      }
+      hydratedLoadKeyByTabRef.current.set(tab.id, loadKey);
+
+      const wireCells: Cell[] =
+        tab.kind === "script"
+          ? [{ kind: "datascript", text: tab.scriptText }]
+          : tab.cells.map(({ kind, text }) => ({ kind, text }));
+      const fingerprints = computeAllCellRunFingerprints(wireCells);
+      const lookupCells: CachedOutputLookupCell[] = [];
+      for (let i = 0; i < wireCells.length; i += 1) {
+        if (wireCells[i]!.kind === "datascript") {
+          lookupCells.push({
+            cellIndex: i,
+            fingerprintHash: sha256Hex(fingerprints[i]!),
+          });
+        }
+      }
+      if (lookupCells.length === 0) {
+        continue;
+      }
+
+      const tabId = tab.id;
+      const tabPath = tab.path;
+      const tabKind = tab.kind;
+
+      void lookupCachedOutputs
+        .call(runtime, { path: tabPath, cells: lookupCells })
+        .then((matches) => {
+          if (matches.length === 0) {
+            return;
+          }
+          const latestTab = tabsRef.current.find((t) => t.id === tabId);
+          if (
+            !latestTab ||
+            latestTab.kind !== tabKind ||
+            latestTab.path !== tabPath ||
+            (latestTab.loadSeq ?? 0) !== loadSeq ||
+            latestTab.loading ||
+            latestTab.loadError !== null
+          ) {
+            return;
+          }
+
+          const latestWireCells: Cell[] =
+            latestTab.kind === "script"
+              ? [{ kind: "datascript", text: latestTab.scriptText }]
+              : latestTab.cells.map(({ kind, text }) => ({ kind, text }));
+          const latestFingerprints =
+            computeAllCellRunFingerprints(latestWireCells);
+          const docSignature = computeCheckSignature(latestTab);
+
+          const hydratedByTarget: Record<string, CellRunOutput> = {};
+          for (const match of matches) {
+            const cellIdx = match.cellIndex;
+            const liveWireCell = latestWireCells[cellIdx];
+            if (!liveWireCell || liveWireCell.kind !== "datascript") {
+              continue;
+            }
+            const liveFp = latestFingerprints[cellIdx] ?? "";
+            if (sha256Hex(liveFp) !== match.meta.fingerprintHash) {
+              // Cell or upstream `let` changed while the lookup was in flight.
+              continue;
+            }
+
+            const targetKey =
+              latestTab.kind === "script"
+                ? SCRIPT_OUTPUT_KEY
+                : latestTab.cells[cellIdx]?.id;
+            if (!targetKey) {
+              continue;
+            }
+
+            cachedRunSeqRef.current += 1;
+            const runId = `cached-${cachedRunSeqRef.current}`;
+            const exportSnapshot: ExportSnapshot = {
+              path: latestTab.path,
+              cells: latestWireCells.map((c) => ({ kind: c.kind, text: c.text })),
+              targetCellIndex: cellIdx,
+            };
+            const hydrated = hydrateCachedMatchToOutput(
+              match,
+              runId,
+              liveWireCell.text,
+              liveFp,
+              docSignature,
+              exportSnapshot,
+            );
+            if (hydrated) {
+              hydratedByTarget[targetKey] = hydrated;
+            }
+          }
+
+          if (Object.keys(hydratedByTarget).length === 0) {
+            return;
+          }
+
+          setOutputsByTabId((prev) => {
+            const existingTabOutputs = prev[tabId] ?? {};
+            let added = false;
+            const merged = { ...existingTabOutputs };
+            for (const [targetKey, output] of Object.entries(hydratedByTarget)) {
+              // Never overwrite a live or in-progress run output.
+              if (merged[targetKey] === undefined) {
+                merged[targetKey] = output;
+                added = true;
+              }
+            }
+            if (!added) {
+              return prev;
+            }
+            return { ...prev, [tabId]: merged };
+          });
+        })
+        .catch(() => {
+          // Graceful fallback: cache lookup errors never interrupt opening a notebook.
+        });
+    }
+  }, [tabs, runtime, tabsRef]);
+
   // Cancel all active runs on unmount.
   useEffect(() => {
     const runs = activeRunsRef.current;
@@ -337,6 +571,8 @@ export function useCellExecution({
       runFingerprint: string,
       documentSignature: string,
       exportSnapshot: ExportSnapshot,
+      cachePath: string | null,
+      activeCellIndicesForFingerprint: readonly number[],
     ): Promise<boolean> => {
       const compoundKey = `${tabId}\0${targetKey}`;
 
@@ -351,14 +587,22 @@ export function useCellExecution({
         prior.handle.cancel();
       }
 
+      const canPersistCache =
+        cachePath !== null && typeof runtime.putCachedOutput === "function";
+
       return new Promise<boolean>((resolve) => {
         let activeRunId = "";
         let entryRef: ActiveRunEntry | null = null;
         let initialized = false;
         let currentOutput: CellRunOutput | null = null;
         const earlyEvents: RunEvent[] = [];
+        // Transient Arrow IPC chunk buffer retained only while streaming; freed on done/cancel/overflow.
+        const rawBatchesByStmt = new Map<number, Uint8Array[]>();
+        let accumulatedBatchBytes = 0;
+        let tooLargeToCache = false;
 
         const finish = (ok: boolean) => {
+          rawBatchesByStmt.clear();
           if (entryRef && !entryRef.settled) {
             entryRef.settled = true;
             if (activeRunsRef.current.get(compoundKey) === entryRef) {
@@ -381,7 +625,46 @@ export function useCellExecution({
             return;
           }
 
+          if (canPersistCache && !tooLargeToCache) {
+            if (ev.type === "resultStarted") {
+              rawBatchesByStmt.set(ev.statementIndex, []);
+            } else if (ev.type === "batch") {
+              if (
+                accumulatedBatchBytes + ev.payload.byteLength >
+                MAX_CACHE_ENTRY_BYTES
+              ) {
+                tooLargeToCache = true;
+                rawBatchesByStmt.clear();
+              } else {
+                accumulatedBatchBytes += ev.payload.byteLength;
+                const copy =
+                  ev.payload.byteOffset === 0 &&
+                  ev.payload.byteLength === ev.payload.buffer.byteLength
+                    ? ev.payload
+                    : ev.payload.slice();
+                let list = rawBatchesByStmt.get(ev.statementIndex);
+                if (!list) {
+                  list = [];
+                  rawBatchesByStmt.set(ev.statementIndex, list);
+                }
+                list.push(copy);
+              }
+            }
+          }
+
           currentOutput = applyRunEvent(currentOutput, ev);
+          const shouldPersistCache =
+            ev.type === "done" &&
+            canPersistCache &&
+            !tooLargeToCache &&
+            currentOutput.ok &&
+            (currentOutput.results.length > 0 || currentOutput.bindingsCount > 0);
+          if (shouldPersistCache) {
+            currentOutput = {
+              ...currentOutput,
+              cachedCellIndex: req.targetCellIndex,
+            };
+          }
           const snapshot = currentOutput;
           setCellOutput(tabId, targetKey, (prev) => {
             if (!prev || prev.runId !== activeRunId) {
@@ -391,6 +674,40 @@ export function useCellExecution({
           });
 
           if (ev.type === "done") {
+            if (shouldPersistCache) {
+              const putReq: CachedOutputPutRequest = {
+                path: cachePath!,
+                fingerprintHash: sha256Hex(runFingerprint),
+                cellIndex: req.targetCellIndex,
+                ...(activeCellIndicesForFingerprint.length > 0
+                  ? { activeCellIndices: activeCellIndicesForFingerprint }
+                  : {}),
+                cachedAtMs: Date.now(),
+                mode: snapshot.mode,
+                ...(snapshot.statementIndex !== undefined
+                  ? { statementIndex: snapshot.statementIndex }
+                  : {}),
+                nowMicros: snapshot.nowMicros,
+                rowLimit: snapshot.rowLimit,
+                durationMs: snapshot.durationMs,
+                bindingsCount: snapshot.bindingsCount,
+                diagnostics: snapshot.diagnostics,
+                results: snapshot.results.map((r) => ({
+                  statementIndex: r.statementIndex,
+                  sourceCount: r.sourceCount,
+                  columns: r.store.columns,
+                  ...(r.render !== undefined ? { render: r.render } : {}),
+                  rows: r.rows,
+                  truncated: r.truncated,
+                  durationMs: r.durationMs,
+                  diagnostics: r.diagnostics,
+                  batches: rawBatchesByStmt.get(r.statementIndex) ?? [],
+                })),
+              };
+              void runtime.putCachedOutput!(putReq).catch(() => {
+                // Graceful fallback: cache persistence errors never disturb live execution.
+              });
+            }
             finish(snapshot.ok);
           } else if (ev.type === "cancelled" || ev.type === "error") {
             finish(false);
@@ -470,7 +787,14 @@ export function useCellExecution({
         text,
       }));
       const mode: RunMode = options.mode ?? "cell";
-      const fingerprint = computeCellRunFingerprint(wireCells, targetCellIndex);
+      const allFingerprints = computeAllCellRunFingerprints(wireCells);
+      const fingerprint = allFingerprints[targetCellIndex] ?? computeCellRunFingerprint(wireCells, targetCellIndex);
+      const activeCellIndicesForFingerprint: number[] = [];
+      for (let i = 0; i < wireCells.length; i += 1) {
+        if (wireCells[i]!.kind === "datascript" && allFingerprints[i] === fingerprint) {
+          activeCellIndicesForFingerprint.push(i);
+        }
+      }
       const docSignature = computeCheckSignature({
         ...tab,
         cells: editableCells,
@@ -506,6 +830,8 @@ export function useCellExecution({
         fingerprint,
         docSignature,
         exportSnapshot,
+        tab.kind === "notebook" ? tab.path : null,
+        activeCellIndicesForFingerprint,
       );
     },
     [tabsRef, executeTarget],
@@ -564,6 +890,8 @@ export function useCellExecution({
         fingerprint,
         docSignature,
         exportSnapshot,
+        tab.kind === "script" ? tab.path : null,
+        [0],
       );
     },
     [tabsRef, executeTarget],
@@ -731,10 +1059,65 @@ export function useCellExecution({
       if (entry) {
         entry.handle.cancel();
       }
+      const existingOutput = outputsByTabIdRef.current[tabId]?.[cellId];
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (
+        tab &&
+        tab.path !== null &&
+        (tab.kind === "notebook" || tab.kind === "script") &&
+        typeof runtime.clearCachedOutputs === "function"
+      ) {
+        const cellIndex =
+          cellId === SCRIPT_OUTPUT_KEY
+            ? 0
+            : tab.cells.findIndex((c) => c.id === cellId);
+        if (cellIndex >= 0) {
+          const fingerprint =
+            existingOutput?.runFingerprint ??
+            computeCellRunFingerprint(
+              tab.kind === "script"
+                ? [{ kind: "datascript", text: tab.scriptText }]
+                : tab.cells.map(({ kind, text }) => ({ kind, text })),
+              cellIndex,
+            );
+          void runtime
+            .clearCachedOutputs({
+              path: tab.path,
+              fingerprintHash: sha256Hex(fingerprint),
+              cellIndex: existingOutput?.cachedCellIndex ?? cellIndex,
+            })
+            .catch(() => {});
+        }
+      }
       setCellOutput(tabId, cellId, () => undefined);
     },
-    [setCellOutput],
+    [runtime, tabsRef, setCellOutput],
   );
+
+  const clearCachedOutputsInMemory = useCallback(() => {
+    setOutputsByTabId((prev) => {
+      let changed = false;
+      const next: Record<string, Record<string, CellRunOutput>> = {};
+      for (const [tabId, tabOutputs] of Object.entries(prev)) {
+        let tabChanged = false;
+        const filtered: Record<string, CellRunOutput> = {};
+        for (const [key, output] of Object.entries(tabOutputs)) {
+          if (output.fromCache) {
+            tabChanged = true;
+          } else {
+            filtered[key] = output;
+          }
+        }
+        if (tabChanged) {
+          changed = true;
+          next[tabId] = filtered;
+        } else {
+          next[tabId] = tabOutputs;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
 
   const isTabRunning = useCallback(
     (tabId: string): boolean => {
@@ -758,5 +1141,6 @@ export function useCellExecution({
     cancelTarget,
     cancelTabRuns,
     clearCellOutput,
+    clearCachedOutputsInMemory,
   };
 }

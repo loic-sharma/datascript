@@ -15,6 +15,7 @@ mod auth;
 mod export;
 mod files;
 mod ide;
+mod output_cache;
 mod path_guard;
 mod prefs;
 mod watcher;
@@ -31,7 +32,7 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::handler::Handler;
 use axum::middleware;
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use datascript_engine::Session;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
@@ -54,6 +55,15 @@ pub use ide::{
     CompletionItem, CompletionItemKind, CompletionResponse, HoverResponse, IdeRequest,
     SignatureHelpResponse, SignatureInfo, SignatureParameter,
 };
+pub use output_cache::{
+    CachedCellMeta, CachedEntryCandidate, CachedResultMeta, DEFAULT_MAX_CACHE_BYTES,
+    DEFAULT_MAX_CACHE_ENTRIES, MAX_CACHE_ENTRY_BYTES, MAX_CACHE_REQUEST_BODY_BYTES,
+    OUTPUT_CACHE_BATCH_MAGIC, OUTPUT_CACHE_ENTRY_MAGIC, OUTPUT_CACHE_SCHEMA_VERSION,
+    OutputCacheClearResponse, OutputCacheConfig, OutputCacheError, OutputCacheLookupCell,
+    OutputCacheLookupRequest, OutputCachePutResponse, OutputCacheStore, decode_cached_cell_frame,
+    decode_lookup_batch_frame, encode_cached_cell_frame, encode_lookup_batch_frame,
+    match_cells_to_cached_entries,
+};
 pub use path_guard::{FileEntryKind, ReadOnlyReason, WorkspaceFileKind};
 pub use prefs::{DEFAULT_ROW_LIMIT, PrefsPatch, Theme, WorkspacePrefs};
 pub use watcher::{CLIENT_ID_HEADER, FileChangeKind, WorkspaceChangedEvent, WorkspaceFileChange};
@@ -74,6 +84,9 @@ pub struct ServerCapabilities {
     pub export_formats: Vec<String>,
     /// Whether host tables (`--table`) are supported by this runtime.
     pub host_tables: bool,
+    /// Whether the server-side local output cache (`/api/output-cache`) is available (M4-07).
+    #[serde(default)]
+    pub output_cache: bool,
 }
 
 /// Workspace metadata, capabilities, and persisted preferences returned by `GET /api/info`.
@@ -98,6 +111,11 @@ pub struct ServerConfig {
     /// Optional override for the preferences config directory (defaults to
     /// `dirs::config_dir()/datascript`). Intended for isolated tests.
     pub config_dir: Option<PathBuf>,
+    /// Optional override for the local output cache directory (defaults to
+    /// `dirs::cache_dir()/datascript/ui`, M4-07). Intended for isolated tests.
+    pub cache_dir: Option<PathBuf>,
+    /// Size and entry-count limits for the local output cache (M4-07).
+    pub output_cache: OutputCacheConfig,
     /// Registered host table names (`--table`), surfaced in `GET /api/info` and recognized by
     /// `GET /api/schema`.
     pub host_tables: Vec<String>,
@@ -114,6 +132,8 @@ impl ServerConfig {
         ServerConfig {
             root: root.into(),
             config_dir: None,
+            cache_dir: None,
+            output_cache: OutputCacheConfig::default(),
             host_tables: Vec::new(),
             port: 0,
             export_ticket_ttl: None,
@@ -130,6 +150,7 @@ pub(crate) struct AppState {
     pub(crate) host_tables: Vec<String>,
     pub(crate) auth: auth::AuthState,
     pub(crate) prefs: prefs::PrefsStore,
+    pub(crate) output_cache: Arc<output_cache::OutputCacheStore>,
     pub(crate) files: files::WorkspaceFiles,
     pub(crate) exports: export::ExportStore,
     pub(crate) workspace_events: broadcast::Sender<watcher::BroadcastWorkspaceEvent>,
@@ -172,6 +193,11 @@ impl BoundServer {
         host_tables.dedup();
 
         let prefs = prefs::PrefsStore::new(root.clone(), config.config_dir);
+        let output_cache = Arc::new(output_cache::OutputCacheStore::new(
+            root.clone(),
+            config.cache_dir,
+            config.output_cache,
+        ));
         let export_ttl = config
             .export_ticket_ttl
             .unwrap_or(DEFAULT_EXPORT_TICKET_TTL);
@@ -182,6 +208,7 @@ impl BoundServer {
             host_tables,
             auth,
             prefs,
+            output_cache,
             files: files::WorkspaceFiles::new(),
             exports: export::ExportStore::new(export_ttl),
             workspace_events: watcher::channel(),
@@ -281,6 +308,17 @@ impl BoundServer {
                     .layer(DefaultBodyLimit::max(MAX_DOCUMENT_JSON_BODY_BYTES)),
             )
             .route("/export/{ticket}", get(export::get_export))
+            .route(
+                "/output-cache",
+                put(output_cache::put_output_cache
+                    .layer(DefaultBodyLimit::max(MAX_CACHE_REQUEST_BODY_BYTES)))
+                .delete(output_cache::delete_output_cache),
+            )
+            .route(
+                "/output-cache/lookup",
+                post(output_cache::post_output_cache_lookup)
+                    .layer(DefaultBodyLimit::max(api::DEFAULT_JSON_BODY_BYTES)),
+            )
             .route("/ws", get(ws::ws_handler))
             .fallback(api::api_not_found)
             .layer(middleware::from_fn_with_state(

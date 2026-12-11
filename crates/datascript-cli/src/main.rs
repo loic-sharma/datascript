@@ -136,6 +136,9 @@ fn ui(args: UiArgs, color: ColorChoice) -> ExitCode {
     if let Some(dir) = std::env::var_os("DATASCRIPT_CONFIG_DIR").filter(|v| !v.is_empty()) {
         config.config_dir = Some(PathBuf::from(dir));
     }
+    if let Some(dir) = std::env::var_os("DATASCRIPT_CACHE_DIR").filter(|v| !v.is_empty()) {
+        config.cache_dir = Some(PathBuf::from(dir));
+    }
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

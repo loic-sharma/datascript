@@ -136,6 +136,8 @@ export interface RuntimeCapabilities {
   readonly streamingExport: boolean;
   readonly exportFormats: readonly string[];
   readonly hostTables: boolean;
+  /** Whether local output caching across reloads (`/api/output-cache` or IndexedDB) is available (M4-07). */
+  readonly outputCache?: boolean;
 }
 
 export interface WorkspacePrefs {
@@ -547,6 +549,99 @@ export interface SubscribeWorkspaceOptions {
 }
 
 // ---------------------------------------------------------------------------
+// Local output cache across reloads (M4-07)
+// ---------------------------------------------------------------------------
+
+export interface CachedResultMeta {
+  readonly statementIndex: number;
+  readonly sourceCount: number;
+  readonly columns: readonly SchemaColumn[];
+  readonly render?: RenderSpec;
+  readonly rows: number;
+  readonly truncated: boolean;
+  readonly durationMs: number | null;
+  readonly diagnostics: readonly CellDiagnostic[];
+  readonly batchChunkStart: number;
+  readonly batchChunkCount: number;
+}
+
+export interface CachedCellMeta {
+  readonly version: number;
+  readonly path: string;
+  readonly fingerprintHash: string;
+  readonly cellIndex: number;
+  readonly activeCellIndices?: readonly number[];
+  readonly cachedAtMs: number;
+  readonly mode: RunMode;
+  readonly statementIndex?: number;
+  readonly nowMicros: number | null;
+  readonly rowLimit: number;
+  readonly durationMs: number | null;
+  readonly bindingsCount: number;
+  readonly diagnostics: readonly CellDiagnostic[];
+  readonly results: readonly CachedResultMeta[];
+}
+
+export interface CachedResultInput {
+  readonly statementIndex: number;
+  readonly sourceCount: number;
+  readonly columns: readonly SchemaColumn[];
+  readonly render?: RenderSpec;
+  readonly rows: number;
+  readonly truncated: boolean;
+  readonly durationMs: number | null;
+  readonly diagnostics: readonly CellDiagnostic[];
+  /** Raw Arrow IPC Stream bytes received per batch for this statement. */
+  readonly batches: readonly Uint8Array[];
+}
+
+export interface CachedOutputPutRequest {
+  readonly path: string;
+  readonly fingerprintHash: string;
+  readonly cellIndex: number;
+  /** All live cell indices in this document currently sharing `fingerprintHash`. */
+  readonly activeCellIndices?: readonly number[];
+  readonly cachedAtMs: number;
+  readonly mode: RunMode;
+  readonly statementIndex?: number;
+  readonly nowMicros: number | null;
+  readonly rowLimit: number;
+  readonly durationMs: number | null;
+  readonly bindingsCount: number;
+  readonly diagnostics: readonly CellDiagnostic[];
+  readonly results: readonly CachedResultInput[];
+}
+
+export interface CachedOutputLookupCell {
+  readonly cellIndex: number;
+  readonly fingerprintHash: string;
+}
+
+export interface CachedOutputLookupRequest {
+  readonly path: string;
+  readonly cells: readonly CachedOutputLookupCell[];
+}
+
+export interface CachedOutputMatch {
+  /** 0-based index of the matched cell in the currently opened document. */
+  readonly cellIndex: number;
+  readonly meta: CachedCellMeta;
+  /** Flat list of Arrow IPC Stream byte chunks referenced by `meta.results`. */
+  readonly chunks: readonly Uint8Array[];
+}
+
+export interface CachedOutputClearTarget {
+  readonly path?: string;
+  readonly fingerprintHash?: string;
+  readonly cellIndex?: number;
+}
+
+export interface CachedOutputClearResult {
+  readonly clearedEntries: number;
+  readonly clearedBytes: number;
+}
+
+// ---------------------------------------------------------------------------
 // The `Runtime` interface (WEB_UI.md §6)
 // ---------------------------------------------------------------------------
 
@@ -601,4 +696,13 @@ export interface Runtime {
     onEvent: (ev: WorkspaceEvent) => void,
     options?: SubscribeWorkspaceOptions,
   ): () => void;
+
+  // Added in M4-07 (local output cache across reloads):
+  putCachedOutput?(entry: CachedOutputPutRequest): Promise<void>;
+  lookupCachedOutputs?(
+    req: CachedOutputLookupRequest,
+  ): Promise<CachedOutputMatch[]>;
+  clearCachedOutputs?(
+    target?: CachedOutputClearTarget,
+  ): Promise<CachedOutputClearResult>;
 }

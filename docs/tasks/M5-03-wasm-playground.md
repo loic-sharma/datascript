@@ -16,4 +16,7 @@ writers support (at least `csv` and `ndjson`), so the same export menu works unc
 - [ ] The same Playwright smoke tests pass against both runtimes.
 - [ ] Deployed to a static host by CI (e.g. GitHub Pages) once the maintainer approves.
 
+## Carried over
+- [ ] (from M4-07) Wire `IndexedDbOutputCache` (`web/src/runtime/indexedDbOutputCache.ts`) into `WasmRuntime`'s `putCachedOutput`, `lookupCachedOutputs`, and `clearCachedOutputs` methods and report `capabilities.outputCache = true`.
+
 ## Follow-ups

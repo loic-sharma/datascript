@@ -42,7 +42,7 @@ describe("reloadTabFromDisk", () => {
   });
 
   it("reloads notebook cells, clears cached EditorStates, resets the save queue, and clears busy state", async () => {
-    let tabs: OpenTab[] = [makeTab()];
+    let tabs: OpenTab[] = [makeTab({ loadSeq: 1 })];
     const updateTabs = (updater: (prev: OpenTab[]) => OpenTab[]) => {
       tabs = updater(tabs);
     };
@@ -98,6 +98,7 @@ describe("reloadTabFromDisk", () => {
     expect(tabs[0]!.cells[0]!.text).toBe("from disk");
     expect(tabs[0]!.cells[0]!.id).not.toBe("old-cell-1");
     expect(tabs[0]!.activeCellId).toBe(tabs[0]!.cells[0]!.id);
+    expect(tabs[0]!.loadSeq).toBe(2);
     expect(queue.getState()).toMatchObject({
       status: "idle",
       version: "v2",
@@ -155,12 +156,13 @@ describe("reloadTabFromDisk", () => {
     expect(editorStateCache.size).toBe(0);
     expect(tabs[0]!.scriptText).toBe("from 'fresh.csv'");
     expect(tabs[0]!.scriptEditorId).not.toBe("old-script-id");
+    expect(tabs[0]!.loadSeq).toBe(1);
     expect(attach).toHaveBeenCalledWith("tab-1", "query.ds", "v5");
     expect(showToast).toHaveBeenCalledWith("Reloaded query.ds from disk.");
   });
 
   it("aborts cleanly and clears busy state if the tab closes mid-reload", async () => {
-    let tabs: OpenTab[] = [makeTab()];
+    let tabs: OpenTab[] = [makeTab({ loadSeq: 1 })];
     const editorStateCache = new Map<string, EditorState>([
       ["old-cell-1", {} as EditorState],
     ]);

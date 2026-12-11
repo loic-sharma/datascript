@@ -1,9 +1,10 @@
 # M4-07 — Web UI: local output cache across reloads *(optional / future enhancement)*
 
-**Status:** todo
+**Status:** done
 **Depends on:** M4-09, M4-03
 **Crates:** `datascript-server`, `web/`
 **Diagnostic codes:** none
+**Summary:** Implemented OS-cache-dir LRU output cache (`PUT/DELETE /api/output-cache`, `POST /api/output-cache/lookup`, `DSCACHE1`/`DSBATCH1` binary frames) in `datascript-server`, `IndexedDbOutputCache` for `WasmRuntime`, duplicate-aware fingerprint matching and Stale-badged hydration in `web/`, and the **Clear Local Output Cache** Command Palette action.
 
 ## Goal
 Optionally persist each cell's last rendered result locally outside the repository so reopening a
@@ -24,11 +25,12 @@ Optionally persist each cell's last rendered result locally outside the reposito
   fallback, plus a "Clear local output cache" Command Palette action.
 
 ## Acceptance criteria
-- [ ] Unit tests for cache serialization, LRU eviction, quota/IO-error handling, and fingerprint
+- [x] Unit tests for cache serialization, LRU eviction, quota/IO-error handling, and fingerprint
       matching across cell insertion, deletion, and reordering (including duplicate identical
       cells).
-- [ ] Playwright test verifying that restarting `ds ui` (on a new random port) and reopening a
+- [x] Playwright test verifying that restarting `ds ui` (on a new random port) and reopening a
       saved `.dsnb` restores cached outputs with a **Stale** badge without modifying the `.dsnb`
       file on disk.
 
 ## Follow-ups
+- `WasmRuntime` does not exist yet (M5-03 is still `todo`); `IndexedDbOutputCache` (`web/src/runtime/indexedDbOutputCache.ts`) is implemented and unit-tested, and wiring it into `WasmRuntime` is handed off to M5-03's "Carried over" section.

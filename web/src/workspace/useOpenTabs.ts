@@ -658,6 +658,7 @@ export function useOpenTabs({
                     readOnly: false,
                     cells,
                     activeCellId: cells[0]?.id ?? null,
+                    loadSeq: (t.loadSeq ?? 0) + 1,
                   }
                 : t,
             ),
@@ -677,6 +678,7 @@ export function useOpenTabs({
                     readOnlyReason: undefined,
                     scriptText: doc.text,
                     scriptEditorId,
+                    loadSeq: (t.loadSeq ?? 0) + 1,
                   }
                 : t,
             ),

@@ -70,6 +70,7 @@ export async function reloadTabFromDisk(
                 readOnlyReason: undefined,
                 cells: freshCells,
                 activeCellId: freshCells[0]?.id ?? null,
+                loadSeq: (t.loadSeq ?? 0) + 1,
               }
             : t,
         ),
@@ -97,6 +98,9 @@ export async function reloadTabFromDisk(
                 scriptEditorId: freshScriptEditorId,
                 ...(freshDoc.kind === "markdown" && isReadOnly
                   ? { markdownEditing: false }
+                  : {}),
+                ...(freshDoc.kind === "script"
+                  ? { loadSeq: (t.loadSeq ?? 0) + 1 }
                   : {}),
                 ...(isReadOnly ? { saveState: null } : {}),
               }
