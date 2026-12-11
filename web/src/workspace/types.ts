@@ -73,6 +73,8 @@ export interface OpenTab {
   readonly pinned?: boolean;
   /** Snapshot of the tab's `FileSaveQueue` state (`null` for unsaved Scratchpads and read-only files). */
   readonly saveState: SaveQueueState | null;
+  /** Monotonic load generation incremented whenever `fetchIntoTab` commits a loaded disk file (M4-07). */
+  readonly loadSeq?: number;
 }
 
 export type SelectedSource =

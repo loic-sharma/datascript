@@ -24,12 +24,16 @@ export const EXPECTED_CSP =
 export interface StartDsUiOptions {
   /** Optional workspace folder name (becomes `WorkspaceInfo.rootName`). */
   rootName?: string;
+  /** Optional existing workspace directory to reuse across restarts (caller owns cleanup). */
+  workspaceDir?: string;
   /** Optional initial workspace files keyed by workspace-relative POSIX path. */
   files?: Record<string, string | Uint8Array>;
   /** Optional host table mappings passed as `--table name=path`. */
   tables?: Record<string, string>;
   /** Optional override for `DATASCRIPT_CONFIG_DIR` (defaults to an isolated temp dir per instance). */
   configDir?: string;
+  /** Optional override for `DATASCRIPT_CACHE_DIR` (defaults to an isolated temp dir per instance). */
+  cacheDir?: string;
   /** Startup timeout in milliseconds. Defaults to 15,000 ms. */
   startupTimeoutMs?: number;
 }
@@ -45,6 +49,8 @@ export interface DsUiInstance {
   readonly workspaceDir: string;
   /** Path to the isolated preferences directory (`DATASCRIPT_CONFIG_DIR`). */
   readonly configDir: string;
+  /** Path to the isolated local output cache directory (`DATASCRIPT_CACHE_DIR`). */
+  readonly cacheDir: string;
   /** Stops the `ds ui` server process and deletes its temporary workspace directory. */
   stop(): Promise<void>;
 }
@@ -117,9 +123,11 @@ export async function startDsUi(
 ): Promise<DsUiInstance> {
   const dsBin = resolveDsBinary();
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "datascript-ui-e2e-"));
-  const workspaceDir = options.rootName
-    ? path.join(tempRoot, options.rootName)
-    : path.join(tempRoot, "workspace");
+  const workspaceDir =
+    options.workspaceDir ??
+    (options.rootName
+      ? path.join(tempRoot, options.rootName)
+      : path.join(tempRoot, "workspace"));
   fs.mkdirSync(workspaceDir, { recursive: true });
 
   if (options.files) {
@@ -146,12 +154,15 @@ export async function startDsUi(
 
   const configDir = options.configDir ?? path.join(tempRoot, "config");
   fs.mkdirSync(configDir, { recursive: true });
+  const cacheDir = options.cacheDir ?? path.join(tempRoot, "cache");
+  fs.mkdirSync(cacheDir, { recursive: true });
 
   const child = spawn(dsBin, args, {
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env,
       DATASCRIPT_CONFIG_DIR: configDir,
+      DATASCRIPT_CACHE_DIR: cacheDir,
     },
   });
   trackChild(child);
@@ -179,6 +190,7 @@ export async function startDsUi(
     port,
     workspaceDir,
     configDir,
+    cacheDir,
     async stop() {
       if (stopped) {
         return;

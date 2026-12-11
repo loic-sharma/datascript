@@ -58,6 +58,7 @@ export interface BuildWorkspaceCommandsInput {
   readonly isActiveTabRunning: boolean;
   readonly workspaceFilesEnabled: boolean;
   readonly fileManagementEnabled: boolean;
+  readonly outputCacheEnabled: boolean;
   readonly hasManageableEntries: boolean;
   readonly showHidden: boolean;
   readonly hasExpandedDirs: boolean;
@@ -89,6 +90,7 @@ export interface BuildWorkspaceCommandsInput {
   readonly onRunCellAndBelow: () => void;
   readonly onRunAll: () => void;
   readonly onCancelRun: () => void;
+  readonly onClearOutputCache: () => void;
   readonly onToggleCollapseOutput: () => void;
   readonly onClearCellOutput: () => void;
   readonly onInsertDataScriptAbove: () => void;
@@ -402,6 +404,15 @@ export function buildWorkspaceCommands(
       shortcut: mod("."),
       disabled: !input.isActiveTabRunning,
       run: input.onCancelRun,
+    },
+    {
+      id: "run.clear-output-cache",
+      category: "Run",
+      label: "Clear Local Output Cache",
+      keywords: ["cache", "output", "clear", "local", "stale", "results", "reset"],
+      icon: Trash2,
+      disabled: !input.outputCacheEnabled,
+      run: input.onClearOutputCache,
     },
     {
       id: "cell.toggle-collapse-output",

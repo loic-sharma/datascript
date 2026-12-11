@@ -1365,7 +1365,12 @@ mod tests {
             root_name: "test".into(),
             host_tables: Vec::new(),
             auth: crate::auth::AuthState::new(0).unwrap(),
-            prefs: crate::prefs::PrefsStore::new(root.clone(), Some(cfg_dir)),
+            prefs: crate::prefs::PrefsStore::new(root.clone(), Some(cfg_dir.clone())),
+            output_cache: Arc::new(crate::output_cache::OutputCacheStore::new(
+                root.clone(),
+                Some(cfg_dir.join("cache")),
+                crate::output_cache::OutputCacheConfig::default(),
+            )),
             files: crate::files::WorkspaceFiles::new(),
             exports: crate::export::ExportStore::new(crate::DEFAULT_EXPORT_TICKET_TTL),
             workspace_events: channel(),

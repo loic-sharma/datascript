@@ -31,6 +31,7 @@ function makeInput(
     isActiveTabRunning: false,
     workspaceFilesEnabled: true,
     fileManagementEnabled: true,
+    outputCacheEnabled: true,
     hasManageableEntries: true,
     showHidden: false,
     hasExpandedDirs: true,
@@ -62,6 +63,7 @@ function makeInput(
     onRunCellAndBelow: vi.fn(),
     onRunAll: vi.fn(),
     onCancelRun: vi.fn(),
+    onClearOutputCache: vi.fn(),
     onToggleCollapseOutput: vi.fn(),
     onClearCellOutput: vi.fn(),
     onInsertDataScriptAbove: vi.fn(),
@@ -400,5 +402,26 @@ describe("hasCollapsibleCellOutput", () => {
     };
     expect(hasCollapsibleCellOutput(out, [diag])).toBe(false);
     expect(hasCollapsibleCellOutput(out, [])).toBe(true);
+  });
+});
+
+describe("buildWorkspaceCommands — local output cache (M4-07)", () => {
+  it("exposes Clear Local Output Cache and disables it when unavailable", () => {
+    const onClearOutputCache = vi.fn();
+    const enabled = buildWorkspaceCommands(
+      makeInput({ outputCacheEnabled: true, onClearOutputCache }),
+    );
+    const cmd = enabled.find((c) => c.id === "run.clear-output-cache");
+    expect(cmd).toBeDefined();
+    expect(cmd!.label).toBe("Clear Local Output Cache");
+    expect(cmd!.disabled).toBe(false);
+    cmd!.run();
+    expect(onClearOutputCache).toHaveBeenCalledTimes(1);
+
+    const disabled = buildWorkspaceCommands(
+      makeInput({ outputCacheEnabled: false }),
+    );
+    const disabledCmd = disabled.find((c) => c.id === "run.clear-output-cache");
+    expect(disabledCmd?.disabled).toBe(true);
   });
 });

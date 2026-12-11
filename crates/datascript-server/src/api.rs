@@ -238,6 +238,7 @@ pub(crate) async fn get_info(State(state): State<Arc<AppState>>) -> Json<Workspa
             streaming_export: true,
             export_formats: crate::export::supported_export_formats(),
             host_tables: true,
+            output_cache: state.output_cache.is_available(),
         },
         prefs,
         host_tables: state.host_tables.clone(),

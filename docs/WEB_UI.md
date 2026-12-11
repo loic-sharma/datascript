@@ -731,6 +731,7 @@ export interface Runtime {
     streamingExport: boolean;     // true in ds ui & Tauri; client-side blob export in WASM
     exportFormats: string[];      // from GET /api/info on ds ui (v1: "csv", "ndjson")
     hostTables: boolean;
+    outputCache?: boolean;        // true when local output cache is available (M4-07)
   };
 
   // Workspace info & preferences (persisted in OS config dir on ds ui; localStorage on WASM)
@@ -761,6 +762,10 @@ export interface Runtime {
   deleteFile?(path: string): Promise<void>;
   // Added in M4-09 (consumes M4-10's WS file-change events):
   subscribeWorkspace?(onEvent: (ev: WorkspaceEvent) => void): () => void;
+  // Added in M4-07 (local output cache across reloads: OS cache dir on ds ui, IndexedDB on WASM):
+  putCachedOutput?(entry: CachedOutputPutRequest): Promise<void>;
+  lookupCachedOutputs?(req: CachedOutputLookupRequest): Promise<CachedOutputMatch[]>;
+  clearCachedOutputs?(target?: CachedOutputClearTarget): Promise<CachedOutputClearResult>;
 }
 ```
 

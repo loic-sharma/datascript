@@ -114,6 +114,14 @@ export interface CellRunOutput {
   readonly documentSignature: string;
   /** Immutable run-time cell snapshot for **Export full result** (D-066, M4-14). */
   readonly exportSnapshot?: ExportSnapshot;
+  /** True when restored from local output cache across reloads (M4-07); marked Stale until re-run. */
+  readonly fromCache?: boolean;
+  /**
+   * 0-based cell index under which this output is stored in the local output cache (M4-07).
+   * Preserved across cell insertions, deletions, and reorders so clearing a shifted cell
+   * removes the exact cached entry instead of missing on its current live index.
+   */
+  readonly cachedCellIndex?: number;
 }
 
 export interface CellResultsViewProps {

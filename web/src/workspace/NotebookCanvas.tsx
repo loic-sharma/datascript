@@ -1409,7 +1409,8 @@ export function NotebookCanvas({
               const isScriptStale = Boolean(
                 scriptOutput &&
                   scriptOutput.status !== "running" &&
-                  scriptOutput.runFingerprint !== scriptFingerprint,
+                  (scriptOutput.fromCache ||
+                    scriptOutput.runFingerprint !== scriptFingerprint),
               );
               const dedupedScriptOutput = scriptOutput
                 ? deduplicateRunOutput(scriptOutput, allScriptDiagnostics)
@@ -1613,11 +1614,13 @@ export function NotebookCanvas({
                       isNotebook={false}
                       workspaceRowLimit={workspaceRowLimit}
                       canJumpFromRun={
+                        !dedupedScriptOutput.fromCache &&
                         dedupedScriptOutput.documentSignature ===
-                        currentDocumentSignature
+                          currentDocumentSignature
                       }
                       canApplyFix={
                         canApplyFix &&
+                        !dedupedScriptOutput.fromCache &&
                         dedupedScriptOutput.documentSignature ===
                           currentDocumentSignature
                       }
@@ -1867,7 +1870,8 @@ export function NotebookCanvas({
                     const isCellStale = Boolean(
                       cellOutput &&
                         cellOutput.status !== "running" &&
-                        cellOutput.runFingerprint !== currentFingerprint,
+                        (cellOutput.fromCache ||
+                          cellOutput.runFingerprint !== currentFingerprint),
                     );
                     const dedupedOutput = cellOutput
                       ? deduplicateRunOutput(cellOutput, cellDiagnostics)
@@ -1890,6 +1894,7 @@ export function NotebookCanvas({
                     );
                     const isRunDocumentFresh = Boolean(
                       dedupedOutput &&
+                        !dedupedOutput.fromCache &&
                         dedupedOutput.documentSignature ===
                           currentDocumentSignature,
                     );

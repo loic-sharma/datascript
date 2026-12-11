@@ -1653,6 +1653,34 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const workspaceFilesCapability =
     connection.status === "ready" &&
     connection.info.capabilities.workspaceFiles;
+  const outputCacheCapability =
+    connection.status === "ready" &&
+    connection.info.capabilities.outputCache !== false &&
+    typeof runtime.clearCachedOutputs === "function";
+
+  const handleClearOutputCache = useCallback(() => {
+    if (typeof runtime.clearCachedOutputs !== "function") {
+      return;
+    }
+    void runtime
+      .clearCachedOutputs()
+      .then((res) => {
+        execution.clearCachedOutputsInMemory();
+        if (res.clearedEntries > 0) {
+          const suffix =
+            res.clearedEntries === 1
+              ? "1 cached entry"
+              : `${res.clearedEntries} cached entries`;
+          showToast(`Cleared local output cache (${suffix}).`, "success");
+        } else {
+          showToast("Local output cache is already empty.", "info");
+        }
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        showToast(`Failed to clear local output cache: ${msg}`, "error");
+      });
+  }, [runtime, execution, showToast]);
 
   const workspaceCommands = useMemo(
     () =>
@@ -1667,6 +1695,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         isActiveTabRunning: execution.isTabRunning(activeTabForInspector.id),
         workspaceFilesEnabled: workspaceFilesCapability,
         fileManagementEnabled: fileManagement.canManageFiles,
+        outputCacheEnabled: outputCacheCapability,
         hasManageableEntries: manageableEntries.length > 0,
         showHidden: tree.showHidden,
         hasExpandedDirs: tree.expandedDirs.size > 0,
@@ -1820,6 +1849,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         },
         onRunAll: () => handleRunAllWithExpand(activeTabForInspector.id),
         onCancelRun: () => execution.cancelTabRuns(activeTabForInspector.id),
+        onClearOutputCache: handleClearOutputCache,
         onToggleCollapseOutput: () => {
           if (activeCell && activeCell.kind === "datascript") {
             handleToggleCollapseOutput(activeTabForInspector.id, activeCell.id);
@@ -2013,6 +2043,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       execution,
       workspaceFilesCapability,
       fileManagement.canManageFiles,
+      outputCacheCapability,
+      handleClearOutputCache,
       manageableEntries.length,
       tree.showHidden,
       tree.expandedDirs.size,
