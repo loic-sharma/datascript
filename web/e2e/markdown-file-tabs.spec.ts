@@ -274,13 +274,14 @@ test.describe("M4-27 Markdown file tabs (real ds ui)", () => {
       await mdCard.getByTestId("markdown-edit-button").click();
       const winCm = mdCard.getByTestId("cm-editor").locator(".cm-content");
       await winCm.click();
-      await page.keyboard.press(`${EDITOR_MOD_KEY}+ArrowDown`);
-      await page.keyboard.press("End");
-      await page.keyboard.type("Third line");
+      await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
+      await page.keyboard.type(
+        "# Windows doc\n\nFirst line\nSecond line\nThird line\n",
+      );
       await page.keyboard.press(`${modKey}+s`);
       await expect
         .poll(() => fs.readFileSync(windowsPath, "utf8"))
-        .toBe("# Windows doc\r\n\r\nFirst line\r\nSecond line\r\nThird line");
+        .toBe("# Windows doc\r\n\r\nFirst line\r\nSecond line\r\nThird line\r\n");
 
       expect(await monitor.getViolations()).toEqual([]);
       expect(monitor.pageErrors).toEqual([]);
