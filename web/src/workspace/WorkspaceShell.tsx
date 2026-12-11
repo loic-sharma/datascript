@@ -316,6 +316,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     scanWorkspaceTree: tree.scanWorkspaceTree,
     refreshDirs: tree.refreshDirs,
     refreshDirsForChanges: tree.refreshDirsForChanges,
+    remapExpandedDirsForChanges: tree.remapExpandedDirsForChanges,
     triggerImmediateCheck: liveCheck.triggerImmediateCheck,
     hasInitialScanCompleted: tree.hasInitialScanCompleted,
     getInitialScanListedDirs: tree.getInitialScanListedDirs,

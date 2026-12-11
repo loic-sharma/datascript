@@ -991,6 +991,8 @@ describe("useWorkspaceSync — cross-window rename provenance (M4-37)", () => {
     expect(renamedQuery.saveState?.path).toBe("analysis.ds");
     expect(renamedQuery.saveState?.status).toBe("idle");
     expect(renamedQuery.saveState?.version).toBe("v10");
+    // Renames re-trigger live checking so relative source paths re-resolve against the new directory.
+    expect(triggerImmediateCheck).toHaveBeenCalledTimes(2);
   });
 
   it("remaps open tabs inside a renamed folder, preserves dirty state, and remaps expanded tree folders", async () => {
@@ -1232,10 +1234,13 @@ describe("useWorkspaceSync — cross-window rename provenance (M4-37)", () => {
     );
   });
 
-  it("remaps open tabs before rescanning on a large folder rename (rescan: true with top-level provenance)", async () => {
+  it("remaps open tabs and expanded folders before rescanning on a large folder rename (rescan: true with top-level provenance)", async () => {
     let capturedOnEvent: ((ev: WorkspaceEvent) => void) | undefined;
+    const writeFile = vi.fn(
+      async (): Promise<WriteResult> => ({ version: "v11" }),
+    );
     const readFile = vi.fn(async (path: string): Promise<FileDocument> => {
-      if (path === "old_big/sales.dsnb" || path === "new_big/sales.dsnb") {
+      if (path === "old_big/sales.dsnb") {
         return {
           kind: "notebook",
           path,
@@ -1243,18 +1248,127 @@ describe("useWorkspaceSync — cross-window rename provenance (M4-37)", () => {
           cells: [{ kind: "datascript", text: "print 1" }],
         };
       }
+      if (path === "old_big/sub/dirty.ds") {
+        return {
+          kind: "script",
+          path,
+          version: "v10",
+          text: "print 10\n",
+        };
+      }
+      if (path === "old_big/stale.dsnb") {
+        return {
+          kind: "notebook",
+          path,
+          version: "v1",
+          cells: [{ kind: "datascript", text: "print 2" }],
+        };
+      }
+      if (path === "old_big/desktop.ini") {
+        return {
+          kind: "text",
+          path,
+          version: "v9",
+          text: "[.ShellClassInfo]\n",
+          readOnly: true,
+          readOnlyReason: "hiddenPath",
+        };
+      }
       throw new RuntimeError("not_found", `${path} not found`);
+    });
+    const listCalls: string[] = [];
+    let renamedOnDisk = false;
+    const listFiles = vi.fn(async (dir = ""): Promise<FileEntry[]> => {
+      listCalls.push(dir);
+      if (!renamedOnDisk) {
+        if (dir === "") {
+          return [
+            {
+              name: "old_big",
+              path: "old_big",
+              kind: "directory",
+              isHidden: false,
+            },
+          ];
+        }
+        if (dir === "old_big") {
+          return [
+            {
+              name: "sub",
+              path: "old_big/sub",
+              kind: "directory",
+              isHidden: false,
+            },
+            {
+              name: "sales.dsnb",
+              path: "old_big/sales.dsnb",
+              kind: "notebook",
+              isHidden: false,
+            },
+          ];
+        }
+        if (dir === "old_big/sub") {
+          return [
+            {
+              name: "dirty.ds",
+              path: "old_big/sub/dirty.ds",
+              kind: "script",
+              isHidden: false,
+            },
+          ];
+        }
+        return [];
+      }
+      if (dir === "") {
+        return [
+          {
+            name: "new_big",
+            path: "new_big",
+            kind: "directory",
+            isHidden: false,
+          },
+        ];
+      }
+      if (dir === "new_big") {
+        return [
+          {
+            name: "sub",
+            path: "new_big/sub",
+            kind: "directory",
+            isHidden: false,
+          },
+          {
+            name: "sales.dsnb",
+            path: "new_big/sales.dsnb",
+            kind: "notebook",
+            isHidden: false,
+          },
+        ];
+      }
+      if (dir === "new_big/sub") {
+        return [
+          {
+            name: "dirty.ds",
+            path: "new_big/sub/dirty.ds",
+            kind: "script",
+            isHidden: false,
+          },
+        ];
+      }
+      throw new RuntimeError("not_found", `${dir} not found`);
     });
     const runtime = createMockRuntime({
       readFile,
+      writeFile,
+      listFiles,
       subscribeWorkspace: (onEvent) => {
         capturedOnEvent = onEvent;
         return () => {};
       },
     });
-    const scanWorkspaceTree = vi.fn(async () => {});
 
     const { result } = renderHook(() => {
+      const tree = useWorkspaceTree({ runtime, showToast: vi.fn() });
       const tabsState = useOpenTabs({ runtime, showToast: vi.fn() });
       useWorkspaceSync({
         runtime,
@@ -1262,27 +1376,63 @@ describe("useWorkspaceSync — cross-window rename provenance (M4-37)", () => {
         tabsRef: tabsState.tabsRef,
         activeTabIdRef: tabsState.activeTabIdRef,
         saveQueues: tabsState.saveQueues,
-        scanWorkspaceTree,
-        refreshDirsForChanges: vi.fn(async () => {}),
+        scanWorkspaceTree: tree.scanWorkspaceTree,
+        refreshDirsForChanges: tree.refreshDirsForChanges,
+        remapExpandedDirsForChanges: tree.remapExpandedDirsForChanges,
         triggerImmediateCheck: vi.fn(),
+        syncReadOnlyTabFromDisk: tabsState.syncReadOnlyTabFromDisk,
+        markReadOnlyTabRemoved: tabsState.markReadOnlyTabRemoved,
         retargetTabsForRename: tabsState.retargetTabsForRename,
       });
-      return tabsState;
+      return { tree, tabsState };
     });
 
     await act(async () => {
-      result.current.handleOpenFile({
+      await result.current.tree.handleToggleDir("old_big");
+      await result.current.tree.handleToggleDir("old_big/sub");
+      result.current.tabsState.handleOpenFile({
         name: "sales.dsnb",
         path: "old_big/sales.dsnb",
         kind: "notebook",
         isHidden: false,
       });
+      result.current.tabsState.handleOpenFile({
+        name: "dirty.ds",
+        path: "old_big/sub/dirty.ds",
+        kind: "script",
+        isHidden: false,
+      });
+      result.current.tabsState.handleOpenFile({
+        name: "stale.dsnb",
+        path: "old_big/stale.dsnb",
+        kind: "notebook",
+        isHidden: false,
+      });
+      result.current.tabsState.handleOpenFile({
+        name: "desktop.ini",
+        path: "old_big/desktop.ini",
+        kind: "text",
+        isHidden: true,
+      });
       await Promise.resolve();
       await Promise.resolve();
     });
 
+    const dirtyTab = result.current.tabsState.tabs.find(
+      (t) => t.path === "old_big/sub/dirty.ds",
+    )!;
+    act(() => {
+      result.current.tabsState.handleScriptChange(dirtyTab.id, "print 11\n");
+    });
+
+    expect(result.current.tree.expandedDirs.has("old_big")).toBe(true);
+    expect(result.current.tree.expandedDirs.has("old_big/sub")).toBe(true);
+
     readFile.mockClear();
-    // Simulate `old_big` no longer existing on disk after the large folder rename.
+    listCalls.length = 0;
+    renamedOnDisk = true;
+    // Simulate `old_big` no longer existing on disk after the large folder rename (`stale.dsnb`
+    // also diverged to `v2` on disk).
     readFile.mockImplementation(async (path: string) => {
       if (path === "new_big/sales.dsnb") {
         return {
@@ -1290,6 +1440,32 @@ describe("useWorkspaceSync — cross-window rename provenance (M4-37)", () => {
           path,
           version: "v1",
           cells: [{ kind: "datascript", text: "print 1" }],
+        };
+      }
+      if (path === "new_big/sub/dirty.ds") {
+        return {
+          kind: "script",
+          path,
+          version: "v10",
+          text: "print 10\n",
+        };
+      }
+      if (path === "new_big/stale.dsnb") {
+        return {
+          kind: "notebook",
+          path,
+          version: "v2",
+          cells: [{ kind: "datascript", text: "print 200" }],
+        };
+      }
+      if (path === "new_big/desktop.ini") {
+        return {
+          kind: "text",
+          path,
+          version: "v9",
+          text: "[.ShellClassInfo]\n",
+          readOnly: true,
+          readOnlyReason: "hiddenPath",
         };
       }
       throw new RuntimeError("not_found", `${path} not found`);
@@ -1304,17 +1480,65 @@ describe("useWorkspaceSync — cross-window rename provenance (M4-37)", () => {
           { path: "old_big", kind: "removed" },
         ],
       });
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    expect(scanWorkspaceTree).toHaveBeenCalledTimes(1);
+    // Expanded dirs remapped BEFORE `scanWorkspaceTree()` ran, so `old_big` is never queried.
+    expect(result.current.tree.expandedDirs.has("old_big")).toBe(false);
+    expect(result.current.tree.expandedDirs.has("old_big/sub")).toBe(false);
+    expect(result.current.tree.expandedDirs.has("new_big")).toBe(true);
+    expect(result.current.tree.expandedDirs.has("new_big/sub")).toBe(true);
+    expect(listCalls).not.toContain("old_big");
+    expect(listCalls).not.toContain("old_big/sub");
+    expect(listCalls).toContain("new_big");
+    expect(listCalls).toContain("new_big/sub");
+
+    // Clean, dirty, diverged, and read-only tabs all remapped to `new_big/...` without stale reads.
     expect(readFile).toHaveBeenCalledWith("new_big/sales.dsnb");
-    expect(readFile).not.toHaveBeenCalledWith("old_big/sales.dsnb");
-    const tab = result.current.tabs.find((t) => t.path === "new_big/sales.dsnb")!;
-    expect(tab).toBeDefined();
-    expect(tab.saveState?.path).toBe("new_big/sales.dsnb");
-    expect(tab.saveState?.status).toBe("idle");
+    expect(readFile).toHaveBeenCalledWith("new_big/sub/dirty.ds");
+    expect(readFile).toHaveBeenCalledWith("new_big/stale.dsnb");
+    // Read-only text tab fetched only once (from directory retarget, not duplicated by rescan).
+    expect(
+      readFile.mock.calls.filter(([p]) => p === "new_big/desktop.ini"),
+    ).toHaveLength(1);
+    expect(
+      readFile.mock.calls.some(([p]) => p.startsWith("old_big/")),
+    ).toBe(false);
+
+    const cleanTab = result.current.tabsState.tabs.find(
+      (t) => t.path === "new_big/sales.dsnb",
+    )!;
+    expect(cleanTab.saveState?.path).toBe("new_big/sales.dsnb");
+    expect(cleanTab.saveState?.status).toBe("idle");
+
+    const nextDirty = result.current.tabsState.tabs.find(
+      (t) => t.id === dirtyTab.id,
+    )!;
+    expect(nextDirty.path).toBe("new_big/sub/dirty.ds");
+    expect(nextDirty.saveState?.path).toBe("new_big/sub/dirty.ds");
+    expect(nextDirty.saveState?.status).toBe("pending");
+    expect(nextDirty.saveState?.hasUnsavedChanges).toBe(true);
+
+    const staleTab = result.current.tabsState.tabs.find(
+      (t) => t.path === "new_big/stale.dsnb",
+    )!;
+    expect(staleTab.saveState?.path).toBe("new_big/stale.dsnb");
+    expect(staleTab.saveState?.status).toBe("conflict");
+
+    const readOnlyTab = result.current.tabsState.tabs.find(
+      (t) => t.path === "new_big/desktop.ini",
+    )!;
+    expect(readOnlyTab.loadError).toBeNull();
+
+    // Flushing the dirty tab writes to the remapped path with preserved version.
+    await act(async () => {
+      await result.current.tabsState.saveQueues.get(dirtyTab.id)?.flush();
+    });
+    expect(writeFile).toHaveBeenCalledWith(
+      "new_big/sub/dirty.ds",
+      { text: "print 11\n" },
+      "v10",
+    );
   });
 
   it("surfaces a conflict at the new path when disk version diverged, and handles kind-changing renames safely", async () => {

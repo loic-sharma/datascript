@@ -1191,7 +1191,7 @@ fn is_case_only_same_identity(
     if from_id.volume != to_id.volume || from_id.file_id != to_id.file_id {
         return false;
     }
-    if from_id.single_link_or_dir {
+    if from_id.single_link_or_dir && to_id.single_link_or_dir {
         return true;
     }
     // Regular file with `nlink > 1`: require case-folding equality so two distinct hard links
@@ -1250,20 +1250,17 @@ fn read_file_identities_nofollow(
     let to_file = open_handle(to_full)?;
 
     let query_info = |file: &File| -> Option<FileIdentity> {
-        // SAFETY: `BY_HANDLE_FILE_INFORMATION` is a plain Win32 C struct of integer fields where
-        // all-zeros is valid, and `file.as_raw_handle()` is a valid open handle owned by `file`
-        // for the duration of the `GetFileInformationByHandle` call.
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: `file.as_raw_handle()` is a valid open handle owned by `file` for the duration
+        // of the `GetFileInformationByHandle` call, and `&raw mut info` points to a valid
+        // `BY_HANDLE_FILE_INFORMATION` struct.
         #[expect(unsafe_code)]
-        let (ok, info) = unsafe {
-            let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
-            let ok = GetFileInformationByHandle(file.as_raw_handle(), &raw mut info);
-            (ok, info)
-        };
+        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) };
         if ok == 0 || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
             return None;
         }
         let file_id = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-        if info.dwVolumeSerialNumber == 0 && file_id == 0 {
+        if info.dwVolumeSerialNumber == 0 || file_id == 0 {
             return None;
         }
         let is_dir = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
@@ -1316,8 +1313,9 @@ pub(crate) fn is_case_only_same_entry(
     }
 }
 
-/// Formats the user-facing error message when a case-only rename cannot run directly under atomic
-/// no-replace semantics on a case-insensitive filesystem.
+/// Formats the user-facing error message when a case-only or Unicode-normalization-only rename
+/// cannot run directly under atomic no-replace semantics on a case-insensitive or
+/// normalization-insensitive filesystem.
 pub(crate) fn format_case_only_rename_error(from_rel: &str, to_rel: &str) -> String {
     let from_path = Path::new(from_rel);
     let to_path = Path::new(to_rel);
@@ -1325,6 +1323,22 @@ pub(crate) fn format_case_only_rename_error(from_rel: &str, to_rel: &str) -> Str
     let to_parent = to_path.parent();
     let from_leaf = from_path.file_name();
     let to_leaf = to_path.file_name();
+    let is_pure_case_diff = from_rel.to_lowercase() == to_rel.to_lowercase();
+    if !is_pure_case_diff {
+        if from_parent != to_parent {
+            if from_leaf == to_leaf {
+                return format!(
+                    "cannot rename `{from_rel}` to `{to_rel}` because both refer to the same path on this filesystem (a parent folder differs in letter case or Unicode normalization); rename the parent folder instead"
+                );
+            }
+            return format!(
+                "cannot rename `{from_rel}` to `{to_rel}` because both refer to the same path on this filesystem (a parent folder differs in letter case or Unicode normalization); rename the parent folder first, then rename the item via an intermediate name"
+            );
+        }
+        return format!(
+            "cannot rename `{from_rel}` to `{to_rel}` directly because both refer to the same path on this filesystem (only letter case or Unicode normalization differs); rename it to an intermediate name first, then rename to `{to_rel}`"
+        );
+    }
     if from_parent != to_parent {
         if from_leaf == to_leaf {
             return format!(
@@ -2128,12 +2142,34 @@ mod tests {
             "a.dsnb",
             "b.dsnb"
         ));
+        // Even if a concurrent hard link appears between the two metadata queries (`from` had
+        // `nlink == 1` and `to` saw `nlink == 2`), distinct names must still return `false`.
+        assert!(!is_case_only_same_identity(
+            single_a,
+            hard_linked,
+            "a.dsnb",
+            "b.dsnb"
+        ));
         assert!(is_case_only_same_identity(
             hard_linked,
             hard_linked,
             "sales.dsnb",
             "Sales.dsnb"
         ));
+
+        // Unicode normalization formatting (NFC vs NFD) mentions Unicode normalization and an
+        // intermediate name (or parent folder when a parent differs).
+        let nfc_msg = format_case_only_rename_error("caf\u{00e9}.dsnb", "cafe\u{0301}.dsnb");
+        assert!(nfc_msg.contains("Unicode normalization"), "{nfc_msg}");
+        assert!(nfc_msg.contains("intermediate name"), "{nfc_msg}");
+        let nfc_parent_msg =
+            format_case_only_rename_error("caf\u{00e9}/q1.ds", "cafe\u{0301}/q1.ds");
+        assert!(
+            nfc_parent_msg.contains("Unicode normalization")
+                && nfc_parent_msg.contains("parent folder")
+                && !nfc_parent_msg.contains("intermediate name"),
+            "{nfc_parent_msg}"
+        );
 
         // 2. Real filesystem checks.
         let dir = tempfile::tempdir().unwrap();
