@@ -24,6 +24,12 @@ this task keeps the semantic change reviewable apart from a diff that touches mo
   `sum(x)` with "`sum` is an aggregate, not a method"). Offer a fix only when it works
   (`verify_check_fixes`, DIAGNOSTICS.md): `x.count()` cannot become `count(x)` (`count` takes no
   arguments), so it gets no fix. Calling a method in function form stays valid until M2-54.
+- **Interim `DS1004` fixes in method form.** For an unknown name in method form (`x.sm()`,
+  `x.dcount()`), the existing name-only fix would give `x.sum()` or `x.count_distinct()`, which is
+  then a non-method in method form: a second error, which `verify_check_fixes` and DIAGNOSTICS.md
+  forbid. Until M2-54 writes fixes in the target's form, offer the name-only fix in method form only
+  when the suggested name is a method (`s.to_lowr()` → `s.to_lower()`); otherwise give the error
+  with no fix.
 - **Not catalog calls.** `not(x)`, `datetime(...)`, `timespan(...)`, `dynamic(...)` and typed nulls
   never get the wrong-form fix. `x.not()` is an error with a fix to `not(x)`, given by the parser:
   `not` is reserved, so after `.` it reports `DS0126` (suggesting `x.['not']()`) today. Handle
@@ -63,6 +69,8 @@ this task keeps the semantic change reviewable apart from a diff that touches mo
       `s.starts_with('x') == false` gets the parenthesized fix.
 - [ ] `s.to_lower` (no parentheses, `s: string`) gets `DS2012` with help to add `()`.
 - [ ] `s.['to_lower']()` is an error, not a call, with a golden case.
+- [ ] `x.sm()` gives `DS1004` with no fix, and `s.to_lowr()` gives a fix to `s.to_lower()`, with
+      golden cases.
 - [ ] No `DS0113` is produced anywhere; it is listed as retired.
 - [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
       crates, and the web and VS Code test suites pass.

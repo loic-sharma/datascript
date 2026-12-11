@@ -62,7 +62,7 @@ Like M2-42 and M2-43, this rewrites most golden files: nothing else that adds or
       `sum(x)`.
 - [ ] `to_lower()` gives its error with no fix.
 - [ ] `trim(@"\s+", name)` gets the wrong-form fix, then `DS2104`, with golden cases.
-- [ ] No call in `tests/cases/`, `examples/`, `docs/` (outside DECISIONS.md and `docs/tasks`),
+- [ ] No call in `tests/cases/`, `examples/`, `docs/` (outside DECISIONS.md),
       `web/` or `editors/vscode` uses the wrong form (the migration script finds nothing to fix).
 - [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
       crates, and the web and VS Code test suites pass.

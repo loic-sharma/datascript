@@ -62,8 +62,8 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
   are snake_case, like every generated column name (D-072); this is no longer an exception.
 - `output` is a new operator in `datascript-syntax`, so this task edits the parser (see the
   parallelism note in the task index).
-- (The TextMate grammar in `editors/vscode` already highlights any identifier after `|` as an
-  operator, so it needs no change.) LSP completion and hover are M2-46's. If M2-07 (formatter) is
+- The TextMate grammar in `editors/vscode` already highlights any identifier after `|` as an
+  operator, so it needs no change. LSP completion and hover are M2-46's. If M2-07 (formatter) is
   done, format `output` there too; otherwise M2-07's "Carried over" item covers it.
 
 ### Writing

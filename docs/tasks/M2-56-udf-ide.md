@@ -12,8 +12,8 @@ hover and signature help for UDF calls, and go to definition, find references an
 and their parameters.
 
 ## Scope
-- `crates/datascript-compiler/src/ide/lets.rs` treats a call's callee as never a `let` ("until UDFs
-  in M2-05"); make UDF names resolve to their definition there.
+- `crates/datascript-compiler/src/ide/lets.rs` treats a call's callee as never a `let` (its comment
+  says so, until UDFs); make UDF names resolve to their definition there.
 - Parameters are scoped to the function body: rename and references for a parameter stay inside
   it, and a parameter that shadows a column or `let` resolves to the parameter.
 - Semantic tokens mark UDF calls as functions (not `DEFAULT_LIBRARY`) and parameters as
@@ -23,6 +23,7 @@ and their parameters.
 - [ ] Completion offers UDFs in expression contexts (scalar UDFs) and table positions (tabular
       UDFs), with their signatures.
 - [ ] Hover and signature help on a UDF call show the definition's parameters and default values.
+- [ ] Semantic tokens mark a UDF call as a function and a parameter as a parameter, with tests.
 - [ ] Go to definition, find references and rename work for a UDF and for a parameter, each with
       an LSP test.
 - [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,

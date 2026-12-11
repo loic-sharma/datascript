@@ -1,7 +1,8 @@
 # M2-48 — Formatter: width-driven wrapping inside a stage
 
 **Status:** todo
-**Depends on:** M2-07
+**Depends on:** M2-07 (and M2-44 for the method-chain rule: the formatter works on the syntax
+tree alone, which already holds method calls, but the rule is easier to choose once they bind)
 **Crates:** `datascript-syntax`, `datascript-cli` (tests)
 **Diagnostic codes:** none.
 
@@ -116,7 +117,7 @@ rule below generalizes that to other single items.
 
 ## Examples (before and after)
 
-Examples use the function and operator names from before D-077 (M2-42, M2-43, M2-44); use the
+Examples use the function and operator names from before D-077 (M2-42, M2-43, M2-54); use the
 names current when this task runs.
 
 ### 1. Reader calls
@@ -537,6 +538,9 @@ from orders
 
 ### 8. Several `union` targets
 
+(The first statement, a lone parenthesized pipeline, is already M2-07's behaviour; it is kept here
+because both statements share one Before/After pair. The second statement is this task's.)
+
 When a `union` stage exceeds 100 columns, a single parenthesized pipeline hugs `| union (`
 (single-item hugging) and multiple targets wrap one per line at +2 indent. Each wrapped target is
 then re-measured at its new indentation, so a parenthesized pipeline that fits there stays inline:
@@ -739,6 +743,50 @@ from orders
   title = "Orders",
   // xtitle = "Customer",
 )
+```
+
+### 11. Literals example, wrapped (M2-07 §9)
+
+M2-07's §9 example with its target layout: the long `where` wraps, while every literal stays
+verbatim. Quote styles (`'...'`, `"..."`), verbatim strings (`@"..."`, `@'...'`), escape sequences, number
+spellings, single-token `datetime(...)` / `timespan(...)` text (including any interior spaces such
+as `datetime( 2024-01-31 )` and `timespan( 1d )`), quoted identifiers (`['...']`, `["..."]`), and
+multiline `/* ... */` block comment interiors are kept verbatim. By contrast, `long( null )` is four
+separate tokens (`long`, `(`, `null`, `)`) and normalizes to `long(null)`. (DataScript strings are
+always single-line; an unescaped newline inside a string is `DS0002`.)
+
+Before:
+```ds
+/*  Quarterly report
+      keeps exact
+    internal indentation  */
+let win_path = @"C:\data\orders.csv";
+let raw_tag = @'a\b\c';
+
+from   'orders.csv'
+| where ['order id'] != "" and amount > 1_000_000 and rate >= .5 and eps == 1e-3
+| where timestamp >= datetime( 2024-01-31 ) and wait < timespan( 1d ) and jitter <= 5µs and window == timespan(1.02:03:04) and offset == timespan(-90m)
+| extend note = "line1\nline2", ["it's"] = long( null ), ['let'] = string(null)
+| project ['order id'], ["it's"], ['let'], note
+```
+
+After:
+```ds
+/*  Quarterly report
+      keeps exact
+    internal indentation  */
+let win_path = @"C:\data\orders.csv";
+let raw_tag = @'a\b\c';
+
+from 'orders.csv'
+| where ['order id'] != "" and amount > 1_000_000 and rate >= .5 and eps == 1e-3
+| where timestamp >= datetime( 2024-01-31 )
+  and wait < timespan( 1d )
+  and jitter <= 5µs
+  and window == timespan(1.02:03:04)
+  and offset == timespan(-90m)
+| extend note = "line1\nline2", ["it's"] = long(null), ['let'] = string(null)
+| project ['order id'], ["it's"], ['let'], note
 ```
 
 ## Follow-ups

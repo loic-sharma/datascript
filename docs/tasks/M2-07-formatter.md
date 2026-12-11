@@ -61,8 +61,9 @@ are kept (see "Inside a stage, until M2-48" below).
   - **Single-line when written on one line and it fits:** If a pipeline (a query statement or a
     tabular `let`) has no newline between its stages in the input, fits within 100 columns
     (including any `;` on that line), has no internal comments, and has no multi-line stages or
-    sub-expressions (such as a list with a trailing `,`, or a wrapped `case(...)`, `read_csv(...)`,
-    `render ... with (...)`, or wrapped subquery), keep it on one line:
+    sub-expressions (such as a wrapped subquery, or a stage the user wrote across several lines;
+    once M2-48 lands, also a list with a trailing `,`, or a wrapped `case(...)`, `read_csv(...)` or
+    `render ... with (...)`), keep it on one line:
     `from 'orders.csv' | where amount > 10 | take 5`.
   - **Already-split pipelines stay split:** If the input already has a newline before any `|` stage
     of a pipeline, keep the pipeline multi-line (one `| <operator>` per line), even if it would
@@ -70,7 +71,8 @@ are kept (see "Inside a stage, until M2-48" below).
   - **`from <source>` stays on line 1 (M1-24):** Never break between `from` and `<source>`.
     `from\n  orders\n  | count` pulls `orders` onto line 1 while keeping `| count` on line 2
     (because the input already had a newline before `|`). If `<source>` is a long reader call
-    (`read_csv(...)`), `from read_csv(` starts line 1 and its arguments wrap inside `(...)`.
+    (`read_csv(...)`), `from read_csv(` starts line 1 (its arguments wrap inside `(...)` once
+    M2-48 lands).
   - **Multi-line layout:** Put each `| <operator>` on its own line with a leading `| ` (one space
     after `|`), at **column 0** for both top-level queries and tabular `let`s (`let name = from
     <source>` on line 1, `| <operator>` at column 0 — never indented).
@@ -450,8 +452,8 @@ Quote styles (`'...'`, `"..."`), verbatim strings (`@"..."`, `@'...'`), escape s
 spellings, single-token `datetime(...)` / `timespan(...)` text (including any interior spaces such
 as `datetime( 2024-01-31 )` and `timespan( 1d )`), quoted identifiers (`['...']`, `["..."]`), and
 multiline `/* ... */` block comment interiors are kept verbatim. (The long `where` stays on one
-line until M2-48 wraps it.) By contrast, `long( null )` is four
-separate tokens (`long`, `(`, `null`, `)`) and normalizes to `long(null)`. (DataScript strings are
+line until M2-48 wraps it; M2-48's example §11 has the wrapped layout.) By contrast,
+`long( null )` is four separate tokens (`long`, `(`, `null`, `)`) and normalizes to `long(null)`. (DataScript strings are
 always single-line; an unescaped newline inside a string is `DS0002`.)
 
 Before:
@@ -578,8 +580,10 @@ from 'orders.csv' // raw export
 
 Inline `/* ... */` comments stay in place with a single space on each side without breaking the
 expression they sit in, though as internal comments they keep the pipeline multi-line. Any comment
-inside a list, subquery, `summarize`, or `case(...)` forces multi-line layout and stays attached
-to its item (with `summarize` using +4/+2/+4 indentation):
+inside a list, subquery, `summarize`, or `case(...)` stays attached to its item. A `//` comment
+ends its line, so the construct is already multi-line; M2-07 keeps the user's line breaks and
+relative indentation there, and M2-48 later computes the layout (with `summarize` using +4/+2/+4
+indentation), which for this input is the same:
 
 Before:
 ```ds

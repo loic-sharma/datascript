@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M2-25, M2-27 (`write_parquet` needs its Parquet writer)
-**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-diagnostics`, `datascript-engine`, `datascript-datafusion`, `datascript-lsp`
+**Crates:** `datascript-compiler`, `datascript-diagnostics`, `datascript-engine`, `datascript-datafusion`, `datascript-lsp`
 **Diagnostic codes:** DS2330–DS2334 (types) (D-018; DS2335–DS2339 went to M2-47 in the 2026-12-11 split). Most errors reuse existing codes (below).
 The new ones are for problems no existing code describes, such as options that conflict
 (`compression_level` with a codec that has no levels).
@@ -21,8 +21,8 @@ from 'logs/*.json' | output write_parquet('out/errors.parquet', compression = "z
 Split 2026-12-11: `force_quote`, `timestamp_format` and `write_json(…, format = "array")` are
 [M2-47](M2-47-writer-columns-timestamps-json-array.md)'s, because each needs work beyond the
 catalog (new option syntax, a projection in lowering, a streaming JSON array writer). Until M2-47
-lands, those three options are DS3003 with help saying they are planned (or simply absent from the
-catalog, whichever the existing reader-option code makes simpler).
+lands, those three options are DS3003 with help saying they are planned (M2-47 removes that
+help).
 
 ## Scope
 

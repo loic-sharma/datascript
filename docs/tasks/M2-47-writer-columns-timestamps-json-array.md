@@ -50,6 +50,7 @@ code with `printer.rs`). If M4-14 is done, add `json` to its export formats (D-0
 read-back test; update `crates/datascript-server/src/export.rs` and WEB_UI.md accordingly.
 
 ### Docs and IDE
+- Remove M2-26's "planned" help for these three options.
 - Add the three options to M2-26's option table and DuckDB option table in LANGUAGE.md.
 - LSP completion, hover and signature help cover the new options. If M2-07 is done, format
   column-list option values there too.

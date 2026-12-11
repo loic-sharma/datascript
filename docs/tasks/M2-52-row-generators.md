@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M1-13, M2-13, M2-54
-**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-datafusion`, `editors/vscode` (TextMate grammar)
+**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-diagnostics`, `datascript-datafusion`, `editors/vscode` (TextMate grammar)
 **Diagnostic codes:** DS0210–DS0219 (syntax), DS2210–DS2219 (types) (D-018)
 
 ## Goal

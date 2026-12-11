@@ -10,8 +10,9 @@
 ## Goal
 Part 1 of 4 of [D-077](../DECISIONS.md) (closes Q-010). Every function takes its snake_case name,
 the old KQL names become `DS1004` errors with a machine-applicable fix, the catalog gains the
-method flag (read by M2-44, M2-54 and M2-45, not used for calls yet), and `trim` takes its source first.
-This lands before M2-06, M2-50, M2-51, M2-10 and M2-35 so the functions they add start with the new names.
+method flag (read by M2-44, M2-54 and M2-45, not used for calls yet), and `trim` takes its source
+first. This lands before M2-06, M2-50, M2-51, M2-10 and M2-35 so the functions they add start with
+the new names.
 
 ## Scope
 - **Rename** every function in D-077's table in `crates/datascript-compiler/src/builtins.rs`,

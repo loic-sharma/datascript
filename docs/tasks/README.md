@@ -280,8 +280,8 @@ M2-33 leaves it a carried-over item) also change, so run M2-12 and M2-09 one at 
 `is_json_array` item. M2-34 waits for M2-33, and M2-33, M2-34 and M2-12 all edit
 `crates/datascript-datafusion/src/errors.rs`, so run them one at a time. M2-23
 (`describe`), M2-25 (`output`) and M2-47 (writer column-list syntax) edit `datascript-syntax`, so
-none of them should run in parallel with M2-01, M2-03, M2-04, M2-05, M2-36, M2-49, M2-52 or each
-other. M7-03 and M7-04 both
+none of them should run in parallel with M2-01, M2-03, M2-04, M2-05, M2-36, M2-44, M2-49, M2-52,
+M2-53, M2-54 or each other. M7-03 and M7-04 both
 need M7-05 (in-memory host tables) first; once M7-04 is unblocked, the two can run in parallel.
 
 Within M2, M2-19 edits `list()` in `datascript-syntax` (`grammar.rs`) and should not run in parallel
@@ -333,9 +333,11 @@ the same rename when it rebases; prefer landing M2-38 between other test-heavy t
 M2-38 can run alongside M4 web work (they touch no `web/` code); M2-39 edits
 `web/e2e/workspace.spec.ts`, so run it one at a time with M4 tasks that edit that spec.
 
-M2-42…M2-45 carry out D-077 (closes Q-010), amended by D-079: snake_case function names (M2-42),
-operator names (M2-43; pipe operators keep hyphens), method calls (M2-44) and their IDE support
-(M2-45). They run one after another, because each rewrites most golden files, and nothing else that
+M2-42…M2-45 and M2-54 carry out D-077 (closes Q-010), amended by D-079: snake_case function names
+(M2-42), operator names (M2-43; pipe operators keep hyphens), method calls (M2-44 for the syntax,
+M2-54 for one form per function and the migration) and their IDE support (M2-45). They run one
+after another, in the order M2-42, M2-43, M2-44, M2-54, M2-45. M2-42, M2-43 and M2-54 each rewrite
+most golden files (M2-44 adds cases but rewrites none), and nothing else that
 adds or edits many `.dstest` cases should run alongside them; an open branch that adds golden cases
 applies the same rewrite when it rebases. Every task that adds or changes functions or operators
 (M2-01, M2-04, M2-05, M2-06, M2-10, M2-20, M2-35, M2-36, M2-49, M2-52, M2-53, and through M2-06
@@ -348,8 +350,8 @@ and the first part):
   (one form per function, the `DS1004` fixes, the `dynamic` lint and the repo-wide migration).
   M2-54 is now the rewrite the tasks above wait for; M2-44 itself rewrites no golden files.
 - M2-25 was split into M2-25 (`output` syntax, writers, CLI, sandbox), then M2-46 (cache clearing,
-  REPL, VS Code, WASM, IDE). M2-26 and M2-27 need only M2-25 and can run alongside M2-46, but
-  M2-46 and M2-27 both touch `datascript-engine`'s run path; prefer one at a time.
+  REPL, VS Code, WASM, IDE). Neither M2-26 nor M2-27 needs M2-46, so they can run alongside it,
+  but M2-46 and M2-27 both touch `datascript-engine`'s run path; prefer one at a time.
 - M2-26 was split into M2-26 (writer catalog, options, compression), then M2-47 (`force_quote`,
   `timestamp_format`, streaming JSON arrays).
 - M2-07 was split into M2-07 (formatter engine, pipeline layout, spacing, comments, `ds fmt`, LSP
