@@ -11,6 +11,7 @@ import {
   type WriteResult,
 } from "../../runtime/index.ts";
 import type { ShowToast } from "../tabHelpers.ts";
+import type { OpenTab } from "../types.ts";
 import { useOpenTabs } from "../useOpenTabs.ts";
 import { useSnippetInsertion } from "../useSnippetInsertion.ts";
 import {
@@ -1938,5 +1939,259 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     expect(result.current.activeTab.kind).toBe("markdown");
     expect(result.current.activeTab.path).toBe("cloud.md");
     expect(result.current.activeTab.markdownEditing).toBe(false);
+  });
+
+  it("focuses opened tabs immediately or after load, and skips focus if user moved focus or load failed (M4-36)", async () => {
+    const firstRead = makeDeferred<FileDocument>();
+    const secondRead = makeDeferred<FileDocument>();
+    const failRead = makeDeferred<FileDocument>();
+    const readFile = vi.fn((path: string) => {
+      if (path === "sales.dsnb") return firstRead.promise;
+      if (path === "moved.dsnb") return secondRead.promise;
+      if (path === "broken.dsnb") return failRead.promise;
+      throw new Error(`unexpected path: ${path}`);
+    });
+    const runtime = createMockRuntime({ readFile });
+    const showToast = vi.fn();
+    const onFocusTabDocument = vi.fn();
+
+    const { result } = renderHook(
+      () => useOpenTabs({ runtime, showToast, onFocusTabDocument }),
+      { reactStrictMode: true },
+    );
+
+    // 1. Open new `.dsnb` with focusDocument=true: does NOT focus until readFile resolves.
+    const rowButton = document.createElement("button");
+    const otherButton = document.createElement("button");
+    document.body.append(rowButton, otherButton);
+    try {
+      rowButton.focus();
+      act(() => {
+        result.current.handleOpenFile(notebookEntry("sales.dsnb"), {
+          focusDocument: true,
+        });
+      });
+      expect(onFocusTabDocument).not.toHaveBeenCalled();
+
+      await act(async () => {
+        firstRead.resolve({
+          kind: "notebook",
+          path: "sales.dsnb",
+          version: "v1",
+          cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        });
+        await Promise.resolve();
+      });
+      expect(onFocusTabDocument).toHaveBeenCalledTimes(1);
+      expect(onFocusTabDocument.mock.calls[0]![0].path).toBe("sales.dsnb");
+      expect(onFocusTabDocument.mock.calls[0]![0].loading).toBe(false);
+
+      // 2. Re-opening an already open tab with focusDocument=true focuses immediately.
+      act(() => {
+        result.current.handleOpenFile(notebookEntry("sales.dsnb"), {
+          focusDocument: true,
+        });
+      });
+      expect(onFocusTabDocument).toHaveBeenCalledTimes(2);
+
+      // 3. Opening with focusDocument=false does NOT focus.
+      act(() => {
+        result.current.handleOpenFile(notebookEntry("sales.dsnb"), {
+          focusDocument: false,
+        });
+      });
+      expect(onFocusTabDocument).toHaveBeenCalledTimes(2);
+
+      // 4. Moving focus elsewhere while readFile is in flight cancels focus-on-open.
+      rowButton.focus();
+      act(() => {
+        result.current.handleOpenFile(notebookEntry("moved.dsnb"), {
+          focusDocument: true,
+        });
+      });
+      otherButton.focus();
+      await act(async () => {
+        secondRead.resolve({
+          kind: "notebook",
+          path: "moved.dsnb",
+          version: "v1",
+          cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        });
+        await Promise.resolve();
+      });
+      expect(onFocusTabDocument).toHaveBeenCalledTimes(2);
+
+      // 5. Failed load never calls onFocusTabDocument.
+      rowButton.focus();
+      act(() => {
+        result.current.handleOpenFile(notebookEntry("broken.dsnb"), {
+          focusDocument: true,
+        });
+      });
+      await act(async () => {
+        failRead.reject(new RuntimeError("not_found", "missing"));
+        await Promise.resolve();
+      });
+      expect(onFocusTabDocument).toHaveBeenCalledTimes(2);
+    } finally {
+      rowButton.remove();
+      otherButton.remove();
+    }
+  });
+
+  it("transfers focus to loaded document when Enter is pressed on an already-open loading tab, and cancels if focus leaves (M4-36)", async () => {
+    const slowNotebookRead = makeDeferred<FileDocument>();
+    const slowTextRead = makeDeferred<FileDocument>();
+    const cancelledRead = makeDeferred<FileDocument>();
+    const failedWhileFocusedRead = makeDeferred<FileDocument>();
+    const readFile = vi.fn((path: string) => {
+      if (path === "slow.dsnb") return slowNotebookRead.promise;
+      if (path === "slow.txt") return slowTextRead.promise;
+      if (path === "cancelled.dsnb") return cancelledRead.promise;
+      if (path === "fail_focused.dsnb") return failedWhileFocusedRead.promise;
+      throw new Error(`unexpected path: ${path}`);
+    });
+    const runtime = createMockRuntime({ readFile });
+    const showToast = vi.fn();
+
+    const rowButton = document.createElement("button");
+    const otherButton = document.createElement("button");
+    const loadingEl = document.createElement("div");
+    loadingEl.dataset.testid = "document-loading";
+    loadingEl.tabIndex = -1;
+    document.body.append(rowButton, otherButton, loadingEl);
+
+    const onFocusTabDocument = vi.fn((tab: OpenTab) => {
+      if (tab.loading) {
+        loadingEl.focus();
+      }
+    });
+
+    const { result } = renderHook(
+      () => useOpenTabs({ runtime, showToast, onFocusTabDocument }),
+      { reactStrictMode: true },
+    );
+
+    try {
+      // 1. Space (focusDocument=false) opens `slow.dsnb` in loading state; pressing Enter
+      // while readFile is still in flight focuses `document-loading` and arms post-load focus.
+      rowButton.focus();
+      act(() => {
+        result.current.handleOpenFile(notebookEntry("slow.dsnb"), {
+          focusDocument: false,
+        });
+      });
+      expect(onFocusTabDocument).not.toHaveBeenCalled();
+
+      act(() => {
+        result.current.handleOpenFile(notebookEntry("slow.dsnb"), {
+          focusDocument: true,
+        });
+      });
+      expect(onFocusTabDocument).toHaveBeenCalledTimes(1);
+      expect(onFocusTabDocument.mock.calls[0]![0].loading).toBe(true);
+      expect(document.activeElement).toBe(loadingEl);
+
+      await act(async () => {
+        slowNotebookRead.resolve({
+          kind: "notebook",
+          path: "slow.dsnb",
+          version: "v1",
+          cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        });
+        await Promise.resolve();
+      });
+      expect(onFocusTabDocument).toHaveBeenCalledTimes(2);
+      expect(onFocusTabDocument.mock.calls[1]![0].path).toBe("slow.dsnb");
+      expect(onFocusTabDocument.mock.calls[1]![0].loading).toBe(false);
+
+      // 2. Same flow for a slow text file (`readFile` branch in handleOpenFile).
+      rowButton.focus();
+      const textEntry: FileEntry = {
+        name: "slow.txt",
+        path: "slow.txt",
+        kind: "text",
+        isHidden: false,
+      };
+      act(() => {
+        result.current.handleOpenFile(textEntry, { focusDocument: false });
+      });
+      act(() => {
+        result.current.handleOpenFile(textEntry, { focusDocument: true });
+      });
+      expect(onFocusTabDocument).toHaveBeenCalledTimes(3);
+      expect(onFocusTabDocument.mock.calls[2]![0].loading).toBe(true);
+      expect(document.activeElement).toBe(loadingEl);
+
+      await act(async () => {
+        slowTextRead.resolve({
+          kind: "text",
+          path: "slow.txt",
+          version: "v1",
+          text: "hello world\n",
+        });
+        await Promise.resolve();
+      });
+      expect(onFocusTabDocument).toHaveBeenCalledTimes(4);
+      expect(onFocusTabDocument.mock.calls[3]![0].path).toBe("slow.txt");
+      expect(onFocusTabDocument.mock.calls[3]![0].loading).toBe(false);
+
+      // 3. Moving focus away from `document-loading` (including back to the tree row) before
+      // readFile resolves cancels the post-load focus transfer.
+      rowButton.focus();
+      act(() => {
+        result.current.handleOpenFile(notebookEntry("cancelled.dsnb"), {
+          focusDocument: false,
+        });
+      });
+      act(() => {
+        result.current.handleOpenFile(notebookEntry("cancelled.dsnb"), {
+          focusDocument: true,
+        });
+      });
+      expect(onFocusTabDocument).toHaveBeenCalledTimes(5);
+      expect(document.activeElement).toBe(loadingEl);
+
+      // User presses Cmd+Shift+E back to the tree row before load finishes.
+      rowButton.focus();
+      await act(async () => {
+        cancelledRead.resolve({
+          kind: "notebook",
+          path: "cancelled.dsnb",
+          version: "v1",
+          cells: [{ kind: "datascript", text: "" }],
+        });
+        await Promise.resolve();
+      });
+      expect(onFocusTabDocument).toHaveBeenCalledTimes(5);
+
+      // 4. If load fails while focus is actively on `document-loading`, focus moves to the
+      // failed tab's load-error container instead of dropping to `document.body`.
+      rowButton.focus();
+      act(() => {
+        result.current.handleOpenFile(notebookEntry("fail_focused.dsnb"), {
+          focusDocument: false,
+        });
+      });
+      act(() => {
+        result.current.handleOpenFile(notebookEntry("fail_focused.dsnb"), {
+          focusDocument: true,
+        });
+      });
+      expect(onFocusTabDocument).toHaveBeenCalledTimes(6);
+      expect(document.activeElement).toBe(loadingEl);
+
+      await act(async () => {
+        failedWhileFocusedRead.reject(new RuntimeError("not_found", "gone"));
+        await Promise.resolve();
+      });
+      expect(onFocusTabDocument).toHaveBeenCalledTimes(7);
+      expect(onFocusTabDocument.mock.calls[6]![0].loading).toBe(false);
+      expect(onFocusTabDocument.mock.calls[6]![0].loadError).toBe("gone");
+    } finally {
+      rowButton.remove();
+      otherButton.remove();
+      loadingEl.remove();
+    }
   });
 });

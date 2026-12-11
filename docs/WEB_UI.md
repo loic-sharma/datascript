@@ -505,7 +505,40 @@ clicking a column header's stats trigger.
     (or `Shift+Enter` in Quick Open).
 - **Attached Tables section**: Shown only when host tables are registered (`ds ui --table ...`),
   listing their names and schemas (DuckDB UI style). Attached table rows keep their inline `+`
-  button and double-click/`Enter` insert behavior (`from <table>`).
+  button and double-click/`Enter` insert behavior (`from <table>`), while single-click or `Space`
+  selects the table and shows its Source Schema in the Inspector without leaving the tree.
+- **Keyboard navigation & accessibility (`M4-36`)**:
+  - Follows the WAI-ARIA tree view pattern with VS Code Explorer ergonomics across both workspace
+    files and Attached Tables (rendered as two `role="tree"` containers sharing one roving
+    `tabIndex`, keeping status notices and the "Attached tables" heading outside `role="tree"` and
+    hover action buttons out of the `Tab` order and outside `role="treeitem"`).
+  - **One `Tab` stop**: exactly one visible row holds `tabIndex={0}` (the last focused row,
+    persisted across sidebar collapse, else the active document's row, else the first row).
+  - **Movement**: `ArrowUp`/`ArrowDown` (no wrap), `Home`/`End`, `PageUp`/`PageDown`, and
+    case-insensitive type-ahead (500 ms prefix buffer; repeating a single letter cycles matches;
+    `Space` appends during an active prefix and otherwise activates the row; `?` stays owned by the
+    shortcuts cheat sheet). Row tooltips appear on pointer hover only, never on keyboard focus.
+  - **Folders**: `ArrowRight` expands a collapsed folder or moves to the first child of an expanded
+    folder (staying put while loading); `ArrowLeft` collapses an expanded folder or moves to the
+    parent folder; `Enter`/`Space` toggle folders. In filter mode, `ArrowDown` from the filter box
+    enters the filtered rows, `Esc` clears the filter, and `ArrowRight`/`ArrowLeft` traverse
+    visible parent/child rows without changing folder expansion.
+  - **Opening & actions**: `Enter` on any openable file (`.dsnb`, `.ds`, plain text, Markdown, or
+    data file) opens or activates its tab and moves focus into the document (first/last-focused cell
+    frame for notebooks, empty canvas for empty notebooks, editor for scripts/writable text/data
+    tabs, rendered card for Markdown tabs, content area for loading/error tabs) unless focus moved
+    elsewhere or loading failed. `Space` and mouse click open the file while keeping focus on the
+    row. On manageable `.dsnb`/`.ds` files and folders, `F2` renames (returning focus to the
+    renamed row), `Delete` (`Cmd+Backspace` on macOS) opens the delete confirmation dialog (moving
+    focus to the next visible row outside a deleted file or expanded folder, or to the filter box
+    if empty), and `Shift+F10` / `ContextMenu` opens the Actions menu with its first item focused.
+  - **Entering, leaving & stability**: `Cmd/Ctrl+Shift+E` (or Command Palette's **Focus File
+    Explorer**) opens the sidebar if collapsed and focuses the roving row (or filter box / empty
+    state button when no rows are visible). `Esc` on a row or collapsing the sidebar (`Cmd/Ctrl+B`)
+    while the tree has focus returns focus to the active document. Watcher updates, rescans,
+    hidden-files toggles, and folder collapses keep focus on the same path if still visible, else
+    move it to the collapsed parent, sibling neighbor, nearest visible ancestor, or nearest row
+    (never `<body>`).
 - **Live workspace sync** (M4-09, over M4-10's file-change events): file additions, renames, and
   deletions on disk update the tree and invalidate `Session`'s schema cache automatically, and an
   external change to the open file shows the "changed on disk" banner right away instead of on the
@@ -677,7 +710,8 @@ ignores `AltGraph` events on Windows European layouts.
 | Leave Edit Mode (renders Markdown) → Command Mode | `Esc` | `Esc` |
 | Command Palette *(primary; `Cmd/Ctrl+Shift+P` alias where browser allows)* | `Cmd+K` | `Ctrl+K` |
 | Quick Open file / notebook *(M4-05)* | `Cmd+P` | `Ctrl+P` |
-| Toggle left sidebar (Files) | `Cmd+B` | `Ctrl+B` |
+| Toggle left sidebar (Files; moves focus to active document if collapsing while tree is focused) | `Cmd+B` | `Ctrl+B` |
+| Focus File Explorer *(opens sidebar if collapsed; preventable in Chromium, conflicts with Firefox DevTools Network on Windows/Linux — Command Palette fallback, M4-36)* | `Cmd+Shift+E` | `Ctrl+Shift+E` |
 | Toggle right sidebar (Inspector; verify `preventDefault` in Chrome, toolbar fallback) | `Cmd+Shift+B` | `Ctrl+Shift+B` |
 | Save immediately / Save Scratchpad | `Cmd+S` | `Ctrl+S` |
 | Close active tab *(M4-02 tabs, chord wired in M4-05; outside text inputs in browser; `Cmd/Ctrl+W` in desktop shell)* | `Alt+W` | `Alt+W` |
@@ -698,6 +732,24 @@ ignores `AltGraph` events on Windows European layouts.
 | `x` / `c` / `v` | Cut / copy / paste cell |
 | `o` | Toggle output collapsed / expanded |
 | `?` | Open keyboard shortcuts cheat sheet |
+
+### File Explorer (`Cmd/Ctrl+Shift+E` or `Tab` into the file tree, M4-36)
+
+| Key | Action |
+|---|---|
+| `Up` / `Down` | Move focus to previous / next visible row (no wrap; spans Attached Tables) |
+| `Home` / `End` | Move focus to first / last visible row |
+| `PageUp` / `PageDown` | Move focus up / down by one visible viewport page |
+| `Right` | Expand collapsed folder, or move to first child of expanded folder |
+| `Left` | Collapse expanded folder, or move to parent folder |
+| `Enter` | Open file and focus document; toggle folder; insert Attached Table (`from <table>`) |
+| `Space` | Open file keeping focus in tree; toggle folder; select Attached Table (Source Schema) |
+| `F2` | Rename focused `.dsnb`/`.ds` file or folder |
+| `Delete` (`Cmd+Backspace` on macOS) | Open delete confirmation dialog for focused `.dsnb`/`.ds` file or folder |
+| `Shift+F10` / `ContextMenu` | Open Actions menu with first item focused (`Esc` closes back to row) |
+| Printable characters | Case-insensitive type-ahead jump (500 ms buffer; repeat letter to cycle; `Space` extends active buffer) |
+| `Down` / `Esc` *(in filter box)* | Move focus to first filtered row / clear active filter |
+| `Esc` *(on a tree row)* | Return focus to the active document |
 
 ---
 

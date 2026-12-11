@@ -30,7 +30,7 @@ interface ShortcutSection {
 /**
  * Keyboard shortcuts cheat sheet modal (`?` or Command Palette; WEB_UI.md §5).
  * Displays OS-appropriate keycaps (`⌘`/`⇧`/`⌥`/`⎋` on macOS, `Ctrl`/`Shift`/`Alt`/`Esc` elsewhere)
- * organized into Execution, Workspace & Navigation, and Cell Command Mode.
+ * organized into Execution, Workspace & Navigation, Cell Command Mode, and File Explorer.
  */
 export function ShortcutsCheatSheetModal({
   open,
@@ -46,6 +46,10 @@ export function ShortcutsCheatSheetModal({
       formatShortcutKeys(key, { mod: true, ...opts });
     const shift = (key: string) => formatShortcutKeys(key, { shift: true });
     const alt = (key: string) => formatShortcutKeys(key, { alt: true });
+    const deleteCombo = mac ? ["⌘", "⌫"] : ["Del"];
+    const actionsMenuCombos = mac
+      ? [shift("F10")]
+      : [shift("F10"), ["Menu"]];
 
     return [
       {
@@ -70,6 +74,10 @@ export function ShortcutsCheatSheetModal({
           },
           { label: "Quick Open file or table", combos: [mod("P")] },
           { label: "Toggle Files sidebar", combos: [mod("B")] },
+          {
+            label: "Focus File Explorer",
+            combos: [mod("E", { shift: true })],
+          },
           {
             label: "Toggle Inspector sidebar",
             combos: [mod("B", { shift: true })],
@@ -118,8 +126,31 @@ export function ShortcutsCheatSheetModal({
           { label: "Open keyboard shortcuts", combos: [["?"]] },
         ],
       },
+      {
+        title: "File Explorer",
+        rows: [
+          { label: "Move focus up / down", combos: [["↑"], ["↓"]] },
+          {
+            label: "First / last / page",
+            combos: [["Home"], ["End"], ["PgUp"], ["PgDn"]],
+          },
+          {
+            label: "Expand / collapse or go to parent",
+            combos: [["→"], ["←"]],
+          },
+          { label: "Open file & focus / insert table", combos: [["↵"]] },
+          {
+            label: "Open file (stay in tree) / select table",
+            combos: [["Space"]],
+          },
+          { label: "Rename / delete file or folder", combos: [["F2"], deleteCombo] },
+          { label: "Open row actions menu", combos: actionsMenuCombos },
+          { label: "Jump to row by name", combos: [["a–z"]] },
+          { label: "Return focus to active document", combos: [[escKey]] },
+        ],
+      },
     ];
-  }, [escKey]);
+  }, [escKey, mac]);
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -164,8 +195,8 @@ export function ShortcutsCheatSheetModal({
               {mac ? "macOS" : "Windows / Linux"}
             </span>
             <DialogPrimitive.Description className="sr-only">
-              Reference of global, execution, and Cell Command Mode keyboard
-              shortcuts.
+              Reference of global, execution, Cell Command Mode, and File
+              Explorer keyboard shortcuts.
             </DialogPrimitive.Description>
             <DialogPrimitive.Close asChild>
               <IconButton
@@ -221,10 +252,12 @@ export function ShortcutsCheatSheetModal({
                   <h3 className="m-0 font-sans text-[11px] font-semibold leading-4 tracking-[0.06em] uppercase text-text-tertiary">
                     {section.title}
                   </h3>
-                  <p className="m-0 text-[12px] leading-4 text-text-tertiary">
-                    Press <Kbd>{escKey}</Kbd> from an editor to select the cell
-                    frame, then use single-key commands.
-                  </p>
+                  {section.title === "Cell Command Mode" && (
+                    <p className="m-0 text-[12px] leading-4 text-text-tertiary">
+                      Press <Kbd>{escKey}</Kbd> from an editor to select the cell
+                      frame, then use single-key commands.
+                    </p>
+                  )}
                   <div className="flex flex-col divide-y divide-border-subtle">
                     {section.rows.map((row) => (
                       <div

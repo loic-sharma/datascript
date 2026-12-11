@@ -11,6 +11,7 @@ import {
   Eye,
   FileCode,
   FilePlus,
+  Folder,
   FolderPlus,
   Keyboard,
   ListEnd,
@@ -110,6 +111,7 @@ export interface BuildWorkspaceCommandsInput {
   readonly onEnterEditMode: () => void;
   readonly onToggleLeftPane: () => void;
   readonly onToggleRightPane: () => void;
+  readonly onFocusFileExplorer?: () => void;
   readonly onShowInspectorProfile: () => void;
   readonly onShowInspectorOutline: () => void;
   readonly onShowInspectorScope: () => void;
@@ -603,6 +605,17 @@ export function buildWorkspaceCommands(
     },
 
     // View & Layout
+    {
+      id: "view.focus-file-explorer",
+      category: "View",
+      label: "Focus File Explorer",
+      keywords: ["files", "sidebar", "explorer", "tree", "focus", "navigate"],
+      icon: Folder,
+      shortcut: mod("E", { shift: true }),
+      disabled: !input.onFocusFileExplorer,
+      managesFocus: true,
+      run: () => input.onFocusFileExplorer?.(),
+    },
     {
       id: "view.toggle-left",
       category: "View",
