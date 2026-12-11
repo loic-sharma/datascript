@@ -368,7 +368,7 @@ restating it.
   → one-shot `GET /api/export/<ticket>`, §6) streaming uncapped rows through
   `datascript_engine::writers`; a failed export is reported, never saved as a file that looks
   complete (§6). **v1 formats** are CSV and NDJSON, the existing streaming row
-  writers, so M4-14 adds no writer. JSON is offered once M2-26 makes `write_json` stream (today it
+  writers, so M4-14 adds no writer. JSON is offered once M2-47 makes `write_json` stream (today it
   takes every batch at once), Parquet once M2-27 lands, and `.xlsx` once M2-28 lands; new formats
   come from the `output` operator's writers, never from export-only code. The export menu lists
   only the formats the running server can write.
@@ -450,7 +450,8 @@ clicking a column header's stats trigger.
     Creating (`POST`), folder creation, rename, and delete (`M4-16`) continue allowing only
     `.dsnb`/`.ds` files.
   - **The workspace file API never writes, renames, or deletes data files** (explicit query
-    `output` operators from M2-25…M2-28 may still write data files inside the D-016 sandbox):
+    `output` operators from M2-25…M2-28, M2-46 and M2-47 may still write data files inside the
+    D-016 sandbox):
     - All mutating endpoints (`POST`, `PUT`, and M4-16's `POST /api/dir`, `PATCH`, `DELETE`) check
       every path component under the root via `symlink_metadata` and open the final path with
       `O_NOFOLLOW`, refusing any in-root symlink (such as `notes.ds -> data/orders.csv`). *(The
@@ -840,7 +841,7 @@ How each target plugs in:
 | `POST /api/check` | M4-01 | Check a `.ds` script or whole `.dsnb` notebook in one pass (`{ path, cells }` → diagnostics grouped by `cellIndex` (every cell, Markdown included) in UTF-16 offsets + per-cell in-scope `let` summaries) |
 | `WS /api/ws` | M4-10 | Multiplexed stream for: (1) query execution (`run` with `mode` = `cell` / `statement` (+ `statementIndex`) / `bindings` and optional shared `nowMicros` for Run all / `cancel` → `started` with `nowMicros` and `rowLimit`, then per result its `statementIndex` and `sourceCount`, streaming capped Arrow IPC batches + `RenderSpec` + diagnostics incl. `DS4060`/`DS1085` + timing, suppressing `DS0004` for `bindings` runs and `let`-only cells), and (2) workspace file-change notifications |
 | `POST /api/export` | M4-14 | Accepts the run-time cell snapshot `{ path, cells, targetCellIndex, statementIndex, nowMicros, format }` (`statementIndex` is 0-based among the target cell's own query statements), checks, plans and starts the query (returning diagnostics instead of a ticket on failure), and returns a short-lived single-use download URL `/api/export/<ticket>` |
-| `GET /api/export/<ticket>` | M4-14 | Requires the session cookie + one-shot ticket (checks `Sec-Fetch-Site` when present) and streams the full uncapped result as `Content-Disposition: attachment`, aborting the connection on a mid-stream error (plus a WS `exportFailed` event) via `datascript_engine::writers` (v1: `csv`, `ndjson`; `json` once M2-26 lands, `parquet` once M2-27 lands, `xlsx` once M2-28 lands) |
+| `GET /api/export/<ticket>` | M4-14 | Requires the session cookie + one-shot ticket (checks `Sec-Fetch-Site` when present) and streams the full uncapped result as `Content-Disposition: attachment`, aborting the connection on a mid-stream error (plus a WS `exportFailed` event) via `datascript_engine::writers` (v1: `csv`, `ndjson`; `json` once M2-47 lands, `parquet` once M2-27 lands, `xlsx` once M2-28 lands) |
 | `POST /api/complete`, `/api/hover`, `/api/signature-help` | M4-33 | IDE helpers (`{ path, cells, targetCellIndex, offset }`) backed by `datascript_compiler::ide` over the same `StitchedProgram` as runs (every upstream `let` in scope, §3) |
 
 ### Cross-cell combined program & `.dsnb` parser (`datascript-compiler`, M4-08 & M4-13)

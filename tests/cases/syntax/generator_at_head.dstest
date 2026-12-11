@@ -1,4 +1,4 @@
-# Row generators start a query without `from`; until M2-01 they are "not available yet", not a missing `from`. `range(1, 5)` is a call.
+# Row generators start a query without `from`; until M2-52 they are "not available yet", not a missing `from`. `range(1, 5)` is a call.
 mode: syntax
 ---- query
 range x from 1 to 10 step 1 | take 5;

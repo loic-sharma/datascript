@@ -1,21 +1,53 @@
-# M2-06 — Complete the function library
+# M2-06 — Function library: aggregates, `arg_max(x, *)` and unsupported functions
 
 **Status:** todo
-**Depends on:** M1-13, M2-13, M2-44
-**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-datafusion`, `editors/vscode` (TextMate grammar for new string operators)
-**Diagnostic codes:** DS0270–DS0279 (syntax), DS2280–DS2299 (types), DS4055–DS4059 (runtime) (D-018)
+**Depends on:** M1-13, M2-13, M2-54
+**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-datafusion`
+**Diagnostic codes:** DS0275–DS0279 (syntax), DS2280–DS2284 (types) (D-018). The rest of the
+original block went to the split tasks: DS0270–DS0274 to M2-49, DS2285–DS2289 and DS4055–DS4056 to
+M2-50, DS2290–DS2299 and DS4057–DS4059 to M2-51.
 
 ## Goal
-Fill in the remaining functions listed in LANGUAGE.md §7 and the commonly used KQL string,
-datetime, and math functions that aren't there yet (keep a checklist in this file).
+The original "complete the function library" task was split on 2026-12-11 into four, so each fits
+in a session:
+
+| Task | Scope |
+|---|---|
+| **M2-06** (this) | The remaining §7 aggregates (`arg_max(x, *)`, `arg_min(x, *)`), the other conditional aggregates, the `iif` error, and the table of deliberately unsupported functions |
+| [M2-49](M2-49-infix-string-operators.md) | Infix string operators `has_any`, `has_all`, `has_prefix`, `has_suffix` |
+| [M2-50](M2-50-string-functions.md) | String functions, including `trim_start`/`trim_end` |
+| [M2-51](M2-51-datetime-math-functions.md) | Datetime and math functions, including the `floor(x, size)` hint |
+
+M2-50 and M2-51 add their own entries to the unsupported table this task creates.
 
 Not this task's: `split`, `make_list` and `make_set` belong to M2-35 (they need `dynamic`);
 `todecimal`, `toguid` and `new_guid` belong to M2-10.
 
+## Scope
+Candidate list, written at the split (2026-12-11). Confirm each against KQL's current
+documentation, implement it or move it to the unsupported table with a reason, and tick it off.
+Name each by D-077 (snake_case, method flag by its rule) and add the KQL name to `FOREIGN_NAMES`
+when it differs.
+
+- [ ] `arg_max(x, *)` and `arg_min(x, *)` (LANGUAGE.md §7, in `PLANNED`): parse `*` as a function
+      argument (see "Carried over"), decide the output columns (KQL: the `x` column, then every
+      other column; with explicit columns, those), and decide how ties pick a row. Remove them from
+      `PLANNED`.
+- [ ] Conditional aggregates beside `count_if`/`sum_if`: KQL's `avgif`, `minif`, `maxif`,
+      `dcountif`, `take_anyif`. Add the new predicate-taking names to `PREDICATE_FUNCTIONS`
+      (`targeted.rs`) so `=` in their predicate gets `DS0110`.
+- [ ] **Unsupported functions.** A table in the catalog (beside `PLANNED` and `FOREIGN_NAMES`) of
+      KQL functions DataScript deliberately does not offer, each with a reason, so calling one gives
+      a tailored error (reuse `DS1004` if its wording fits, else a code from this task's block)
+      instead of "unknown function". List them in LANGUAGE.md §7. Start with the aggregates: KQL's
+      `hll`, `hll_merge`, `tdigest`, `tdigest_merge` (DataScript's aggregates are exact), and
+      `percentiles`/`percentiles_array` until `dynamic` arrays can carry them (or hand those to a
+      new task after M2-35).
+
 ## Acceptance criteria
-- [ ] Every function has catalog docs, an example, and a golden case.
-- [ ] Functions we deliberately do not support are listed with the reason, and calling one gives a
-      tailored error instead of "unknown function".
+- [ ] Every function added has catalog docs, an example, and a golden case.
+- [ ] Every candidate above is either implemented or in the unsupported table with a reason.
+- [ ] Calling an unsupported function gives the tailored error, with a golden case.
 
 ## Carried over
 - [ ] (from M1-02) `*` as a function argument (`arg_max(x, *)`) is not parsed yet.
@@ -27,26 +59,8 @@ Not this task's: `split`, `make_list` and `make_set` belong to M2-35 (they need 
       so the "similar name" help may already offer the fix, and this only changes the wording.
       Update the comments on `FOREIGN_NAMES` and `UnknownFunction::equivalent`, which say KQL
       names need no entry (D-014); `todouble` already contradicts them.
-- [ ] (from KQL review, 2026-11) `x.floor(size)` (KQL's `floor(x, size)`) with an extra argument
-      (KQL's alias for `bin`): give a tailored `DS2002` help suggesting `x.bin(size)` in
-      `ArityError::diagnostic` (`crates/datascript-compiler/src/catalog.rs`, matching the existing
-      `count(x)` pattern) instead of a bare arity error.
-- [ ] (from KQL review, 2026-11; changed by D-077) Add `trim_start(s [, regex])` and
-      `trim_end(s [, regex])`, source first like `trim`, with the regex defaulting to whitespace,
-      the method flag set (`s.trim_start()`), and the same argument-order warning as `trim`
-      (`DS2104`). Mark them
-      ≠ KQL in LANGUAGE.md §7.
-- [ ] (from KQL review, 2026-11) Prioritize the everyday log-filtering infix string operators:
-      `has_any`, `has_all`, `has_prefix`, `has_suffix` (D-077; and their `_cs` / `!` forms where KQL has
-      them). `has_any`/`has_all` take a `(...)` list like `in` (respecting M2-19 trailing commas).
-      Update the lexer (`NEGATABLE`), `editors/vscode/syntaxes/datascript.tmLanguage.json` (checked
-      against the lexer per D-053), and `INFIX` in `crates/datascript-compiler/src/ide/complete.rs`.
-- [ ] (from D-077) Name new functions by D-077 (snake_case; for example KQL's `countof` →
-      `count_of`, `isnan` → `is_nan`), set the method flag by its rule, and add each KQL name that
-      differs to the old-name table (`FOREIGN_NAMES`, functions only). Write calls in method form
-      where the flag is set. New string operators (`has_prefix`, `has_suffix`) are not functions:
-      give their old spellings (`hasprefix`, `!hasprefix`, `hassuffix_cs`, …) M2-43's old-operator
-      error with a fix, and add them to M2-44's list of string operators called as methods
-      (`s.has_prefix('x')` → `s has_prefix 'x'`).
+- [ ] (from D-077) Name new functions by D-077 (snake_case), set the method flag by its rule, and
+      add each KQL name that differs to the old-name table (`FOREIGN_NAMES`, functions only). Write
+      calls in method form where the flag is set. (M2-49, M2-50 and M2-51 carry the same rule.)
 
 ## Follow-ups

@@ -44,7 +44,7 @@ pub const DEFAULT_EXPORT_TICKET_TTL: Duration = Duration::from_secs(60);
 
 /// Export formats supported by this server in v1 (the streaming row writers in
 /// `datascript_engine::writers`: CSV and NDJSON). Additional formats (`json`, `parquet`, `xlsx`)
-/// are added as their streaming writers land in M2-26…M2-28.
+/// are added as their streaming writers land in M2-26…M2-28 and M2-47.
 pub const EXPORT_FORMATS: &[&str] = &["csv", "ndjson"];
 
 /// Maximum unconsumed export tickets held in memory simultaneously.

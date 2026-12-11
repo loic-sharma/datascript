@@ -1,7 +1,7 @@
 # M2-20 — Conversions that can never succeed
 
 **Status:** todo
-**Depends on:** M1-13, M2-44
+**Depends on:** M1-13, M2-54
 **Crates:** `datascript-diagnostics`, `datascript-compiler`, `datascript-tests`
 **Diagnostic codes:** DS2320–DS2329 (types) (D-018)
 
@@ -14,7 +14,7 @@ is checked, and point users at what works.
 
 This came out of a review of DataScript against KQL (November 2026).
 
-M2-06 also edits `builtins.rs` and `catalog.rs`. If both tasks are in progress at once, expect
+M2-06, M2-50 and M2-51 also edit `builtins.rs` and `catalog.rs`. If two of these are in progress at once, expect
 merge conflicts there; land one first and rebase the other.
 
 ## Scope
@@ -57,7 +57,7 @@ merge conflicts there; land one first and rebase the other.
 
 ## Carried over
 - [ ] (from D-077) M2-42 renames the conversion functions (`tolong` → `to_long`, …) and their
-      golden files, and M2-44 moves them to method form. Use the new names and method form in code,
+      golden files, and M2-54 moves them to method form. Use the new names and method form in code,
       help text (`x.to_long()`, `x.to_real()`) and test file names.
 
 ## Follow-ups

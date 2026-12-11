@@ -58,8 +58,8 @@ binder cannot touch the filesystem, so it compares path text only:
 
 The error points at both the source and the `output`, and its help suggests a separate run.
 Symlinks, host tables and other aliases are not detected. Write those limits down in
-LANGUAGE.md; such a case still reads correct data on the next run, because M2-25 clears every
-cache after a run that writes. Record the decision in DECISIONS.md.
+LANGUAGE.md; such a case still reads correct data on the next run once M2-46 lands, because M2-46
+clears every cache after a run that writes (until then, see M2-25's known gap). Record the decision in DECISIONS.md.
 
 ### Hosts
 - If M4-14 is done, its export (D-066) offers Parquet through the same writer. (M4-14's "Carried

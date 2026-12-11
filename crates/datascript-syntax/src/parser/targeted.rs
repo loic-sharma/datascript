@@ -1954,7 +1954,7 @@ impl Parser<'_> {
         self.report(d);
     }
 
-    /// DS0104 for a row generator at a pipeline head, which is not available yet (M2-01). The
+    /// DS0104 for a row generator at a pipeline head, which is not available yet (M2-52). The
     /// current token is its name.
     pub(super) fn generator_not_available(&mut self) {
         let name = self.nth_text(0).to_string();

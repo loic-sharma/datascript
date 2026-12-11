@@ -359,9 +359,9 @@ right. The cost is a habit KQL users must change, softened by a machine-applicab
   in `datascript-compiler` checks.
 - **Where `from` is not written.** The right side of `join`, `union` and `lookup` is already a
   table position (`join customers on id`); a pipeline there is parenthesized and starts with
-  `from`. Row generators (`range`, `datatable`, `print`, M2-01) start a query on their own; until
-  M2-01 they are `DS0104` "not available yet" at a pipeline head. A parenthesized pipeline starts a
-  query without another `from` (`(from t | where a) | take 5`).
+  `from`. Row generators (`range`, `datatable`, `print`, M2-52) start a query on their own; until
+  M2-52 they are `DS0104` "not available yet" at a pipeline head.
+  A parenthesized pipeline starts a query without another `from` (`(from t | where a) | take 5`).
 - **`from` stays contextual** (D-013) and an `IDENT` token (D-029). It is the keyword at a pipeline
   head when an expression start follows it, other than `-` and `not`, so `let y = from - 1` is a
   scalar and `| where from > 3` a column. `from(` is the keyword and a parenthesized source. A table
@@ -1236,7 +1236,7 @@ current disk files) over a two-step cookie+ticket download (`POST /api/export` �
 `GET /api/export/<ticket>`, [WEB_UI.md §6](WEB_UI.md#server-auth-csp--api-contract-datascript-server-m4-01-m4-10-m4-14-m4-04--m4-16))
 so `datascript_engine::writers` streams straight to disk without buffering in browser memory.
 v1 export formats are CSV and NDJSON (the existing streaming writers, so M4-14 adds none); JSON,
-Parquet and `.xlsx` appear once M2-26, M2-27 and M2-28 add or stream those writers for the `output`
+Parquet and `.xlsx` appear once M2-47, M2-27 and M2-28 add or stream those writers for the `output`
 operator, and the menu lists only what the server can write.
 *(Web UI design session, 2026-11-27.)*
 
@@ -1644,8 +1644,9 @@ upstream `let` only when the target cell actually uses it, directly or through a
   live-check recovery after `DS0100` (`tests/cases/errors/syntax/ds0100_next_statement_recovery.dstest`).
 *(M4-11, 2026-12-02.)*
 
-### D-077 — snake_case function and operator names, and method calls `a.f(x)` (M2-42…M2-45)
-**Accepted.** Closes Q-010. Two deliberate breaks from KQL, landed as one plan in four tasks: every
+### D-077 — snake_case function and operator names, and method calls `a.f(x)` (M2-42…M2-45, M2-54)
+**Accepted.** Closes Q-010. Two deliberate breaks from KQL, landed as one plan in five tasks (four
+until M2-44 was split, see the amendment under "Tasks"): every
 function and operator gets a snake_case name, and `a.f(x)` becomes sugar for `f(a, x)`. KQL's old
 spellings stay known, so `tolower(s)` is an error whose fix ends at `s.to_lower()`. DataScript has
 no release yet (M6), so nobody outside the repo sees the break. This supersedes the promise in
@@ -1701,7 +1702,7 @@ and let completion after `x.` list only the functions that take `x`'s type.
   `!` and `_cs` forms; `getschema` → `get_schema`; `project-away`, `project-rename`,
   `project-reorder`, `make-series`, `mv-expand` → `project_away`, `project_rename`,
   `project_reorder`, `make_series`, `mv_expand`; and the planned string operators `hasprefix` and
-  `hassuffix` become `has_prefix` and `has_suffix` (M2-06). `has`, `contains`, `matches regex`,
+  `hassuffix` become `has_prefix` and `has_suffix` (M2-49). `has`, `contains`, `matches regex`,
   `has_any` and `has_all` are already words. *(Amended by D-079: pipe operators keep hyphens and
   `getschema` becomes `get-schema`; the rest of this bullet about hyphenated names no longer
   applies. The string-operator renames stand.)* With no hyphenated names left, D-026's joining rule
@@ -1733,14 +1734,15 @@ and let completion after `x.` list only the functions that take `x`'s type.
   `count_distinct(x)` → `count_distinct_x`, and `countif(qty > 1)` → `countif_` becomes
   `count_if_`. Queries that read the old generated names need renaming when pasted from Kusto.
 - **`trim` takes the source first.** `trim(source [, regex])`, with the regex defaulting to
-  whitespace, and the same for `trim_start`/`trim_end` when M2-06 adds them. D-031 kept KQL's
+  whitespace, and the same for `trim_start`/`trim_end` when M2-50 adds them. D-031 kept KQL's
   `(regex, source)` order to match KQL; once the names break with KQL that reason is gone, and the
   method form needs the source first (`s.trim()`, `s.trim(@"[-_]+")`). Both arguments are strings,
   so the old order cannot be detected by type: when the first argument is a constant and the
   second is not, `trim` gives a warning with a fix that swaps them. The fix is `MaybeIncorrect`,
   not machine-applicable, because `trim("  x  ", chars)` is valid code that fits the same shape.
 
-**Part 2: method calls** (M2-44).
+**Part 2: method calls** (M2-44; the one-form rule and its migration are M2-54's, see the
+amendment under "Tasks").
 - **Sugar only.** The binder rewrites `a.f(x)` to `f(a, x)` and takes the existing call path: one
   lookup, the same overloads and type checks. No method-only functions, no overloads that depend
   on the receiver.
@@ -1811,6 +1813,11 @@ with the migration to method form; M2-45 IDE support (completion after `x.`, hov
 help with a receiver). Every task that adds or changes functions or operators (M2-01, M2-04,
 M2-05, M2-06, M2-10, M2-20, M2-35, M2-36) waits for M2-44, so none runs alongside a rewrite and
 each writes new code in its final form.
+*(Amended 2026-12-11, when M2-44 was split so each part fits one session: M2-44 adds method calls
+and accepts both forms for a method; M2-54 then makes each function have one form, writes every
+fix in the target's form and does the migration. The tasks above wait for M2-54. Accepting both
+forms is a temporary state between two tasks, not a release: the language still starts strict, as
+this decision says.)*
 
 ### D-078 — VS Code results panel, Arrow `datascript/run` format, and keeping CLI wording in terminal mode (M3-06)
 **Accepted.**

@@ -28,7 +28,7 @@ to running a cell and seeing a grid.
     `Diagnostic` ([WEB_UI.md §6](../WEB_UI.md#server-auth-csp--api-contract-datascript-server-m4-01-m4-10-m4-14-m4-04--m4-16)).
   - **Formats.** v1 export offers `csv` and `ndjson`, the existing streaming row writers in
     `writers.rs`; this task adds no writer. `json` is added by the carried-over item below once
-    M2-26 makes `write_json` stream (today it takes every batch at once), `parquet` once M2-27
+    M2-47 makes `write_json` stream (today it takes every batch at once), `parquet` once M2-27
     lands, and `xlsx` once M2-28 lands. Add `exportFormats` to `GET /api/info`: the formats this
     server can write.
 - **UI: Export full result** (`web/`, D-066):
@@ -38,7 +38,7 @@ to running a cell and seeing a grid.
     against current disk files), started from a programmatic `<a download>` click so the page
     never unloads; show `POST` diagnostics and `exportFailed` WS events in the cell footer.
   - The menu lists exactly `Runtime.capabilities.exportFormats` (from
-    `GET /api/info`; v1: CSV, NDJSON; JSON, Parquet and `.xlsx` once M2-26 / M2-27 / M2-28 land),
+    `GET /api/info`; v1: CSV, NDJSON; JSON, Parquet and `.xlsx` once M2-47 / M2-27 / M2-28 land),
     never a hard-coded list.
 
 ## Acceptance criteria
@@ -59,7 +59,7 @@ to running a cell and seeing a grid.
       the server's `exportFormats` (Parquet appears only when the server reports it).
 
 ## Carried over
-- [x] (from planning, 2026-11-24) D-066's "export the full result" should stream through `datascript_engine::writers`, the same writers the `output` operator uses (M2-25…M2-27, M2-28 for Excel), so the export offers every format they can write. If M2-26 is done (`write_json` streams), add `json` to the export formats with a read-back test (M2-26's note covers it if it lands after this task). If M2-27 is done, add `parquet` likewise (M2-27's "Hosts" note covers it if it lands after this task); likewise `xlsx` for M2-28. *(Verified: M2-26/M2-27/M2-28 are `todo`, so v1 streams `csv` and `ndjson` through `datascript_engine::writers`; their existing notes cover adding `json`/`parquet`/`xlsx` when each lands.)*
+- [x] (from planning, 2026-11-24) D-066's "export the full result" should stream through `datascript_engine::writers`, the same writers the `output` operator uses (M2-25…M2-27, M2-28 for Excel), so the export offers every format they can write. If M2-26 is done (`write_json` streams), add `json` to the export formats with a read-back test (M2-26's note covers it if it lands after this task; M2-47 since the 2026-12-11 split). If M2-27 is done, add `parquet` likewise (M2-27's "Hosts" note covers it if it lands after this task); likewise `xlsx` for M2-28. *(Verified: M2-26/M2-27/M2-28 are `todo`, so v1 streams `csv` and `ndjson` through `datascript_engine::writers`; their existing notes cover adding `json`/`parquet`/`xlsx` when each lands.)*
 - [x] (from M4-08, updated by M4-11) In `POST /api/export`, branch on `stitched.into_run_plan()` (`CellRunPlan::Execute` vs `CellRunPlan::CheckOnly`, D-067, D-076): on `CheckOnly`, run `Session::check` and return `map_cell_diagnostics(&analysis)` with no download ticket; on `Execute`, use `Session::start_cell` so unused broken upstream `let`s do not block export while used ones emit `DS1085`.
 - [x] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the new screens in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
 

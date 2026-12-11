@@ -8,7 +8,8 @@
 ## Goal
 `read_csv('x.csv', schema = (price: real, ts: datetime))` for partial or full schema
 declaration, overriding inference. The parser needs `name: type` lists inside a call
-argument.
+argument. This task owns that `name: type` list: build it so M2-52's `datatable` and M2-05's
+tabular parameter schemas can reuse it (both wait for this task).
 
 ## Acceptance criteria
 - [ ] Partial schemas merge with inferred columns. Unknown column names in the schema give did-you-mean.

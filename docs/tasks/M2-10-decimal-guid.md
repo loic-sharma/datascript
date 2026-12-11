@@ -1,7 +1,7 @@
 # M2-10 — `decimal` and `guid` types
 
 **Status:** todo
-**Depends on:** M1-13, M2-13, M2-44
+**Depends on:** M1-13, M2-13, M2-54
 **Crates:** `datascript-compiler`, `datascript-datafusion`, `datascript-engine` (table formatting
 for `decimal`/`guid`), `datascript-fixtures` (`types.parquet` has no `arrow.uuid` column yet)
 **Diagnostic codes:** none new expected (reuse DS2003, DS2006, DS2008); DS2310–DS2319 if needed (D-018)

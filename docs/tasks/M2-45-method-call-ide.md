@@ -1,7 +1,7 @@
 # M2-45 — IDE support for method calls
 
 **Status:** todo
-**Depends on:** M2-44
+**Depends on:** M2-54
 **Crates:** `datascript-compiler` (binder, `ide/`), `datascript-lsp` (tests), `web` (editor tests),
 `editors/vscode` (E2E tests)
 **Diagnostic codes:** none expected. If one turns out to be needed, stop and ask for a block (D-018).
@@ -32,7 +32,7 @@ receiver apart from the arguments.
   is the `CALL_EXPR`; in `s.to_lower()` the name sits under the `FIELD_EXPR`, so methods come out
   as variables. Classify the member of a method call as a function (`DEFAULT_LIBRARY` for catalog
   names), with tests.
-- **IDE tests.** Move the completion, hover and signature-help tests that M2-44 left in function
+- **IDE tests.** Move the completion, hover and signature-help tests that M2-54 left in function
   form (`ide/tests.rs`, `crates/datascript-lsp/tests/lsp.rs`) to method form.
 - **Surfaces.** The LSP, the web UI (M4-33's completion) and the REPL all use `ide/`; add tests in
   each where tests already cover completion.

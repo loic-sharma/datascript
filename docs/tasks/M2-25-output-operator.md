@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M1-13, M2-13
-**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-engine`, `datascript-datafusion`, `datascript-cli`, `datascript-lsp`, `datascript-tests`, `datascript-diagnostics`
+**Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-engine`, `datascript-datafusion`, `datascript-cli`, `datascript-tests`, `datascript-diagnostics`
 **Diagnostic codes:** DS0295–DS0299 (syntax), DS3090–DS3092 (sources), DS4065–DS4069 (engine) (D-018)
 
 ## Goal
@@ -19,7 +19,9 @@ from 'orders.csv' | output 'out/orders.ndjson';     // .ndjson and .jsonl: newli
 from 'orders.csv' | output 'out/orders.json';       // .json: newline-delimited too, as DuckDB
 ```
 
-This task writes uncompressed CSV, TSV and newline-delimited JSON with default settings. Parquet,
+This task writes uncompressed CSV, TSV and newline-delimited JSON with default settings, and runs
+`output` from the CLI (`ds run`). Clearing schema caches after a write and the long-lived hosts
+(REPL, VS Code, WASM) are M2-46's (split 2026-12-11). Parquet,
 the check that a query does not overwrite its own input, and the check for reading a file back in
 the same program are M2-27's. Writer functions with options
 (`output write_csv('x.csv', delimiter = ';')`) and compressed output (`'x.csv.gz'`) are M2-26's.
@@ -60,9 +62,11 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
   are snake_case, like every generated column name (D-072); this is no longer an exception.
 - `output` is a new operator in `datascript-syntax`, so this task edits the parser (see the
   parallelism note in the task index).
-- LSP completion and hover cover `output`. (The TextMate grammar in `editors/vscode` already
-  highlights any identifier after `|` as an operator, so it needs no change.) If M2-07 (formatter) is done, format it there too; otherwise M2-07's "Carried over" item covers
-  it.
+- The TextMate grammar in `editors/vscode` already highlights any identifier after `|` as an
+  operator, so it needs no change. Hover covers `output` (`operator_doc` in `ide/mod.rs`), and
+  completion after `| output ` offers a path or a scalar `let` (the target position), with tests
+  in `ide/tests.rs`; M2-26 builds writer-call completion on that context. If M2-07 (formatter) is
+  done, format `output` there too; otherwise M2-07's "Carried over" item covers it.
 
 ### Writing
 - Defaults: CSV with a header row, comma-separated, empty text for null; TSV likewise with tabs;
@@ -70,8 +74,12 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
 - Values are written as the CLI's CSV and JSON writers print them today (`datascript_engine::writers`,
   D-043, streaming since D-055), so `ds run --format csv` and `output 'x.csv'` give the same bytes.
 - Lower to a sink node in the IR; the DataFusion backend streams batches into the writer (D-055),
-  so a large result is never buffered. `Capabilities` gains the formats a backend can write; the
-  SQL backend (M6-03) reports none until it can.
+  so a large result is never buffered. `Capabilities`
+  (`crates/datascript-compiler/src/capabilities.rs`) has only the readable `formats` today: add a
+  field for the formats a backend can write (e.g. `write_formats: BTreeSet<SourceFormat>`).
+  `Capabilities::full()` includes every writable format; `DataFusionEngine` fills it per
+  `Storage` (empty for the in-memory engine until M2-46); the SQL backend (M6-03) reports none
+  until it can.
 - Write to a temporary file in the target directory and rename it when done (DuckDB's
   `USE_TMP_FILE`), so a failed or cancelled query never leaves a half-written file. Create missing
   parent directories (decide, and say so in LANGUAGE.md).
@@ -81,27 +89,30 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
   error everywhere.
 - I/O failures (permission denied, disk full, a directory in the way) are runtime errors from this
   task's engine block that name the path and point at the `output` operator.
-- `check`, `explain`, the language server's background work (diagnostics, completion, hover) and
-  REPL completion never write; only running does.
-- **Clearing caches.** A written file may be what a cached schema describes, through a path, a
-  glob, a reader call or a host table. Rather than matching entries, clear **both** caches entirely
-  after any run that wrote a file: the session's schema cache (D-043) and `DataFusionEngine`'s
-  `resolved` map. `RunStream` holds no handle to the session's cache today
-  (`crates/datascript-engine/src/session.rs`), so give it one (or a callback), and add an `Engine`
-  method to clear the backend's cache (default: do nothing). Re-reading schemas on the next query
-  is cheap.
+- `check` and `explain` never write; only running does. (Tests that the language server and REPL
+  completion never write are M2-46's.)
+- **Known gap until M2-46:** schema caches are not cleared after a write, so a long-lived session
+  (REPL, `ds ui`, VS Code) can bind a later query against a file's schema from before it was
+  rewritten. One-shot `ds run` is not affected. M2-46 clears the caches.
 
 ### Hosts
-- CLI and REPL: write relative to the base directory. `--output` and `--format` stay for printing
+- CLI: write relative to the base directory. `--output` and `--format` stay for printing
   results to standard output or piping; document how they differ from `output`.
-- VS Code: the user-triggered Run (`datascript/run`, D-054, D-056, trusted workspaces only) executes
-  `output` like the CLI. Background diagnostics, completion and hover never write.
-- `ds ui` (M4-01): writes go through D-016's sandbox, so only paths under the root are allowed
-  (DS3007). If M4-12 (sandbox hardening) is not done yet, its "Carried over" item covers this
-  instead.
-- WASM (M5-02): writes go into the registered-file store and the JS API reports them so the UI can
-  offer a download. If M5-02 is not done yet, its "Carried over" item covers this instead.
-- Python and C API (M7-03, M7-04): no special handling; the summary row comes back as a result.
+- Sandbox: every host shares the engine, so the sandbox check lands here, not in M2-46: writes go
+  through D-016's sandbox (`ExecContext::sandbox`), so in `ds ui` only paths under the root are
+  allowed (DS3007). See "Carried over".
+- REPL, VS Code, WASM and the Python/C APIs are M2-46's. Until then:
+  - native hosts write through the shared engine, like the CLI, with the cache gap above;
+  - the in-memory engine (`DataFusionEngine::new_in_memory`, `Storage::InMemory`, the default on
+    wasm32) reports no writable formats until M2-46 makes it write into its
+    file store, so `output` there is a clear check-time error rather than a run-time I/O error:
+    a code from this task's DS4065–DS4069 block, modelled on DS4001's `format_unsupported`
+    (`crates/datascript-compiler/src/binder/sources.rs`), saying the engine cannot write that
+    format and listing the formats it can write. The SQL backend (M6-03), which reports none, gives
+    the same error.
+    `Session::check` uses the engine's capabilities, so a native test through `new_in_memory`
+    covers it. The browser editor's own checks (`datascript-wasm-compiler`) use
+    `Capabilities::full()`, so they do not show this error; it appears when the query runs.
 
 ### Tests and docs
 - Golden tests must read a written file back, which cannot happen in the same program
@@ -118,7 +129,11 @@ KQL has no such operator (its `.export` is a management command, LANGUAGE.md §9
       `output` outside a query statement, unknown extension, `.parquet` before M2-27,
       non-constant path, glob path.
 - [ ] A test that a cancelled or failed query leaves no file and no temporary file behind.
-- [ ] A test that `check` and the LSP never create the file.
+- [ ] A test that `check` and `explain` never create the file.
+- [ ] A write outside the sandbox is DS3007, with a test.
+- [ ] `output` on the in-memory engine is this task's check-time "cannot write" error, with a test
+      through `DataFusionEngine::new_in_memory`.
+- [ ] Hover on `output` shows its doc; completion after `| output ` offers paths and scalar `let`s.
 - [ ] `ds run --format csv` and `output 'x.csv'` produce identical bytes for the fixtures.
 
 ## Carried over
