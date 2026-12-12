@@ -1,4 +1,4 @@
-# M2-06 — Function library: aggregates, `arg_max(x, *)` and unsupported functions
+# M2-06 — Function library: aggregates, aggregate filters, `arg_max(x, *)` and unsupported functions
 
 **Status:** todo
 **Depends on:** M1-13, M2-13, M2-54
@@ -13,8 +13,8 @@ in a session:
 
 | Task | Scope |
 |---|---|
-| **M2-06** (this) | The remaining §7 aggregates (`arg_max(x, *)`, `arg_min(x, *)`), the other conditional aggregates, the `iif` error, and the table of deliberately unsupported functions |
-| [M2-49](M2-49-infix-string-operators.md) | Infix string operators `has_any`, `has_all`, `has_prefix`, `has_suffix` |
+| **M2-06** (this) | The remaining §7 aggregates (`arg_max(x, *)`, `arg_min(x, *)`), aggregate filters `agg(...) where pred` replacing the `_if` aggregates (D-088), the `iif` error, and the table of deliberately unsupported functions |
+| [M2-49](M2-49-infix-string-operators.md) | String operators: one case rule (`~` ignores case), `has_any` (D-085) |
 | [M2-50](M2-50-string-functions.md) | String functions, including `trim_start`/`trim_end` |
 | [M2-51](M2-51-datetime-math-functions.md) | Datetime and math functions, including the `floor(x, size)` hint |
 
@@ -24,8 +24,9 @@ Not this task's: `split`, `make_list` and `make_set` belong to M2-35 (they need 
 `todecimal`, `toguid` and `new_guid` belong to M2-10.
 
 ## Scope
-Candidate list, written at the split (2026-12-11). Confirm each against KQL's current
-documentation, implement it or move it to the unsupported table with a reason, and tick it off.
+Candidate list, written at the split (2026-12-11). Decide each by D-083 (what an analyst coming
+from SQL or DuckDB expects; KQL's name where it fits), implement it or move it to the unsupported
+table with a reason, and tick it off.
 Name each by D-077 (snake_case, method flag by its rule) and add the KQL name to `FOREIGN_NAMES`
 when it differs.
 
@@ -33,9 +34,33 @@ when it differs.
       argument (see "Carried over"), decide the output columns (KQL: the `x` column, then every
       other column; with explicit columns, those), and decide how ties pick a row. Remove them from
       `PLANNED`.
-- [ ] Conditional aggregates beside `count_if`/`sum_if`: KQL's `avgif`, `minif`, `maxif`,
-      `dcountif`, `take_anyif`. Add the new predicate-taking names to `PREDICATE_FUNCTIONS`
-      (`targeted.rs`) so `=` in their predicate gets `DS0110`.
+- [ ] **Aggregate filters** (D-088, replacing the planned `avg_if`, `min_if`, `max_if`,
+      `count_distinct_if` and `take_any_if`): `<aggregate call> where <predicate>` in `summarize`.
+      Write the rule in LANGUAGE.md (§3.2's `summarize` row and §7's aggregates, marked ≠ KQL)
+      first. Parser: `where` as a contextual keyword after a call in a `summarize` item, the
+      predicate running to the end of the enclosing expression, stopping at the first `,`, `)`,
+      `by`, `|` or `;` not nested inside it, so `(count() where status >= 500) * 1.0 / count()`,
+      `round(avg(x) where p, 2)` and `count() where ok by region` work; `=` in it gets
+      `DS0110`. Binder: the predicate is
+      a row-level `bool` (an aggregate inside it, a filter on a non-aggregate call, and a filter
+      outside `summarize` are errors from this task's block). IR and lowering: DataFusion
+      aggregates take a `filter` expression directly, so no rewrite to `iff` is needed; `explain`
+      shows the filter. Settle generated names for unnamed filtered aggregates (D-088 recommends
+      requiring a name) and record the choice in DECISIONS.md.
+- [ ] **Retire `count_if` and `sum_if`** (D-088): they, KQL's `countif`, `sumif`, `avgif`,
+      `minif`, `maxif`, `dcountif`, `take_anyif`, and the snake_case names users will guess by
+      D-077 (`avg_if`, `min_if`, `max_if`, `count_distinct_if`, `take_any_if`) become errors with a
+      machine-applicable fix to the filter form (`count_if(p)` → `count() where p`,
+      `sum_if(x, p)` → `sum(x) where p`), keeping the item's output name, and wrapping the result
+      in parentheses when the call is not the whole item
+      (`count_if(ok) / count()` → `(count() where ok) / count()`). `FOREIGN_NAMES` only maps one
+      name to another, so this needs its own fix; reuse `DS1004` if its wording fits. Add every
+      one of these names to `PREDICATE_FUNCTIONS` so `avg_if(x, a = 1)` gets `DS0110`. Rewrite every `count_if`/`sum_if` in
+      `tests/cases/`, `examples/`, `docs/` (not DECISIONS.md) and the catalog by applying the fix,
+      and re-bless. Keep the `_if` names in `PREDICATE_FUNCTIONS` (`targeted.rs`) so
+      `count_if(x = 1)` still gets `DS0110` before the old-name error.
+      `crates/datascript-compiler/src/catalog.rs` also has a `count_if(is_not_null(...))` hint to
+      reword as `count() where …`.
 - [ ] **Unsupported functions.** A table in the catalog (beside `PLANNED` and `FOREIGN_NAMES`) of
       KQL functions DataScript deliberately does not offer, each with a reason, so calling one gives
       a tailored error (reuse `DS1004` if its wording fits, else a code from this task's block)
@@ -43,8 +68,19 @@ when it differs.
       `hll`, `hll_merge`, `tdigest`, `tdigest_merge` (DataScript's aggregates are exact), and
       `percentiles`/`percentiles_array` until `dynamic` arrays can carry them (or hand those to a
       new task after M2-35).
+- [ ] **KQL row functions** (D-090): `prev`, `next`, `row_cumsum`, `row_rank_dense`,
+      `row_rank_min`, `row_window_session` go into the unsupported table, with the reason
+      that window functions are planned (M2-58). Do not show the `over` syntax yet: M2-58 depends
+      on this task, so it never exists when this lands, and DIAGNOSTICS.md forbids suggesting
+      syntax that does not exist; M2-58 adds the rewrite to the help. (`row_number` is a window
+      function in M2-58; until then it is unknown. `| serialize` is M2-58's.)
 
 ## Acceptance criteria
+- [ ] Golden `run` cases for filtered `count`, `sum`, `avg`, `count_distinct` and `percentile`,
+      a filter that keeps no rows (null, or 0 for `count`), a rate
+      (`(count() where p) * 1.0 / count()`), and `explain` output; golden `check` cases for each
+      new error, `=` in a filter, a filter without parentheses inside a larger expression, and
+      each retired `_if` name with its fix, including one inside a ratio.
 - [ ] Every function added has catalog docs, an example, and a golden case.
 - [ ] Every candidate above is either implemented or in the unsupported table with a reason.
 - [ ] Calling an unsupported function gives the tailored error, with a golden case.

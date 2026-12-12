@@ -59,5 +59,13 @@ merge conflicts there; land one first and rebase the other.
 - [ ] (from D-077) M2-42 renames the conversion functions (`tolong` → `to_long`, …) and their
       golden files, and M2-54 moves them to method form. Use the new names and method form in code,
       help text (`x.to_long()`, `x.to_real()`) and test file names.
+- [ ] (from D-086) Epoch numbers take a unit: M2-51 adds `n.to_datetime(1ms)` and
+      `ts.to_long(1ms)`. A number → `to_datetime` without a unit is still this task's error; its
+      help suggests the unit form (`n.to_datetime(1s)`) if M2-51 has landed, otherwise the epoch
+      arithmetic above, and M2-51 updates it. Likewise `datetime` → number suggests
+      `ts.to_long(1ms)` once it exists.
+- [ ] (from D-089) Values that fail to convert at run time become errors in M2-57, which runs
+      after this task. Keep this task to type pairs that can never convert, and word the error so
+      it does not suggest that other conversions return null.
 
 ## Follow-ups

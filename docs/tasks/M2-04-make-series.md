@@ -1,6 +1,8 @@
 # M2-04 — `make-series`
 
-**Status:** todo
+**Status:** blocked: on [Q-011](../DECISIONS.md#q-011--gap-filling-make-series-densify-or-both)
+(gap filling: `make-series`, `densify`, or both). Do not start until Q-011 is decided; if it
+picks `densify` only, this task is rewritten for that operator.
 **Depends on:** M2-03, M2-35, M2-13, M2-54
 **Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-datafusion`
 **Diagnostic codes:** DS0240–DS0249 (syntax), DS2250–DS2259 (types), DS5050–DS5054 (render) (D-018)

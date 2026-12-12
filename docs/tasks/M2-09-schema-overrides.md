@@ -18,5 +18,12 @@ tabular parameter schemas can reuse it (both wait for this task).
 ## Carried over
 - [ ] (from M2-13) DIAGNOSTICS.md deferred a second `DS2003` help to this task: when a column read from a file has the wrong type, also suggest declaring it, e.g. `read_csv('products.csv', schema = (price: real))`. Add it, with a golden case, and remove the "From M2-09 on" note in DIAGNOSTICS.md.
 - [ ] (from M2-33) The JSON reader decodes into any target schema by key name; pass the declared schema to it for `read_json` rather than casting after the read, and use the M2-33 type-check table for values that do not match a declared type.
+- [ ] (from D-089) A value that does not convert to its declared type is a runtime error, as for
+      `to_real()` and the other conversions (M2-57): name the value, the column and the file. Add a
+      reader option that turns such values into null instead, and decide its name and default
+      (error). Golden cases for both.
+- [ ] (from D-091) Nested types (`list<T>`, `struct{…}`, `map<K, V>`) arrive with M2-59 and M2-63,
+      which decide how a user spells them. If they have landed, accept them in
+      `schema = (...)`; otherwise leave this item for M2-63 to pick up.
 
 ## Follow-ups

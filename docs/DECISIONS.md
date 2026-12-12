@@ -81,6 +81,8 @@ Sunday (as in KQL). Backends that cannot match a rule emulate it or list it in
 section. Checked overflow and division by zero are a deliberate cost: DataFusion wraps by default,
 so M1-09 needs checked arithmetic, and SQL engines differ (M6-03). Whether KQL itself errors here
 is open (Q-008). *(Design review, 2026-11-20; amended in design review 2.)*
+*(Amended by D-083: where the spec is silent, behaviour follows what SQL and DuckDB users
+expect, not KQL; the explicit choices above stand, except that weeks start on Monday, D-084.)*
 
 ### D-015 — `now()` is evaluated once per program run
 All statements in one `ds run` (or one REPL submission, or one web UI Run) see the same `now()`,
@@ -175,6 +177,7 @@ With `Int8`–`Int32` columns read as `int` and `int * int` staying `int`, every
 (`qty * price_cents`) would overflow at 2³¹ and raise `DS4003`. Now every integer source column
 widens to `long` at the scan, integer arithmetic always returns `long`, and `sum` of integers is
 `long`. `int` remains as a type for `toint()` and `int(null)` (KQL compatibility). *(Design review 2, 2026-11-20.)*
+*(Under review in Q-012: whether integer and float columns keep their width as read.)*
 
 ### D-022 — Sources are resolved by re-binding, not by a pre-pass
 The first design walked the tree in a separate `collect_sources` pass before binding. That pass
@@ -1502,6 +1505,8 @@ carrying Arrow's canonical extension type `arrow.json` in field metadata (D-024)
   - Nested columns containing `Binary`/unmappable Arrow types or non-primitive `Map` keys stay
     `DS2008` unsupported (consistent with top-level §5.1 rules).
 *(M2-03 design review, 2026-11-30.)*
+*(Amended by D-091: Parquet `Struct`, `List`, `LargeList` and `Map` columns read as native
+`struct`, `list` and `map` types instead of `arrow.json`. The rest of this entry stands.)*
 
 ### D-075 — `dynamic` semantics: access, comparisons, equality, operators, conversions and literals (M2-03)
 **Accepted.** Settles the six open `dynamic` semantics questions in
@@ -1569,6 +1574,8 @@ carrying Arrow's canonical extension type `arrow.json` in field metadata (D-024)
   - `todatetime` / `totimespan`: JSON string parsed with §1 syntax; all other kinds → `null`.
   - `isempty` / `isnotempty`: follow KQL (`true` for `null` and JSON empty string `""`; `false`
     for `[]` and `{}`).
+  *(Amended by D-089: a non-null value that does not convert, including an array or object, is a
+  runtime error instead of `null`; the `try_` versions keep these `null` results. M2-57.)*
 - **`dynamic(...)` literals.** Strictly literals only (no columns, `let`s, calls, or binary
   expressions; unary `-` on numeric literals is allowed). Accepts JSON-native scalars only
   (`null`, `true`, `false`, DataScript numbers and strings `"..."`/`'...'`/`@"..."`/`@'...'`),
@@ -1657,7 +1664,8 @@ old-name error), D-031's `trim(regex, source)` order, and D-040's `countif_` exa
 2026-12-04.)* *(Amended by D-079: multi-word pipe operators are spelled with hyphens, not
 underscores, so `project-away`, `project-rename`, `project-reorder`, `make-series` and `mv-expand`
 keep their names, `getschema` becomes `get-schema`, and D-026's joining rule is not superseded.
-String operators such as `starts_with` keep D-077's underscores.)*
+String operators such as `starts_with` keep D-077's underscores.)* *(Amended by D-088: `count_if` and
+`sum_if` retire in favour of aggregate filters, `count() where p`.)*
 
 **Why.** Snake_case gives one naming convention across functions, operators and generated
 columns (extending D-072), and the rename must land before M2-06, M2-10 and M2-35 add many more
@@ -1705,7 +1713,8 @@ and let completion after `x.` list only the functions that take `x`'s type.
   `hassuffix` become `has_prefix` and `has_suffix` (M2-49). `has`, `contains`, `matches regex`,
   `has_any` and `has_all` are already words. *(Amended by D-079: pipe operators keep hyphens and
   `getschema` becomes `get-schema`; the rest of this bullet about hyphenated names no longer
-  applies. The string-operator renames stand.)* With no hyphenated names left, D-026's joining rule
+  applies. The string-operator renames stand.)* *(Amended by D-085: `has_prefix` and `has_suffix`
+  are not added, and the `_cs` forms retire: string operators respect case, and `~` ignores it.)* With no hyphenated names left, D-026's joining rule
   leaves the grammar, LANGUAGE.md and the editor grammars. The parser still recognizes the adjacent
   `project` `-` `away` after `|` (with no spaces; `| project - away` is `project` followed by the
   expression `-away`), and the lexer still knows `!startswith`, but only to give the
@@ -1867,7 +1876,8 @@ them with hyphens, as KQL does. *(Maintainer, 2026-12-05, before M2-43 started.)
   operators (`where`, `extend`, `summarize`, `distinct`, …) are unchanged. New multi-word pipe
   operators use hyphens too.
 - **String operators keep underscores.** `starts_with`, `ends_with`, `has_prefix`, `has_suffix`
-  and their `!` and `_cs` forms stay as D-077 renamed them. They sit inside expressions, where `-`
+  and their `!` and `_cs` forms stay as D-077 renamed them. *(Amended by D-085: `has_prefix`,
+  `has_suffix` and the `_cs` forms are dropped; `starts_with~` and the other `~` forms ignore case.)* They sit inside expressions, where `-`
   is minus, so they cannot be hyphenated.
 - **The rule a user learns.** After `|`, words are joined with hyphens; everywhere else, with
   underscores.
@@ -1995,6 +2005,249 @@ root) and runs that query once automatically on open.
   caps for very large/wide data files are tracked in M4-29.
 *(M4-28, 2026-12-09.)*
 
+### D-083 — Unspecified behaviour follows SQL and DuckDB users' expectations; amends D-014
+**Accepted.** DataScript competes with DuckDB for analysts working on local files, not with Kusto.
+D-014's rule ("where the spec and the function catalog are silent, follow KQL") kept pulling the
+backlog towards KQL's catalog, including features that only make sense in a hosted log store with
+a term index, on .NET. *(Maintainer, 2026-12-12, from a review of DataScript against DuckDB.)*
+
+- **The rule.** Where LANGUAGE.md and the function catalog are silent, choose what an analyst
+  coming from SQL or DuckDB would expect. KQL supplies the pipe style and, where they fit, names.
+  When the two differ, mark the choice ≠ KQL in LANGUAGE.md and give the KQL spelling an old-name
+  error with a fix (`FOREIGN_NAMES`, D-077) or an entry in M2-06's table of unsupported functions.
+- **What stays from D-014.** Its explicit choices (Rust `regex` syntax, truncating integer
+  division, overflow and division by zero as `DS4003`, `Capabilities::deviations`) stand. Its
+  "`startofweek` starts on Sunday" is replaced by D-084.
+- **Candidate lists.** Task files that say "confirm each against KQL's documentation" (M2-50,
+  M2-51) now pick each function's name and behaviour by this rule: KQL's name where it reads well
+  and matches D-077, the SQL or DuckDB name where KQL's is a .NET or Kusto artifact
+  (`strcat_delim` → `concat_ws`, `strrep` → `repeat`), and the other name in `FOREIGN_NAMES`.
+- **Applied so far.** D-084 to D-093, decided together on 2026-12-12.
+
+### D-084 — `day_of_week` returns 1 (Monday) to 7 (Sunday); weeks start on Monday (M2-42)
+**Accepted.** Two ≠ KQL changes, landed with M2-42's rename so the golden files are re-blessed
+once. *(Maintainer, 2026-12-12.)*
+
+- **`day_of_week` returns a `long`**, ISO 8601 numbering: 1 is Monday, 7 is Sunday. KQL returns
+  the `timespan` since the previous Sunday, so grouping by weekday gave keys such as
+  `1.00:00:00`, and every other tool (DuckDB's `isodow`, Python, Excel) returns a number. An old
+  `dayofweek(ts) == 1d` gets D-077's fix to `ts.day_of_week() == 1d`, which is then a `DS2003`
+  type error rather than a wrong answer. The `DS1004` help for `dayofweek` says that the result
+  is a number from 1 (Monday) to 7 (Sunday).
+- **Weeks start on Monday** in every week function: `start_of_week`, `end_of_week`,
+  `datetime_diff("week", …)` and `datetime_part("week_of_year", …)` (already ISO). Before this,
+  the first three used Sunday and the last used ISO weeks, so a Sunday order fell into different
+  weeks depending on the function. `start_of_week` and `end_of_week` already take KQL's optional
+  integer offset in weeks as their second argument (`start_of_week(ts, -1)`); the week start is
+  an optional string after it, `"monday"` (the default) or `"sunday"`, and may also be the second
+  argument when there is no offset (`ts.start_of_week("sunday")`,
+  `ts.start_of_week(-1, "sunday")`). Any other string is `DS4004`.
+- **Silent part.** The week-start change gives no error for old code, so LANGUAGE.md §7 marks it
+  ≠ KQL.
+
+### D-085 — String operators: case-sensitive by default, `~` ignores case (M2-49)
+**Accepted.** Amends D-077's list of string operators (`has_prefix`, `has_suffix` and the `_cs`
+forms). *(Maintainer, 2026-12-12.)*
+
+- **One rule for case.** Every string operator respects case, like `==`, SQL's `LIKE`, DuckDB and
+  Python. A trailing `~` ignores case, as it already does in `=~` and `in~`: `contains~`,
+  `!contains~`, `starts_with~`, `ends_with~` (and their `!` forms), `has~`, `has_any~`.
+  `matches regex` uses `(?i)` in the pattern.
+- **`_cs` forms retire.** `contains_cs`, `has_cs`, `starts_with_cs` and the rest mean what the plain
+  operator now means, so each is an error with a machine-applicable fix to the plain form.
+- **Not added.** `has_prefix` and `has_suffix` (easy to confuse with `starts_with`/`ends_with`):
+  an error whose fix, when the operand is a string literal, is `matches regex` with the escaped
+  text, keeping KQL's case-insensitivity with `(?i)` (`has_prefix "curl"` →
+  `matches regex @"(?i)\bcurl"`). `\b` differs from KQL's terms on `_` and before punctuation,
+  so that form is only a suggestion; M2-49 decides whether an exact pattern is worth a
+  machine-applicable fix. `has_all`: an error whose fix, for a literal list, is one
+  `has~` per item (KQL's `has_all` ignores case) joined with `and`, in parentheses where the
+  surrounding expression binds tighter (`not s has_all ("a", "b")` →
+  `not (s has~ "a" and s has~ "b")`).
+- **Kept.** `contains`, `starts_with`, `ends_with`, `in`, `==`, `!=`, `=~`, `in~`,
+  `matches regex`, and `has` and `has_any` for searching logs by word. Kusto's `has` is fast
+  because of its term index; DataFusion has none, so `has` stays for its meaning, not its speed.
+- **Cost, accepted.** A KQL `contains` pasted in becomes case-sensitive with no error, warning or
+  fallback. LANGUAGE.md §4 marks the default ≠ KQL.
+
+### D-086 — Time: drop .NET leftovers, use strftime formats, add epoch units (M2-51, M2-61)
+**Accepted.** Kusto runs on .NET, and several time features copy .NET's `DateTime` and `TimeSpan`.
+Each is ≠ KQL. *(Maintainer, 2026-12-12.)*
+
+- **No `tick` unit.** A tick is 100 ns, and DataScript time has microsecond precision, so `25tick`
+  silently became `2us`. `25tick` is `DS0003` ("DataScript time has microsecond precision"), with
+  help suggesting the nearest whole microseconds.
+- **No clock-style `timespan(…)` literal.** Every `timespan([-][d.]hh:mm[:ss[.fffffff]])` form,
+  such as `timespan(1.02:03:04)`, `timespan(00:30:00)` or `timespan(-01:00)`, is `DS0003` with a
+  machine-applicable fix to a sum of units in parentheses, `(1d + 2h + 3m + 4s)`, which the
+  compiler folds to a constant. The parentheses keep the meaning in any context
+  (`ts - timespan(1.02:03:04)`, `timespan(1.02:03:04) * 2`); a single unit needs none
+  (`timespan(00:30:00)` → `30m`, `timespan(00:00:00)` → `0s`, `timespan(-01:00)` → `-1h`). The
+  short forms (`timespan(90m)`) stay. `to_timespan()` keeps reading the .NET format, for data
+  exported by .NET systems, and also reads ISO 8601 durations (`"PT1H30M"`).
+- **strftime formats.** `format_datetime` and `format_timespan` take strftime codes (`%Y-%m-%d`),
+  the convention of DuckDB, Python, Polars, C and Rust's `chrono` (which DataFusion's `to_char`
+  uses). .NET codes are easy to get wrong (`MM` is the month, `mm` the minute). A format with no
+  `%` that contains `yyyy`, `MM`, `dd` or `HH` is `DS4004` naming the strftime equivalent.
+- **`s.parse_datetime(format)`**, DuckDB's `strptime`, for dates such as `11/12/2026`.
+- **Epoch numbers take a unit.** `n.to_datetime(1ms)` reads milliseconds since 1970-01-01, and
+  `ts.to_long(1ms)` is the inverse; any positive `timespan` constant is a unit, as in `bin(1h)`.
+  This replaces KQL's four `unixtime_*_todatetime` functions, which become errors with a fix
+  (`unixtime_milliseconds_todatetime(n)` → `n.to_datetime(1ms)`). `FOREIGN_NAMES` only renames,
+  so the fix, which adds a unit argument, is a custom one. Without a unit,
+  `n.to_datetime()` stays M2-20's error, whose help suggests the unit form.
+
+### D-087 — Time zones through `chrono-tz` (M2-62)
+**Accepted.** Answers the open point in M2-51. *(Maintainer, 2026-12-12.)*
+
+- Values stay UTC. `ts.utc_to_local("America/New_York")` and `ts.local_to_utc(zone)` convert
+  between UTC and wall-clock time in an IANA zone, so an analyst can group by local days. KQL's
+  `datetime_utc_to_local` and `datetime_local_to_utc` go into `FOREIGN_NAMES` with a fix.
+- The zone database comes from the `chrono-tz` crate, which embeds it and builds for `wasm32`,
+  so the browser runtime gets the same answers as the CLI.
+- An unknown zone name is `DS4004` with a did-you-mean, at check time when the name is a constant
+  (D-049).
+- A `datetime` type that carries a zone (DuckDB's `TIMESTAMPTZ`) is not part of this decision.
+
+### D-088 — Aggregate filters `agg(...) where pred` replace the `_if` aggregates (M2-06)
+**Accepted.** ≠ KQL. Any aggregate call may be followed by `where <predicate>`, and only the rows
+where the predicate is true reach that aggregate. This is DuckDB's and PostgreSQL's
+`FILTER (WHERE …)` in pipe-style wording. *(Maintainer, 2026-12-12; first decided as "keep the
+`_if` family", changed the same day before any of it was built.)*
+
+```ds
+from orders
+| summarize
+    revenue    = sum(amount),
+    east_avg   = avg(amount) where region == "east",
+    big_orders = count() where amount > 100,
+    p90_west   = percentile(amount, 90) where region == "west"
+  by month = timestamp.start_of_month()
+```
+
+- **Why.** One rule works for every aggregate, including `percentile`, `stdev`, `make_list` and
+  user-defined aggregates (M2-05), where the `_if` family would need a new function each time
+  (`avg_if`, `min_if`, `max_if`, `count_distinct_if`, `take_any_if`, `percentile_if`, …) and
+  adds names without adding power.
+- **Scope of the predicate.** The predicate runs to the end of the enclosing expression: it
+  stops at the first `,`, `)`, `by`, `|` or `;` that is not nested inside it, so
+  `coalesce(sum(amount) where region == "east", 0)` and `summarize count() where ok by region`
+  work, and
+  `count() where a > 1 and b < 2` filters on both conditions, and a filtered aggregate inside a
+  larger expression is written in parentheses. Rates, the main use, read naturally:
+  `error_rate = (count() where status >= 500) * 1.0 / count()`. Without parentheses,
+  `count() where ok / count()` reads `ok / count()` as the predicate (a type error, since an
+  aggregate inside the predicate is an error). The predicate sees the input row's columns, like
+  the aggregate's argument; it must be `bool`. `=` in the predicate gets `DS0110`'s fix to `==`.
+- **Parsing.** `where` after an aggregate call inside `summarize` (and later in a window call,
+  M2-58) is a contextual keyword; after a call nothing else can start with `where`, so there is no
+  ambiguity. A filter on a call that is not an aggregate, or outside `summarize`, is an error.
+- **`_if` functions retire.** `count_if(p)` and `sum_if(x, p)` (and KQL's `countif`, `sumif`,
+  `avgif`, `minif`, `maxif`, `dcountif`, `take_anyif`) are errors with a machine-applicable fix to
+  the filter form: `count_if(p)` → `count() where p`, `sum_if(x, p)` → `sum(x) where p`. When the
+  call is not the whole item, the fix wraps it in parentheses
+  (`count_if(ok) / count()` → `(count() where ok) / count()`). The fix keeps the item's name,
+  adding the generated one if the item had none, so the output column does not change.
+- **Generated names.** An unnamed filtered aggregate would otherwise collide with the same
+  aggregate unfiltered (`avg(amount)` and `avg(amount) where …` are both `avg_amount`). M2-06
+  decides between D-040's collision numbering and requiring a name (an error with a fix that
+  inserts one); requiring a name is the recommendation.
+
+### D-089 — A conversion that fails on a value is a runtime error; `try_` versions return null (M2-57)
+**Accepted.** ≠ KQL. *(Maintainer, 2026-12-12.)*
+
+- **The rule.** `to_long`, `to_int`, `to_real`, `to_bool`, `to_datetime`, `to_timespan` (and later
+  `to_decimal`, `to_guid`) raise a runtime error when a value does not convert (`"abc"`, `"12,5"`
+  as a real, `"2026-13-01"`, a `long` outside `int`'s 32 bits), as DuckDB's `CAST` does. Before,
+  the value became null: one bad row in a CSV quietly dropped out of a `sum` while still counting
+  in `count()`.
+- **`try_` versions.** `try_to_long`, `try_to_real` and the rest return null instead, like DuckDB's
+  `TRY_CAST`. With method calls (D-077), typing `price.` lists both.
+- **The error** names the value and, where the engine knows them, the column and the file, with
+  help pointing at the `try_` version. It takes a code from M2-57's block.
+- **Unchanged.** Null in, null out. `to_string` cannot fail. M2-20's check-time error for pairs of
+  types that can never convert stays; this covers values that fail at run time.
+- **Reader schema overrides** (M2-09, `schema = (price: real)`) follow the same rule, with a reader
+  option to turn values that do not convert into null.
+- **Cost, accepted.** KQL code that relied on nulls stops with an error, which says what to write.
+
+### D-090 — Window functions with `over (…)`; no KQL row functions (M2-58)
+**Accepted.** ≠ KQL. *(Maintainer, 2026-12-12.)*
+
+- **Why.** KQL's row functions (`prev`, `next`, `row_number`, `row_cumsum`, `row_rank_dense`,
+  `row_rank_min`, `row_window_session`) read the row above, on input that `sort` or `serialize`
+  made "serialized". Group boundaries leak silently (`amount - prev(amount)` compares a customer's
+  first order with the previous customer's last), the meaning depends on every operator before
+  the call, ties in `sort` (not stable, LANGUAGE.md §3.4) change results between runs, there are
+  no frames, and one global order runs on one core.
+- **Window calls.** Any aggregate, and the window functions `row_number`, `rank`, `dense_rank`,
+  `ntile`, `percent_rank`, `lag`, `lead`, `first_value` and `last_value`, take
+  `over ([by keys] [sort by keys] [frame])`, reusing `summarize`'s `by` and `sort`'s `sort by`:
+  `sum(amount) over (by customer_id sort by ts asc)`,
+  `avg(x) over (sort by day asc rows 6 preceding)`, `sum(x) over (sort by ts asc range 7d preceding)`.
+- **Frames.** `rows N preceding`, `rows between N preceding and M following`, and time ranges.
+  Without a frame, the SQL default: with a `sort by`, the start of the group to the current row
+  and every row tied with it on the sort keys (`range between unbounded preceding and current
+  row`), so tied rows get the same running total; the whole group otherwise.
+- **Where.** In `extend` and `project`. A window result is filtered with an ordinary `where` after
+  the `extend`, so no `QUALIFY` clause is needed.
+- **Checks.** Unknown columns in `by`/`sort by` get did-you-mean; an order-dependent function
+  (`lag`, `rank`, …) without `sort by` is an error; a `dynamic` sort key is rejected as in `sort`;
+  a frame on a function that ignores frames is a warning; a missing direction is `DS2103`.
+- **Lowering** to DataFusion's window operator, which runs groups in parallel.
+- **KQL's row functions and `serialize`** are not implemented. M2-06's unsupported table lists the
+  functions; M2-58 gives each, and `| serialize`, help that shows the window form
+  (`prev(amount)` → `lag(amount) over (sort by …)`). `prev(x)` may come back later as shorthand
+  for `lag(x)`, still requiring an `over` with a `sort by`.
+- **Q-011.** Window functions are one of the triggers for revisiting gap filling.
+
+### D-091 — Native `list`, `struct` and `map` types beside `dynamic`; amends D-074 (M2-59, M2-63, M2-64)
+**Accepted.** *(Maintainer, 2026-12-12, before M2-35 and M2-36 start.)*
+
+- **Types.** `list<T>`, `struct{name: T, …}` and `map<K, V>` keep Arrow's `List`/`LargeList`,
+  `Struct` and `Map` as they are. `dynamic` stays for JSON whose shape really varies (NDJSON logs,
+  mixed-type columns).
+- **Amends D-074.** Parquet nested columns are no longer converted to `arrow.json` at the scan;
+  they read as native types. D-074's representation of `dynamic` itself is unchanged.
+- **Why.** Writing every nested value out as JSON and parsing it again costs time; the checker
+  cannot see field names, so `item.qtty` gives a column of nulls instead of an error; every field
+  of a `dynamic` value needs a conversion (`item.qty.to_long()`); and once `output` lands, a file
+  read and written back would change its schema.
+- **Access.** `item.qty` is a typed field access (an unknown field is an error with did-you-mean
+  and the list of fields); `items[0]`, `attributes["color"]` index lists and maps.
+  `mv-expand` over a `list` lowers to DataFusion's `unnest`.
+- **Open points.** How the types are spelled in `getschema` and in schema overrides (M2-09)
+  (M2-59, M2-63); equality, ordering and grouping on nested types (DuckDB allows all three), and
+  whether D-061's JSON inference produces a `struct` when every sampled record agrees (M2-64).
+
+### D-092 — A `date` type (M2-60)
+**Accepted.** DataScript reads other people's files and, once `output` lands (M2-25), writes them
+back, so reading should not change a column's type. *(Maintainer, 2026-12-12. This first also
+kept integer widths as read; that part moved to Q-012 the same day, so it can be decided with
+its edge cases before anyone builds it.)*
+
+- **`date`**, stored as Arrow `Date32`. Parquet `Date32`/`Date64` columns read as `date`, not as
+  `datetime` at midnight UTC, and CSV columns that hold only `yyyy-mm-dd` read as `date`.
+  Literal `date(2026-12-11)`; `ts.to_date()` drops the time; `date - date` is a `timespan`;
+  `start_of_month` and the other `start_of_*`/`end_of_*` functions accept dates. Comparing a
+  `date` with a `datetime` widens the date to midnight UTC. Open for M2-60: the type of
+  `date + timespan` (DuckDB: `date + integer` is a date, `date + interval` a timestamp).
+- **Not part of this decision.** Integer and float widths (Q-012, M2-65). Nanosecond timestamps
+  stay truncated to microseconds (LANGUAGE.md §5.1). `decimal` is M2-10's.
+
+### D-093 — No `lookup` or `as` operators (M2-01)
+**Accepted.** Each duplicates something DataScript already has. *(Maintainer, 2026-12-12.)*
+
+- **`lookup`** is a left outer join that does not repeat the key column, and D-019 already gives
+  `join … on key` one key column. `| lookup customers on customer_id` is an error with a
+  machine-applicable fix to `| join kind = leftouter customers on customer_id`. KQL's hint that
+  the right side is small is not needed: DataFusion picks a broadcast join from table sizes.
+- **`as`** names a sub-result for later use, which `let` already does with a clearer start.
+  `| as big_orders` is an error whose help shows the `let` form.
+- **Kept** although redundant: `rightouter`, `rightsemi` and `rightanti` (already implemented),
+  `order` and `limit` (completion and docs offer only `sort` and `take`), and `union withsource`
+  (M2-53).
+
 ## Proposed (open questions)
 
 ### Q-005 — Quoted identifiers vs path strings
@@ -2026,3 +2279,68 @@ close this question.
 about scalar integer overflow or division by zero (only `series_divide` documents IEEE behaviour
 for its element-wise division). The rule stays, LANGUAGE.md §4.1 keeps its "not yet verified"
 note, and the check is carried over to M6-01, whose reference docs carry the ≠ KQL marks.
+
+### Q-011 — Gap filling: `make-series`, `densify`, or both?
+`summarize … by bin(ts, 1d)` returns only the buckets that have rows, so charts draw lines across
+missing days and averages per bucket come out too high. Two ways to fill the gaps:
+
+- **`make-series`** (KQL, M2-04 and M2-55): one row per series, with `dynamic` arrays of bucket
+  values. It fills gaps and feeds KQL's `series_*` functions, but its output is not an ordinary
+  table (filtering a bucket needs `mv-expand` first), it depends on `dynamic` arrays (D-074), and
+  `RenderSpec`, the web charts and the VS Code panel each need a special case to draw it.
+- **`densify`** (≠ KQL): `densify day [from lo to hi] step 1d [by keys]` adds the missing rows,
+  with nulls in the other columns, and an optional `fill revenue = 0` replaces them. The output is
+  an ordinary table, so every operator and chart works unchanged, and it lowers to a generated
+  range, a cross join with the distinct keys and a left join.
+
+*Deferred (maintainer, 2026-12-12):* `densify` looks promising but the choice is not settled.
+Deferring `densify` alone would leave M2-04 to build `make-series` by default, which is the option
+that is hard to reverse, so both wait. M2-04 and M2-55 are `blocked` on this question, and M2's
+exit no longer requires `make-series` (ROADMAP.md). Until then `make-series` keeps its "not
+available yet" error from the planned-operator list. Revisit when one of these gives evidence:
+- `range` (M2-52) lands: gap filling by hand (`range` the buckets, then `join kind = leftouter`
+  the aggregates) shows how much a dedicated operator would save.
+- Window functions are planned or land: moving averages and comparisons with earlier buckets then
+  need no arrays, which removes half of `make-series`'s purpose. *(Planned on 2026-12-12: D-090,
+  M2-58. Revisit when M2-58 lands.)*
+- A user asks for `series_*` analysis (anomaly detection, curve fitting): the case for arrays.
+
+### Q-012 — Keep integer and float widths as read?
+Today every integer column widens to `long` at the scan and every float column to `real` (D-021,
+LANGUAGE.md §5.1). Keeping the file's widths instead means a file read and written back (once
+`output` lands) keeps its schema, `uint64` values above `i64::MAX` no longer fail at the scan
+(`DS4003`), and narrow columns use less memory. It was first part of D-092 and was split out on
+2026-12-12 so that the names and edge cases are decided before any code is written. Arithmetic
+would still return `long` or `real`, so D-021's guarantee against overflow at 2³¹ holds either way.
+
+**First: whether to do it at all.** Closing this as won't-do is a real option: keep D-021's
+widening permanently, drop M2-65, and handle the two concrete problems separately. `uint64` values
+above `i64::MAX` could read as `decimal` once M2-10 lands (or stay a runtime error naming the
+column), and `output` could take a schema (as readers do, M2-09) so a writer can restore a
+narrower type. This costs no new types and no typing rules, but a file read and written back
+without a schema still changes its integer widths.
+
+**Type names**, if widths are kept.
+
+| | Names | Cost |
+|---|---|---|
+| **A. Keep `int` and `long`** | `long` (Int64) and `int` (Int32) stay; the others are `int8`, `int16`, `uint8`, `uint16`, `uint32`, `uint64` (and `float32`, if floats follow) | Two naming styles, but narrow types show only in `getschema`, `describe` and pass-through columns, because arithmetic returns `long`. No churn in the spec, golden files or typed nulls (`long(null)`). DuckDB mixes styles too (`BIGINT`, alias `INT8`). |
+| **B. Width names everywhere** | `int8` … `int64`, `uint8` … `uint64`, `float32`, `float64`; `int`, `long` and `real` accepted as aliases | One consistent scheme, but every result now shown as `long` or `real` changes name: the whole spec, most golden files, typed nulls and error messages. |
+
+Leaning (2026-12-12): A, because `long` is the type users see almost all the time.
+
+**Edge cases**, each with the leaning from the review:
+- **`int64` with `uint64`** in arithmetic and comparisons. DuckDB widens to `int128`; Arrow has no
+  128-bit integer. Leaning: an error suggesting `to_real()`, or `to_decimal()` once M2-10 lands.
+- **`uint64` against an integer literal** (`id > 5`): allowed when the literal fits the column's
+  type; otherwise an error.
+- **`min`, `max`, `take_any`, `arg_max`**: keep the input's width (they cannot overflow). `sum`
+  stays `long` (D-021). `avg` stays `real`.
+- **`float32`**: follows the same rule (kept as read, `real` in arithmetic); otherwise a round trip
+  still changes the schema.
+- **Conversions and typed nulls** for the new names (`x.to_int16()`, `uint64(null)`?), and what
+  schema overrides (M2-09) accept.
+- **Engines.** DataFusion's own coercion of mixed widths differs from these rules in places; the
+  binder inserts the casts so the result does not depend on the engine.
+
+Until this is decided, D-021's widening stays, and M2-65 is `blocked` on this question.

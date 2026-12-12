@@ -1,6 +1,8 @@
 # M2-55 — Charts for `make-series` output
 
-**Status:** todo
+**Status:** blocked: on [Q-011](../DECISIONS.md#q-011--gap-filling-make-series-densify-or-both)
+(via M2-04). If Q-011 picks `densify` only, there is no new output shape to draw and this task is
+deleted.
 **Depends on:** M2-04
 **Crates:** `web` (charts), `editors/vscode` (results panel, which reuses the web charts), `datascript-compiler` (only if the `RenderSpec` shape from M2-04 needs a change)
 **Diagnostic codes:** none expected. If one turns out to be needed, stop and ask for a block (D-018).

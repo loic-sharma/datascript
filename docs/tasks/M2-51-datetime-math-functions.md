@@ -6,8 +6,12 @@
 **Diagnostic codes:** DS2290–DS2299 (types), DS4057–DS4059 (runtime) (D-018)
 
 ## Goal
-Split from [M2-06](M2-06-function-library.md) (2026-12-11). Add the commonly used KQL datetime and
-math functions DataScript does not have yet.
+Split from [M2-06](M2-06-function-library.md) (2026-12-11). Add the datetime and math functions an
+analyst coming from SQL or DuckDB reaches for (D-083, 2026-12-12), using KQL's name where it fits.
+
+Revised 2026-12-12: time zones are [M2-62](M2-62-time-zones.md)'s (D-087), and formats, `tick` and
+the `timespan(d.hh:mm:ss)` literal are [M2-61](M2-61-time-formats-literals.md)'s (D-086). Epoch
+numbers take a unit on the existing conversions instead of KQL's `unixtime_*` functions (D-086).
 
 M2-50 also edits `builtins.rs` and `catalog.rs`. The two can run in parallel; whichever lands
 second rebases.
@@ -16,32 +20,40 @@ second rebases.
 Golden cases may be grouped by function family (several statements in one `.dstest`), as long as
 each function has its happy path, a null argument and a wrong-type argument.
 
-Two candidates need a design decision of their own: time zones (`datetime_utc_to_local`,
-`datetime_local_to_utc`) and `rand`. If deciding them does not fit in this session, list them as
-not yet decided in LANGUAGE.md §7 and hand them to a new task file with an index row (AGENTS.md),
-rather than leaving them here.
+One candidate needs a design decision of its own: `rand`. If deciding it does not fit in this
+session, list it as not yet decided in LANGUAGE.md §7 and hand it to a new task file with an index
+row (AGENTS.md), rather than leaving it here.
 
-Candidate list, written at the split (2026-12-11). Confirm each against KQL's current
-documentation, implement it or add it to M2-06's unsupported table with a reason, and tick it off.
-All datetime functions work in UTC (LANGUAGE.md §7).
+Candidate list, written at the split (2026-12-11) and revised by D-083 (2026-12-12). Decide each by
+D-083: the name and behaviour an analyst coming from SQL or DuckDB expects, KQL's name where it
+reads well under D-077, and the other names in `FOREIGN_NAMES` with a fix. Implement it or add it
+to M2-06's unsupported table with a reason, and tick it off. All datetime functions work in UTC
+(LANGUAGE.md §7); weeks start on Monday (D-084).
 
 Datetime:
 - [ ] `datetime_add(part, amount, dt)` (sharing `datetime_part`'s part names)
 - [ ] `getyear`, `getmonth`, `dayofmonth`, `dayofyear`, `hourofday`, `monthofyear`, `week_of_year`
       (or decide that `datetime_part` covers them and give the KQL names a `FOREIGN_NAMES` fix to it)
 - [ ] `make_datetime`, `make_timespan`
-- [ ] `unixtime_seconds_todatetime`, `unixtime_milliseconds_todatetime`,
-      `unixtime_microseconds_todatetime`, `unixtime_nanoseconds_todatetime`
-- [ ] `format_timespan`
+- [ ] Epoch numbers with a unit (D-086): `n.to_datetime(unit)` reads `n` units since 1970-01-01,
+      and `ts.to_long(unit)` is the inverse, where `unit` is a positive `timespan` constant
+      (`1s`, `1ms`, `1us`); a non-constant or non-positive unit is an error at check time. KQL's
+      `unixtime_seconds_todatetime`, `unixtime_milliseconds_todatetime`,
+      `unixtime_microseconds_todatetime` and `unixtime_nanoseconds_todatetime` become errors
+      with a fix (`unixtime_milliseconds_todatetime(n)` → `n.to_datetime(1ms)`; nanoseconds have
+      no unit, so give help instead of a fix). `FOREIGN_NAMES` (`&[(&str, &str)]`) only renames,
+      so the fix that adds the unit argument is a custom one, like M2-06's `_if` fix. Update
+      M2-20's help for `n.to_datetime()` without a unit to suggest this form.
 - [ ] `bin_at`
-- [ ] `datetime_utc_to_local`, `datetime_local_to_utc`: time zones need a zone database; decide
-      whether to support them (and how on wasm32) or list them as unsupported
+- [ ] DuckDB's `date_trunc('week', ts)` and `date_part`: give them help pointing at
+      `start_of_week`/`bin` and `datetime_part` rather than adding them
 
 Math:
-- [ ] `sign`, `log2`, `exp2`, `exp10`, `pi`
-- [ ] `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `cot`, `degrees`, `radians`
+- [ ] `sign`, `log2`, `exp2`, `pi` (`exp10` is rarely asked for: add it only if it is free)
+- [ ] `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `degrees`, `radians` (`cot` is rarely
+      asked for: add it only if it is free)
 - [ ] `isnan`, `isinf`, `isfinite`
-- [ ] `max_of`, `min_of`
+- [ ] `max_of`, `min_of` (DuckDB's `greatest`, `least` in `FOREIGN_NAMES`)
 - [ ] `rand`: not deterministic, which golden tests and D-015 care about; decide (seeded per run
       from the host, or unsupported)
 - [ ] the `floor(x, size)` hint (see "Carried over")

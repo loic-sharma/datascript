@@ -73,9 +73,26 @@ the new names.
 - [ ] `datetime_part("day_of_year", ts)` and `datetime_part("dayofyear", ts)` give the same value,
       with golden cases; a misspelled part name's `DS4004` suggests `day_of_year`.
 - [ ] A unit test pins the set of functions with the method flag to D-077's list.
+- [ ] `day_of_week` and the week functions follow D-084 (see "Carried over"), with golden cases.
 - [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
       crates, and the web and VS Code test suites pass.
 
 ## Carried over
+- [ ] (from D-084) In the same change as the rename, so the golden files are re-blessed once:
+      `day_of_week` returns a `long` from 1 (Monday) to 7 (Sunday) instead of a `timespan` since
+      Sunday; `start_of_week`, `end_of_week` and `datetime_diff("week", …)` start weeks on Monday,
+      matching `datetime_part("week_of_year", …)`; `start_of_week` and `end_of_week` take an
+      optional `"monday"`/`"sunday"` argument (anything else is `DS4004`, at check time when
+      constant). They already take KQL's optional integer offset second (`period()` in
+      `builtins.rs`): the week start goes after the offset, or second when there is no offset,
+      so add signatures `(dt, string)` and `(dt, integer, string)` beside the existing ones. The `DS1004` help for `dayofweek` says the result is now a number from 1
+      (Monday) to 7 (Sunday). Update LANGUAGE.md §7 (both marked ≠ KQL) and D-014's
+      "`startofweek` starts on Sunday" remark in §7, and add golden cases: a Sunday date through
+      each week function, `day_of_week` as a `summarize` key, `start_of_week(ts, "sunday")`,
+      `start_of_week(ts, -1, "sunday")`, a bad week-start name, and `day_of_week(ts) == 1d`
+      giving `DS2003` (function form: method calls are M2-44's, and M2-54 migrates the case).
+- [ ] (from D-088) `count_if` and `sum_if` are short-lived: M2-06 replaces them with aggregate
+      filters (`count() where p`) and gives them a fix. Rename them here anyway, as planned, so
+      every old name keeps one path to a fix.
 
 ## Follow-ups
