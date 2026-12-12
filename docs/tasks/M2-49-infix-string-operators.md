@@ -48,7 +48,7 @@ completion rather than the catalog.
     `not(… matches regex …)`. `\b` is the readable form (`has_prefix "curl"` →
     `matches regex @"(?i)\bcurl"`) but differs from KQL's terms: `_` counts as a word character
     for `\b` and not for a term, and `\b` before a literal that starts with punctuation
-    (`has_suffix ".log"`) needs a word character before it. So the `\b` fix is `MaybeIncorrect`.
+    (`has_prefix ".log"`) needs a word character before it. So the `\b` fix is `MaybeIncorrect`.
     A machine-applicable fix needs the exact term rule, e.g. `(^|[^\p{L}\p{N}])curl` for a prefix
     and `\.log($|[^\p{L}\p{N}])` for a suffix; pick one and test both kinds of literal;
   - `has_all (a, b)` → `has a and … has b` (with `has~` for KQL's case-insensitive form) when the
