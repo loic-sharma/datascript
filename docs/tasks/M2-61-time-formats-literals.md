@@ -22,9 +22,14 @@ leftovers in time handling.
 - **`tick`.** `25tick` is `DS0003` ("DataScript time has microsecond precision; `25tick` is
   2.5 µs"), with help suggesting the nearest whole microseconds (a fix when the count is a
   multiple of 10).
-- **`timespan(d.hh:mm:ss[.fffffff])`.** `DS0003` with a machine-applicable fix to the sum of units
-  (`timespan(1.02:03:04)` → `1d + 2h + 3m + 4s`; drop zero parts). Short forms such as
-  `timespan(90m)` stay. `to_timespan()` keeps reading the .NET format and also reads ISO 8601
+- **Clock-style `timespan(…)` literals.** Every `timespan([-][d.]hh:mm[:ss[.fffffff]])` form
+  (`literal::timespan` in `datascript-syntax`), with or without the day part, including negative
+  ones (`timespan(-01:00)`), is `DS0003` with a machine-applicable fix to a sum of units. The
+  lexer does not know the surrounding expression, so a sum of two or more parts is always wrapped
+  in parentheses (`ts - timespan(1.02:03:04)` → `ts - (1d + 2h + 3m + 4s)`, not
+  `ts - 1d + 2h + …`); a single part needs none (`timespan(00:30:00)` → `30m`). Drop zero parts,
+  with `0s` when every part is zero, and keep a leading `-` on the sum (`-(1h + 30m)`). Short
+  forms such as `timespan(90m)` stay. `to_timespan()` keeps reading the .NET format and also reads ISO 8601
   durations (`"PT1H30M"`).
 - **`format_datetime`** takes strftime codes (`%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%f`, `%A`,
   `%B`, …; list the supported set). A format with no `%` that contains `yyyy`, `MM`, `dd` or `HH`
@@ -42,7 +47,9 @@ leftovers in time handling.
 ## Acceptance criteria
 - [ ] Golden `run` cases for each supported format code, `parse_datetime`, ISO 8601 durations in
       `to_timespan`, and the .NET format in `to_timespan`.
-- [ ] Golden `check` cases: `25tick`, `20tick` (with a fix), `timespan(1.02:03:04)` (with a fix), a
+- [ ] Golden `check` cases: `25tick`, `20tick` (with a fix), `timespan(1.02:03:04)` inside
+      `ts - …` and `… * 2` (with fixes that keep the meaning), `timespan(00:30:00)`,
+      `timespan(00:00:00)`, `timespan(-01:30)`, a
       .NET format string (with a fix), and an unknown strftime code.
 - [ ] LANGUAGE.md and DIAGNOSTICS.md are updated in the same change.
 - [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,

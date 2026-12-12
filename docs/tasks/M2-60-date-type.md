@@ -27,8 +27,14 @@ Integer and float widths were split out on 2026-12-12: they wait for
   - Parquet `Date32` and `Date64` read as `date`; CSV columns that hold only `yyyy-mm-dd` read as
     `date` (in the CSV reader, or in M2-22's sniffing if that has landed).
   - Literal `date(2026-12-11)` (bad literals are `DS0003`, as for `datetime(...)`), `date(null)`,
-    `ts.to_date()`, `s.to_date()`.
-  - Arithmetic: `date - date` is a `timespan`. Decide `date + timespan`: DuckDB makes
+    `ts.to_date()`, `s.to_date()`, and `d.to_datetime()` (midnight UTC). A string that does not
+    parse follows D-089: if M2-57 has landed, a runtime error plus `try_to_date()`; otherwise null
+    as for the other conversions today, and add `to_date`/`try_to_date` to M2-57's "Carried over".
+  - The literal in both editor grammars (`editors/vscode/syntaxes/datascript.tmLanguage.json`,
+    the web grammar) and in semantic tokens (`semantic_tokens.rs`), as for `datetime(...)` and
+    `timespan(...)`.
+  - Arithmetic: `date - date` is a `timespan`. Decide `date + timespan` and `date - timespan`
+    together: DuckDB makes
     `date + integer` a date and `date + interval` a timestamp; a rule that depends on whether the
     timespan is whole days is not checkable for computed values.
   - `start_of_*`/`end_of_*`, `day_of_week`, `datetime_part` and `bin` accept dates; decide which

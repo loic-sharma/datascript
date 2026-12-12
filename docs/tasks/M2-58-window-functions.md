@@ -28,7 +28,8 @@ from orders
 - **Syntax.** `<call> over ([by <exprs>] [sort by <keys>] [<frame>])`, with `sort by` keys as in
   `sort` (direction, `nulls first|last`) and trailing commas (D-059). Frames:
   `rows N preceding`, `rows between N preceding and M following` (also `unbounded`,
-  `current row`), and `range <timespan> preceding` on a single `datetime` or numeric sort key.
+  `current row`), and `range <size> preceding` on a single sort key: a `timespan` for a
+  `datetime` key, a number for a numeric key.
   The default frame with `sort by` is SQL's: `range between unbounded preceding and current
   row`, so rows tied with the current row on the sort keys are included (a running total gives
   tied rows the same value, which keeps results stable despite ties); without `sort by`, the
@@ -45,7 +46,9 @@ from orders
 - **Checks.** Unknown columns in `by`/`sort by` with did-you-mean; an order-dependent function
   without `sort by`; a `dynamic` key in `by` or `sort by` (as in `summarize` and `sort`); a frame
   on a function that ignores frames (warning `DS2106`, a row of `lints::LINTS`); a `range` frame
-  whose size does not match the sort key's type; a missing sort direction (`DS2103`).
+  whose size does not match the sort key's type; a window call nested inside another window
+  call (`sum(lag(x) over (…)) over (…)`); a window call in a scalar `let` (it has no rows); a
+  missing sort direction (`DS2103`).
 - **IR and lowering.** A window expression in the logical plan, shown by `explain`, lowered to
   DataFusion's window operator.
 - **KQL's row functions.** M2-06's unsupported table lists `prev`, `next`, `row_cumsum`,
@@ -70,9 +73,9 @@ from orders
       lands, add a note under Q-011 in DECISIONS.md on what they make easy (moving averages,
       comparisons with earlier buckets) so the maintainer can revisit it.
 - [ ] (from D-088) Aggregate filters (`sum(x) where p`, M2-06) may combine with `over`, as SQL's
-      `sum(x) FILTER (WHERE p) OVER (…)` does. Decide the order and write it down. Since the
-      predicate runs to the closing `)` (D-088), `(sum(x) where p) over (…)` parses, but lets
-      `over` follow any parenthesized expression; `sum(x) over (…) where p` and not supporting
-      the combination at first are the alternatives.
+      `sum(x) FILTER (WHERE p) OVER (…)` does. `over` is not an infix word, so an expression
+      stops before it, and SQL's order `sum(x) where region == "east" over (by customer_id)`
+      parses without parentheses. Confirm that, add `over` to the predicate's stop list (D-088),
+      or choose not to support the combination at first, and write it down.
 
 ## Follow-ups

@@ -38,20 +38,24 @@ when it differs.
       `count_distinct_if` and `take_any_if`): `<aggregate call> where <predicate>` in `summarize`.
       Write the rule in LANGUAGE.md (§3.2's `summarize` row and §7's aggregates, marked ≠ KQL)
       first. Parser: `where` as a contextual keyword after a call in a `summarize` item, the
-      predicate running to the end of the item or to the closing `)` around the filtered call,
-      whichever comes first, so `(count() where status >= 500) * 1.0 / count()` works; `=` in it
-      gets `DS0110`. Binder: the predicate is
+      predicate running to the end of the enclosing expression, stopping at the first `,`, `)`,
+      `by`, `|` or `;` not nested inside it, so `(count() where status >= 500) * 1.0 / count()`,
+      `round(avg(x) where p, 2)` and `count() where ok by region` work; `=` in it gets
+      `DS0110`. Binder: the predicate is
       a row-level `bool` (an aggregate inside it, a filter on a non-aggregate call, and a filter
       outside `summarize` are errors from this task's block). IR and lowering: DataFusion
       aggregates take a `filter` expression directly, so no rewrite to `iff` is needed; `explain`
       shows the filter. Settle generated names for unnamed filtered aggregates (D-088 recommends
       requiring a name) and record the choice in DECISIONS.md.
-- [ ] **Retire `count_if` and `sum_if`** (D-088): they and KQL's `countif`, `sumif`, `avgif`,
-      `minif`, `maxif`, `dcountif`, `take_anyif` become errors with a machine-applicable fix to the
-      filter form (`count_if(p)` → `count() where p`, `sum_if(x, p)` → `sum(x) where p`), keeping
-      the item's output name, and wrapping the result in parentheses when the call is not the
-      whole item (`count_if(ok) / count()` → `(count() where ok) / count()`). `FOREIGN_NAMES` only maps one name to another, so this needs its
-      own fix; reuse `DS1004` if its wording fits. Rewrite every `count_if`/`sum_if` in
+- [ ] **Retire `count_if` and `sum_if`** (D-088): they, KQL's `countif`, `sumif`, `avgif`,
+      `minif`, `maxif`, `dcountif`, `take_anyif`, and the snake_case names users will guess by
+      D-077 (`avg_if`, `min_if`, `max_if`, `count_distinct_if`, `take_any_if`) become errors with a
+      machine-applicable fix to the filter form (`count_if(p)` → `count() where p`,
+      `sum_if(x, p)` → `sum(x) where p`), keeping the item's output name, and wrapping the result
+      in parentheses when the call is not the whole item
+      (`count_if(ok) / count()` → `(count() where ok) / count()`). `FOREIGN_NAMES` only maps one
+      name to another, so this needs its own fix; reuse `DS1004` if its wording fits. Add every
+      one of these names to `PREDICATE_FUNCTIONS` so `avg_if(x, a = 1)` gets `DS0110`. Rewrite every `count_if`/`sum_if` in
       `tests/cases/`, `examples/`, `docs/` (not DECISIONS.md) and the catalog by applying the fix,
       and re-bless. Keep the `_if` names in `PREDICATE_FUNCTIONS` (`targeted.rs`) so
       `count_if(x = 1)` still gets `DS0110` before the old-name error.
@@ -66,8 +70,9 @@ when it differs.
       new task after M2-35).
 - [ ] **KQL row functions** (D-090): `prev`, `next`, `row_cumsum`, `row_rank_dense`,
       `row_rank_min`, `row_window_session` go into the unsupported table, with the reason
-      "DataScript uses window functions: `lag(x) over (by … sort by …)`" and a pointer to M2-58.
-      If M2-58 has not landed, say that window functions are planned. (`row_number` is a window
+      that window functions are planned (M2-58). Do not show the `over` syntax yet: M2-58 depends
+      on this task, so it never exists when this lands, and DIAGNOSTICS.md forbids suggesting
+      syntax that does not exist; M2-58 adds the rewrite to the help. (`row_number` is a window
       function in M2-58; until then it is unknown. `| serialize` is M2-58's.)
 
 ## Acceptance criteria

@@ -89,8 +89,8 @@ the new names.
       (Monday) to 7 (Sunday). Update LANGUAGE.md §7 (both marked ≠ KQL) and D-014's
       "`startofweek` starts on Sunday" remark in §7, and add golden cases: a Sunday date through
       each week function, `day_of_week` as a `summarize` key, `start_of_week(ts, "sunday")`,
-      `start_of_week(ts, -1, "sunday")`, a bad week-start name, and `ts.day_of_week() == 1d`
-      giving `DS2003`.
+      `start_of_week(ts, -1, "sunday")`, a bad week-start name, and `day_of_week(ts) == 1d`
+      giving `DS2003` (function form: method calls are M2-44's, and M2-54 migrates the case).
 - [ ] (from D-088) `count_if` and `sum_if` are short-lived: M2-06 replaces them with aggregate
       filters (`count() where p`) and gives them a fix. Rename them here anyway, as planned, so
       every old name keeps one path to a fix.

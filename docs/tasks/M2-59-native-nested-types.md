@@ -30,7 +30,9 @@ places across 47 files. This task changes its shape so the next two tasks only a
 - **Display.** `list<long>`, `struct{sku: string, qty: long}`, `map<string, long>` in errors,
   hover and `getschema`'s `data_type` (D-042), with a length limit for deep or wide types.
 - **Arrow mapping** (`arrow.rs`): DataScript type → Arrow type and back for nested types, keeping
-  field names, order and nullability. Unsupported leaves (D-074's list: `Binary`, non-primitive
+  field names, order and nullability. Nullability is not part of `Type`'s equality, so two files
+  whose struct columns differ only in Arrow's `nullable` flags still `union` and `iff` (decide
+  whether `Type` stores it at all, or only the Arrow mapping does). Unsupported leaves (D-074's list: `Binary`, non-primitive
   map keys, `FixedSizeList`, …) still map to "no DataScript type" (`DS2008`).
 - **Catalog signatures** with a type parameter (`list<T>` → `T`, `map<K, V>` → `V`), so M2-35's
   `array_length` and M2-63's indexing can be written once. Unit-test the matcher.

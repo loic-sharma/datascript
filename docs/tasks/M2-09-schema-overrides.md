@@ -22,5 +22,8 @@ tabular parameter schemas can reuse it (both wait for this task).
       `to_real()` and the other conversions (M2-57): name the value, the column and the file. Add a
       reader option that turns such values into null instead, and decide its name and default
       (error). Golden cases for both.
+- [ ] (from D-091) Nested types (`list<T>`, `struct{…}`, `map<K, V>`) arrive with M2-59 and M2-63,
+      which decide how a user spells them. If they have landed, accept them in
+      `schema = (...)`; otherwise leave this item for M2-63 to pick up.
 
 ## Follow-ups

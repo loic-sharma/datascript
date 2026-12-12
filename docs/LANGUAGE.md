@@ -305,7 +305,7 @@ Implemented operators are marked ●, planned M2 operators ○.
 | ● `describe` | `describe` | ≠ KQL (D-062). Summarizes every input column in input-column order: `column_name: string, column_type: string` (as `getschema`'s `data_type`), `count: long, null_percentage: real, approx_unique: long, min: string, max: string, avg: real, std: real, q25: string, q50: string, q75: string`. `q25`–`q75` are continuous interpolated quartiles (exact up to 2,048 non-null values, t-digest above); numeric quartiles (including for integer columns) are interpolated reals formatted with `tostring`. Reads every row; use `getschema` for column names and types without reading data. Takes no arguments (`DS0290`). Columns with no DataScript type (`DS2008`) and `dynamic` columns (§5.2) report only `count` and `null_percentage` |
 | ○ `mv-expand` | `mv-expand tags` | Needs `dynamic` |
 | ○ `parse` | `parse msg with "user=" user " id=" id:long` | |
-| ○ `make-series` | `make-series sum(x) on ts step 1h` | |
+| ○ `make-series` | `make-series sum(x) on ts step 1h` | Open: gap filling may use `densify` instead (Q-011) |
 | ○ `sample` | `sample 100` | |
 | ○ `project-reorder` | `project-reorder c, a*` | |
 | ○ `print` | `print x = 1, y = now()` | A source producing one row |

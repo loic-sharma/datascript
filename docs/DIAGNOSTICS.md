@@ -140,7 +140,7 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS0237–DS0239, DS2245–DS2249 | M2-36 `mv-expand` |
 | DS0240–DS0249, DS2250–DS2259, DS5050–DS5054 | M2-04 `make-series` |
 | DS0250–DS0269, DS1060–DS1079, DS2260–DS2279 | M2-05 user-defined functions |
-| DS0275–DS0279, DS2280–DS2284 | M2-06 function library: aggregates, `arg_max(x, *)`, unsupported functions |
+| DS0275–DS0279, DS2280–DS2284 | M2-06 function library: aggregates, aggregate filters (D-088), `arg_max(x, *)`, unsupported functions |
 | DS0270–DS0274 | M2-49 string operators: one case rule, `has_any` (D-085) |
 | DS2285–DS2289, DS4055–DS4056 | M2-50 string functions |
 | DS2290–DS2299, DS4057–DS4059 | M2-51 datetime and math functions |

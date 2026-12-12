@@ -23,8 +23,15 @@ today keep working.
 - **Spec first.** LANGUAGE.md §5 (a row per nested type and a subsection), §5.1 (nested Arrow
   types read natively, replacing the `arrow.json` row), and §4 (field access and indexing on
   nested types). Record what differs from D-074 in DECISIONS.md.
-- **Scan.** Nested Parquet columns keep their Arrow type at the scan; drop the conversion to
-  `arrow.json` for them. Leaves follow §5.1 as today (integer widths may change with M2-65, Q-012).
+- **Scan.** Nested Parquet columns keep their nesting at the scan; drop the conversion to
+  `arrow.json` for them. Leaves still widen to DataScript's canonical Arrow types as §5.1 says
+  (`Int32` → `Int64`, `Float32` → `Float64`, timestamps to µs UTC), and `LargeList` becomes the
+  canonical `List`, so the physical arrays match the `Type` (integer widths may change with
+  M2-65, Q-012).
+- **Type spelling.** Decide how a user writes a nested type, if anywhere (schema overrides,
+  typed nulls), add the spelling to `NAMED`/the type parser, and record it in DECISIONS.md. If
+  M2-09 (schema overrides) has landed, accept nested types there; otherwise the handoff in M2-09's
+  "Carried over" covers it.
 - **Access.** `s.field` on a struct (an unknown field is an error from this task's block with a
   did-you-mean and the list of fields), `l[i]` on a list (0-based; negative counts from the end,
   as for `dynamic`; out of range is null), `m[key]` on a map. A name followed by `(` is a method

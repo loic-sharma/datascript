@@ -37,8 +37,9 @@ completion rather than the catalog.
   `ends_with~`, `!ends_with~`, `has_any~`. Decide how the lexer reads them (one token, like `in~`,
   is the obvious choice) and give a space before the `~` (`contains ~ "x"`) a targeted error with
   a fix.
-- **`has_any (...)`** takes a parenthesized list like `in`, with optional trailing commas (D-059),
-  and `!has_any` if KQL has it. Decide what an empty list does (error or always false).
+- **`has_any (...)`** takes a parenthesized list like `in`, with optional trailing commas (D-059).
+  KQL has no `!has_any`; decide `!has_any` and `!has_any~` by consistency with `!in`, `!in~` and
+  the other negated string operators. Decide what an empty list does (error or always false).
 - **Retired spellings** give M2-43's old-operator error with a machine-applicable fix:
   - every `_cs` form (`contains_cs`, `!has_cs`, `starts_with_cs`, …, and KQL's `startswith_cs`)
     → the plain operator, which now means the same;
@@ -51,8 +52,11 @@ completion rather than the catalog.
     (`has_prefix ".log"`) needs a word character before it. So the `\b` fix is `MaybeIncorrect`.
     A machine-applicable fix needs the exact term rule, e.g. `(^|[^\p{L}\p{N}])curl` for a prefix
     and `\.log($|[^\p{L}\p{N}])` for a suffix; pick one and test both kinds of literal;
-  - `has_all (a, b)` → `has a and … has b` (with `has~` for KQL's case-insensitive form) when the
-    left operand is a column or other simple expression; otherwise help only.
+  - `has_all (a, b)` → `s has~ a and s has~ b` (KQL's `has_all` ignores case; `has` for the
+    `_cs` form) when the left operand is a column or other simple expression; otherwise help
+    only. Wrap the result in parentheses when the surrounding expression binds tighter than
+    `and` (`not s has_all ("a", "b")` → `not (s has~ "a" and s has~ "b")`, since `not` binds
+    tighter than `and`), and test that case.
 - **Lowering** in `datascript-datafusion`, beside the existing `has` lowering.
 
 ## Acceptance criteria
@@ -74,7 +78,9 @@ completion rather than the catalog.
       `editors/vscode/syntaxes/datascript.tmLanguage.json` (checked against the lexer per D-053),
       and `INFIX` in `crates/datascript-compiler/src/ide/complete.rs`.
 - [ ] (from D-077, via M2-06; changed by D-085) Retired string-operator spellings are not
-      functions: give them M2-43's old-operator error, and add `has_any` and the `~` forms to
-      M2-44's list of string operators called as methods (`s.has_any('x')` → `s has_any ('x')`).
+      functions: give them M2-43's old-operator error, and add `has_any` to M2-44's list of
+      string operators called as methods (`s.has_any('x')` → `s has_any ('x')`). The `~` forms
+      are single tokens like `in~`, so `s.contains~('x')` never parses as a method call and needs
+      no entry.
 
 ## Follow-ups

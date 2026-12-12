@@ -21,7 +21,10 @@ from orders
   twice (fall back); follow DuckDB or `chrono-tz`'s defaults and write the choice down.
 - **Zone database.** The `chrono-tz` crate. Check that it builds for `wasm32-unknown-unknown` in
   the crate that needs it, and its effect on the WASM bundle size (M5); if the size matters, note
-  the options (a smaller zone set, a feature flag) in DECISIONS.md.
+  the options (a smaller zone set, a feature flag) in DECISIONS.md. Checking a constant zone
+  name at check time (`arg_values.rs` in `datascript-compiler`) puts the zone list into
+  `datascript-wasm-compiler` too, not only the engine: measure that bundle, and consider checking
+  only zone names there (a name list without the rules) if the full database is large.
 - **Names.** `utc_to_local(ts, zone)` and `local_to_utc(ts, zone)` with the method flag (D-077);
   KQL's `datetime_utc_to_local` and `datetime_local_to_utc` in `FOREIGN_NAMES` with a fix that
   keeps the arguments in the right order.

@@ -39,9 +39,10 @@ Datetime:
       and `ts.to_long(unit)` is the inverse, where `unit` is a positive `timespan` constant
       (`1s`, `1ms`, `1us`); a non-constant or non-positive unit is an error at check time. KQL's
       `unixtime_seconds_todatetime`, `unixtime_milliseconds_todatetime`,
-      `unixtime_microseconds_todatetime` and `unixtime_nanoseconds_todatetime` go into
-      `FOREIGN_NAMES` with a fix (`unixtime_milliseconds_todatetime(n)` → `n.to_datetime(1ms)`;
-      nanoseconds → `n.to_datetime(1us)` is not exact, so give help instead of a fix). Update
+      `unixtime_microseconds_todatetime` and `unixtime_nanoseconds_todatetime` become errors
+      with a fix (`unixtime_milliseconds_todatetime(n)` → `n.to_datetime(1ms)`; nanoseconds have
+      no unit, so give help instead of a fix). `FOREIGN_NAMES` (`&[(&str, &str)]`) only renames,
+      so the fix that adds the unit argument is a custom one, like M2-06's `_if` fix. Update
       M2-20's help for `n.to_datetime()` without a unit to suggest this form.
 - [ ] `bin_at`
 - [ ] DuckDB's `date_trunc('week', ts)` and `date_part`: give them help pointing at

@@ -2061,7 +2061,9 @@ forms). *(Maintainer, 2026-12-12.)*
   `matches regex @"(?i)\bcurl"`). `\b` differs from KQL's terms on `_` and before punctuation,
   so that form is only a suggestion; M2-49 decides whether an exact pattern is worth a
   machine-applicable fix. `has_all`: an error whose fix, for a literal list, is one
-  `has` per item joined with `and`.
+  `has~` per item (KQL's `has_all` ignores case) joined with `and`, in parentheses where the
+  surrounding expression binds tighter (`not s has_all ("a", "b")` →
+  `not (s has~ "a" and s has~ "b")`).
 - **Kept.** `contains`, `starts_with`, `ends_with`, `in`, `==`, `!=`, `=~`, `in~`,
   `matches regex`, and `has` and `has_any` for searching logs by word. Kusto's `has` is fast
   because of its term index; DataFusion has none, so `has` stays for its meaning, not its speed.
@@ -2075,9 +2077,13 @@ Each is ≠ KQL. *(Maintainer, 2026-12-12.)*
 - **No `tick` unit.** A tick is 100 ns, and DataScript time has microsecond precision, so `25tick`
   silently became `2us`. `25tick` is `DS0003` ("DataScript time has microsecond precision"), with
   help suggesting the nearest whole microseconds.
-- **No `timespan(d.hh:mm:ss)` literal.** `timespan(1.02:03:04)` is `DS0003` with a
-  machine-applicable fix to `1d + 2h + 3m + 4s`, which the compiler already folds to a constant.
-  The short forms (`timespan(90m)`) stay. `to_timespan()` keeps reading the .NET format, for data
+- **No clock-style `timespan(…)` literal.** Every `timespan([-][d.]hh:mm[:ss[.fffffff]])` form,
+  such as `timespan(1.02:03:04)`, `timespan(00:30:00)` or `timespan(-01:00)`, is `DS0003` with a
+  machine-applicable fix to a sum of units in parentheses, `(1d + 2h + 3m + 4s)`, which the
+  compiler folds to a constant. The parentheses keep the meaning in any context
+  (`ts - timespan(1.02:03:04)`, `timespan(1.02:03:04) * 2`); a single unit needs none
+  (`timespan(00:30:00)` → `30m`, `timespan(00:00:00)` → `0s`, `timespan(-01:00)` → `-1h`). The
+  short forms (`timespan(90m)`) stay. `to_timespan()` keeps reading the .NET format, for data
   exported by .NET systems, and also reads ISO 8601 durations (`"PT1H30M"`).
 - **strftime formats.** `format_datetime` and `format_timespan` take strftime codes (`%Y-%m-%d`),
   the convention of DuckDB, Python, Polars, C and Rust's `chrono` (which DataFusion's `to_char`
@@ -2086,8 +2092,9 @@ Each is ≠ KQL. *(Maintainer, 2026-12-12.)*
 - **`s.parse_datetime(format)`**, DuckDB's `strptime`, for dates such as `11/12/2026`.
 - **Epoch numbers take a unit.** `n.to_datetime(1ms)` reads milliseconds since 1970-01-01, and
   `ts.to_long(1ms)` is the inverse; any positive `timespan` constant is a unit, as in `bin(1h)`.
-  This replaces KQL's four `unixtime_*_todatetime` functions, which go into `FOREIGN_NAMES` with a
-  fix (`unixtime_milliseconds_todatetime(n)` → `n.to_datetime(1ms)`). Without a unit,
+  This replaces KQL's four `unixtime_*_todatetime` functions, which become errors with a fix
+  (`unixtime_milliseconds_todatetime(n)` → `n.to_datetime(1ms)`). `FOREIGN_NAMES` only renames,
+  so the fix, which adds a unit argument, is a custom one. Without a unit,
   `n.to_datetime()` stays M2-20's error, whose help suggests the unit form.
 
 ### D-087 — Time zones through `chrono-tz` (M2-62)
@@ -2122,8 +2129,10 @@ from orders
   user-defined aggregates (M2-05), where the `_if` family would need a new function each time
   (`avg_if`, `min_if`, `max_if`, `count_distinct_if`, `take_any_if`, `percentile_if`, …) and
   adds names without adding power.
-- **Scope of the predicate.** The predicate runs to the end of the enclosing item or to the
-  closing `)` of the parentheses the filtered call sits in, whichever comes first, so
+- **Scope of the predicate.** The predicate runs to the end of the enclosing expression: it
+  stops at the first `,`, `)`, `by`, `|` or `;` that is not nested inside it, so
+  `coalesce(sum(amount) where region == "east", 0)` and `summarize count() where ok by region`
+  work, and
   `count() where a > 1 and b < 2` filters on both conditions, and a filtered aggregate inside a
   larger expression is written in parentheses. Rates, the main use, read naturally:
   `error_rate = (count() where status >= 500) * 1.0 / count()`. Without parentheses,
