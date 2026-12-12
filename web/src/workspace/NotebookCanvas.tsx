@@ -231,16 +231,30 @@ function LargeFileGateCard({
               Check again
             </Button>
           )}
-          {onClose && (
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="large-file-close-button"
-              onClick={onClose}
-            >
-              Close tab
-            </Button>
-          )}
+          {onClose &&
+            (tab.pinned ? (
+              <Tooltip content="Unpin tab to close" side="top">
+                <span className="inline-flex">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled
+                    data-testid="large-file-close-button"
+                  >
+                    Close tab
+                  </Button>
+                </span>
+              </Tooltip>
+            ) : (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="large-file-close-button"
+                onClick={onClose}
+              >
+                Close tab
+              </Button>
+            ))}
         </div>
       </div>
     );
@@ -312,16 +326,30 @@ function LargeFileGateCard({
       </div>
 
       <div className="px-5 py-3 pl-6 border-t border-border-subtle bg-surface-sunken flex items-center justify-end gap-2 flex-wrap">
-        {onClose && (
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid="large-file-cancel-button"
-            onClick={onClose}
-          >
-            Cancel
-          </Button>
-        )}
+        {onClose &&
+          (tab.pinned ? (
+            <Tooltip content="Unpin tab to close" side="top">
+              <span className="inline-flex">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled
+                  data-testid="large-file-cancel-button"
+                >
+                  Cancel
+                </Button>
+              </span>
+            </Tooltip>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="large-file-cancel-button"
+              onClick={onClose}
+            >
+              Cancel
+            </Button>
+          ))}
         {gate.fileKind === "markdown" ? (
           <>
             <Button

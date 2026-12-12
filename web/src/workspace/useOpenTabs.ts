@@ -27,6 +27,7 @@ import {
   classifyFileOpenGuard,
   editableWarningThresholdFor,
   isClientLargeReadOnlyReason,
+  isMarkdownFileName,
   MAX_EDITABLE_FILE_BYTES,
   type ConfirmLargeFileOptions,
   type LargeFileGate,
@@ -640,6 +641,10 @@ export function useOpenTabs({
   );
   // Per-tab load generation counter so superseded `fetchIntoTab` calls never overwrite or re-fetch.
   const loadGenByTabRef = useRef<Map<string, number>>(new Map());
+  // Remembers the last `FetchIntoTabOptions` used for each tab so Retry preserves safe large-file options.
+  const lastFetchOptionsByTabRef = useRef<Map<string, FetchIntoTabOptions>>(
+    new Map(),
+  );
   // Shared CodeMirror EditorState cache (preserves undo/redo history across tab switches)
   const editorStateCacheRef = useRef<Map<string, EditorState>>(new Map());
   // Tracks the last diagnostics array pushed into each CodeMirrorEditor (M4-32 carry-over)
@@ -757,6 +762,7 @@ export function useOpenTabs({
         tab.id,
         (loadGenByTabRef.current.get(tab.id) ?? 0) + 1,
       );
+      lastFetchOptionsByTabRef.current.delete(tab.id);
       for (const cell of tab.cells) {
         editorStateCacheRef.current.delete(cell.id);
         editorDiagnosticsCacheRef.current.delete(cell.id);
@@ -807,6 +813,7 @@ export function useOpenTabs({
       }
       saveQueues.dispose(tabId);
       clearCellUndoHistory(tabId);
+      lastFetchOptionsByTabRef.current.delete(tabId);
       for (const cell of existing.cells) {
         editorStateCacheRef.current.delete(cell.id);
         editorDiagnosticsCacheRef.current.delete(cell.id);
@@ -849,6 +856,11 @@ export function useOpenTabs({
     ) => {
       const loadGen = (loadGenByTabRef.current.get(tabId) ?? 0) + 1;
       loadGenByTabRef.current.set(tabId, loadGen);
+      if (options) {
+        lastFetchOptionsByTabRef.current.set(tabId, options);
+      } else {
+        lastFetchOptionsByTabRef.current.delete(tabId);
+      }
       clearCellUndoHistory(tabId);
 
       updateTabs((prev) =>
@@ -897,6 +909,7 @@ export function useOpenTabs({
           const thresholdBytes = editableWarningThresholdFor(doc.kind);
           if (loadedBytes > thresholdBytes) {
             saveQueues.dispose(tabId);
+            lastFetchOptionsByTabRef.current.delete(tabId);
             updateTabs((prev) =>
               prev.map((t) =>
                 t.id === tabId
@@ -1414,7 +1427,9 @@ export function useOpenTabs({
             ? entry.kind
             : guardDecision.kind === "warn_editable"
               ? guardDecision.fileKind
-              : "text";
+              : isMarkdownFileName(entry.name || entry.path)
+                ? "markdown"
+                : "text";
         const newTab: OpenTab = {
           id: nextClientId("tab"),
           kind: initialKind,
@@ -2413,9 +2428,29 @@ export function useOpenTabs({
   const handleRetryLoad = useCallback(
     (tabId: string) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (tab?.path) {
-        void fetchIntoTab(tab.id, tab.path);
+      if (!tab?.path) {
+        return;
       }
+      const recorded = lastFetchOptionsByTabRef.current.get(tabId);
+      if (recorded) {
+        void fetchIntoTab(tab.id, tab.path, recorded);
+        return;
+      }
+      if (isClientLargeReadOnlyReason(tab.readOnlyReason)) {
+        void fetchIntoTab(tab.id, tab.path, {
+          readOnly: true,
+          asPlainText: tab.readOnlyReason === "largeMarkdown",
+          closeOn422: true,
+          notifyOpened: true,
+        });
+        return;
+      }
+      const isTextOrMarkdown = tab.kind === "text" || tab.kind === "markdown";
+      void fetchIntoTab(tab.id, tab.path, {
+        guardLoadedSize: true,
+        closeOn422: isTextOrMarkdown,
+        notifyOpened: isTextOrMarkdown,
+      });
     },
     [fetchIntoTab],
   );

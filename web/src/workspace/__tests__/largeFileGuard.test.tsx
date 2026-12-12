@@ -269,6 +269,9 @@ describe("ResultProfilerView wide-result safeguard (M4-29)", () => {
     );
 
     expect(screen.getByTestId("profiler-wide-warning")).toBeTruthy();
+    expect(screen.getByTestId("profiler-meta").textContent).toContain(
+      "truncated",
+    );
     expect(screen.getByTestId("profiler-wide-warning").textContent).toContain(
       "200 columns",
     );

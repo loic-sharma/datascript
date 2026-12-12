@@ -2951,4 +2951,167 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
     expect(result.current.activeTab.scriptText).toBe("# Renamed handbook\n");
     expect(onFileOpened).toHaveBeenCalledWith("renamed-notes/handbook.md");
   });
+
+  it("preserves large-file confirmation options and size guards across handleRetryLoad and gives unprobed huge .md files a markdown icon", async () => {
+    let mdAttempts = 0;
+    let logAttempts = 0;
+    let hugeAttempts = 0;
+    const readFile = vi.fn(async (filePath: string): Promise<FileDocument> => {
+      if (filePath === "big.md") {
+        mdAttempts += 1;
+        if (mdAttempts === 1) {
+          throw new RuntimeError("network", "transient timeout");
+        }
+        return {
+          kind: "markdown",
+          path: "big.md",
+          version: `v-${mdAttempts}`,
+          text: "# Big doc\n",
+        };
+      }
+      if (filePath === "big.log") {
+        logAttempts += 1;
+        return {
+          kind: "text",
+          path: "big.log",
+          version: `v-${logAttempts}`,
+          text: `log-${logAttempts}\n`,
+        };
+      }
+      if (filePath === "huge.md") {
+        hugeAttempts += 1;
+        if (hugeAttempts === 1) {
+          throw new RuntimeError("not_found", "file `huge.md` not found", {
+            status: 404,
+          });
+        }
+        return {
+          kind: "markdown",
+          path: "huge.md",
+          version: "v-shrunk",
+          text: "# ".repeat(160 * 1024), // ~320 KiB -> above 256 KiB Markdown warning
+        };
+      }
+      throw new Error(`Unexpected readFile(${filePath})`);
+    });
+    const listFiles = vi.fn(async () => []);
+    const runtime = createMockRuntime({ readFile, listFiles });
+    const { result } = renderHook(
+      () =>
+        useOpenTabs({
+          runtime,
+          showToast: vi.fn(),
+        }),
+      { reactStrictMode: true },
+    );
+
+    // 1. Confirmed "Open as plain text" hits transient failure -> Retry preserves plain-text read-only mode.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "big.md",
+        path: "big.md",
+        kind: "markdown",
+        sizeBytes: 400 * 1024,
+        isHidden: false,
+      });
+    });
+    const mdTabId = result.current.activeTab.id;
+    await act(async () => {
+      result.current.handleConfirmOpenLargeFile(mdTabId, {
+        asPlainText: true,
+        readOnly: true,
+      });
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.loadError).toContain("transient timeout");
+
+    await act(async () => {
+      result.current.handleRetryLoad(mdTabId);
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.loadError).toBeNull();
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("largeMarkdown");
+    expect(result.current.saveQueues.get(mdTabId)).toBeUndefined();
+
+    // After external removal of that plain-text Markdown tab, Retry still keeps plain-text read-only mode.
+    act(() => {
+      result.current.markReadOnlyTabRemoved(mdTabId, "big.md");
+    });
+    expect(result.current.activeTab.loadError).toContain("removed from disk");
+    await act(async () => {
+      result.current.handleRetryLoad(mdTabId);
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.loadError).toBeNull();
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("largeMarkdown");
+    expect(result.current.saveQueues.get(mdTabId)).toBeUndefined();
+
+    // 2. Large text opened read-only -> externally removed -> Retry stays read-only with no save queue.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "big.log",
+        path: "big.log",
+        kind: "text",
+        sizeBytes: 3 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const logTabId = result.current.activeTab.id;
+    await act(async () => {
+      result.current.handleConfirmOpenLargeFile(logTabId, { readOnly: true });
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("largeFile");
+
+    act(() => {
+      result.current.markReadOnlyTabRemoved(logTabId, "big.log");
+    });
+    await act(async () => {
+      result.current.handleRetryLoad(logTabId);
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.loadError).toBeNull();
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("largeFile");
+    expect(result.current.activeTab.scriptText).toBe("log-2\n");
+    expect(result.current.saveQueues.get(logTabId)).toBeUndefined();
+
+    // 3. Unprobed huge `.md` (> 16 MiB) uses `markdown` tab kind; Check again -> 404 -> file returns
+    // in warning band -> Retry enforces `guardLoadedSize` and shows the warning card instead of rendering.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "huge.md",
+        path: "huge.md",
+        kind: "other",
+        probed: false,
+        sizeBytes: 18 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const hugeTabId = result.current.activeTab.id;
+    expect(result.current.activeTab.kind).toBe("markdown");
+    expect(result.current.activeTab.largeFileGate?.kind).toBe("too_large");
+
+    await act(async () => {
+      result.current.handleRecheckTooLargeFile(hugeTabId);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.loadError).toContain("not found");
+
+    await act(async () => {
+      result.current.handleRetryLoad(hugeTabId);
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.loadError).toBeNull();
+    expect(result.current.activeTab.largeFileGate).toMatchObject({
+      kind: "confirm_open",
+      fileKind: "markdown",
+    });
+  });
 });

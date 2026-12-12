@@ -615,7 +615,9 @@ export function ResultProfilerView({
 
   const totalRows = profile ? profile.totalRows : store.totalRows;
   const columnCount = profile ? profile.columnCount : store.columns.length;
-  const isTruncated = profile ? profile.truncated : false;
+  const isTruncated = profile
+    ? profile.truncated
+    : Boolean(truncated && !streaming);
   const trimmedFilter = filterQuery.trim();
 
   return (

@@ -1526,10 +1526,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         editorDiagnosticsCacheRef.current.delete(tab.scriptEditorId);
         handleScriptChange(tabId, previewQuery);
       }
-      void execution.runScript(tabId, {
-        mode: "cell",
-        scriptTextOverride: previewQuery,
-      });
+      inspector.withProfileFocusReset(() => {
+        void execution.runScript(tabId, {
+          mode: "cell",
+          scriptTextOverride: previewQuery,
+        });
+      })();
     },
     [
       tabsRef,
@@ -1538,6 +1540,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       editorStateCacheRef,
       editorDiagnosticsCacheRef,
       handleScriptChange,
+      inspector,
       execution,
     ],
   );
@@ -1545,9 +1548,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const handleRunLargeDataFile = useCallback(
     (tabId: string) => {
       tabsState.handleDismissLargeDataWarning(tabId);
-      void execution.runScript(tabId, { mode: "cell" });
+      inspector.handleRunScriptWithInspector(tabId);
     },
-    [tabsState, execution],
+    [tabsState, inspector],
   );
 
   const handleClearCellOutputWithExpand = useCallback(
@@ -1826,6 +1829,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const scopeCheckStale =
     !isNonDataScriptTab(activeTabForInspector) &&
     !activeTabForInspector.loading &&
+    !activeTabForInspector.largeFileGate &&
     activeTabForInspector.loadError === null &&
     !canApplySuggestionForTab(activeTabForInspector, activeTabCheckState);
 
