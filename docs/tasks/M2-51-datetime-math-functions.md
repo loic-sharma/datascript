@@ -43,10 +43,18 @@ Datetime:
       with a fix (`unixtime_milliseconds_todatetime(n)` → `n.to_datetime(1ms)`; nanoseconds have
       no unit, so give help instead of a fix). `FOREIGN_NAMES` (`&[(&str, &str)]`) only renames,
       so the fix that adds the unit argument is a custom one, like M2-06's `_if` fix. Update
-      M2-20's help for `n.to_datetime()` without a unit to suggest this form.
+      M2-20's help for `n.to_datetime()` without a unit to suggest this form, and its help for
+      `datetime` → number to suggest `ts.to_long(1ms)`. Decide and test whether
+      `n.to_datetime(unit)` takes a `real` (fractional seconds, as KQL's
+      `unixtime_seconds_todatetime` does), and whether `ts.to_long(unit)` rounds a pre-1970
+      value toward zero (like `/`, D-014) or down (like `bin`).
 - [ ] `bin_at`
-- [ ] DuckDB's `date_trunc('week', ts)` and `date_part`: give them help pointing at
-      `start_of_week`/`bin` and `datetime_part` rather than adding them
+- [ ] DuckDB's `date_trunc('week', ts)` and `date_part`. Both are already in `FOREIGN_NAMES`
+      (`catalog.rs`), and every entry there gets a machine-applicable rename. `date_part` →
+      `datetime_part` is right. `date_trunc` → `bin` is not: `bin('week', ts)` does not type, and
+      `bin` takes a `timespan`, not a calendar unit. Remove `date_trunc` from `FOREIGN_NAMES` and
+      give it help instead (`ts.start_of_week()` and the other `start_of_*` for calendar units,
+      `ts.bin(1h)` for fixed ones), or a custom fix for constant units; add a golden case
 
 Math:
 - [ ] `sign`, `log2`, `exp2`, `pi` (`exp10` is rarely asked for: add it only if it is free)
@@ -75,5 +83,8 @@ Math:
       `isnan` → `is_nan`, `dayofmonth` → `day_of_month`), set the method flag by its rule, and add each
       KQL name that differs to the old-name table (`FOREIGN_NAMES`, functions only). Write calls in
       method form where the flag is set.
+- [ ] (from M2-57) If M2-57 has landed, `n.to_datetime(unit)` follows D-089: a result outside the
+      `datetime` range is a runtime error, and add `try_to_datetime(unit)` with golden cases. If
+      M2-57 has not landed, it does this.
 
 ## Follow-ups

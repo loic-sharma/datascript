@@ -849,4 +849,5 @@ it, so pasted KQL is easy to fix):
   `row_rank_min` and `row_window_session`: use window functions, `lag(x) over (by … sort by …)`
   (D-090, M2-58).
 - The `has_prefix`, `has_suffix` and `has_all` string operators and the `_cs` forms: string
-  operators respect case, `~` ignores it, and `matches regex` covers word prefixes (D-085, M2-49).
+  operators will respect case, `~` will ignore it, and `matches regex` covers word prefixes
+  (D-085; until M2-49 lands, the operators work as §4 describes).

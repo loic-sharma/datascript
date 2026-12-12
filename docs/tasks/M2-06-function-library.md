@@ -41,10 +41,16 @@ when it differs.
       predicate running to the end of the enclosing expression, stopping at the first `,`, `)`,
       `by`, `|` or `;` not nested inside it, so `(count() where status >= 500) * 1.0 / count()`,
       `round(avg(x) where p, 2)` and `count() where ok by region` work; `=` in it gets
-      `DS0110`. Binder: the predicate is
+      `DS0110` (set `eq_compares` while parsing it, including in unnamed items). Attach `where`
+      to the call, so `1.0 * count() where p` is `1.0 * (count() where p)`; add a golden case.
+      A `where` that starts a line may be a forgotten `|` (`DS0102`, `at_operator_on_new_line`):
+      choose the line rule (D-088 suggests: a filter only when indented deeper than the item's
+      first line), and test `summarize total = sum(amount)⏎where total > 100` and an indented
+      filter on its own line. Binder: the predicate is
       a row-level `bool` (an aggregate inside it, a filter on a non-aggregate call, and a filter
       outside `summarize` are errors from this task's block). IR and lowering: DataFusion
-      aggregates take a `filter` expression directly, so no rewrite to `iff` is needed; `explain`
+      aggregates take a `filter` expression directly, so no rewrite to `iff` is needed (attach it
+      to the inner aggregate where lowering wraps one, as `avg` on `timespan` does in casts); `explain`
       shows the filter. Settle generated names for unnamed filtered aggregates (D-088 recommends
       requiring a name) and record the choice in DECISIONS.md.
 - [ ] **Retire `count_if` and `sum_if`** (D-088): they, KQL's `countif`, `sumif`, `avgif`,
@@ -54,11 +60,14 @@ when it differs.
       `sum_if(x, p)` → `sum(x) where p`), keeping the item's output name, and wrapping the result
       in parentheses when the call is not the whole item
       (`count_if(ok) / count()` → `(count() where ok) / count()`). `FOREIGN_NAMES` only maps one
-      name to another, so this needs its own fix; reuse `DS1004` if its wording fits. Add every
-      one of these names to `PREDICATE_FUNCTIONS` so `avg_if(x, a = 1)` gets `DS0110`. Rewrite every `count_if`/`sum_if` in
-      `tests/cases/`, `examples/`, `docs/` (not DECISIONS.md) and the catalog by applying the fix,
-      and re-bless. Keep the `_if` names in `PREDICATE_FUNCTIONS` (`targeted.rs`) so
-      `count_if(x = 1)` still gets `DS0110` before the old-name error.
+      name to another, so this needs its own fix; reuse `DS1004` if its wording fits. Offer the fix
+      only inside `summarize` and with the right arity (one argument for `count_if`, two for the
+      others), so applying it never leaves another error. Put every one of these names in
+      `PREDICATE_FUNCTIONS` (`targeted.rs`) so `count_if(x = 1)` and `avg_if(x, a = 1)` still get
+      `DS0110` before the old-name error. Rewrite every `count_if`/`sum_if` in `tests/cases/`,
+      `examples/`, `docs/` (not DECISIONS.md) and the catalog by applying the fix, and re-bless;
+      also the Rust tests that use them (signature help in `ide/tests.rs`, `sumif` plumbing and
+      tests around `checked_sum` in `udaf.rs`).
       `crates/datascript-compiler/src/catalog.rs` also has a `count_if(is_not_null(...))` hint to
       reword as `count() where …`.
 - [ ] **Unsupported functions.** A table in the catalog (beside `PLANNED` and `FOREIGN_NAMES`) of
@@ -98,5 +107,7 @@ when it differs.
 - [ ] (from D-077) Name new functions by D-077 (snake_case), set the method flag by its rule, and
       add each KQL name that differs to the old-name table (`FOREIGN_NAMES`, functions only). Write
       calls in method form where the flag is set. (M2-49, M2-50 and M2-51 carry the same rule.)
+- [ ] (from the DuckDB review, via M2-07) If the formatter (M2-07) has landed, format aggregate filters with formatter golden
+      cases; otherwise M2-07's "Carried over" covers it.
 
 ## Follow-ups

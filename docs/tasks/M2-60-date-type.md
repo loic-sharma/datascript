@@ -25,7 +25,8 @@ Integer and float widths were split out on 2026-12-12: they wait for
   task decides in DECISIONS.md, amending D-092.
 - **`date`**, stored as Arrow `Date32`:
   - Parquet `Date32` and `Date64` read as `date`; CSV columns that hold only `yyyy-mm-dd` read as
-    `date` (in the CSV reader, or in M2-22's sniffing if that has landed).
+    `date`. DataFusion's CSV inference already gives `Date32` for them (`arrow.rs` maps it to
+    `datetime` today), so this is a mapping change; M2-22's sniffer does not infer types.
   - Literal `date(2026-12-11)` (bad literals are `DS0003`, as for `datetime(...)`), `date(null)`,
     `ts.to_date()`, `s.to_date()`, and `d.to_datetime()` (midnight UTC). A string that does not
     parse follows D-089: if M2-57 has landed, a runtime error plus `try_to_date()`; otherwise null
@@ -39,11 +40,15 @@ Integer and float widths were split out on 2026-12-12: they wait for
     timespan is whole days is not checkable for computed values.
   - `start_of_*`/`end_of_*`, `day_of_week`, `datetime_part` and `bin` accept dates; decide which
     return `date`.
-  - Comparing a `date` with a `datetime` widens the date to midnight UTC.
+  - Comparing a `date` with a `datetime` widens the date to midnight UTC. Settle whether
+    `Type::common(date, datetime)` is `datetime` (recommended): it decides glob schema merging
+    (`DS3005`), `iff`/`coalesce`/`union`, and whether functions taking a `datetime` accept a
+    `date`.
 - **Charts.** `render` accepts a `date` column wherever it accepts a `datetime` one (LANGUAGE.md
   §6.2: the x-axis of `timechart`, `linechart`, `areachart` and `scatterchart`, and D-073's
   categorical fallback), so a CSV with `yyyy-mm-dd` dates still draws with `render timechart`.
-  Check `RenderSpec` resolution in the compiler, the web charts and the VS Code panel, and update
+  Check `RenderSpec` resolution in the compiler, the web charts (`visualizeQuery.ts`), the column
+  profiler (`arrowProfiler.ts`) and the VS Code panel, and update
   the "needs a `datetime` column" messages.
 - **Output.** CLI tables, JSON output, the WASM API and the web grid show dates without a time. If
   `output` (M2-25) has landed, writers keep `date`; otherwise add the round trip to M2-27's
@@ -59,5 +64,10 @@ Integer and float widths were split out on 2026-12-12: they wait for
       `cargo test --workspace`, the wasm32 check for the core crates, and the web test suite pass.
 
 ## Carried over
+- [ ] (from the DuckDB review, via M2-07) If the formatter (M2-07) has landed, format `date(...)` literals with formatter golden
+      cases; otherwise M2-07's "Carried over" covers it.
+- [ ] (from M2-58) If window functions (M2-58) have landed, `range <size> preceding` frames take a
+      `timespan` size on a `date` sort key, as on `datetime`, with a golden case. Otherwise
+      M2-58 does it.
 
 ## Follow-ups

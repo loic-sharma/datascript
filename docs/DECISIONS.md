@@ -2041,7 +2041,8 @@ once. *(Maintainer, 2026-12-12.)*
   integer offset in weeks as their second argument (`start_of_week(ts, -1)`); the week start is
   an optional string after it, `"monday"` (the default) or `"sunday"`, and may also be the second
   argument when there is no offset (`ts.start_of_week("sunday")`,
-  `ts.start_of_week(-1, "sunday")`). Any other string is `DS4004`.
+  `ts.start_of_week(-1, "sunday")`). Case does not matter (`"Sunday"` works), as for
+  `datetime_part`'s units. Any other string is `DS4004`.
 - **Silent part.** The week-start change gives no error for old code, so LANGUAGE.md §7 marks it
   ≠ KQL.
 
@@ -2082,7 +2083,9 @@ Each is ≠ KQL. *(Maintainer, 2026-12-12.)*
   machine-applicable fix to a sum of units in parentheses, `(1d + 2h + 3m + 4s)`, which the
   compiler folds to a constant. The parentheses keep the meaning in any context
   (`ts - timespan(1.02:03:04)`, `timespan(1.02:03:04) * 2`); a single unit needs none
-  (`timespan(00:30:00)` → `30m`, `timespan(00:00:00)` → `0s`, `timespan(-01:00)` → `-1h`). The
+  (`timespan(00:30:00)` → `30m`, `timespan(00:00:00)` → `0s`, `timespan(-01:00)` → `-1h`;
+  a negative one followed by `.` is wrapped too, `(-1h).to_string()`, as unary `-` binds more
+  loosely than a method call). The
   short forms (`timespan(90m)`) stay. `to_timespan()` keeps reading the .NET format, for data
   exported by .NET systems, and also reads ISO 8601 durations (`"PT1H30M"`).
 - **strftime formats.** `format_datetime` and `format_timespan` take strftime codes (`%Y-%m-%d`),
@@ -2140,8 +2143,12 @@ from orders
   aggregate inside the predicate is an error). The predicate sees the input row's columns, like
   the aggregate's argument; it must be `bool`. `=` in the predicate gets `DS0110`'s fix to `==`.
 - **Parsing.** `where` after an aggregate call inside `summarize` (and later in a window call,
-  M2-58) is a contextual keyword; after a call nothing else can start with `where`, so there is no
-  ambiguity. A filter on a call that is not an aggregate, or outside `summarize`, is an error.
+  M2-58) is a contextual keyword; after a call nothing else can start with `where` on the same
+  line. A `where` that starts a line is ambiguous with a forgotten `|` (`DS0102`):
+  `summarize total = sum(amount)⏎where total > 100` must not quietly filter the aggregate. M2-06
+  sets the line rule (for example, a line-start `where` is a filter only when indented deeper
+  than the item's first line) and tests both readings. A filter on a call that is not an
+  aggregate, or outside `summarize`, is an error.
 - **`_if` functions retire.** `count_if(p)` and `sum_if(x, p)` (and KQL's `countif`, `sumif`,
   `avgif`, `minif`, `maxif`, `dcountif`, `take_anyif`) are errors with a machine-applicable fix to
   the filter form: `count_if(p)` → `count() where p`, `sum_if(x, p)` → `sum(x) where p`. When the

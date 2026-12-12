@@ -20,6 +20,9 @@ Split 2026-12-11: the row generators `range`, `datatable` and `print` are
   `join kind = leftouter`, keeping the right side and the `on` clause
   (`| lookup customers on customer_id` → `| join kind = leftouter customers on customer_id`). A
   `kind =` written on the `lookup` is kept: `lookup kind = inner` becomes `join kind = inner`.
+  Make the fix machine-applicable only when the `kind` is valid and an `on` clause is present,
+  so applying it never leaves another error. Reword `DS0122`'s summary (DIAGNOSTICS.md and
+  `codes.rs`), "missing `on` in `join`/`lookup`", to name `join` only.
 - **`| as name`** (D-093): an error from this task's block whose help shows the `let` form
   (`let name = <the pipeline before as>;`). Decide whether a fix is safe when `as` is the last
   operator of a statement; KQL's `as` also passes its input through, so the fix cannot always keep

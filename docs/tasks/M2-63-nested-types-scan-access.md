@@ -44,6 +44,13 @@ today keep working.
 - **Keys and comparisons.** Until M2-64, reject nested types in `==`, `sort`, `summarize … by`,
   `distinct` and `join` keys, as for `dynamic` (§5.2), with an error naming M2-64's rule as not
   yet available.
+- **Every other `dynamic` check.** Code that tests `ty == Type::Dynamic` (or `!=`) to keep a type
+  out of somewhere must cover the nested types too, or Parquet nested columns slip through once
+  they stop being `dynamic`. Search for every use; known ones: `TypeClass::Scalar` in `types.rs`
+  (`dcount`), `render` axes and series in `binder/render.rs`, `top` in `binder/ops.rs`, `in`/`!in`
+  in `binder.rs`, and `describe` statistics and `strcat` in `datascript-datafusion/src/lower.rs`.
+  Add a golden case for each (for example `| describe` on a Parquet file with a struct column).
+  A helper such as `Type::is_nested_or_dynamic()` keeps them from drifting.
 - **Output.** CLI tables, JSON output, the WASM API and the web grid show nested values (as
   compact JSON text). Writers that cannot write a nested type yet give a clear error.
 - **IDE.** Completion after `s.` on a struct lists its fields (beside the methods), and hover shows

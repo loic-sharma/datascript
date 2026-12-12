@@ -82,7 +82,7 @@ the new names.
       `day_of_week` returns a `long` from 1 (Monday) to 7 (Sunday) instead of a `timespan` since
       Sunday; `start_of_week`, `end_of_week` and `datetime_diff("week", …)` start weeks on Monday,
       matching `datetime_part("week_of_year", …)`; `start_of_week` and `end_of_week` take an
-      optional `"monday"`/`"sunday"` argument (anything else is `DS4004`, at check time when
+      optional `"monday"`/`"sunday"` argument, case-insensitive (anything else is `DS4004`, at check time when
       constant). They already take KQL's optional integer offset second (`period()` in
       `builtins.rs`): the week start goes after the offset, or second when there is no offset,
       so add signatures `(dt, string)` and `(dt, integer, string)` beside the existing ones. The `DS1004` help for `dayofweek` says the result is now a number from 1

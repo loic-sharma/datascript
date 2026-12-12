@@ -82,5 +82,7 @@ completion rather than the catalog.
       string operators called as methods (`s.has_any('x')` → `s has_any ('x')`). The `~` forms
       are single tokens like `in~`, so `s.contains~('x')` never parses as a method call and needs
       no entry.
+- [ ] (from the DuckDB review, via M2-07) If the formatter (M2-07) has landed, format the `~` operators and `has_any` with formatter golden
+      cases; otherwise M2-07's "Carried over" covers it.
 
 ## Follow-ups

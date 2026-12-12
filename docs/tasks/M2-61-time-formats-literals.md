@@ -28,7 +28,10 @@ leftovers in time handling.
   lexer does not know the surrounding expression, so a sum of two or more parts is always wrapped
   in parentheses (`ts - timespan(1.02:03:04)` → `ts - (1d + 2h + 3m + 4s)`, not
   `ts - 1d + 2h + …`); a single part needs none (`timespan(00:30:00)` → `30m`). Drop zero parts,
-  with `0s` when every part is zero, and keep a leading `-` on the sum (`-(1h + 30m)`). Short
+  with `0s` when every part is zero, and keep a leading `-` on the sum (`-(1h + 30m)`). Unary `-`
+  binds more loosely than a method call, so when a `.` follows a negative literal, wrap it
+  again: `timespan(-01:00).to_string()` → `(-1h).to_string()`. Fractional seconds become
+  `ms`/`us` parts (`timespan(00:00:01.5)` → `(1s + 500ms)`). Short
   forms such as `timespan(90m)` stay. `to_timespan()` keeps reading the .NET format and also reads ISO 8601
   durations (`"PT1H30M"`).
 - **`format_datetime`** takes strftime codes (`%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%f`, `%A`,

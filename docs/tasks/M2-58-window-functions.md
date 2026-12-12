@@ -77,5 +77,10 @@ from orders
       stops before it, and SQL's order `sum(x) where region == "east" over (by customer_id)`
       parses without parentheses. Confirm that, add `over` to the predicate's stop list (D-088),
       or choose not to support the combination at first, and write it down.
+- [ ] (from the DuckDB review, via M2-07) If the formatter (M2-07) has landed, format `over (...)` with formatter golden
+      cases; otherwise M2-07's "Carried over" covers it.
+- [ ] (from M2-60) If the `date` type (M2-60) has landed, `range <size> preceding` frames take a
+      `timespan` size on a `date` sort key, as on `datetime`, with a golden case. Otherwise
+      M2-60 does it.
 
 ## Follow-ups

@@ -34,7 +34,8 @@ time; this task covers values that fail at run time.
   `to_string` cannot fail, so it gets none. If M2-10 has landed, also `try_to_decimal` and
   `try_to_guid`; otherwise hand them to M2-10's "Carried over".
 - **Units.** If M2-51 has landed, `n.to_datetime(unit)` follows the same rule (a result outside
-  the `datetime` range is an error), with `try_to_datetime(unit)`. `ts.to_long(unit)` cannot fail:
+  the `datetime` range is an error), with `try_to_datetime(unit)`; otherwise M2-51 adds both
+  (its "Carried over" says so). `ts.to_long(unit)` cannot fail:
   every `datetime` is a 64-bit count of µs and the unit is at least `1us`.
 - **Existing tests.** Golden cases that expect null from a bad value (`tests/cases/functions/
   conversion/`) change to the error or move to the `try_` form; review each.
