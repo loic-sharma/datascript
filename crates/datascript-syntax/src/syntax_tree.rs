@@ -25,8 +25,6 @@ impl rowan::Language for DataScriptLanguage {
 pub type SyntaxNode = rowan::SyntaxNode<DataScriptLanguage>;
 /// A token in the lossless syntax tree, trivia included.
 pub type SyntaxToken = rowan::SyntaxToken<DataScriptLanguage>;
-/// A node or a token.
-pub type SyntaxElement = rowan::SyntaxElement<DataScriptLanguage>;
 
 /// Dumps a tree, one element per line, children indented by two spaces:
 ///
