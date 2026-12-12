@@ -101,12 +101,6 @@ impl fmt::Debug for ResultStream {
 }
 
 impl ResultStream {
-    /// Wraps this stream's batches in a [`LimitedBatchStream`] that enforces `row_limit` as
-    /// batches arrive without buffering (D-066).
-    pub fn limit(self, row_limit: Option<usize>) -> LimitedBatchStream {
-        LimitedBatchStream::new(self.batches, row_limit)
-    }
-
     /// Reads every batch, or the first `row_limit` rows. Once the limit is reached and another
     /// row arrives, the stream is dropped, which cancels the rest of the query, and the result
     /// is marked [`truncated`](QueryResult::truncated).

@@ -120,17 +120,6 @@ pub enum Applicability {
     HasPlaceholders,
 }
 
-impl Applicability {
-    /// The kebab-case name used in the JSON form.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Applicability::MachineApplicable => "machine-applicable",
-            Applicability::MaybeIncorrect => "maybe-incorrect",
-            Applicability::HasPlaceholders => "has-placeholders",
-        }
-    }
-}
-
 /// Replace the text in `span` with `replacement`. An empty span inserts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TextEdit {

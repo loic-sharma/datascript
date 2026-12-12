@@ -15,14 +15,6 @@ export function isMacPlatform(): boolean {
   return /mac|iphone|ipad|ipod/i.test(platform);
 }
 
-export function modKeyDisplay(): string {
-  return isMacPlatform() ? "⌘" : "Ctrl";
-}
-
-export function shiftKeyDisplay(): string {
-  return isMacPlatform() ? "⇧" : "Shift";
-}
-
 export function escapeKeyDisplay(): string {
   return isMacPlatform() ? "⎋" : "Esc";
 }

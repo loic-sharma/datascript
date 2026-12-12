@@ -133,27 +133,3 @@ pub fn dispatch(driver: &dyn Driver, mode: Mode, input: &CaseInput<'_>) -> Drive
         Mode::Run => driver.run(input),
     }
 }
-
-/// A placeholder for an engine whose pipeline does not exist yet: every mode is unsupported.
-#[derive(Debug, Clone)]
-pub struct StubDriver {
-    engine: String,
-}
-
-impl StubDriver {
-    pub fn new(engine: impl Into<String>) -> Self {
-        Self {
-            engine: engine.into(),
-        }
-    }
-}
-
-impl Driver for StubDriver {
-    fn engine(&self) -> &str {
-        &self.engine
-    }
-
-    fn supports(&self, _mode: Mode) -> bool {
-        false
-    }
-}

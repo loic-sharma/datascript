@@ -20,7 +20,7 @@ mod syntax_tree;
 pub use lexer::{Lexed, Token, lex};
 pub use parse::{Parse, parse};
 pub use syntax_kind::SyntaxKind;
-pub use syntax_tree::{DataScriptLanguage, SyntaxElement, SyntaxNode, SyntaxToken, debug_tree};
+pub use syntax_tree::{DataScriptLanguage, SyntaxNode, SyntaxToken, debug_tree};
 
 /// The names of the operators the parser knows, in alphabetical order (for completion and
 /// did-you-mean).

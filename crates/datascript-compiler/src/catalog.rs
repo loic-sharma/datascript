@@ -243,8 +243,6 @@ pub struct FunctionDef {
 pub struct Resolved<'c> {
     /// The function called.
     pub function: &'c FunctionDef,
-    /// The form that matched.
-    pub signature: &'c Signature,
     /// The type each argument converts to before the call. An untyped `null` gets the
     /// parameter's type when the parameter has one exact type or is `T`.
     pub arg_types: Vec<Type>,
@@ -352,7 +350,6 @@ impl FunctionDef {
                     };
                     return Ok(Resolved {
                         function: self,
-                        signature: sig,
                         arg_types,
                         return_type,
                     });

@@ -58,11 +58,6 @@ impl SemanticTokenModifiers {
     /// Built-in symbol (pipeline operator keywords, catalog functions, `$left`/`$right`).
     pub const DEFAULT_LIBRARY: Self = Self(1 << 2);
 
-    /// Returns the raw LSP modifier bitmask.
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-
     /// Returns `true` if all modifier bits in `other` are set in `self`.
     pub const fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
