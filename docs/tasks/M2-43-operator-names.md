@@ -102,5 +102,8 @@ because both rewrite the same golden files.
       crates, and the web and VS Code test suites pass.
 
 ## Carried over
+- [ ] (from D-085) M2-49 later retires the `_cs` forms (string operators become case-sensitive,
+      and `~` ignores case). Rename them here anyway, so every old spelling keeps one path to a
+      fix, but add no tests for them beyond the rename.
 
 ## Follow-ups

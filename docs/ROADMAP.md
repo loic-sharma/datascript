@@ -32,8 +32,10 @@ then each layer is built out.
 ○ operators, `dynamic`, user-defined functions, the formatter (`ds fmt`), the rest of the function
 library, and long-form error explanations.
 
-**Done when:** a realistic log-analysis tutorial (JSON logs, parse, mv-expand, make-series) runs end
-to end, and `ds fmt` is idempotent over the whole test corpus.
+**Done when:** a realistic log-analysis tutorial (JSON logs, parse, mv-expand) runs end to end, and
+`ds fmt` is idempotent over the whole test corpus. Gap filling (`make-series` or `densify`) is not
+part of M2's exit until [Q-011](DECISIONS.md#q-011--gap-filling-make-series-densify-or-both) is
+decided.
 
 ## M3 — Editor experience
 

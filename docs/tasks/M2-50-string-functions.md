@@ -6,30 +6,38 @@
 **Diagnostic codes:** DS2285–DS2289 (types), DS4055–DS4056 (runtime) (D-018)
 
 ## Goal
-Split from [M2-06](M2-06-function-library.md) (2026-12-11). Add the commonly used KQL string
-functions DataScript does not have yet. Functions that return `dynamic` (`extract_all`,
+Split from [M2-06](M2-06-function-library.md) (2026-12-11). Add the string functions an analyst
+coming from SQL or DuckDB reaches for (D-083, 2026-12-12), using KQL's name where it fits. Functions that return `dynamic` (`extract_all`,
 `parse_url`, `parse_csv`, …) are not in this task; M2-35 owns them (see its "Carried over").
 
 M2-51 also edits `builtins.rs` and `catalog.rs`. The two can run in parallel; whichever lands
 second rebases.
 
 ## Scope
-Candidate list, written at the split (2026-12-11). Confirm each against KQL's current
-documentation, implement it or add it to M2-06's unsupported table with a reason, and tick it off:
+Candidate list, written at the split (2026-12-11) and revised by D-083 (2026-12-12). Decide each
+by D-083: the name and behaviour an analyst coming from SQL or DuckDB expects, KQL's name where it
+reads well under D-077, and the other names (KQL's or DuckDB's) in `FOREIGN_NAMES` with a fix.
+Implement it or add it to M2-06's unsupported table with a reason, and tick it off:
 
 - [ ] `trim_start`, `trim_end` (see "Carried over")
 - [ ] `reverse`
-- [ ] `strcat_delim`
-- [ ] `strrep`
-- [ ] `countof` (plain and `kind=regex`; named arguments are `DS2011` today, so decide first how
-      the regex mode is spelled, e.g. a separate function or a positional argument)
-- [ ] `replace_regex`
-- [ ] `strcmp`
-- [ ] `string_size` (bytes, beside `length` in characters)
+- [ ] `concat_ws(sep, …)` (DuckDB and PostgreSQL), instead of KQL's `strcat_delim`
+- [ ] `repeat(s, n)`, instead of KQL's `strrep`
+- [ ] `count_of` (KQL's `countof`; plain and `kind=regex`; named arguments are `DS2011` today, so
+      decide first how the regex mode is spelled, e.g. a separate function or a positional
+      argument)
+- [ ] `replace_regex` (matches `replace_string`); DuckDB's `regexp_replace` in `FOREIGN_NAMES`
+- [ ] `strcmp`: probably unsupported, since `<` and `>` already compare strings; decide
+- [ ] byte length beside `length` in characters: KQL's `string_size`, DuckDB's `octet_length`;
+      pick one name by D-077
 - [ ] `url_encode`, `url_decode` (`url_encode_component` / `url_decode` in current KQL; check)
-- [ ] `base64_encode_tostring`, `base64_decode_tostring`
-- [ ] `hash_sha256`, `hash_md5` (and decide on KQL's `hash`, whose values are KQL-specific)
-- [ ] `indexof_regex`
+- [ ] `to_base64`, `from_base64` (DuckDB), instead of KQL's `base64_encode_tostring`,
+      `base64_decode_tostring`
+- [ ] `sha256`, `md5` (DuckDB), instead of KQL's `hash_sha256`, `hash_md5`; KQL's `hash`, whose
+      values are KQL-specific, goes into the unsupported table
+- [ ] `index_of_regex` (KQL's `indexof_regex`)
+- [ ] Not in KQL's list, but common in SQL: left and right padding (DuckDB's `lpad`, `rpad`) and
+      `split_part`. Add them if they fit, or hand them to a new task.
 
 ## Acceptance criteria
 - [ ] Every function added has catalog docs, an example, and golden cases for its happy path, a

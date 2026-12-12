@@ -44,5 +44,8 @@ they are one task.
 - [ ] (from M2-19, via M2-01) Accept optional trailing commas in every new comma-separated list
       (`datatable(...) [...]` schema and value lists, `print` items) by parsing them with `list()`
       (or matching terminator logic).
+- [ ] (from Q-011) `range` is one of the triggers for deciding gap filling. When this lands,
+      add a note under Q-011 in DECISIONS.md on what it makes easy (generating every bucket and
+      joining the data onto it) so the maintainer can revisit it.
 
 ## Follow-ups

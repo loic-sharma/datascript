@@ -35,6 +35,10 @@ are kept (see "Inside a stage, until M2-48" below).
       and `getschema` is `get-schema`; pipe operators keep hyphens, so keep the rule for
       hyphenated names, add `get-schema` to it, and use the new string-operator names in the
       spacing rules. (How a long method chain wraps is M2-48's.)
+- [ ] (from the DuckDB review, D-085…D-092) If they have landed, format the new syntax with golden
+      cases: the `~` string operators and `has_any` (M2-49), aggregate filters
+      `agg(...) where pred` (M2-06), window calls `f(...) over (...)` (M2-58) and `date(...)`
+      literals (M2-60). Whichever lands after this task formats its own syntax (each says so).
 
 ## Formatting rules
 
@@ -86,7 +90,7 @@ are kept (see "Inside a stage, until M2-48" below).
 - **Spacing:**
   - Single space around `|` on single-line pipelines, around binary operators (`+`, `-`, `*`, `/`,
     `%`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `=~`, `!~`, `and`, `or`, `in`, `!in`, `in~`, `!in~`,
-    `between`, `!between`, `has`, `!has`, `contains`, `startswith`, `endswith`, `_cs` variants,
+    `between`, `!between`, `has`, `!has`, `contains`, `startswith`, `endswith`, `_cs` variants (`~` forms after M2-49),
     `matches regex`), around `..` in `between (lo .. hi)`, and around `=` everywhere (`let`, column
     aliases, `project-rename`, `join kind = ...`, named function arguments, `render ... with (...)`
     properties).

@@ -104,7 +104,7 @@ rule below generalizes that to other single items.
     (keeping any trailing `,` attached to that `else` line before `)`).
   - **Boolean & binary chains (`and` / `or`, arithmetic, comparisons) and parenthesized
     sub-expressions:** In `where` and other expressions (`extend`, `project`, `case`, `iff`,
-    `countif`, `sumif`, etc.), when a chain exceeds 100 columns, break at the **lowest-precedence**
+    `countif`, `sumif`, aggregate filters once M2-06 lands, etc.), when a chain exceeds 100 columns, break at the **lowest-precedence**
     operator first with leading operators: wrap before `or` at +2 indent, keeping each `and` group
     together unless that `and` group itself still exceeds 100 columns — in which case **every**
     wrapped `and` group inside that broken `or` chain (including the **first** `or` branch) wraps

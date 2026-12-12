@@ -99,7 +99,7 @@ split it by document into new tasks.
   - §5/§7: `string` is nullable (`string(null)`, empty CSV cells read as null, `tostring(null)` is
     null); KQL strings are never null and `tostring` of null gives `""`.
   - §7: `floor(x)` takes one argument; KQL's `floor(x, size)` is an alias for `bin`.
-  - §1/§5/§7: microsecond precision vs. KQL's 100 ns ticks (`1tick` is `0us`, `endof*` ends at
+  - §1/§5/§7: microsecond precision vs. KQL's 100 ns ticks (`1tick` is `0us` until M2-61 retires `tick`, `endof*` ends at
     `.999999`).
   - §1/§4.1/§5: integer literals and integer arithmetic are 64-bit `long` (D-021); KQL uses 32-bit
     `int` for small literals and keeps `int + int` as `int`.

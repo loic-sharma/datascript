@@ -126,12 +126,12 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS1030–DS1049, DS2030–DS2039 | M1-16 operator schemas and joins (also implements the registered DS1005, DS1007) |
 | DS2040–DS2049 | M1-17 source resolution and capability pass (also implements the registered DS2008, DS3006, DS4001, and builds DS3002 and DS3003 in the binder, D-041) |
 | DS2050–DS2059 | M1-13 M1 acceptance and polish |
-| DS2100–DS2149 | M1-14 lints (every lint takes its code here: DS2104 is M2-42's `trim` warning, DS2105 M2-44's `dynamic` lint) |
+| DS2100–DS2149 | M1-14 lints (every lint takes its code here: DS2104 is M2-42's `trim` warning, DS2105 M2-44's `dynamic` lint, DS2106 M2-58's frame warning) |
 | DS3001–DS3049 | M1-08 sources (DS3007 reserved for M4-12) |
 | DS4001–DS4049 | M1-07 / M1-09 engine |
 | DS5001–DS5049 | M1-10 render |
 | DS0004, DS9001 | M0-02 diagnostics core |
-| DS0200–DS0209, DS1050–DS1054, DS2200–DS2209 | M2-01 remaining tabular operators (`lookup`, `as`, `sample`, `project-reorder`) |
+| DS0200–DS0209, DS1050–DS1054, DS2200–DS2209 | M2-01 remaining tabular operators (`sample`, `project-reorder`; errors for `lookup` and `as`, D-093) |
 | DS0210–DS0219, DS2210–DS2219 | M2-52 row generators (`range`, `datatable`, `print`) |
 | DS1055–DS1059 | M2-53 `union withsource` |
 | DS0220–DS0229, DS2220–DS2229, DS4050–DS4054 | M2-02 `parse` operator |
@@ -140,8 +140,8 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS0237–DS0239, DS2245–DS2249 | M2-36 `mv-expand` |
 | DS0240–DS0249, DS2250–DS2259, DS5050–DS5054 | M2-04 `make-series` |
 | DS0250–DS0269, DS1060–DS1079, DS2260–DS2279 | M2-05 user-defined functions |
-| DS0275–DS0279, DS2280–DS2284 | M2-06 function library: aggregates, `arg_max(x, *)`, unsupported functions |
-| DS0270–DS0274 | M2-49 infix string operators (`has_any`, `has_all`, `has_prefix`, `has_suffix`) |
+| DS0275–DS0279, DS2280–DS2284 | M2-06 function library: aggregates, aggregate filters (D-088), `arg_max(x, *)`, unsupported functions |
+| DS0270–DS0274 | M2-49 string operators: one case rule, `has_any` (D-085) |
 | DS2285–DS2289, DS4055–DS4056 | M2-50 string functions |
 | DS2290–DS2299, DS4057–DS4059 | M2-51 datetime and math functions |
 | DS0280–DS0289, DS1080–DS1084, DS2300–DS2309, DS3050–DS3059 | M2-09 reader schema overrides |
@@ -164,6 +164,15 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS0300–DS0309 | M2-43 operator names (old and underscore spellings, D-079) |
 | DS0310–DS0314, DS2105, DS2345–DS2349 | M2-44 method calls: syntax and binding (also retires DS0113) |
 | DS0315–DS0319, DS2350–DS2359 | M2-54 method calls: one form per function |
+| DS2360–DS2364, DS4075–DS4079 | M2-57 conversions that fail on a value, `try_` versions (D-089) |
+| DS0320–DS0329, DS1090–DS1094, DS2365–DS2379, DS2106 | M2-58 window functions (D-090) |
+| DS2380–DS2381 | M2-59 nested types, part 1: parameterized `Type` (D-091) |
+| DS1095–DS1099, DS2382–DS2386 | M2-63 nested types, part 2: native scan, field access, indexing (D-091) |
+| DS2387–DS2389 | M2-64 nested types, part 3: comparisons, write-back, JSON inference (D-091) |
+| DS0020–DS0024, DS2390–DS2394 | M2-60 `date` type (D-092) |
+| DS2395–DS2399 | M2-65 integer and float widths (Q-012) |
+| DS2400–DS2404 | M2-61 time formats and literals (D-086; literals reuse DS0003, formats DS4004) |
+| DS2405–DS2409 | M2-62 time zones (D-087; unknown zones reuse DS4004) |
 | DS3100–DS3119 | M7-01 HTTPS sources |
 | DS3120–DS3139 | M7-02 S3, GCS and Azure sources |
 

@@ -38,7 +38,7 @@ this task keeps the semantic change reviewable apart from a diff that touches mo
   gets the fix; `x.not(1)` gets the error alone.
 - **String operators as methods.** `s.contains('x')`, `s.starts_with('x')`, the `_cs` forms and the
   old names give a targeted error from this task's syntax block with a fix to `s starts_with 'x'`
-  (M2-49 adds `has_prefix`/`has_suffix` to the list later). As in `targeted.rs` today, only exactly
+  (M2-49 adds the `~` forms; `has_prefix`/`has_suffix` are retired by D-085). As in `targeted.rs` today, only exactly
   one argument gets the fix; inside another comparison the fix adds parentheses
   (`s.starts_with('x') == false` → `(s starts_with 'x') == false`). Retire `DS0113`: list it
   with the retired codes in DIAGNOSTICS.md and never reuse it. (The `!` forms are single
