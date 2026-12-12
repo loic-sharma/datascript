@@ -270,11 +270,35 @@ describe("FileTreePane keyboard accessibility & focus stability (M4-36)", () => 
     expect(tabbable[0]).toBe(view.getByTestId("attached-table-live_orders"));
   });
 
-  it("does not open row tooltips on keyboard focus", () => {
-    const view = renderTree(makeProps());
+  it("does not open row tooltips on keyboard focus, but opens on pointer hover/move", async () => {
+    const view = render(
+      <TooltipProvider delayDuration={0}>
+        <FileTreePane {...makeProps()} />
+      </TooltipProvider>,
+    );
     const alphaRow = view.getByTestId("tree-row-alpha.dsnb");
     alphaRow.focus();
     fireEvent.focus(alphaRow);
+    await Promise.resolve();
     expect(view.queryByRole("tooltip")).toBeNull();
+
+    // Hovering via pointerMove (e.g. row expanding under a stationary cursor) still opens the tooltip.
+    fireEvent.pointerMove(alphaRow, { pointerType: "mouse" });
+    const tooltip = await view.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("alpha.dsnb");
+
+    fireEvent.pointerLeave(alphaRow, { pointerType: "mouse" });
+  });
+
+  it("preserves keyboard menu auto-focus when a browser emits contextmenu right after Shift+F10", () => {
+    const view = renderTree(makeProps());
+    const alphaRow = view.getByTestId("tree-row-alpha.dsnb");
+    alphaRow.focus();
+    fireEvent.keyDown(alphaRow, { key: "F10", shiftKey: true });
+    // Simulate a Windows/Linux browser firing a non-pointer contextmenu right after Shift+F10.
+    fireEvent.contextMenu(alphaRow, { button: 0, clientX: 0, clientY: 0 });
+    const items = view.getAllByRole("menuitem");
+    expect(items.length).toBeGreaterThan(0);
+    expect(document.activeElement).toBe(items[0]);
   });
 });

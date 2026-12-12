@@ -184,6 +184,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const dialogReturnFocusRef = useRef<
     | { readonly type: "row"; readonly key: string }
     | { readonly type: "fallback" }
+    | { readonly type: "document" }
     | null
   >(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -1243,25 +1244,39 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     setPendingTreeFocusNonce(0);
   }, []);
 
-  const handleDialogCloseAutoFocus = useCallback((event: Event) => {
-    const target = dialogReturnFocusRef.current;
-    dialogReturnFocusRef.current = null;
-    if (!target) {
-      return;
-    }
-    if (target.type === "row") {
-      if (
-        fileTreeFocusControlRef.current?.focusRow(target.key) ||
-        fileTreeFocusControlRef.current?.focusFallback()
-      ) {
-        event.preventDefault();
+  const handleDialogCloseAutoFocus = useCallback(
+    (event: Event) => {
+      const target = dialogReturnFocusRef.current;
+      dialogReturnFocusRef.current = null;
+      if (!target) {
+        return;
       }
-      return;
-    }
-    if (fileTreeFocusControlRef.current?.focusFallback()) {
+      if (target.type === "document") {
+        event.preventDefault();
+        returnFocusToActiveDocument();
+        return;
+      }
+      if (target.type === "row") {
+        if (
+          fileTreeFocusControlRef.current?.focusRow(target.key) ||
+          fileTreeFocusControlRef.current?.focusFallback()
+        ) {
+          event.preventDefault();
+          return;
+        }
+        event.preventDefault();
+        returnFocusToActiveDocument();
+        return;
+      }
+      if (fileTreeFocusControlRef.current?.focusFallback()) {
+        event.preventDefault();
+        return;
+      }
       event.preventDefault();
-    }
-  }, []);
+      returnFocusToActiveDocument();
+    },
+    [returnFocusToActiveDocument],
+  );
 
   // Dialog openers (trigger deeper folder discovery on demand when truncated)
   const openNewNotebookDialog = useCallback(
@@ -1294,10 +1309,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
 
   const openRenameDialog = useCallback(
     (entry: FileEntry) => {
-      dialogReturnFocusRef.current = {
-        type: "row",
-        key: fileRowKey(entry.path),
-      };
+      const key = fileRowKey(entry.path);
+      dialogReturnFocusRef.current = fileTreeFocusControlRef.current?.hasRow(
+        key,
+      )
+        ? { type: "row", key }
+        : { type: "document" };
       setRenameTarget(entry);
       if (treeScanTruncated) {
         void scanFoldersForPicker();
@@ -1307,10 +1324,10 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   );
 
   const openDeleteDialog = useCallback((entry: FileEntry) => {
-    dialogReturnFocusRef.current = {
-      type: "row",
-      key: fileRowKey(entry.path),
-    };
+    const key = fileRowKey(entry.path);
+    dialogReturnFocusRef.current = fileTreeFocusControlRef.current?.hasRow(key)
+      ? { type: "row", key }
+      : { type: "document" };
     setDeleteTarget(entry);
   }, []);
 
@@ -2595,14 +2612,16 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         folders={tree.workspaceFolders}
         foldersTruncated={tree.treeScanTruncated}
         onRename={async (entry, targetPath) => {
+          const hadVisibleRow =
+            fileTreeFocusControlRef.current?.hasRow(fileRowKey(entry.path)) ??
+            false;
           const renamed = await fileManagement.handleRenameEntry(
             entry,
             targetPath,
           );
-          dialogReturnFocusRef.current = {
-            type: "row",
-            key: fileRowKey(renamed.path),
-          };
+          dialogReturnFocusRef.current = hadVisibleRow
+            ? { type: "row", key: fileRowKey(renamed.path) }
+            : { type: "document" };
         }}
         onCloseAutoFocus={handleDialogCloseAutoFocus}
       />
@@ -2614,16 +2633,21 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         }
         onClose={() => setDeleteTarget(null)}
         onConfirmDelete={async (entry) => {
-          const nextFocusKey =
-            fileTreeFocusControlRef.current?.getNextFocusAfterDelete(
-              entry.path,
-              entry.kind === "directory",
-            ) ?? null;
+          const hadVisibleRow =
+            fileTreeFocusControlRef.current?.hasRow(fileRowKey(entry.path)) ??
+            false;
+          const nextFocusKey = hadVisibleRow
+            ? (fileTreeFocusControlRef.current?.getNextFocusAfterDelete(
+                entry.path,
+                entry.kind === "directory",
+              ) ?? null)
+            : null;
           await fileManagement.handleDeleteEntry(entry);
-          dialogReturnFocusRef.current =
-            nextFocusKey !== null
+          dialogReturnFocusRef.current = hadVisibleRow
+            ? nextFocusKey !== null
               ? { type: "row", key: nextFocusKey }
-              : { type: "fallback" };
+              : { type: "fallback" }
+            : { type: "document" };
         }}
         onCloseAutoFocus={handleDialogCloseAutoFocus}
       />

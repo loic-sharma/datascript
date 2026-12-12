@@ -99,6 +99,7 @@ import { resolveDragMove } from "./tabHelpers.ts";
 import {
   isDataScriptSingleEditorTab,
   isNonDataScriptTab,
+  isNotebookTab,
   type OpenTab,
 } from "./types.ts";
 import type { CellExportHandle } from "./useCellExport.ts";
@@ -928,12 +929,19 @@ export function NotebookCanvas({
       ) {
         pendingFocusFrameCellIdRef.current = null;
         pendingFocusFrameTabIdRef.current = null;
-      } else if (
-        (targetFrameTabId === null || targetFrameTabId === tab.id) &&
-        focusCellFrameNow(targetFrameId)
-      ) {
-        pendingFocusFrameCellIdRef.current = null;
-        pendingFocusFrameTabIdRef.current = null;
+      } else if (targetFrameTabId === null || targetFrameTabId === tab.id) {
+        if (focusCellFrameNow(targetFrameId)) {
+          pendingFocusFrameCellIdRef.current = null;
+          pendingFocusFrameTabIdRef.current = null;
+        } else if (
+          !tab.loading &&
+          (tab.loadError !== null ||
+            !isNotebookTab(tab) ||
+            !tab.cells.some((c) => c.id === targetFrameId))
+        ) {
+          pendingFocusFrameCellIdRef.current = null;
+          pendingFocusFrameTabIdRef.current = null;
+        }
       }
     }
     if (pendingFocusEmptyCanvasRef.current) {

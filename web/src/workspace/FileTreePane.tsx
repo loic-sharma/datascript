@@ -56,6 +56,8 @@ import type { SelectedSource } from "./types.ts";
 import type { OpenFileOptions } from "./useOpenTabs.ts";
 
 export interface FileTreeFocusControl {
+  /** Returns true if a row matching `keyOrPath` is currently visible in the tree. */
+  hasRow(keyOrPath: string): boolean;
   /** Focuses a rendered row by namespaced key (`file:...` / `table:...`) or workspace-relative path. */
   focusRow(keyOrPath: string): boolean;
   /** Focuses the filter box (or empty-state action button) when no tree rows are visible. */
@@ -215,6 +217,10 @@ export function FileTreePane({
   const typeAheadRef = useRef<TypeAheadState>(EMPTY_TYPEAHEAD);
   const menuOpenedDialogRef = useRef(false);
   const menuOpenedByKeyboardRef = useRef(false);
+  const lastKeyboardMenuOpenRef = useRef<{
+    readonly path: string;
+    readonly at: number;
+  } | null>(null);
 
   const canManage =
     workspaceFilesEnabled &&
@@ -295,6 +301,12 @@ export function FileTreePane({
       return;
     }
     onRegisterFocusControl({
+      hasRow: (keyOrPath) =>
+        allRowsRef.current.some(
+          (r) =>
+            r.key === keyOrPath ||
+            (r.kind === "file" && r.entry.path === keyOrPath),
+        ),
       focusRow: focusRowByKey,
       focusFallback: focusEmptyFallback,
       getNextFocusAfterDelete: (deletedPath, isDirectory) =>
@@ -460,6 +472,10 @@ export function FileTreePane({
       case "open-menu":
         menuOpenedDialogRef.current = false;
         menuOpenedByKeyboardRef.current = true;
+        lastKeyboardMenuOpenRef.current = {
+          path: res.action.entry.path,
+          at: Date.now(),
+        };
         setOpenMenuPath(res.action.entry.path);
         break;
       case "escape-tree":
@@ -746,6 +762,18 @@ export function FileTreePane({
                         row.canManage
                           ? (e) => {
                               e.preventDefault();
+                              const recentKeyboardOpen =
+                                lastKeyboardMenuOpenRef.current;
+                              if (
+                                recentKeyboardOpen &&
+                                recentKeyboardOpen.path === entry.path &&
+                                Date.now() - recentKeyboardOpen.at < 250 &&
+                                e.button !== 2
+                              ) {
+                                // Native `contextmenu` emitted immediately after Shift+F10 /
+                                // ContextMenu keydown on some browsers: keep keyboard focus mode.
+                                return;
+                              }
                               menuOpenedDialogRef.current = false;
                               menuOpenedByKeyboardRef.current = false;
                               setOpenMenuPath(entry.path);

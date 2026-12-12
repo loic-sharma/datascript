@@ -154,8 +154,19 @@ export function Tooltip({
         onPointerEnter={
           openOnFocus
             ? undefined
-            : () => {
-                isPointerInsideRef.current = true;
+            : (e) => {
+                if (e.pointerType !== "touch") {
+                  isPointerInsideRef.current = true;
+                }
+              }
+        }
+        onPointerMove={
+          openOnFocus
+            ? undefined
+            : (e) => {
+                if (e.pointerType !== "touch") {
+                  isPointerInsideRef.current = true;
+                }
               }
         }
         onPointerLeave={

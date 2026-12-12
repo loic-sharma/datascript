@@ -209,10 +209,10 @@ export function ShortcutsCheatSheetModal({
             </DialogPrimitive.Close>
           </div>
 
-          {/* Body: two-column layout on desktop */}
+          {/* Body: balanced two-column layout on desktop (Left: Workspace + File Explorer, Right: Execution + Cell Command Mode) */}
           <div className="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="flex flex-col gap-5">
-              {sections.slice(0, 2).map((section) => (
+              {[sections[1]!, sections[3]!].map((section) => (
                 <section key={section.title} className="flex flex-col gap-2">
                   <h3 className="m-0 font-sans text-[11px] font-semibold leading-4 tracking-[0.06em] uppercase text-text-tertiary">
                     {section.title}
@@ -247,7 +247,7 @@ export function ShortcutsCheatSheetModal({
             </div>
 
             <div className="flex flex-col gap-5">
-              {sections.slice(2).map((section) => (
+              {[sections[0]!, sections[2]!].map((section) => (
                 <section key={section.title} className="flex flex-col gap-2">
                   <h3 className="m-0 font-sans text-[11px] font-semibold leading-4 tracking-[0.06em] uppercase text-text-tertiary">
                     {section.title}

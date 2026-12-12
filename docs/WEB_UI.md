@@ -525,8 +525,9 @@ clicking a column header's stats trigger.
     visible parent/child rows without changing folder expansion.
   - **Opening & actions**: `Enter` on any openable file (`.dsnb`, `.ds`, plain text, Markdown, or
     data file) opens or activates its tab and moves focus into the document (first/last-focused cell
-    frame for notebooks, empty canvas for empty notebooks, editor for scripts/writable text/data
-    tabs, rendered card for Markdown tabs, content area for loading/error tabs) unless focus moved
+    frame for notebooks, empty canvas for empty notebooks, editor for scripts, writable text, data,
+    and edit-mode Markdown tabs, document card for read-only text and rendered Markdown tabs,
+    content area for loading/error tabs) unless focus moved
     elsewhere or loading failed. `Space` and mouse click open the file while keeping focus on the
     row. On manageable `.dsnb`/`.ds` files and folders, `F2` renames (returning focus to the
     renamed row), `Delete` (`Cmd+Backspace` on macOS) opens the delete confirmation dialog (moving

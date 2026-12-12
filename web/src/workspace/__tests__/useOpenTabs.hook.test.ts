@@ -2194,4 +2194,58 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       loadingEl.remove();
     }
   });
+
+  it("clears stale pendingFocusEditorIdRef on tab select or non-focusing file open", async () => {
+    const readFile = vi.fn(
+      async (path: string): Promise<FileDocument> => ({
+        kind: "script",
+        path,
+        version: "v1",
+        text: "from 'orders.csv'\n",
+      }),
+    );
+    const runtime = createMockRuntime({ readFile });
+    const { result } = renderHook(() => useTabsWithSnippets(runtime), {
+      reactStrictMode: true,
+    });
+    const scratchpadId = result.current.activeTab.id;
+    const scriptEntry: FileEntry = {
+      name: "adhoc.ds",
+      path: "adhoc.ds",
+      kind: "script",
+      isHidden: false,
+      version: "v1",
+    };
+
+    await act(async () => {
+      result.current.handleOpenFile(scriptEntry, { focusDocument: false });
+      await Promise.resolve();
+    });
+    const scriptEditorId = result.current.activeTab.scriptEditorId;
+
+    // Request focus on the not-yet-mounted script editor, then switch back to Scratchpad.
+    act(() => {
+      result.current.requestEditorFocus(scriptEditorId);
+      result.current.handleSelectTab(scratchpadId);
+    });
+
+    // Later opening the script without focusDocument (Space / click) must NOT focus on mount.
+    act(() => {
+      result.current.handleOpenFile(scriptEntry, { focusDocument: false });
+    });
+    const mockHandle = createMockEditorHandle("from 'orders.csv'\n");
+    act(() => {
+      result.current.handleRegisterEditorHandle(scriptEditorId, mockHandle);
+    });
+    expect(mockHandle.focusMock).not.toHaveBeenCalled();
+
+    // Unregister, arm pendingFocusEditorIdRef again, then cancel via handleOpenFile without focusDocument.
+    act(() => {
+      result.current.handleRegisterEditorHandle(scriptEditorId, null);
+      result.current.requestEditorFocus(scriptEditorId);
+      result.current.handleOpenFile(scriptEntry, { focusDocument: false });
+      result.current.handleRegisterEditorHandle(scriptEditorId, mockHandle);
+    });
+    expect(mockHandle.focusMock).not.toHaveBeenCalled();
+  });
 });

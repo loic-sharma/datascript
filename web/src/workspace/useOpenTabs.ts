@@ -1100,6 +1100,7 @@ export function useOpenTabs({
   const handleSelectTab = useCallback(
     (tabId: string) => {
       pendingFocusOnOpenRef.current = null;
+      pendingFocusEditorIdRef.current = null;
       // Selecting a tab while its close flush is in flight cancels the pending close.
       closingTabIdsRef.current.delete(tabId);
       activateTab(tabId);
@@ -1118,6 +1119,7 @@ export function useOpenTabs({
           ? document.activeElement
           : null;
       pendingFocusOnOpenRef.current = null;
+      pendingFocusEditorIdRef.current = null;
 
       const existing = tabsRef.current.find(
         (t) => getTabDisplayPath(t) === entry.path,
