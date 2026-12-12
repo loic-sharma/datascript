@@ -194,11 +194,6 @@ impl LimitedQueryStream {
         self.batches.row_limit()
     }
 
-    /// Drops the underlying stream immediately to cancel execution.
-    pub fn cancel(&mut self) {
-        self.batches.cancel();
-    }
-
     /// Returns the `DS4060` info diagnostic if this query was truncated at its `row_limit`
     /// (WEB_UI.md §3, D-066).
     pub fn truncation_diagnostic(&self) -> Option<Diagnostic> {
@@ -266,7 +261,6 @@ impl LimitedQueryStream {
             rows: self.batches.rows(),
             truncated: self.batches.is_truncated(),
             render: self.render,
-            statement: self.statement,
             source_count: self.source_count,
             truncation_diagnostic,
             error,
@@ -288,8 +282,6 @@ pub struct ArrowIpcResult {
     pub truncated: bool,
     /// What a final `render` asks frontends to draw; `None` without one.
     pub render: Option<RenderSpec>,
-    /// The query statement this is the result of.
-    pub statement: Span,
     /// Number of distinct [`SourceRef`](datascript_compiler::SourceRef)s scanned by this query.
     pub source_count: usize,
     /// `DS4060` truncation info diagnostic when `truncated` is `true` and no runtime error occurred.

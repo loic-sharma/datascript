@@ -38,11 +38,6 @@ impl Span {
         Span::new(file, offset, offset)
     }
 
-    /// Length in bytes.
-    pub fn len(&self) -> u32 {
-        self.end - self.start
-    }
-
     /// Whether the span covers no bytes.
     pub fn is_empty(&self) -> bool {
         self.start == self.end
@@ -64,10 +59,5 @@ impl Span {
             self.start.min(other.start),
             self.end.max(other.end),
         )
-    }
-
-    /// Whether the two spans share at least one byte. Empty spans never overlap anything.
-    pub fn overlaps(&self, other: &Span) -> bool {
-        self.file == other.file && self.start < other.end && other.start < self.end
     }
 }

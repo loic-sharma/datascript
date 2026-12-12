@@ -545,11 +545,6 @@ impl Plan {
             PlanNode::Union { inputs } => inputs.iter().collect(),
         }
     }
-
-    /// The first input: the only one of most nodes, the left one of a join.
-    pub fn first_input(&self) -> Option<&Plan> {
-        self.inputs().into_iter().next()
-    }
 }
 
 #[cfg(test)]

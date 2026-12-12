@@ -34,7 +34,6 @@ export {
   type NotebookCellOutlineItem,
   type NotebookHeadingOutlineItem,
   type NotebookOutlineItem,
-  type OutlineItemKind,
   type ScriptOutlineItem,
 } from "./notebookOutline.ts";
 export { OutlineView, type OutlineViewProps } from "./OutlineView.tsx";

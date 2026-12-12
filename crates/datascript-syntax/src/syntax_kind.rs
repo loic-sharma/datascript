@@ -303,11 +303,6 @@ impl SyntaxKind {
     pub fn from_raw(raw: u16) -> Option<SyntaxKind> {
         SyntaxKind::ALL.get(usize::from(raw)).copied()
     }
-
-    /// Whether this is a node kind (or `ERROR`, which is both a token and a node kind).
-    pub fn is_node(self) -> bool {
-        self >= SyntaxKind::ERROR
-    }
 }
 
 impl From<SyntaxKind> for u16 {

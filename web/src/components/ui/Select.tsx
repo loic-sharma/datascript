@@ -12,7 +12,6 @@ export type SelectSize = "md" | "sm";
 export type SelectPreviewState = "hover" | "focus" | "active";
 
 export const Select = SelectPrimitive.Root;
-export const SelectGroup = SelectPrimitive.Group;
 export const SelectValue = SelectPrimitive.Value;
 
 export interface SelectTriggerProps
@@ -204,30 +203,3 @@ export const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
     );
   },
 );
-
-export function SelectLabel({
-  children,
-  className,
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <SelectPrimitive.Label
-      className={cn(
-        "px-2 py-1 font-sans text-[11px] font-semibold leading-4 tracking-[0.06em] uppercase text-text-tertiary select-none",
-        className,
-      )}
-    >
-      {children}
-    </SelectPrimitive.Label>
-  );
-}
-
-export function SelectSeparator({ className }: { className?: string }) {
-  return (
-    <SelectPrimitive.Separator
-      className={cn("h-px my-1 -mx-1 bg-border-subtle", className)}
-    />
-  );
-}

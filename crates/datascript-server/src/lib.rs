@@ -224,11 +224,6 @@ impl BoundServer {
         })
     }
 
-    /// The bound local socket address (`127.0.0.1:<port>`).
-    pub fn addr(&self) -> SocketAddr {
-        self.addr
-    }
-
     /// The bound TCP port on `127.0.0.1`.
     pub fn port(&self) -> u16 {
         self.addr.port()
@@ -331,13 +326,6 @@ impl BoundServer {
             .nest("/api", api_routes)
             .fallback(get(assets::asset_handler))
             .with_state(state)
-    }
-
-    /// Serves requests until the listener fails.
-    pub async fn serve(self) -> io::Result<()> {
-        let _watcher = self._watcher;
-        let router = Self::router(self.state);
-        axum::serve(self.listener, router).await
     }
 
     /// Serves requests until `shutdown` resolves, then shuts down gracefully.
