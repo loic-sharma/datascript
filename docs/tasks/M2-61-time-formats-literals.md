@@ -28,14 +28,19 @@ leftovers in time handling.
   lexer does not know the surrounding expression, so a sum of two or more parts is always wrapped
   in parentheses (`ts - timespan(1.02:03:04)` → `ts - (1d + 2h + 3m + 4s)`, not
   `ts - 1d + 2h + …`); a single part needs none (`timespan(00:30:00)` → `30m`). Drop zero parts,
-  with `0s` when every part is zero, and keep a leading `-` on the sum (`-(1h + 30m)`). Unary `-`
-  binds more loosely than a method call, so when a `.` follows a negative literal, wrap it
-  again: `timespan(-01:00).to_string()` → `(-1h).to_string()`. Fractional seconds become
-  `ms`/`us` parts (`timespan(00:00:01.5)` → `(1s + 500ms)`). Short
+  with `0s` when every part is zero. A negative literal is always wrapped, every part negated:
+  `timespan(-01:00)` → `(-1h)`, `timespan(-01:30)` → `(-1h - 30m)`. Unary `-` binds more loosely
+  than a method call, so `-1h.to_string()` would negate the string, and wrapping always keeps
+  the fix inside `literal::timespan` (which sees only the token) with no look-ahead for `.`.
+  Fractional seconds become `ms`/`us` parts (`timespan(00:00:01.5)` → `(1s + 500ms)`). Digits
+  below a microsecond (`timespan(00:00:00.0000005)`) get help, not a fix, as `tick` does: a
+  fix would silently drop them. Short
   forms such as `timespan(90m)` stay. `to_timespan()` keeps reading the .NET format and also reads ISO 8601
   durations (`"PT1H30M"`).
 - **`format_datetime`** takes strftime codes (`%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%f`, `%A`,
-  `%B`, …; list the supported set). A format with no `%` that contains `yyyy`, `MM`, `dd` or `HH`
+  `%B`, …; list the supported set). `%f` is six digits of microseconds, as in DuckDB and
+  Python; `chrono` and DataFusion's `to_char` print nine (nanoseconds), so translate it rather
+  than pass the format through. A format with no `%` that contains `yyyy`, `MM`, `dd` or `HH`
   is `DS4004` whose help gives the strftime equivalent (a machine-applicable fix when every code
   maps). An unknown code is `DS4004`.
 - **`format_timespan`** (M2-51 left it here): add it with strftime-like codes, or decide a smaller

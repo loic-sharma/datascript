@@ -2083,9 +2083,10 @@ Each is ≠ KQL. *(Maintainer, 2026-12-12.)*
   machine-applicable fix to a sum of units in parentheses, `(1d + 2h + 3m + 4s)`, which the
   compiler folds to a constant. The parentheses keep the meaning in any context
   (`ts - timespan(1.02:03:04)`, `timespan(1.02:03:04) * 2`); a single unit needs none
-  (`timespan(00:30:00)` → `30m`, `timespan(00:00:00)` → `0s`, `timespan(-01:00)` → `-1h`;
-  a negative one followed by `.` is wrapped too, `(-1h).to_string()`, as unary `-` binds more
-  loosely than a method call). The
+  (`timespan(00:30:00)` → `30m`, `timespan(00:00:00)` → `0s`). A negative one is always
+  wrapped, `timespan(-01:00)` → `(-1h)`, since unary `-` binds more loosely than a method call
+  (`-1h.to_string()` would negate the string). Digits below a microsecond get help, not a fix,
+  as `tick` does. The
   short forms (`timespan(90m)`) stay. `to_timespan()` keeps reading the .NET format, for data
   exported by .NET systems, and also reads ISO 8601 durations (`"PT1H30M"`).
 - **strftime formats.** `format_datetime` and `format_timespan` take strftime codes (`%Y-%m-%d`),

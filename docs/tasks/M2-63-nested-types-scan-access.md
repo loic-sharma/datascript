@@ -53,7 +53,8 @@ today keep working.
   A helper such as `Type::is_nested_or_dynamic()` keeps them from drifting.
 - **Output.** CLI tables, JSON output, the WASM API and the web grid show nested values (as
   compact JSON text). Writers that cannot write a nested type yet give a clear error.
-- **IDE.** Completion after `s.` on a struct lists its fields (beside the methods), and hover shows
+- **IDE.** If M2-45 (completion after `x.`) has landed, completion after `s.` on a struct lists
+  its fields (beside the methods); otherwise add that to M2-45's "Carried over". Hover shows
   the nested type.
 - **Golden files.** Re-bless the cases that read nested Parquet as `dynamic` and review each change.
 

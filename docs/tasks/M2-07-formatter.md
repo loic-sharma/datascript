@@ -35,6 +35,10 @@ are kept (see "Inside a stage, until M2-48" below).
       and `getschema` is `get-schema`; pipe operators keep hyphens, so keep the rule for
       hyphenated names, add `get-schema` to it, and use the new string-operator names in the
       spacing rules. (How a long method chain wraps is M2-48's.)
+- [ ] (from the DuckDB review, D-085…D-092) If they have landed, format the new syntax with golden
+      cases: the `~` string operators and `has_any` (M2-49), aggregate filters
+      `agg(...) where pred` (M2-06), window calls `f(...) over (...)` (M2-58) and `date(...)`
+      literals (M2-60). Whichever lands after this task formats its own syntax (each says so).
 
 ## Formatting rules
 
@@ -722,9 +726,5 @@ from 'orders.csv' | where amount = 100 | take 5,
 
 `ds fmt` reports the diagnostics, exits non-zero, and leaves the file untouched. Running
 `ds fmt --check` on the same file also reports the syntax diagnostics rather than a formatting diff.
-- [ ] (from the DuckDB review, D-085…D-092) If they have landed, format the new syntax with golden
-      cases: the `~` string operators and `has_any` (M2-49), aggregate filters
-      `agg(...) where pred` (M2-06), window calls `f(...) over (...)` (M2-58) and `date(...)`
-      literals (M2-60). Whichever lands after this task formats its own syntax (each says so).
 
 ## Follow-ups

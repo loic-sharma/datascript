@@ -15,8 +15,8 @@ Part 1 of 3 of [D-091](../DECISIONS.md) (native `list`, `struct` and `map` types
 | [M2-63](M2-63-nested-types-scan-access.md) | Parquet nested columns read as native types (the scan stops converting to `arrow.json`), field access, indexing, `to_dynamic()`/`to_string()`, result formatting, re-blessed golden files |
 | [M2-64](M2-64-nested-types-comparisons-json.md) | Equality, ordering and grouping on nested types, Parquet write-back, JSON inference producing `struct` |
 
-Today `Type` (`crates/datascript-compiler/src/types.rs`) is a flat `Copy` enum used in about 600
-places across 34 files. This task changes its shape so the next two tasks only add behaviour.
+Today `Type` (`crates/datascript-compiler/src/types.rs`) is a flat `Copy` enum used in about 1,000
+places across 47 files. This task changes its shape so the next two tasks only add behaviour.
 
 ## Scope
 - **Representation.** Add `List`, `Struct` and `Map` variants holding their element, field and

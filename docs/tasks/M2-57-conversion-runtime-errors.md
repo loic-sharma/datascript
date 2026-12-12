@@ -44,7 +44,8 @@ time; this task covers values that fail at run time.
 - [ ] Golden `run` cases: each conversion with a bad value (error, with the value and column in the
       message), the same with its `try_` version (null), and null in, null out.
 - [ ] A golden case reading a CSV with one bad value shows the file in the error.
-- [ ] Completion after `price.` on a string offers `to_real` and `try_to_real`.
+- [ ] If M2-45 (completion after `x.`) has landed, completion after `price.` on a string offers
+      `to_real` and `try_to_real`; otherwise add that test to M2-45's "Carried over".
 - [ ] LANGUAGE.md §7, DIAGNOSTICS.md (the new codes) and DECISIONS.md (anything decided beyond
       D-089) are updated in the same change.
 - [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,

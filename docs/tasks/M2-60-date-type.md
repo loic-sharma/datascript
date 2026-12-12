@@ -33,7 +33,10 @@ Integer and float widths were split out on 2026-12-12: they wait for
     as for the other conversions today, and add `to_date`/`try_to_date` to M2-57's "Carried over".
   - The literal in both editor grammars (`editors/vscode/syntaxes/datascript.tmLanguage.json`,
     the web grammar) and in semantic tokens (`semantic_tokens.rs`), as for `datetime(...)` and
-    `timespan(...)`.
+    `timespan(...)`, and a `DATE` arm beside `DATETIME` and `TIMESPAN` in the parser's
+    `dynamic_val` (the tailored `DS0230`).
+  - `dynamic`: decide how a `date` becomes JSON (`to_dynamic()`, `dynamic.rs`, which formats
+    `Date32`/`Date64` as a midnight `datetime` today); `"2026-12-11"` is the natural choice.
   - Arithmetic: `date - date` is a `timespan`. Decide `date + timespan` and `date - timespan`
     together: DuckDB makes
     `date + integer` a date and `date + interval` a timestamp; a rule that depends on whether the
@@ -47,8 +50,9 @@ Integer and float widths were split out on 2026-12-12: they wait for
 - **Charts.** `render` accepts a `date` column wherever it accepts a `datetime` one (LANGUAGE.md
   §6.2: the x-axis of `timechart`, `linechart`, `areachart` and `scatterchart`, and D-073's
   categorical fallback), so a CSV with `yyyy-mm-dd` dates still draws with `render timechart`.
-  Check `RenderSpec` resolution in the compiler, the web charts (`visualizeQuery.ts`), the column
-  profiler (`arrowProfiler.ts`) and the VS Code panel, and update
+  Check `RenderSpec` resolution in the compiler, the web charts (`visualizeQuery.ts`, `chartOptions.ts`
+  and its "does not contain datetime values" message), the grid's formatting (`arrowFormat.ts`),
+  the column profiler (`arrowProfiler.ts`) and the VS Code panel, and update
   the "needs a `datetime` column" messages.
 - **Output.** CLI tables, JSON output, the WASM API and the web grid show dates without a time. If
   `output` (M2-25) has landed, writers keep `date`; otherwise add the round trip to M2-27's

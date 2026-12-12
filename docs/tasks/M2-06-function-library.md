@@ -61,7 +61,8 @@ when it differs.
       in parentheses when the call is not the whole item
       (`count_if(ok) / count()` → `(count() where ok) / count()`). `FOREIGN_NAMES` only maps one
       name to another, so this needs its own fix; reuse `DS1004` if its wording fits. Offer the fix
-      only inside `summarize` and with the right arity (one argument for `count_if`, two for the
+      only in a `summarize` aggregate item (not in `by`, and not inside another filter's
+      predicate) and with the right arity (one argument for `count_if`, two for the
       others), so applying it never leaves another error. Put every one of these names in
       `PREDICATE_FUNCTIONS` (`targeted.rs`) so `count_if(x = 1)` and `avg_if(x, a = 1)` still get
       `DS0110` before the old-name error. Rewrite every `count_if`/`sum_if` in `tests/cases/`,

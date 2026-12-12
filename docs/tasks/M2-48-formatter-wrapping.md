@@ -104,7 +104,7 @@ rule below generalizes that to other single items.
     (keeping any trailing `,` attached to that `else` line before `)`).
   - **Boolean & binary chains (`and` / `or`, arithmetic, comparisons) and parenthesized
     sub-expressions:** In `where` and other expressions (`extend`, `project`, `case`, `iff`,
-    aggregate filters `agg(...) where pred`, etc.), when a chain exceeds 100 columns, break at the **lowest-precedence**
+    `countif`, `sumif`, aggregate filters once M2-06 lands, etc.), when a chain exceeds 100 columns, break at the **lowest-precedence**
     operator first with leading operators: wrap before `or` at +2 indent, keeping each `and` group
     together unless that `and` group itself still exceeds 100 columns — in which case **every**
     wrapped `and` group inside that broken `or` chain (including the **first** `or` branch) wraps
@@ -349,7 +349,7 @@ columns (keeping short `by` keys on the `  by ...` line):
 Before:
 ```ds
 from orders
-| summarize order_count = count(), paid_count = count() where status == "paid", total_revenue = sum(amount), avg_order = avg(amount), p95_order = percentile(amount, 95) by region, country, customer_segment, sales_channel, payment_method, fulfillment_center, day = bin(timestamp, 1d);
+| summarize order_count = count(), paid_count = countif(status == "paid"), total_revenue = sum(amount), avg_order = avg(amount), p95_order = percentile(amount, 95) by region, country, customer_segment, sales_channel, payment_method, fulfillment_center, day = bin(timestamp, 1d);
 
 from orders
 | summarize order_count = count(), total_revenue = sum(amount), avg_order = avg(amount), max_order = max(amount) by region, bin(timestamp, 1d)
@@ -360,7 +360,7 @@ After:
 from orders
 | summarize
     order_count = count(),
-    paid_count = count() where status == "paid",
+    paid_count = countif(status == "paid"),
     total_revenue = sum(amount),
     avg_order = avg(amount),
     p95_order = percentile(amount, 95)
@@ -388,7 +388,7 @@ Aggregates-only `summarize` still indents aggregates at **+4** (+2 under `summar
 Before:
 ```ds
 from orders
-| summarize order_count = count(), paid_count = count() where status == "paid", total_revenue = sum(amount), avg_order = avg(amount);
+| summarize order_count = count(), paid_count = countif(status == "paid"), total_revenue = sum(amount), avg_order = avg(amount);
 
 from orders
 | summarize by region, country, customer_segment, sales_channel, payment_method, fulfillment_center, day = bin(timestamp, 1d)
@@ -399,7 +399,7 @@ After:
 from orders
 | summarize
     order_count = count(),
-    paid_count = count() where status == "paid",
+    paid_count = countif(status == "paid"),
     total_revenue = sum(amount),
     avg_order = avg(amount);
 
