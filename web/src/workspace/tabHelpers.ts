@@ -46,7 +46,10 @@ export function createScratchpadTab(): OpenTab {
  * Creates a temporary, unsaved data file tab (M4-28) pre-populated with a single
  * workspace-root-relative DataScript query (`from '<rel>'`). Never saved to disk.
  */
-export function createDataFileTab(entry: FileEntry): OpenTab {
+export function createDataFileTab(
+  entry: FileEntry,
+  options?: { readonly largeDataWarningBytes?: number },
+): OpenTab {
   return {
     id: nextClientId("tab"),
     kind: "data",
@@ -55,6 +58,9 @@ export function createDataFileTab(entry: FileEntry): OpenTab {
     title: entry.name || basenamePosix(entry.path),
     loading: false,
     loadError: null,
+    ...(options?.largeDataWarningBytes !== undefined
+      ? { largeDataWarningBytes: options.largeDataWarningBytes }
+      : {}),
     cells: [],
     scriptText: formatDataFileSnippet(null, entry.path),
     scriptEditorId: nextClientId("data"),

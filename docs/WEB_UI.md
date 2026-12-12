@@ -593,6 +593,23 @@ clicking a column header's stats trigger.
     or Unix executable files) omit the pencil button, ignore clicks to edit, show the same quiet
     read-only note, and never queue saves. Binary `422` refusals show the error message without
     opening a tab.
+- **Large file safeguards (`M4-29`)**:
+  Opening large files from the File Explorer or Quick Open uses `sizeBytes` returned by
+  `GET /api/files` to guard before fetching or auto-running, backed by HTTP `413` handling when a
+  file grows on disk after listing. Thresholds were measured in headless Chromium (1440×900)
+  against `ds ui` using wall-clock open latency, `PerformanceObserver` long-task durations, and a
+  10 ms main-thread timer probe:
+
+  | File category | Threshold | Behavior above threshold | Measured basis |
+  |---|---|---|---|
+  | Any editable file (`text`, `markdown`, `.ds`, `.dsnb`, unprobed `other`) | **16 MiB** (`MAX_EDITABLE_FILE_BYTES`) | Refused pre-fetch and on HTTP `413` (`payload_too_large`) with a clear in-tab message (**Check again** / **Close tab**) and **no editor** | Matches `datascript-server`'s hard `413` limit |
+  | Plain text, `.ds`, `.dsnb`, unprobed non-Markdown `other` | **2 MiB** (`LARGE_TEXT_WARNING_BYTES`) | In-tab warning before calling `GET /api/file` with **Open read-only**, **Open for editing** (or **Open anyway** for `.ds`/`.dsnb`), and **Cancel** | Up to 2 MiB: open 148–266 ms, auto-save block < 36 ms; at 4 MiB auto-save `JSON.stringify` crosses 50 ms (59–80 ms), reaching 144–246 ms at 8–15 MiB |
+  | Markdown (`.md`, including unprobed `.md`) | **256 KiB** (`LARGE_MARKDOWN_WARNING_BYTES`) | In-tab warning before calling `GET /api/file` with **Open as plain text** (read-only CodeMirror, skips Markdown rendering & Outline), **Open rendered**, and **Cancel** | `marked` + `DOMPurify` + DOM mount (+ Outline `marked.lexer`) stays ~170–270 ms at 256 KiB, but freezes 340–520 ms at 512 KiB, 0.65–1.0 s at 1 MiB, and 1.3–2.1 s at 2 MiB; raw CodeMirror stays < 120 ms (0 ms long-task) |
+  | Temporary data file tabs (`M4-28`) | **50 MiB** (`LARGE_DATA_AUTORUN_BYTES`) | Opens the temporary tab and loads **Source Schema** immediately, but skips automatic `from '<rel>'` execution on open and shows a warning banner with **Preview 100 rows** (`| take 100`) and **Run query** | Narrow 150 MiB CSVs stay < 200 ms under D-066's 10,000-row cap, but wide files (600 cols = 50.6 MiB) and large-cell files (10 cols × 1–2 KiB = 96–192 MiB) take 2.5–5.7 s and block 137–466 ms decoding 10,000 rows |
+  | Result Profiler (`ResultProfilerView`) | **1,000,000 cells** (`columns × rows`, `WIDE_RESULT_PROFILE_CELLS`) | Shows an opt-in **Profile anyway** banner instead of synchronously profiling every column on open | 300 cols × 10,000 rows blocks the main thread for 1.4 s; 600 cols × 10,000 rows blocks for 3.0 s |
+
+  Tabs opened via the large-file **Open read-only** or **Open as plain text** action attach no save
+  queue and skip automatic background re-fetches on external disk writes (`workspaceChanged`).
 - **Cell list & reordering**:
   - Every cell has a quiet left gutter drag handle supporting pointer drag-and-drop reordering and
     `ArrowUp`/`ArrowDown` keyboard reordering when the handle is focused, plus **Move cell up**,

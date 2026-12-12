@@ -439,3 +439,68 @@ describe("buildWorkspaceCommands — Focus File Explorer (M4-36)", () => {
     expect(onFocusFileExplorer).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("buildWorkspaceCommands — largeFileGate (M4-29)", () => {
+  it("disables save, run, cell-insert, and cell-paste commands while a notebook or script tab is gated", () => {
+    const base = makeInput();
+    const gatedNotebook: OpenTab = {
+      ...base.activeTab,
+      cells: [],
+      activeCellId: null,
+      largeFileGate: {
+        kind: "confirm_open",
+        fileKind: "notebook",
+        sizeBytes: 3 * 1024 * 1024,
+        thresholdBytes: 2 * 1024 * 1024,
+      },
+    };
+    const nbCmds = new Map(
+      buildWorkspaceCommands({
+        ...base,
+        activeTab: gatedNotebook,
+        tabs: [gatedNotebook],
+        activeCell: null,
+        activeCellIndex: -1,
+        hasCellClipboard: true,
+      }).map((c) => [c.id, c]),
+    );
+
+    expect(nbCmds.get("file.save")?.disabled).toBe(true);
+    expect(nbCmds.get("run.cell-or-script")?.disabled).toBe(true);
+    expect(nbCmds.get("run.statement-at-cursor")?.disabled).toBe(true);
+    expect(nbCmds.get("run.all")?.disabled).toBe(true);
+    expect(nbCmds.get("cell.insert-ds-above")?.disabled).toBe(true);
+    expect(nbCmds.get("cell.insert-ds-below")?.disabled).toBe(true);
+    expect(nbCmds.get("cell.insert-md-above")?.disabled).toBe(true);
+    expect(nbCmds.get("cell.insert-md-below")?.disabled).toBe(true);
+    expect(nbCmds.get("cell.paste")?.disabled).toBe(true);
+
+    const tooLargeScript: OpenTab = {
+      ...base.activeTab,
+      kind: "script",
+      path: "huge.ds",
+      title: "huge.ds",
+      cells: [],
+      activeCellId: null,
+      largeFileGate: {
+        kind: "too_large",
+        sizeBytes: 18 * 1024 * 1024,
+        maxBytes: 16 * 1024 * 1024,
+      },
+    };
+    const scriptCmds = new Map(
+      buildWorkspaceCommands({
+        ...base,
+        activeTab: tooLargeScript,
+        tabs: [tooLargeScript],
+        activeCell: null,
+        activeCellIndex: -1,
+      }).map((c) => [c.id, c]),
+    );
+
+    expect(scriptCmds.get("file.save")?.disabled).toBe(true);
+    expect(scriptCmds.get("run.cell-or-script")?.disabled).toBe(true);
+    expect(scriptCmds.get("run.statement-at-cursor")?.disabled).toBe(true);
+    expect(scriptCmds.get("run.all")?.disabled).toBe(true);
+  });
+});

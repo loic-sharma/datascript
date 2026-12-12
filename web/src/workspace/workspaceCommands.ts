@@ -133,7 +133,10 @@ export function buildWorkspaceCommands(
     activeTab.kind === "notebook" || activeTab.kind === "scratchpad";
   const isNonDsTab = isNonDataScriptTab(activeTab);
   const isDataTab = activeTab.kind === "data";
-  const docReady = !activeTab.loading && activeTab.loadError === null;
+  const docReady =
+    !activeTab.loading &&
+    activeTab.loadError === null &&
+    !activeTab.largeFileGate;
   const isSavedFile = activeTab.path !== null;
   const isManageableActiveKind =
     activeTab.kind === "notebook" || activeTab.kind === "script";

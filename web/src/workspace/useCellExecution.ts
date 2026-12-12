@@ -372,7 +372,8 @@ export function useCellExecution({
       if (
         !isDataScriptSingleEditorTab(tab) ||
         tab.loading ||
-        tab.loadError !== null
+        tab.loadError !== null ||
+        tab.largeFileGate
       ) {
         continue;
       }
@@ -479,7 +480,8 @@ export function useCellExecution({
         (tab.kind !== "notebook" && tab.kind !== "script") ||
         tab.path === null ||
         tab.loading ||
-        tab.loadError !== null
+        tab.loadError !== null ||
+        tab.largeFileGate
       ) {
         continue;
       }
@@ -907,7 +909,8 @@ export function useCellExecution({
         isDataScriptSingleEditorTab(tab) ||
         isNonDataScriptTab(tab) ||
         tab.loading ||
-        tab.loadError
+        tab.loadError ||
+        tab.largeFileGate
       ) {
         return false;
       }
@@ -986,7 +989,8 @@ export function useCellExecution({
         !tab ||
         !isDataScriptSingleEditorTab(tab) ||
         tab.loading ||
-        tab.loadError
+        tab.loadError ||
+        tab.largeFileGate
       ) {
         return false;
       }
@@ -1043,7 +1047,8 @@ export function useCellExecution({
         !tab ||
         isNonDataScriptTab(tab) ||
         tab.loading ||
-        tab.loadError
+        tab.loadError ||
+        tab.largeFileGate
       ) {
         return false;
       }
@@ -1121,7 +1126,8 @@ export function useCellExecution({
         isDataScriptSingleEditorTab(tab) ||
         isNonDataScriptTab(tab) ||
         tab.loading ||
-        tab.loadError
+        tab.loadError ||
+        tab.largeFileGate
       ) {
         return;
       }
@@ -1172,7 +1178,8 @@ export function useCellExecution({
         !tab ||
         isNonDataScriptTab(tab) ||
         tab.loading ||
-        tab.loadError
+        tab.loadError ||
+        tab.largeFileGate
       ) {
         return;
       }

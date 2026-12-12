@@ -16,6 +16,7 @@ import {
   ListEnd,
   Lock,
   MoreHorizontal,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -73,10 +74,16 @@ import type {
   CellSuggestion,
   CellUtf16Span,
   FileEntry,
-  ReadOnlyReason,
   RenderKind,
   RunMode,
 } from "../runtime/types.ts";
+import {
+  formatBinaryBytes,
+  formatBinaryLimit,
+  type ConfirmLargeFileOptions,
+  type LargeFileGate,
+  type TabReadOnlyReason,
+} from "./largeFileGuard.ts";
 import {
   CodeMirrorEditor,
   type CodeMirrorHandle,
@@ -114,14 +121,293 @@ import {
 const EMPTY_CELL_DIAGNOSTICS: readonly CellDiagnostic[] = [];
 const EMPTY_OUTPUTS_BY_CELL: Readonly<Record<string, CellRunOutput>> = {};
 
-function formatReadOnlyNote(reason?: ReadOnlyReason): string {
+function formatReadOnlyNote(reason?: TabReadOnlyReason): string {
   if (reason === "executable") {
     return "Executable files cannot be edited in the web UI.";
   }
   if (reason === "hiddenPath") {
     return "Files under hidden or system paths cannot be edited in the web UI.";
   }
+  if (reason === "largeFile") {
+    return "Opened read-only to avoid auto-save slowdowns on large files.";
+  }
+  if (reason === "largeMarkdown") {
+    return "Opened as read-only plain text to avoid Markdown rendering slowdowns.";
+  }
   return "This file cannot be edited in the web UI.";
+}
+
+function LargeFileGateCard({
+  tab,
+  gate,
+  onConfirmOpen,
+  onRecheck,
+  onClose,
+}: {
+  tab: OpenTab;
+  gate: LargeFileGate;
+  onConfirmOpen?: (options?: ConfirmLargeFileOptions) => void;
+  onRecheck?: () => void;
+  onClose?: () => void;
+}) {
+  const displayPath = tab.path ?? tab.title;
+  const iconKind =
+    tab.kind === "markdown"
+      ? "markdown"
+      : tab.kind === "script"
+        ? "script"
+        : tab.kind === "notebook"
+          ? "notebook"
+          : "text";
+
+  if (gate.kind === "too_large") {
+    const limitLabel = formatBinaryLimit(gate.maxBytes);
+    const sizeLabel =
+      gate.sizeBytes !== undefined ? formatBinaryBytes(gate.sizeBytes) : "";
+
+    return (
+      <div
+        data-testid="large-file-too-large"
+        role="alert"
+        className="max-w-[560px] mx-auto mt-10 rounded-md border border-border-default bg-surface-raised overflow-hidden relative"
+      >
+        <span
+          aria-hidden="true"
+          className="absolute left-0 top-0 bottom-0 w-[3px] bg-error"
+        />
+        <div className="p-5 pl-6">
+          <div className="flex items-center gap-2">
+            <Icon icon={CircleAlert} size={16} className="text-error shrink-0" />
+            <h2 className="m-0 font-sans text-[15px] font-semibold leading-5 text-text-primary">
+              File too large to open
+            </h2>
+          </div>
+
+          <div
+            data-testid="large-file-meta"
+            className="mt-2 flex items-center gap-2 min-w-0 font-mono text-[12px] leading-4 text-text-tertiary tabular-nums"
+          >
+            <FileIcon kind={iconKind} className="text-text-tertiary shrink-0" />
+            <Tooltip content={displayPath} side="top">
+              <span
+                tabIndex={0}
+                className="truncate text-text-secondary rounded-sm focus-visible:outline-none focus-visible:shadow-[0_0_0_2px_var(--accent)]"
+              >
+                {displayPath}
+              </span>
+            </Tooltip>
+            {sizeLabel && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="shrink-0">{sizeLabel}</span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
+            <span className="shrink-0">{limitLabel} limit</span>
+          </div>
+
+          <p className="mt-3 mb-0 font-sans text-[13px] leading-5 text-text-secondary">
+            Files larger than{" "}
+            <span className="tabular-nums font-medium text-text-primary">
+              {limitLabel}
+            </span>{" "}
+            cannot be opened in the web editor to keep the workspace responsive.
+          </p>
+          <p className="mt-2 mb-0 font-sans text-[12px] leading-4 text-text-tertiary">
+            Open this file in an external editor, or trim it below {limitLabel}{" "}
+            and check again.
+          </p>
+        </div>
+
+        <div className="px-5 py-3 pl-6 border-t border-border-subtle bg-surface-sunken flex items-center justify-end gap-2 flex-wrap">
+          {onRecheck && (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="large-file-recheck-button"
+              leadingIcon={<Icon icon={RefreshCw} size={12} />}
+              onClick={onRecheck}
+            >
+              Check again
+            </Button>
+          )}
+          {onClose &&
+            (tab.pinned ? (
+              <Tooltip content="Unpin tab to close" side="top">
+                <span className="inline-flex">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled
+                    data-testid="large-file-close-button"
+                  >
+                    Close tab
+                  </Button>
+                </span>
+              </Tooltip>
+            ) : (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="large-file-close-button"
+                onClick={onClose}
+              >
+                Close tab
+              </Button>
+            ))}
+        </div>
+      </div>
+    );
+  }
+
+  const thresholdLabel = formatBinaryLimit(gate.thresholdBytes);
+  const sizeLabel = formatBinaryBytes(gate.sizeBytes);
+  const title =
+    gate.fileKind === "markdown"
+      ? "Large Markdown file"
+      : gate.fileKind === "text"
+        ? "Large text file"
+        : gate.fileKind === "script"
+          ? "Large DataScript file"
+          : "Large notebook file";
+
+  const description =
+    gate.fileKind === "markdown"
+      ? `Rendering Markdown files larger than ${thresholdLabel} can briefly freeze the tab. Opening as read-only plain text stays fast and skips Markdown rendering.`
+      : gate.fileKind === "text"
+        ? `Editing text files larger than ${thresholdLabel} can slow down auto-save. Opening read-only skips auto-save while keeping scrolling and copy fast.`
+        : `Opening files larger than ${thresholdLabel} can slow down syntax highlighting and live checking.`;
+
+  return (
+    <div
+      data-testid="large-file-warning"
+      data-file-kind={gate.fileKind}
+      role="alert"
+      className="max-w-[560px] mx-auto mt-10 rounded-md border border-border-default bg-surface-raised overflow-hidden relative"
+    >
+      <span
+        aria-hidden="true"
+        className="absolute left-0 top-0 bottom-0 w-[3px] bg-warning"
+      />
+      <div className="p-5 pl-6">
+        <div className="flex items-center gap-2">
+          <Icon
+            icon={AlertTriangle}
+            size={16}
+            className="text-warning shrink-0"
+          />
+          <h2 className="m-0 font-sans text-[15px] font-semibold leading-5 text-text-primary">
+            {title}
+          </h2>
+        </div>
+
+        <div
+          data-testid="large-file-meta"
+          className="mt-2 flex items-center gap-2 min-w-0 font-mono text-[12px] leading-4 text-text-tertiary tabular-nums"
+        >
+          <FileIcon kind={iconKind} className="text-text-tertiary shrink-0" />
+          <Tooltip content={displayPath} side="top">
+            <span
+              tabIndex={0}
+              className="truncate text-text-secondary rounded-sm focus-visible:outline-none focus-visible:shadow-[0_0_0_2px_var(--accent)]"
+            >
+              {displayPath}
+            </span>
+          </Tooltip>
+          <span aria-hidden="true">·</span>
+          <span className="shrink-0">{sizeLabel}</span>
+          <span aria-hidden="true">·</span>
+          <span className="shrink-0">&gt; {thresholdLabel}</span>
+        </div>
+
+        <p className="mt-3 mb-0 font-sans text-[13px] leading-5 text-text-secondary">
+          {description}
+        </p>
+      </div>
+
+      <div className="px-5 py-3 pl-6 border-t border-border-subtle bg-surface-sunken flex items-center justify-end gap-2 flex-wrap">
+        {onClose &&
+          (tab.pinned ? (
+            <Tooltip content="Unpin tab to close" side="top">
+              <span className="inline-flex">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled
+                  data-testid="large-file-cancel-button"
+                >
+                  Cancel
+                </Button>
+              </span>
+            </Tooltip>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="large-file-cancel-button"
+              onClick={onClose}
+            >
+              Cancel
+            </Button>
+          ))}
+        {gate.fileKind === "markdown" ? (
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="large-file-open-rendered-button"
+              onClick={() =>
+                onConfirmOpen?.({ asPlainText: false, readOnly: false })
+              }
+            >
+              Open rendered
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="large-file-open-plaintext-button"
+              leadingIcon={<Icon icon={Eye} size={12} />}
+              onClick={() =>
+                onConfirmOpen?.({ asPlainText: true, readOnly: true })
+              }
+            >
+              Open as plain text
+            </Button>
+          </>
+        ) : gate.fileKind === "text" ? (
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="large-file-open-edit-button"
+              leadingIcon={<Icon icon={Pencil} size={12} />}
+              onClick={() => onConfirmOpen?.({ readOnly: false })}
+            >
+              Open for editing
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="large-file-open-readonly-button"
+              leadingIcon={<Icon icon={Eye} size={12} />}
+              onClick={() => onConfirmOpen?.({ readOnly: true })}
+            >
+              Open read-only
+            </Button>
+          </>
+        ) : (
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="large-file-open-anyway-button"
+            onClick={() => onConfirmOpen?.({})}
+          >
+            Open anyway
+          </Button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function diagnosticIdentityKey(d: CellDiagnostic): string {
@@ -449,6 +735,14 @@ export interface NotebookCanvasProps {
   onRetrySave: (tabId: string) => void;
   onRetryLoad: (tabId: string) => void;
   onRetryCheck?: (tabId: string) => void;
+  onConfirmOpenLargeFile?: (
+    tabId: string,
+    options?: ConfirmLargeFileOptions,
+  ) => void;
+  onRecheckTooLargeFile?: (tabId: string) => void;
+  onCloseTab?: (tabId: string) => void;
+  onPreviewLargeDataFile?: (tabId: string) => void;
+  onRunLargeDataFile?: (tabId: string) => void;
   /** Optional factory providing completion, hover, and signature help for DataScript editors (M4-33). */
   getIdeProvider?: (
     tabId: string,
@@ -641,6 +935,11 @@ export function NotebookCanvas({
   onRetrySave,
   onRetryLoad,
   onRetryCheck,
+  onConfirmOpenLargeFile,
+  onRecheckTooLargeFile,
+  onCloseTab,
+  onPreviewLargeDataFile,
+  onRunLargeDataFile,
   getIdeProvider,
 }: NotebookCanvasProps) {
   const runCellKeys = useMemo(() => formatShortcutKeys("↵", { mod: true }), []);
@@ -1424,7 +1723,7 @@ export function NotebookCanvas({
             </div>
           )}
 
-          {/* File load states */}
+          {/* File load & large-file guard states */}
           {tab.loading ? (
             <div
               ref={loadingContainerRef}
@@ -1434,6 +1733,16 @@ export function NotebookCanvas({
             >
               Loading {tab.title}…
             </div>
+          ) : tab.largeFileGate ? (
+            <LargeFileGateCard
+              tab={tab}
+              gate={tab.largeFileGate}
+              onConfirmOpen={(options) =>
+                onConfirmOpenLargeFile?.(tab.id, options)
+              }
+              onRecheck={() => onRecheckTooLargeFile?.(tab.id)}
+              onClose={() => onCloseTab?.(tab.id)}
+            />
           ) : tab.loadError ? (
             <div
               ref={loadErrorContainerRef}
@@ -1644,10 +1953,52 @@ export function NotebookCanvas({
               );
 
               return (
-                <div
-                  data-testid={
-                    isDataTab ? "data-editor-card" : "script-editor-card"
-                  }
+                <>
+                  {isDataTab && tab.largeDataWarningBytes !== undefined && (
+                    <div
+                      data-testid="large-data-warning-banner"
+                      className="mb-4"
+                    >
+                      <Banner
+                        severity="warning"
+                        title={
+                          <>
+                            Large data file (
+                            <span className="font-mono tabular-nums">
+                              {formatBytes(tab.largeDataWarningBytes)}
+                            </span>
+                            ).
+                          </>
+                        }
+                        description="Auto-run was skipped to avoid stalling the tab on wide or large rows."
+                        actions={
+                          <>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              data-testid="large-data-preview-button"
+                              leadingIcon={<Icon icon={Play} size={12} />}
+                              onClick={() => onPreviewLargeDataFile?.(tab.id)}
+                            >
+                              Preview 100 rows
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              data-testid="large-data-run-button"
+                              onClick={() => onRunLargeDataFile?.(tab.id)}
+                            >
+                              Run query
+                            </Button>
+                          </>
+                        }
+                      />
+                    </div>
+                  )}
+                  <div
+                    data-testid={
+                      isDataTab ? "data-editor-card" : "script-editor-card"
+                    }
                   className={cn(
                     "relative rounded-md border bg-surface-raised overflow-hidden transition-[border-color] duration-100 ease-ds",
                     scriptDiagCounts.errors > 0
@@ -1957,7 +2308,8 @@ export function NotebookCanvas({
                       onFullscreenChange={onGridFullscreenChange}
                     />
                   )}
-                </div>
+                  </div>
+                </>
               );
             })()
           ) : (

@@ -402,7 +402,7 @@ export function useInspectorState({
   const handleRunAllWithInspector = useCallback(
     (tabId: string) => {
       const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (!tab || isNonDataScriptTab(tab)) {
+      if (!tab || isNonDataScriptTab(tab) || Boolean(tab.largeFileGate)) {
         return;
       }
       setFocusedProfileColumn(null);

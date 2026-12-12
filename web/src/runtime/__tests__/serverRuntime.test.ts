@@ -245,6 +245,12 @@ describe("ServerRuntime — HTTP and transport error mapping", () => {
         "file `sales.dsnb` has changed on disk since version `v1:1:abc`",
     },
     {
+      status: 413,
+      expectedKind: "payload_too_large",
+      serverMessage:
+        "file `huge.log` exceeds the 16 MiB editable file size limit",
+    },
+    {
       status: 428,
       expectedKind: "precondition_required",
       serverMessage:

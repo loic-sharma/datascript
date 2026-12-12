@@ -48,6 +48,7 @@ function useTabsWithSnippets(
     saveQueues: tabsState.saveQueues,
     requestEditorFocus: tabsState.requestEditorFocus,
     handleCellChange: tabsState.handleCellChange,
+    handleScriptChange: tabsState.handleScriptChange,
   });
   return { ...tabsState, ...snippets };
 }
@@ -2247,5 +2248,870 @@ describe("useOpenTabs + useSaveQueues + useSnippetInsertion (renderHook)", () =>
       result.current.handleRegisterEditorHandle(scriptEditorId, mockHandle);
     });
     expect(mockHandle.focusMock).not.toHaveBeenCalled();
+  });
+
+  it("guards large text (>2 MiB), Markdown (>256 KiB), >16 MiB / 413, and large data (>50 MiB) files before fetching or auto-running (M4-29)", async () => {
+    const readFile = vi.fn(async (filePath: string): Promise<FileDocument> => {
+      if (filePath === "grew-past-cap.txt") {
+        throw new RuntimeError(
+          "payload_too_large",
+          "file `grew-past-cap.txt` exceeds the 16 MiB editable file size limit",
+          { status: 413 },
+        );
+      }
+      if (filePath === "big.log") {
+        return {
+          path: "big.log",
+          kind: "text",
+          version: "v-log",
+          text: "log line 1\n",
+        };
+      }
+      if (filePath === "large.md") {
+        return {
+          path: "large.md",
+          kind: "markdown",
+          version: "v-md",
+          text: "# Big doc\n",
+        };
+      }
+      throw new Error(`Unexpected readFile(${filePath})`);
+    });
+    const runtime = createMockRuntime({ readFile });
+    const showToast = vi.fn();
+    const onDataTabOpened = vi.fn();
+
+    const { result } = renderHook(
+      () => useOpenTabs({ runtime, showToast, onDataTabOpened }),
+      { reactStrictMode: true },
+    );
+
+    // 1. Text file > 2 MiB warns before calling `readFile`, then opens read-only when confirmed.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "big.log",
+        path: "big.log",
+        kind: "text",
+        sizeBytes: 3 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    expect(readFile).not.toHaveBeenCalled();
+    expect(result.current.activeTab.largeFileGate).toEqual({
+      kind: "confirm_open",
+      fileKind: "text",
+      sizeBytes: 3 * 1024 * 1024,
+      thresholdBytes: 2 * 1024 * 1024,
+    });
+
+    const logTabId = result.current.activeTab.id;
+    await act(async () => {
+      result.current.handleConfirmOpenLargeFile(logTabId, { readOnly: true });
+      await Promise.resolve();
+    });
+    expect(readFile).toHaveBeenCalledWith("big.log");
+    expect(result.current.activeTab.largeFileGate).toBeNull();
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("largeFile");
+    expect(result.current.saveQueues.has(logTabId)).toBe(false);
+
+    // 2. Markdown file > 256 KiB warns before calling `readFile`, and "Open as plain text" opens read-only text.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "large.md",
+        path: "large.md",
+        kind: "markdown",
+        sizeBytes: 400 * 1024,
+        isHidden: false,
+      });
+    });
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(result.current.activeTab.largeFileGate).toEqual({
+      kind: "confirm_open",
+      fileKind: "markdown",
+      sizeBytes: 400 * 1024,
+      thresholdBytes: 256 * 1024,
+    });
+
+    const mdTabId = result.current.activeTab.id;
+    await act(async () => {
+      result.current.handleConfirmOpenLargeFile(mdTabId, {
+        asPlainText: true,
+        readOnly: true,
+      });
+      await Promise.resolve();
+    });
+    expect(readFile).toHaveBeenCalledWith("large.md");
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("largeMarkdown");
+
+    // 3. File > 16 MiB shows `too_large` pre-fetch without calling `readFile` and closes without prompting.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "giant.txt",
+        path: "giant.txt",
+        kind: "text",
+        sizeBytes: 17 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(result.current.activeTab.largeFileGate).toEqual({
+      kind: "too_large",
+      sizeBytes: 17 * 1024 * 1024,
+      maxBytes: 16 * 1024 * 1024,
+    });
+    const giantTabId = result.current.activeTab.id;
+    await act(async () => {
+      await result.current.handleCloseTab(giantTabId);
+    });
+    expect(result.current.pendingDiscardTab).toBeNull();
+    expect(result.current.tabs.some((t) => t.id === giantTabId)).toBe(false);
+
+    // 4. Stale listing (`sizeBytes: 100`) that returns HTTP 413 transitions cleanly into `too_large`
+    // without carrying over the stale `sizeBytes: 100` or showing a generic toast.
+    await act(async () => {
+      result.current.handleOpenFile({
+        name: "grew-past-cap.txt",
+        path: "grew-past-cap.txt",
+        kind: "text",
+        sizeBytes: 100,
+        isHidden: false,
+      });
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.path).toBe("grew-past-cap.txt");
+    expect(result.current.activeTab.largeFileGate).toEqual({
+      kind: "too_large",
+      maxBytes: 16 * 1024 * 1024,
+      serverMessage:
+        "file `grew-past-cap.txt` exceeds the 16 MiB editable file size limit",
+    });
+    expect(showToast).not.toHaveBeenCalled();
+
+    // 5. Data file > 50 MiB opens temporary tab with `largeDataWarningBytes` and skips auto-run.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "huge.csv",
+        path: "huge.csv",
+        kind: "data",
+        sizeBytes: 60 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    expect(onDataTabOpened).not.toHaveBeenCalled();
+    expect(result.current.activeTab.kind).toBe("data");
+    expect(result.current.activeTab.largeDataWarningBytes).toBe(
+      60 * 1024 * 1024,
+    );
+
+    const dataTabId = result.current.activeTab.id;
+    act(() => {
+      result.current.handleDismissLargeDataWarning(dataTabId);
+    });
+    expect(result.current.activeTab.largeDataWarningBytes).toBeUndefined();
+  });
+
+  it("guards syncReadOnlyTabFromDisk, renames, cell mutations, and snippet insertion on gated and large read-only tabs (M4-29)", async () => {
+    const readFile = vi.fn(async (filePath: string): Promise<FileDocument> => {
+      if (filePath === "docs/large.md") {
+        return {
+          path: "docs/large.md",
+          kind: "markdown",
+          version: "v-md",
+          text: "# Large markdown\n",
+          readOnly: false,
+        };
+      }
+      return {
+        path: filePath,
+        kind: "text",
+        version: "v-txt",
+        text: "text\n",
+        readOnly: false,
+      };
+    });
+    const runtime = createMockRuntime({ readFile });
+    const showToast = vi.fn();
+
+    const { result } = renderHook(
+      () => useTabsWithSnippets(runtime, showToast),
+      { reactStrictMode: true },
+    );
+
+    // Populate the cell clipboard from the initial scratchpad so paste can be tested on a gated notebook.
+    const scratchpadId = result.current.activeTab.id;
+    const scratchCellId = result.current.activeTab.cells[0]!.id;
+    act(() => {
+      result.current.handleCellChange(scratchpadId, scratchCellId, "1 + 1");
+      result.current.handleCopyCell(scratchpadId, scratchCellId);
+    });
+
+    // 1. Gated `.dsnb` tab (`confirm_open`): cell edits, add/paste cell, and snippet insertion are no-ops.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "big.dsnb",
+        path: "big.dsnb",
+        kind: "notebook",
+        sizeBytes: 3 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const gatedNbId = result.current.activeTab.id;
+    expect(result.current.activeTab.largeFileGate?.kind).toBe("confirm_open");
+
+    act(() => {
+      expect(result.current.handleAddCell(gatedNbId, "datascript")).toBeNull();
+      expect(result.current.handlePasteCell(gatedNbId)).toBeNull();
+      result.current.handleInsertHostTable("orders");
+      result.current.handlePreviewSelectedSource({
+        kind: "table",
+        name: "orders",
+      });
+    });
+    const gatedNb = result.current.tabs.find((t) => t.id === gatedNbId)!;
+    expect(gatedNb.cells).toEqual([]);
+    expect(gatedNb.largeFileGate?.kind).toBe("confirm_open");
+    expect(readFile).not.toHaveBeenCalled();
+
+    // 2. Gated `.ds` tab (`confirm_open`): snippet insertion / runSourceQuery do not mutate `scriptText`,
+    // and kind-changing rename (`big.ds` -> `big.dsnb`) updates kind + gate in place without fetching.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "big.ds",
+        path: "big.ds",
+        kind: "script",
+        sizeBytes: 3 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const gatedScriptId = result.current.activeTab.id;
+    act(() => {
+      result.current.handleInsertHostTable("orders");
+      result.current.handlePreviewSelectedSource({
+        kind: "table",
+        name: "orders",
+      });
+    });
+    expect(
+      result.current.tabs.find((t) => t.id === gatedScriptId)!.scriptText,
+    ).toBe("");
+
+    act(() => {
+      result.current.retargetTabsForRename("big.ds", {
+        name: "big-renamed.dsnb",
+        path: "big-renamed.dsnb",
+        kind: "notebook",
+        isHidden: false,
+      });
+    });
+    const renamedScript = result.current.tabs.find(
+      (t) => t.id === gatedScriptId,
+    )!;
+    expect(renamedScript.kind).toBe("notebook");
+    expect(renamedScript.path).toBe("big-renamed.dsnb");
+    expect(renamedScript.title).toBe("big-renamed.dsnb");
+    expect(renamedScript.largeFileGate).toEqual({
+      kind: "confirm_open",
+      fileKind: "notebook",
+      sizeBytes: 3 * 1024 * 1024,
+      thresholdBytes: 2 * 1024 * 1024,
+    });
+    expect(readFile).not.toHaveBeenCalled();
+
+    // 3. `too_large` `.ds` -> `.dsnb` rename preserves `too_large` gate and `sizeBytes` without fetching.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "huge.ds",
+        path: "huge.ds",
+        kind: "script",
+        sizeBytes: 18 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const tooLargeId = result.current.activeTab.id;
+    act(() => {
+      result.current.retargetTabsForRename("huge.ds", {
+        name: "huge.dsnb",
+        path: "huge.dsnb",
+        kind: "notebook",
+        isHidden: false,
+      });
+    });
+    const renamedTooLarge = result.current.tabs.find(
+      (t) => t.id === tooLargeId,
+    )!;
+    expect(renamedTooLarge.kind).toBe("notebook");
+    expect(renamedTooLarge.path).toBe("huge.dsnb");
+    expect(renamedTooLarge.largeFileGate).toEqual({
+      kind: "too_large",
+      sizeBytes: 18 * 1024 * 1024,
+      maxBytes: 16 * 1024 * 1024,
+    });
+    expect(readFile).not.toHaveBeenCalled();
+
+    // 4. Direct `syncReadOnlyTabFromDisk` call on gated or large plain-text Markdown tabs early-returns
+    // without calling `readFile`, and single-file rename of `docs/large.md` -> `docs/large2.md`
+    // keeps plain-text read-only mode instead of switching back to rendered Markdown.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "large.md",
+        path: "docs/large.md",
+        kind: "markdown",
+        sizeBytes: 400 * 1024,
+        isHidden: false,
+      });
+    });
+    const largeMdId = result.current.activeTab.id;
+    await act(async () => {
+      await result.current.syncReadOnlyTabFromDisk(largeMdId, "docs/large.md", {
+        allowWritable: true,
+      });
+    });
+    expect(readFile).not.toHaveBeenCalled();
+
+    await act(async () => {
+      result.current.handleConfirmOpenLargeFile(largeMdId, {
+        asPlainText: true,
+        readOnly: true,
+      });
+      await Promise.resolve();
+    });
+    expect(readFile).toHaveBeenCalledTimes(1);
+    readFile.mockClear();
+
+    await act(async () => {
+      await result.current.syncReadOnlyTabFromDisk(largeMdId, "docs/large.md", {
+        allowWritable: true,
+      });
+    });
+    expect(readFile).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.retargetTabsForRename("docs/large.md", {
+        name: "large2.md",
+        path: "docs/large2.md",
+        kind: "markdown",
+        isHidden: false,
+      });
+    });
+    expect(readFile).not.toHaveBeenCalled();
+    const renamedMd = result.current.tabs.find((t) => t.id === largeMdId)!;
+    expect(renamedMd.path).toBe("docs/large2.md");
+    expect(renamedMd.title).toBe("large2.md");
+    expect(renamedMd.kind).toBe("text");
+    expect(renamedMd.readOnly).toBe(true);
+    expect(renamedMd.readOnlyReason).toBe("largeMarkdown");
+    expect(result.current.saveQueues.has(largeMdId)).toBe(false);
+  });
+
+  it("re-evaluates responsiveness thresholds on Check again for too_large files before fetching (M4-29)", async () => {
+    const entriesByDir = new Map<string, FileEntry[]>([
+      [
+        "docs",
+        [
+          {
+            name: "handbook.md",
+            path: "docs/handbook.md",
+            kind: "markdown",
+            sizeBytes: 18 * 1024 * 1024,
+            isHidden: false,
+          },
+        ],
+      ],
+      [
+        "",
+        [
+          {
+            name: "server.log",
+            path: "server.log",
+            kind: "text",
+            sizeBytes: 10 * 1024 * 1024,
+            isHidden: false,
+          },
+        ],
+      ],
+    ]);
+    const listFiles = vi.fn(
+      async (dir = ""): Promise<FileEntry[]> => entriesByDir.get(dir) ?? [],
+    );
+    const readFile = vi.fn(async (filePath: string): Promise<FileDocument> => {
+      if (filePath === "fallback.md") {
+        return {
+          path: "fallback.md",
+          kind: "markdown",
+          version: "v-fallback",
+          text: "# Heading\n" + "a".repeat(300 * 1024),
+        };
+      }
+      return {
+        path: filePath,
+        kind: "text",
+        version: "v-small",
+        text: "trimmed\n",
+      };
+    });
+    const runtime = createMockRuntime({ listFiles, readFile });
+    const showToast = vi.fn<ShowToast>();
+    const onFileOpened = vi.fn();
+
+    const { result } = renderHook(
+      () => useOpenTabs({ runtime, showToast, onFileOpened }),
+      { reactStrictMode: true },
+    );
+
+    // 1. Open >16 MiB Markdown file (`docs/handbook.md`), still >16 MiB on first Check again (25 MiB -> 18 MiB).
+    act(() => {
+      result.current.handleOpenFile({
+        name: "handbook.md",
+        path: "docs/handbook.md",
+        kind: "markdown",
+        sizeBytes: 25 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const mdTabId = result.current.activeTab.id;
+    expect(result.current.activeTab.largeFileGate).toEqual({
+      kind: "too_large",
+      sizeBytes: 25 * 1024 * 1024,
+      maxBytes: 16 * 1024 * 1024,
+    });
+
+    await act(async () => {
+      result.current.handleRecheckTooLargeFile(mdTabId);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listFiles).toHaveBeenCalledWith("docs", { includeHidden: true });
+    expect(readFile).not.toHaveBeenCalled();
+    expect(result.current.activeTab.largeFileGate).toEqual({
+      kind: "too_large",
+      sizeBytes: 18 * 1024 * 1024,
+      maxBytes: 16 * 1024 * 1024,
+    });
+
+    // 2. Trim `docs/handbook.md` to 4 MiB (> 256 KiB Markdown warning, < 16 MiB cap) and click Check again:
+    // transitions to `confirm_open` WITHOUT calling `readFile` or rendering Markdown.
+    entriesByDir.set("docs", [
+      {
+        name: "handbook.md",
+        path: "docs/handbook.md",
+        kind: "markdown",
+        sizeBytes: 4 * 1024 * 1024,
+        isHidden: false,
+      },
+    ]);
+    await act(async () => {
+      result.current.handleRecheckTooLargeFile(mdTabId);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(readFile).not.toHaveBeenCalled();
+    expect(result.current.activeTab.loading).toBe(false);
+    expect(result.current.activeTab.largeFileGate).toEqual({
+      kind: "confirm_open",
+      fileKind: "markdown",
+      sizeBytes: 4 * 1024 * 1024,
+      thresholdBytes: 256 * 1024,
+    });
+
+    // 3. Trim a >16 MiB `.log` file to 10 MiB (> 2 MiB text warning, < 16 MiB cap) and click Check again:
+    // transitions to `confirm_open` WITHOUT calling `readFile` or mounting a writable editor.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "server.log",
+        path: "server.log",
+        kind: "text",
+        sizeBytes: 20 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const logTabId = result.current.activeTab.id;
+    await act(async () => {
+      result.current.handleRecheckTooLargeFile(logTabId);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listFiles).toHaveBeenCalledWith("", { includeHidden: true });
+    expect(readFile).not.toHaveBeenCalled();
+    expect(result.current.activeTab.largeFileGate).toEqual({
+      kind: "confirm_open",
+      fileKind: "text",
+      sizeBytes: 10 * 1024 * 1024,
+      thresholdBytes: 2 * 1024 * 1024,
+    });
+    expect(result.current.saveQueues.has(logTabId)).toBe(false);
+
+    // 4. Fallback when `listFiles` doesn't return the entry: `readFile` payload size is still guarded
+    // so a >256 KiB `.md` doc transitions to `confirm_open` instead of rendering immediately.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "fallback.md",
+        path: "fallback.md",
+        kind: "markdown",
+        sizeBytes: 19 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const fallbackTabId = result.current.activeTab.id;
+    await act(async () => {
+      result.current.handleRecheckTooLargeFile(fallbackTabId);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(readFile).toHaveBeenCalledWith("fallback.md");
+    expect(result.current.activeTab.largeFileGate).toEqual({
+      kind: "confirm_open",
+      fileKind: "markdown",
+      sizeBytes: 10 + 300 * 1024,
+      thresholdBytes: 256 * 1024,
+    });
+    expect(result.current.activeTab.scriptText).toBe("");
+    expect(result.current.saveQueues.has(fallbackTabId)).toBe(false);
+
+    // 5. Trimming below warning threshold opens cleanly via `readFile` and notifies `onFileOpened`.
+    entriesByDir.set("", [
+      {
+        name: "small-now.txt",
+        path: "small-now.txt",
+        kind: "text",
+        sizeBytes: 8,
+        isHidden: false,
+      },
+    ]);
+    act(() => {
+      result.current.handleOpenFile({
+        name: "small-now.txt",
+        path: "small-now.txt",
+        kind: "text",
+        sizeBytes: 17 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const smallTabId = result.current.activeTab.id;
+    await act(async () => {
+      result.current.handleRecheckTooLargeFile(smallTabId);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(readFile).toHaveBeenCalledWith("small-now.txt");
+    expect(result.current.activeTab.largeFileGate).toBeNull();
+    expect(result.current.activeTab.scriptText).toBe("trimmed\n");
+    expect(onFileOpened).toHaveBeenCalledWith("small-now.txt");
+  });
+
+  it("retries confirmed large text/Markdown fetches on concurrent ancestor-folder rename (resolution and 404 rejection) (M4-29)", async () => {
+    let resolveStaleLog!: (doc: FileDocument) => void;
+    let rejectStaleMd!: (err: unknown) => void;
+    const readFile = vi.fn((filePath: string): Promise<FileDocument> => {
+      if (filePath === "docs/big.log") {
+        return new Promise<FileDocument>((resolve) => {
+          resolveStaleLog = resolve;
+        });
+      }
+      if (filePath === "archive/big.log") {
+        return Promise.resolve<FileDocument>({
+          kind: "text",
+          path: "archive/big.log",
+          version: "v-archive-log",
+          text: "fresh archive log\n",
+        });
+      }
+      if (filePath === "notes/handbook.md") {
+        return new Promise<FileDocument>((_resolve, reject) => {
+          rejectStaleMd = reject;
+        });
+      }
+      if (filePath === "renamed-notes/handbook.md") {
+        return Promise.resolve<FileDocument>({
+          kind: "markdown",
+          path: "renamed-notes/handbook.md",
+          version: "v-renamed-md",
+          text: "# Renamed handbook\n",
+        });
+      }
+      throw new Error(`Unexpected readFile(${filePath})`);
+    });
+    const writeFile = vi.fn(async () => ({ version: "v2" }));
+    const onFileOpened = vi.fn();
+    const runtime = createMockRuntime({ readFile, writeFile });
+
+    const { result } = renderHook(
+      () =>
+        useOpenTabs({
+          runtime,
+          showToast: vi.fn(),
+          onFileOpened,
+        }),
+      { reactStrictMode: true },
+    );
+
+    // 1. Confirmed large text fetch resolves AFTER ancestor folder `docs` -> `archive` rename:
+    // must retry `archive/big.log`, preserve `tab.path`, and attach `FileSaveQueue` to `archive/big.log`.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "big.log",
+        path: "docs/big.log",
+        kind: "text",
+        sizeBytes: 3 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const logTabId = result.current.activeTab.id;
+    act(() => {
+      result.current.handleConfirmOpenLargeFile(logTabId);
+    });
+    expect(readFile).toHaveBeenCalledWith("docs/big.log");
+
+    act(() => {
+      result.current.retargetTabsForRename("docs", {
+        name: "archive",
+        path: "archive",
+        kind: "directory",
+        isHidden: false,
+      });
+    });
+    expect(result.current.activeTab.path).toBe("archive/big.log");
+
+    await act(async () => {
+      resolveStaleLog({
+        kind: "text",
+        path: "docs/big.log",
+        version: "v-stale",
+        text: "stale pre-rename\n",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(readFile).toHaveBeenCalledWith("archive/big.log");
+    expect(result.current.activeTab.path).toBe("archive/big.log");
+    expect(result.current.activeTab.scriptText).toBe("fresh archive log\n");
+    expect(onFileOpened).toHaveBeenCalledWith("archive/big.log");
+
+    act(() => {
+      result.current.handleScriptChange(logTabId, "edited in archive\n");
+    });
+    await act(async () => {
+      await result.current.saveQueues.get(logTabId)?.flush();
+    });
+    expect(writeFile).toHaveBeenCalledWith(
+      "archive/big.log",
+      { text: "edited in archive\n" },
+      "v-archive-log",
+    );
+
+    // 2. Confirmed large Markdown ("Open as plain text") rejects with 404 AFTER ancestor folder
+    // `notes` -> `renamed-notes` rename: must retry `renamed-notes/handbook.md` preserving options.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "handbook.md",
+        path: "notes/handbook.md",
+        kind: "markdown",
+        sizeBytes: 400 * 1024,
+        isHidden: false,
+      });
+    });
+    const mdTabId = result.current.activeTab.id;
+    act(() => {
+      result.current.handleConfirmOpenLargeFile(mdTabId, {
+        asPlainText: true,
+        readOnly: true,
+      });
+    });
+    expect(readFile).toHaveBeenCalledWith("notes/handbook.md");
+
+    act(() => {
+      result.current.retargetTabsForRename("notes", {
+        name: "renamed-notes",
+        path: "renamed-notes",
+        kind: "directory",
+        isHidden: false,
+      });
+    });
+    expect(result.current.activeTab.path).toBe("renamed-notes/handbook.md");
+
+    await act(async () => {
+      rejectStaleMd(
+        new RuntimeError("not_found", "file `notes/handbook.md` not found", {
+          status: 404,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(readFile).toHaveBeenCalledWith("renamed-notes/handbook.md");
+    expect(result.current.activeTab.loadError).toBeNull();
+    expect(result.current.activeTab.path).toBe("renamed-notes/handbook.md");
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("largeMarkdown");
+    expect(result.current.activeTab.scriptText).toBe("# Renamed handbook\n");
+    expect(onFileOpened).toHaveBeenCalledWith("renamed-notes/handbook.md");
+  });
+
+  it("preserves large-file confirmation options and size guards across handleRetryLoad and gives unprobed huge .md files a markdown icon", async () => {
+    let mdAttempts = 0;
+    let logAttempts = 0;
+    let hugeAttempts = 0;
+    const readFile = vi.fn(async (filePath: string): Promise<FileDocument> => {
+      if (filePath === "big.md") {
+        mdAttempts += 1;
+        if (mdAttempts === 1) {
+          throw new RuntimeError("network", "transient timeout");
+        }
+        return {
+          kind: "markdown",
+          path: "big.md",
+          version: `v-${mdAttempts}`,
+          text: "# Big doc\n",
+        };
+      }
+      if (filePath === "big.log") {
+        logAttempts += 1;
+        return {
+          kind: "text",
+          path: "big.log",
+          version: `v-${logAttempts}`,
+          text: `log-${logAttempts}\n`,
+        };
+      }
+      if (filePath === "huge.md") {
+        hugeAttempts += 1;
+        if (hugeAttempts === 1) {
+          throw new RuntimeError("not_found", "file `huge.md` not found", {
+            status: 404,
+          });
+        }
+        return {
+          kind: "markdown",
+          path: "huge.md",
+          version: "v-shrunk",
+          text: "# ".repeat(160 * 1024), // ~320 KiB -> above 256 KiB Markdown warning
+        };
+      }
+      throw new Error(`Unexpected readFile(${filePath})`);
+    });
+    const listFiles = vi.fn(async () => []);
+    const runtime = createMockRuntime({ readFile, listFiles });
+    const { result } = renderHook(
+      () =>
+        useOpenTabs({
+          runtime,
+          showToast: vi.fn(),
+        }),
+      { reactStrictMode: true },
+    );
+
+    // 1. Confirmed "Open as plain text" hits transient failure -> Retry preserves plain-text read-only mode.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "big.md",
+        path: "big.md",
+        kind: "markdown",
+        sizeBytes: 400 * 1024,
+        isHidden: false,
+      });
+    });
+    const mdTabId = result.current.activeTab.id;
+    await act(async () => {
+      result.current.handleConfirmOpenLargeFile(mdTabId, {
+        asPlainText: true,
+        readOnly: true,
+      });
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.loadError).toContain("transient timeout");
+
+    await act(async () => {
+      result.current.handleRetryLoad(mdTabId);
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.loadError).toBeNull();
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("largeMarkdown");
+    expect(result.current.saveQueues.get(mdTabId)).toBeUndefined();
+
+    // After external removal of that plain-text Markdown tab, Retry still keeps plain-text read-only mode.
+    act(() => {
+      result.current.markReadOnlyTabRemoved(mdTabId, "big.md");
+    });
+    expect(result.current.activeTab.loadError).toContain("removed from disk");
+    await act(async () => {
+      result.current.handleRetryLoad(mdTabId);
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.loadError).toBeNull();
+    expect(result.current.activeTab.kind).toBe("text");
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("largeMarkdown");
+    expect(result.current.saveQueues.get(mdTabId)).toBeUndefined();
+
+    // 2. Large text opened read-only -> externally removed -> Retry stays read-only with no save queue.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "big.log",
+        path: "big.log",
+        kind: "text",
+        sizeBytes: 3 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const logTabId = result.current.activeTab.id;
+    await act(async () => {
+      result.current.handleConfirmOpenLargeFile(logTabId, { readOnly: true });
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("largeFile");
+
+    act(() => {
+      result.current.markReadOnlyTabRemoved(logTabId, "big.log");
+    });
+    await act(async () => {
+      result.current.handleRetryLoad(logTabId);
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.loadError).toBeNull();
+    expect(result.current.activeTab.readOnly).toBe(true);
+    expect(result.current.activeTab.readOnlyReason).toBe("largeFile");
+    expect(result.current.activeTab.scriptText).toBe("log-2\n");
+    expect(result.current.saveQueues.get(logTabId)).toBeUndefined();
+
+    // 3. Unprobed huge `.md` (> 16 MiB) uses `markdown` tab kind; Check again -> 404 -> file returns
+    // in warning band -> Retry enforces `guardLoadedSize` and shows the warning card instead of rendering.
+    act(() => {
+      result.current.handleOpenFile({
+        name: "huge.md",
+        path: "huge.md",
+        kind: "other",
+        probed: false,
+        sizeBytes: 18 * 1024 * 1024,
+        isHidden: false,
+      });
+    });
+    const hugeTabId = result.current.activeTab.id;
+    expect(result.current.activeTab.kind).toBe("markdown");
+    expect(result.current.activeTab.largeFileGate?.kind).toBe("too_large");
+
+    await act(async () => {
+      result.current.handleRecheckTooLargeFile(hugeTabId);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.loadError).toContain("not found");
+
+    await act(async () => {
+      result.current.handleRetryLoad(hugeTabId);
+      await Promise.resolve();
+    });
+    expect(result.current.activeTab.loadError).toBeNull();
+    expect(result.current.activeTab.largeFileGate).toMatchObject({
+      kind: "confirm_open",
+      fileKind: "markdown",
+    });
   });
 });

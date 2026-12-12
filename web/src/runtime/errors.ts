@@ -13,6 +13,7 @@ export type RuntimeErrorKind =
   | "forbidden"
   | "not_found"
   | "conflict"
+  | "payload_too_large"
   | "precondition_required"
   | "bad_request"
   | "server_error"
@@ -75,6 +76,8 @@ export function statusToErrorKind(status: number): RuntimeErrorKind {
       return "timeout";
     case 409:
       return "conflict";
+    case 413:
+      return "payload_too_large";
     case 428:
       return "precondition_required";
     default:
