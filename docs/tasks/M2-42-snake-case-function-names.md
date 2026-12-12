@@ -88,5 +88,8 @@ the new names.
       "`startofweek` starts on Sunday" remark in §7, and add golden cases: a Sunday date through
       each week function, `day_of_week` as a `summarize` key, `start_of_week(ts, "sunday")`, a bad
       week-start name, and `ts.day_of_week() == 1d` giving `DS2003`.
+- [ ] (from D-088) `count_if` and `sum_if` are short-lived: M2-06 replaces them with aggregate
+      filters (`count() where p`) and gives them a fix. Rename them here anyway, as planned, so
+      every old name keeps one path to a fix.
 
 ## Follow-ups

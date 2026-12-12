@@ -83,7 +83,7 @@ Two shared files are touched by many tasks:
 | [M2-03](M2-03-dynamic-type.md) | `dynamic` type: representation, literals, access, sources | M1-13, M2-13 | done |
 | [M2-04](M2-04-make-series.md) | `make-series` | M2-03, M2-35, M2-13, M2-54 | blocked |
 | [M2-05](M2-05-user-defined-functions.md) | User-defined functions | M1-13, M2-09, M2-13, M2-54 | todo |
-| [M2-06](M2-06-function-library.md) | Function library: aggregates, `arg_max(x, *)`, unsupported functions | M1-13, M2-13, M2-54 | todo |
+| [M2-06](M2-06-function-library.md) | Function library: aggregates, aggregate filters (D-088), `arg_max(x, *)`, unsupported functions | M1-13, M2-13, M2-54 | todo |
 | [M2-07](M2-07-formatter.md) | Formatter (`ds fmt`): engine, pipeline layout, spacing, comments, LSP | M1-13 | todo |
 | [M2-08](M2-08-error-explanations.md) | Long-form error explanations | M1-13, M2-13 | todo |
 | [M2-09](M2-09-schema-overrides.md) | Reader schema overrides | M1-13, M2-13 | todo |
@@ -378,7 +378,8 @@ and the first part):
 
 A review of DataScript against DuckDB (2026-12-12, D-083…D-093) changed several M2 tasks before
 they started: where the spec is silent, behaviour now follows what SQL and DuckDB users expect
-(D-083, amending D-014). M2-42 also makes `day_of_week` a number and starts weeks on Monday
+(D-083, amending D-014). M2-06 replaces the `_if` aggregates with aggregate filters,
+`agg(...) where pred` (D-088). M2-42 also makes `day_of_week` a number and starts weeks on Monday
 (D-084); M2-49 was rescoped to one case rule for string operators (D-085); M2-01 drops `lookup`
 and `as` (D-093); M2-50 and M2-51 have revised candidate lists, and M2-51 hands formats and
 literals to M2-61 and time zones to M2-62 (D-086, D-087). New tasks: M2-57 (runtime conversion

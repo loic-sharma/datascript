@@ -1662,7 +1662,8 @@ old-name error), D-031's `trim(regex, source)` order, and D-040's `countif_` exa
 2026-12-04.)* *(Amended by D-079: multi-word pipe operators are spelled with hyphens, not
 underscores, so `project-away`, `project-rename`, `project-reorder`, `make-series` and `mv-expand`
 keep their names, `getschema` becomes `get-schema`, and D-026's joining rule is not superseded.
-String operators such as `starts_with` keep D-077's underscores.)*
+String operators such as `starts_with` keep D-077's underscores.)* *(Amended by D-088: `count_if` and
+`sum_if` retire in favour of aggregate filters, `count() where p`.)*
 
 **Why.** Snake_case gives one naming convention across functions, operators and generated
 columns (extending D-072), and the rename must land before M2-06, M2-10 and M2-35 add many more
@@ -2094,14 +2095,42 @@ Each is ≠ KQL. *(Maintainer, 2026-12-12.)*
   (D-049).
 - A `datetime` type that carries a zone (DuckDB's `TIMESTAMPTZ`) is not part of this decision.
 
-### D-088 — Keep the `_if` aggregates (M2-06)
-**Accepted.** M2-06 adds `avg_if`, `min_if`, `max_if`, `count_distinct_if` and `take_any_if` beside
-`count_if` and `sum_if`, as planned. Each can already be written with `iff(p, x, null)`, since
-aggregates skip nulls, and the family could keep growing. On record as a possible later
-replacement: a filter after any aggregate call, `avg(amount) where region == "east"`, which is
-DuckDB's `FILTER (WHERE …)`. If it lands, the `_if` functions either stay as shorthand or get a
-machine-applicable fix to the `where` form; nothing written with them breaks.
-*(Maintainer, 2026-12-12.)*
+### D-088 — Aggregate filters `agg(...) where pred` replace the `_if` aggregates (M2-06)
+**Accepted.** ≠ KQL. Any aggregate call may be followed by `where <predicate>`, and only the rows
+where the predicate is true reach that aggregate. This is DuckDB's and PostgreSQL's
+`FILTER (WHERE …)` in pipe-style wording. *(Maintainer, 2026-12-12; first decided as "keep the
+`_if` family", changed the same day before any of it was built.)*
+
+```ds
+from orders
+| summarize
+    revenue    = sum(amount),
+    east_avg   = avg(amount) where region == "east",
+    big_orders = count() where amount > 100,
+    p90_west   = percentile(amount, 90) where region == "west"
+  by month = timestamp.start_of_month()
+```
+
+- **Why.** One rule works for every aggregate, including `percentile`, `stdev`, `make_list` and
+  user-defined aggregates (M2-05), where the `_if` family would need a new function each time
+  (`avg_if`, `min_if`, `max_if`, `count_distinct_if`, `take_any_if`, `percentile_if`, …) and
+  adds names without adding power.
+- **Scope of the predicate.** `where` takes everything to the end of the item, so
+  `count() where a > 1 and b < 2` filters on both conditions. The predicate sees the input row's
+  columns, like the aggregate's argument; it must be `bool`, and an aggregate inside it is an
+  error. `=` in the predicate gets `DS0110`'s fix to `==`.
+- **Parsing.** `where` after an aggregate call inside `summarize` (and later in a window call,
+  M2-58) is a contextual keyword; after a call nothing else can start with `where`, so there is no
+  ambiguity. A filter on a call that is not an aggregate, or outside `summarize`, is an error.
+- **`_if` functions retire.** `count_if(p)` and `sum_if(x, p)` (and KQL's `countif`, `sumif`,
+  `avgif`, `minif`, `maxif`, `dcountif`, `take_anyif`) are errors with a machine-applicable fix to
+  the filter form: `count_if(p)` → `count() where p`, `sum_if(x, p)` → `sum(x) where p`. The fix
+  keeps the item's name, adding the generated one if the item had none, so the output column does
+  not change.
+- **Generated names.** An unnamed filtered aggregate would otherwise collide with the same
+  aggregate unfiltered (`avg(amount)` and `avg(amount) where …` are both `avg_amount`). M2-06
+  decides between D-040's collision numbering and requiring a name (an error with a fix that
+  inserts one); requiring a name is the recommendation.
 
 ### D-089 — A conversion that fails on a value is a runtime error; `try_` versions return null (M2-57)
 **Accepted.** ≠ KQL. *(Maintainer, 2026-12-12.)*

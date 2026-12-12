@@ -841,6 +841,9 @@ it, so pasted KQL is easy to fix):
 
 - `lookup`: use `join kind = leftouter`, which already keeps one key column (D-019, D-093).
 - `as`: use `let` (D-093).
+- `countif`, `sumif` and the other `_if` aggregates: to be replaced by a filter after any
+  aggregate, `count() where amount > 100` (D-088; until M2-06 lands, `countif` and `sumif` work as
+  §7 describes).
 - `serialize` and the row functions `prev`, `next`, `row_cumsum`, `row_rank_dense`,
   `row_rank_min` and `row_window_session`: use window functions, `lag(x) over (by … sort by …)`
   (D-090, M2-58).

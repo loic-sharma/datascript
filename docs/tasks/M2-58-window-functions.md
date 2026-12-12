@@ -63,5 +63,9 @@ from orders
 - [ ] (from Q-011) Window functions are one of the triggers for deciding gap filling. When this
       lands, add a note under Q-011 in DECISIONS.md on what they make easy (moving averages,
       comparisons with earlier buckets) so the maintainer can revisit it.
+- [ ] (from D-088) Aggregate filters (`sum(x) where p`, M2-06) may combine with `over`, as SQL's
+      `sum(x) FILTER (WHERE p) OVER (…)` does. Decide the order (`sum(x) where p over (…)` reads
+      as if `over` were part of the predicate, so `sum(x) over (…) where p` or not supporting it
+      at first are the alternatives) and write it down.
 
 ## Follow-ups
