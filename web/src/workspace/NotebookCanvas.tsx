@@ -99,6 +99,7 @@ import { resolveDragMove } from "./tabHelpers.ts";
 import {
   isDataScriptSingleEditorTab,
   isNonDataScriptTab,
+  isNotebookTab,
   type OpenTab,
 } from "./types.ts";
 import type { CellExportHandle } from "./useCellExport.ts";
@@ -296,11 +297,19 @@ function RunStatusSummary({
 export interface FocusCellFrameOptions {
   /**
    * When true, defers focusing until after the next React commit (`useEffect([tab.cells])`)
-   * so DOM reorders (`move`, `undo` of move, `delete`, `cut`, `paste`) do not blur the target
-   * cell frame after focus is applied.
+   * so DOM reorders (`move`, `undo` of move, `delete`, `cut`, `paste`) or tab switches do not
+   * blur the target element after focus is applied.
    */
   readonly defer?: boolean;
+  /** Optional target tab ID; when set, deferred focus only applies once that tab is rendered. */
+  readonly tabId?: string;
 }
+
+export type FocusTabContentTarget =
+  | "markdown-card"
+  | "text-card"
+  | "loading"
+  | "load-error";
 
 export interface NotebookCanvasProps {
   tab: OpenTab;
@@ -341,6 +350,17 @@ export interface NotebookCanvasProps {
   onRegisterFocusCellFrame?: (
     fn: ((cellId: string | null, options?: FocusCellFrameOptions) => void) | null,
   ) => void;
+  /** Optional callback registering an imperative helper to focus non-cell tab content (Markdown card, read-only text card, or loading/error content area; M4-36). */
+  onRegisterFocusTabContent?: (
+    fn:
+      | ((
+          target: FocusTabContentTarget,
+          options?: FocusCellFrameOptions,
+        ) => void)
+      | null,
+  ) => void;
+  /** Called when focus enters an element inside the active document canvas (used by `Esc` from File Explorer to restore prior focus; M4-36). */
+  onDocumentFocus?: (tabId: string, element: HTMLElement) => void;
   onCellChange: (tabId: string, cellId: string, nextText: string) => void;
   onScriptChange: (tabId: string, nextText: string) => void;
   onFocusCell: (tabId: string, cellId: string) => void;
@@ -582,6 +602,8 @@ export function NotebookCanvas({
   resolvingConflict,
   onRegisterEditorHandle,
   onRegisterFocusCellFrame,
+  onRegisterFocusTabContent,
+  onDocumentFocus,
   onCellChange,
   onScriptChange,
   onFocusCell,
@@ -664,9 +686,19 @@ export function NotebookCanvas({
   const dragHandleRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const emptyCanvasRef = useRef<HTMLDivElement | null>(null);
   const markdownFileContainerRef = useRef<HTMLDivElement | null>(null);
+  const textEditorCardRef = useRef<HTMLDivElement | null>(null);
+  const loadingContainerRef = useRef<HTMLDivElement | null>(null);
+  const loadErrorContainerRef = useRef<HTMLDivElement | null>(null);
   const pendingFocusHandleCellIdRef = useRef<string | null>(null);
   const pendingFocusFrameCellIdRef = useRef<string | null>(null);
+  const pendingFocusFrameTabIdRef = useRef<string | null>(null);
   const pendingFocusEmptyCanvasRef = useRef(false);
+  const pendingFocusEmptyCanvasTabIdRef = useRef<string | null>(null);
+  const pendingFocusTabContentRef = useRef<{
+    readonly target: FocusTabContentTarget;
+    readonly tabId?: string;
+  } | null>(null);
+  const prevCommittedTabIdRef = useRef(tab.id);
   const deleteChordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -757,20 +789,78 @@ export function NotebookCanvas({
       // Focus synchronously when the cell frame is already mounted (closing any Esc -> j/d race),
       // unless `defer` is requested (for structural mutations like move/undo where a DOM reorder
       // is about to commit and would blur a synchronously focused `<article>`).
-      if (!options?.defer && focusCellFrameNow(cellId)) {
+      const targetTabId = options?.tabId ?? null;
+      if (
+        !options?.defer &&
+        (targetTabId === null || tabRef.current.id === targetTabId) &&
+        focusCellFrameNow(cellId)
+      ) {
+        pendingFocusFrameCellIdRef.current = null;
+        pendingFocusFrameTabIdRef.current = null;
         return;
       }
       pendingFocusFrameCellIdRef.current = cellId;
+      pendingFocusFrameTabIdRef.current = targetTabId;
       requestAnimationFrame(() => {
         if (
           pendingFocusFrameCellIdRef.current === cellId &&
+          pendingFocusFrameTabIdRef.current === targetTabId &&
+          (targetTabId === null || tabRef.current.id === targetTabId) &&
           focusCellFrameNow(cellId)
         ) {
           pendingFocusFrameCellIdRef.current = null;
+          pendingFocusFrameTabIdRef.current = null;
         }
       });
     },
     [focusCellFrameNow],
+  );
+
+  const focusTabContentNow = useCallback((target: FocusTabContentTarget) => {
+    const el =
+      target === "markdown-card"
+        ? markdownFileContainerRef.current
+        : target === "text-card"
+          ? textEditorCardRef.current
+          : target === "loading"
+            ? loadingContainerRef.current
+            : loadErrorContainerRef.current;
+    if (!el || !el.isConnected) {
+      return false;
+    }
+    el.focus();
+    return true;
+  }, []);
+
+  const focusTabContent = useCallback(
+    (target: FocusTabContentTarget, options?: FocusCellFrameOptions) => {
+      pendingFocusFrameCellIdRef.current = null;
+      pendingFocusFrameTabIdRef.current = null;
+      pendingFocusEmptyCanvasRef.current = false;
+      pendingFocusEmptyCanvasTabIdRef.current = null;
+      const targetTabId = options?.tabId;
+      if (
+        !options?.defer &&
+        (targetTabId === undefined || tabRef.current.id === targetTabId) &&
+        focusTabContentNow(target)
+      ) {
+        pendingFocusTabContentRef.current = null;
+        return;
+      }
+      const pending = { target, tabId: targetTabId };
+      pendingFocusTabContentRef.current = pending;
+      requestAnimationFrame(() => {
+        if (
+          pendingFocusTabContentRef.current === pending &&
+          (pending.tabId === undefined ||
+            tabRef.current.id === pending.tabId) &&
+          focusTabContentNow(pending.target)
+        ) {
+          pendingFocusTabContentRef.current = null;
+        }
+      });
+    },
+    [focusTabContentNow],
   );
 
   useEffect(() => {
@@ -780,13 +870,27 @@ export function NotebookCanvas({
     onRegisterFocusCellFrame(
       (cellId: string | null, options?: FocusCellFrameOptions) => {
         if (cellId === null) {
-          if (!options?.defer && emptyCanvasRef.current) {
+          pendingFocusTabContentRef.current = null;
+          pendingFocusFrameCellIdRef.current = null;
+          pendingFocusFrameTabIdRef.current = null;
+          const targetTabId = options?.tabId ?? null;
+          if (
+            !options?.defer &&
+            (targetTabId === null || tabRef.current.id === targetTabId) &&
+            emptyCanvasRef.current
+          ) {
+            pendingFocusEmptyCanvasRef.current = false;
+            pendingFocusEmptyCanvasTabIdRef.current = null;
             emptyCanvasRef.current.focus();
           } else {
             pendingFocusEmptyCanvasRef.current = true;
+            pendingFocusEmptyCanvasTabIdRef.current = targetTabId;
           }
           return;
         }
+        pendingFocusTabContentRef.current = null;
+        pendingFocusEmptyCanvasRef.current = false;
+        pendingFocusEmptyCanvasTabIdRef.current = null;
         focusCellFrame(cellId, options);
       },
     );
@@ -795,8 +899,21 @@ export function NotebookCanvas({
     };
   }, [onRegisterFocusCellFrame, focusCellFrame]);
 
-  // Keep keyboard focus on the moved cell's drag handle or Command Mode cell frame after commits.
   useEffect(() => {
+    if (!onRegisterFocusTabContent) {
+      return;
+    }
+    onRegisterFocusTabContent(focusTabContent);
+    return () => {
+      onRegisterFocusTabContent(null);
+    };
+  }, [onRegisterFocusTabContent, focusTabContent]);
+
+  // Keep keyboard focus on the moved cell's drag handle, Command Mode cell frame, or tab content after commits.
+  useEffect(() => {
+    const tabChanged = prevCommittedTabIdRef.current !== tab.id;
+    prevCommittedTabIdRef.current = tab.id;
+
     const targetHandleId = pendingFocusHandleCellIdRef.current;
     if (targetHandleId) {
       pendingFocusHandleCellIdRef.current = null;
@@ -804,14 +921,99 @@ export function NotebookCanvas({
     }
     const targetFrameId = pendingFocusFrameCellIdRef.current;
     if (targetFrameId) {
-      pendingFocusFrameCellIdRef.current = null;
-      focusCellFrameNow(targetFrameId);
+      const targetFrameTabId = pendingFocusFrameTabIdRef.current;
+      if (
+        tabChanged &&
+        targetFrameTabId !== null &&
+        targetFrameTabId !== tab.id
+      ) {
+        pendingFocusFrameCellIdRef.current = null;
+        pendingFocusFrameTabIdRef.current = null;
+      } else if (targetFrameTabId === null || targetFrameTabId === tab.id) {
+        if (focusCellFrameNow(targetFrameId)) {
+          pendingFocusFrameCellIdRef.current = null;
+          pendingFocusFrameTabIdRef.current = null;
+        } else if (
+          !tab.loading &&
+          (tab.loadError !== null ||
+            !isNotebookTab(tab) ||
+            !tab.cells.some((c) => c.id === targetFrameId))
+        ) {
+          pendingFocusFrameCellIdRef.current = null;
+          pendingFocusFrameTabIdRef.current = null;
+        }
+      }
     }
-    if (pendingFocusEmptyCanvasRef.current && tab.cells.length === 0) {
-      pendingFocusEmptyCanvasRef.current = false;
-      emptyCanvasRef.current?.focus();
+    if (pendingFocusEmptyCanvasRef.current) {
+      const targetEmptyTabId = pendingFocusEmptyCanvasTabIdRef.current;
+      if (
+        tabChanged &&
+        targetEmptyTabId !== null &&
+        targetEmptyTabId !== tab.id
+      ) {
+        pendingFocusEmptyCanvasRef.current = false;
+        pendingFocusEmptyCanvasTabIdRef.current = null;
+      } else if (targetEmptyTabId === null || targetEmptyTabId === tab.id) {
+        if (
+          !tab.loading &&
+          tab.loadError === null &&
+          tab.cells.length === 0 &&
+          emptyCanvasRef.current
+        ) {
+          pendingFocusEmptyCanvasRef.current = false;
+          pendingFocusEmptyCanvasTabIdRef.current = null;
+          emptyCanvasRef.current.focus();
+        } else if (
+          !tab.loading &&
+          (tab.loadError !== null || tab.cells.length > 0)
+        ) {
+          pendingFocusEmptyCanvasRef.current = false;
+          pendingFocusEmptyCanvasTabIdRef.current = null;
+        }
+      }
     }
-  }, [tab.cells, focusCellFrameNow]);
+    const targetContent = pendingFocusTabContentRef.current;
+    if (targetContent) {
+      if (
+        tabChanged &&
+        targetContent.tabId !== undefined &&
+        targetContent.tabId !== tab.id
+      ) {
+        pendingFocusTabContentRef.current = null;
+      } else if (
+        targetContent.tabId === undefined ||
+        targetContent.tabId === tab.id
+      ) {
+        if (focusTabContentNow(targetContent.target)) {
+          pendingFocusTabContentRef.current = null;
+        } else {
+          const impossible =
+            (targetContent.target === "loading" && !tab.loading) ||
+            (targetContent.target === "load-error" &&
+              (tab.loading || tab.loadError === null)) ||
+            (targetContent.target === "markdown-card" &&
+              (tab.loading ||
+                tab.loadError !== null ||
+                tab.kind !== "markdown")) ||
+            (targetContent.target === "text-card" &&
+              (tab.loading || tab.loadError !== null || tab.kind !== "text"));
+          if (impossible) {
+            pendingFocusTabContentRef.current = null;
+          }
+        }
+      }
+    }
+  }, [
+    tab.id,
+    tab.kind,
+    tab.cells,
+    tab.loading,
+    tab.loadError,
+    tab.readOnly,
+    tab.markdownEditing,
+    focusCellFrameNow,
+    focusTabContentNow,
+  ]);
 
   const handleScroll = () => {
     if (restoringScrollRef.current) {
@@ -1105,10 +1307,16 @@ export function NotebookCanvas({
       id={`tabpanel-${tab.id}`}
       role="tabpanel"
       aria-labelledby={`tab-${tab.id}`}
+      tabIndex={-1}
       data-testid="canvas-scroll"
       data-active-tab-id={tab.id}
       onScroll={handleScroll}
-      className="flex-1 min-h-0 overflow-y-auto bg-surface-base"
+      onFocusCapture={(e) => {
+        if (e.target instanceof HTMLElement && e.target !== e.currentTarget) {
+          onDocumentFocus?.(tab.id, e.target);
+        }
+      }}
+      className="flex-1 min-h-0 overflow-y-auto bg-surface-base outline-none"
     >
       {/* Screen-reader live region for cell reorder announcements */}
       <div className="sr-only" aria-live="polite" aria-atomic="true">
@@ -1219,13 +1427,23 @@ export function NotebookCanvas({
           {/* File load states */}
           {tab.loading ? (
             <div
+              ref={loadingContainerRef}
+              tabIndex={-1}
               data-testid="document-loading"
-              className="py-12 text-center text-[13px] text-text-tertiary"
+              className="py-12 text-center text-[13px] text-text-tertiary outline-none focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-1 rounded-md"
             >
               Loading {tab.title}…
             </div>
           ) : tab.loadError ? (
-            <div className={cn(isNotebookLike && "ml-7")}>
+            <div
+              ref={loadErrorContainerRef}
+              tabIndex={-1}
+              data-testid="document-load-error"
+              className={cn(
+                "outline-none focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-1 rounded-md",
+                isNotebookLike && "ml-7",
+              )}
+            >
               <Banner
                 severity="error"
                 title={`Could not open ${tab.title}.`}
@@ -1249,9 +1467,11 @@ export function NotebookCanvas({
               const readOnlyNote = formatReadOnlyNote(tab.readOnlyReason);
               return (
                 <div
+                  ref={textEditorCardRef}
+                  tabIndex={-1}
                   data-testid="text-editor-card"
                   data-readonly={isReadOnly ? "true" : "false"}
-                  className="relative rounded-md border border-border-default bg-surface-raised overflow-hidden transition-[border-color] duration-100 ease-ds focus-within:border-border-strong"
+                  className="relative rounded-md border border-border-default bg-surface-raised overflow-hidden transition-[border-color] duration-100 ease-ds focus-within:border-border-strong outline-none focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-1"
                 >
                   <div className="h-8 flex items-center gap-2 px-3 border-b border-border-subtle">
                     <Icon

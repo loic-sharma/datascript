@@ -1,5 +1,5 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { cn } from "./cn.ts";
 import { Kbd, KbdGroup } from "./Kbd.tsx";
 
@@ -11,6 +11,11 @@ export interface MenuContentProps {
   align?: "start" | "center" | "end";
   side?: "top" | "right" | "bottom" | "left";
   sideOffset?: number;
+  /**
+   * Called once when the menu opens and Radix focuses the menu content container (before an item
+   * is focused), receiving the content element so keyboard-opened menus can focus the first item.
+   */
+  onOpenAutoFocus?: (contentEl: HTMLDivElement) => void;
   onCloseAutoFocus?: (event: Event) => void;
   className?: string;
   "data-testid"?: string;
@@ -24,16 +29,34 @@ export function MenuContent({
   align = "start",
   side = "bottom",
   sideOffset = 4,
+  onOpenAutoFocus,
   onCloseAutoFocus,
   className,
   "data-testid": testId,
 }: MenuContentProps) {
+  const handledOpenFocusRef = useRef(false);
+
   return (
     <DropdownMenu.Portal>
       <DropdownMenu.Content
+        ref={(el) => {
+          if (el === null) {
+            handledOpenFocusRef.current = false;
+          }
+        }}
         align={align}
         side={side}
         sideOffset={sideOffset}
+        onFocus={(e) => {
+          if (
+            onOpenAutoFocus &&
+            !handledOpenFocusRef.current &&
+            e.target === e.currentTarget
+          ) {
+            handledOpenFocusRef.current = true;
+            onOpenAutoFocus(e.currentTarget);
+          }
+        }}
         onCloseAutoFocus={onCloseAutoFocus}
         data-testid={testId}
         className={cn(

@@ -150,6 +150,7 @@ export interface UseGlobalShortcutsOptions {
   readonly activeOverlay?: ActiveShortcutOverlay;
   readonly onToggleLeftPane: () => void;
   readonly onToggleRightPane: () => void;
+  readonly onFocusFileExplorer?: () => void;
   readonly onSave: () => void;
   readonly onRunAll?: () => void;
   readonly onCancelRun?: () => void;
@@ -313,6 +314,18 @@ export function createGlobalShortcutHandler(
       event.preventDefault();
       if (!isRepeat) {
         options.onToggleRightPane();
+      }
+      return;
+    }
+
+    if (
+      matchesShortcutLetter(event, "e", "KeyE") &&
+      event.shiftKey &&
+      options.onFocusFileExplorer
+    ) {
+      event.preventDefault();
+      if (!isRepeat) {
+        options.onFocusFileExplorer();
       }
       return;
     }

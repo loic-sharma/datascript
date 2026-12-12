@@ -425,3 +425,17 @@ describe("buildWorkspaceCommands — local output cache (M4-07)", () => {
     expect(disabledCmd?.disabled).toBe(true);
   });
 });
+
+describe("buildWorkspaceCommands — Focus File Explorer (M4-36)", () => {
+  it("exposes Focus File Explorer with managesFocus: true", () => {
+    const onFocusFileExplorer = vi.fn();
+    const cmds = buildWorkspaceCommands(makeInput({ onFocusFileExplorer }));
+    const cmd = cmds.find((c) => c.id === "view.focus-file-explorer");
+    expect(cmd).toBeDefined();
+    expect(cmd!.label).toBe("Focus File Explorer");
+    expect(cmd!.managesFocus).toBe(true);
+    expect(cmd!.disabled).toBe(false);
+    cmd!.run();
+    expect(onFocusFileExplorer).toHaveBeenCalledTimes(1);
+  });
+});

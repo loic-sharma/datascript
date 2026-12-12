@@ -237,6 +237,15 @@ export async function requestBatchCloseTabs(
   }
 }
 
+export interface OpenFileOptions {
+  /**
+   * When `true` (e.g. `Enter` in the File Explorer, M4-36), moves focus into the opened tab's
+   * document right away (if already open or synchronous) or after `readFile` finishes loading
+   * (unless the user moved focus elsewhere or switched tabs in the meantime, or the load fails).
+   */
+  readonly focusDocument?: boolean;
+}
+
 export interface UseOpenTabsOptions {
   readonly runtime: Runtime;
   readonly showToast: ShowToast;
@@ -244,6 +253,8 @@ export interface UseOpenTabsOptions {
   readonly onFileOpened?: (path: string) => void;
   /** Optional callback invoked once when a new temporary data file tab is opened (M4-28 auto-run). */
   readonly onDataTabOpened?: (tab: OpenTab) => void;
+  /** Optional callback invoked to move focus into an opened tab's document when `focusDocument` is requested (M4-36). */
+  readonly onFocusTabDocument?: (tab: OpenTab) => void;
 }
 
 export interface SaveActiveTabOptions {
@@ -310,9 +321,14 @@ export interface OpenTabsState {
     expectedPath: string,
   ) => void;
   readonly requestEditorFocus: (editorId: string) => void;
+  /** Records when focus lands inside an active tab's canvas (narrows deferred loading-tab focus tracking). */
+  readonly noteDocumentFocusElement: (
+    tabId: string,
+    element: HTMLElement,
+  ) => void;
   readonly scrollTabToTop: (tabId: string) => void;
   readonly handleSelectTab: (tabId: string) => void;
-  readonly handleOpenFile: (entry: FileEntry) => void;
+  readonly handleOpenFile: (entry: FileEntry, options?: OpenFileOptions) => void;
   readonly handleNewScratchpad: () => void;
   readonly handleCloseTab: (tabId: string) => Promise<void>;
   /** Closes a tab immediately without confirmation (e.g. after deleting the backing file; M4-16). */
@@ -377,6 +393,24 @@ export interface OpenTabsState {
   readonly handleSaveActiveTab: (options: SaveActiveTabOptions) => void;
 }
 
+function isElementDocumentLoadingForTab(
+  el: Element | null,
+  tabId: string,
+): boolean {
+  if (
+    !(el instanceof HTMLElement) ||
+    el.dataset.testid !== "document-loading"
+  ) {
+    return false;
+  }
+  const canvas = el.closest('[data-testid="canvas-scroll"]');
+  if (canvas instanceof HTMLElement && canvas.dataset.activeTabId) {
+    return canvas.dataset.activeTabId === tabId;
+  }
+  // In unit tests without a surrounding NotebookCanvas, allow a bare `[data-testid="document-loading"]`.
+  return true;
+}
+
 /**
  * Manages open workspace tabs, CodeMirror state/scroll caches, `FileSaveQueue` wiring,
  * debounced edits, cell structure mutations, and pending-close flush synchronization.
@@ -386,11 +420,94 @@ export function useOpenTabs({
   showToast,
   onFileOpened,
   onDataTabOpened,
+  onFocusTabDocument,
 }: UseOpenTabsOptions): OpenTabsState {
   const onFileOpenedRef = useRef(onFileOpened);
   onFileOpenedRef.current = onFileOpened;
   const onDataTabOpenedRef = useRef(onDataTabOpened);
   onDataTabOpenedRef.current = onDataTabOpened;
+  const onFocusTabDocumentRef = useRef(onFocusTabDocument);
+  onFocusTabDocumentRef.current = onFocusTabDocument;
+  // Tracks a pending focus-on-open request while `readFile` is in flight so focus moves into
+  // the newly loaded tab unless the user moved focus elsewhere, switched tabs, or load failed.
+  const pendingFocusOnOpenRef = useRef<{
+    readonly tabId: string;
+    readonly originElement: Element | null;
+    /**
+     * True while waiting for `[data-testid="document-loading"]` to mount after pressing `Enter`
+     * on an already-open loading tab from another tab. Narrowed once the loading container takes focus.
+     */
+    readonly allowLoadingContainer?: boolean;
+  } | null>(null);
+
+  const armPendingFocusForLoadingTab = useCallback(
+    (tabId: string, originElement: Element | null) => {
+      const activeAfterFocus =
+        typeof document !== "undefined" ? document.activeElement : null;
+      if (isElementDocumentLoadingForTab(activeAfterFocus, tabId)) {
+        pendingFocusOnOpenRef.current = {
+          tabId,
+          originElement: activeAfterFocus,
+          allowLoadingContainer: false,
+        };
+      } else {
+        pendingFocusOnOpenRef.current = {
+          tabId,
+          originElement,
+          allowLoadingContainer: true,
+        };
+      }
+    },
+    [],
+  );
+
+  const noteDocumentFocusElement = useCallback(
+    (tabId: string, element: HTMLElement) => {
+      const pending = pendingFocusOnOpenRef.current;
+      if (
+        pending &&
+        pending.tabId === tabId &&
+        pending.allowLoadingContainer &&
+        isElementDocumentLoadingForTab(element, tabId)
+      ) {
+        pendingFocusOnOpenRef.current = {
+          tabId,
+          originElement: element,
+          allowLoadingContainer: false,
+        };
+      }
+    },
+    [],
+  );
+
+  const consumePendingFocusOnOpen = useCallback((tabId: string): boolean => {
+    const pending = pendingFocusOnOpenRef.current;
+    if (!pending || pending.tabId !== tabId) {
+      return false;
+    }
+    pendingFocusOnOpenRef.current = null;
+    if (activeTabIdRef.current !== tabId) {
+      return false;
+    }
+    if (typeof document !== "undefined") {
+      const active = document.activeElement;
+      const onOrigin =
+        pending.originElement === null || active === pending.originElement;
+      const onLoadingContainer =
+        Boolean(pending.allowLoadingContainer) &&
+        isElementDocumentLoadingForTab(active, tabId);
+      if (!onOrigin && !onLoadingContainer) {
+        return false;
+      }
+    }
+    return true;
+  }, []);
+
+  const clearPendingFocusOnOpenForTab = useCallback((tabId: string) => {
+    if (pendingFocusOnOpenRef.current?.tabId === tabId) {
+      pendingFocusOnOpenRef.current = null;
+    }
+  }, []);
   const unmountedRef = useRef(false);
   useEffect(() => {
     unmountedRef.current = false;
@@ -716,10 +833,26 @@ export function useOpenTabs({
             saveQueues.attach(tabId, doc.path, doc.version);
           }
         }
+        const hadPendingFocus = consumePendingFocusOnOpen(tabId);
+        const focusWasOnLoading =
+          activeTabIdRef.current === tabId &&
+          typeof document !== "undefined" &&
+          isElementDocumentLoadingForTab(document.activeElement, tabId);
+        if (hadPendingFocus || focusWasOnLoading) {
+          const loadedTab = tabsRef.current.find((t) => t.id === tabId);
+          if (loadedTab) {
+            onFocusTabDocumentRef.current?.(loadedTab);
+          }
+        }
       } catch (err: unknown) {
         if (loadGenByTabRef.current.get(tabId) !== loadGen) {
           return;
         }
+        const focusWasOnLoading =
+          activeTabIdRef.current === tabId &&
+          typeof document !== "undefined" &&
+          isElementDocumentLoadingForTab(document.activeElement, tabId);
+        clearPendingFocusOnOpenForTab(tabId);
         const latest = tabsRef.current.find((t) => t.id === tabId);
         if (!latest) {
           return;
@@ -740,9 +873,22 @@ export function useOpenTabs({
               : t,
           ),
         );
+        if (focusWasOnLoading) {
+          const failedTab = tabsRef.current.find((t) => t.id === tabId);
+          if (failedTab) {
+            onFocusTabDocumentRef.current?.(failedTab);
+          }
+        }
       }
     },
-    [runtime, updateTabs, saveQueues, clearCellUndoHistory],
+    [
+      runtime,
+      updateTabs,
+      saveQueues,
+      clearCellUndoHistory,
+      consumePendingFocusOnOpen,
+      clearPendingFocusOnOpenForTab,
+    ],
   );
 
   const syncReadOnlyTabFromDisk = useCallback(
@@ -953,6 +1099,8 @@ export function useOpenTabs({
 
   const handleSelectTab = useCallback(
     (tabId: string) => {
+      pendingFocusOnOpenRef.current = null;
+      pendingFocusEditorIdRef.current = null;
       // Selecting a tab while its close flush is in flight cancels the pending close.
       closingTabIdsRef.current.delete(tabId);
       activateTab(tabId);
@@ -961,10 +1109,18 @@ export function useOpenTabs({
   );
 
   const handleOpenFile = useCallback(
-    (entry: FileEntry) => {
+    (entry: FileEntry, options?: OpenFileOptions) => {
       if (!canOpenFileEntry(entry)) {
         return;
       }
+      const focusDocument = Boolean(options?.focusDocument);
+      const originElement =
+        focusDocument && typeof document !== "undefined"
+          ? document.activeElement
+          : null;
+      pendingFocusOnOpenRef.current = null;
+      pendingFocusEditorIdRef.current = null;
+
       const existing = tabsRef.current.find(
         (t) => getTabDisplayPath(t) === entry.path,
       );
@@ -973,6 +1129,12 @@ export function useOpenTabs({
         closingTabIdsRef.current.delete(existing.id);
         activateTab(existing.id);
         onFileOpenedRef.current?.(getTabDisplayPath(existing) ?? entry.path);
+        if (focusDocument) {
+          onFocusTabDocumentRef.current?.(existing);
+          if (existing.loading) {
+            armPendingFocusForLoadingTab(existing.id, originElement);
+          }
+        }
         return;
       }
 
@@ -992,6 +1154,9 @@ export function useOpenTabs({
         activateTab(newTab.id);
         onFileOpenedRef.current?.(entry.path);
         onDataTabOpenedRef.current?.(newTab);
+        if (focusDocument) {
+          onFocusTabDocumentRef.current?.(newTab);
+        }
         return;
       }
 
@@ -1033,10 +1198,22 @@ export function useOpenTabs({
         const loadGen = (loadGenByTabRef.current.get(newTab.id) ?? 0) + 1;
         loadGenByTabRef.current.set(newTab.id, loadGen);
 
+        if (focusDocument) {
+          pendingFocusOnOpenRef.current = {
+            tabId: newTab.id,
+            originElement,
+          };
+        }
+
         updateTabs((prev) => [...prev, newTab]);
         activateTab(newTab.id);
 
         const removeLoadingTabWithError = (message: string) => {
+          const focusWasOnLoading =
+            activeTabIdRef.current === newTab.id &&
+            typeof document !== "undefined" &&
+            isElementDocumentLoadingForTab(document.activeElement, newTab.id);
+          clearPendingFocusOnOpenForTab(newTab.id);
           const current = tabsRef.current.find((t) => t.id === newTab.id);
           if (!current) {
             return;
@@ -1044,10 +1221,12 @@ export function useOpenTabs({
           const wasActive = activeTabIdRef.current === newTab.id;
           disposeTabResources(current);
           const remaining = tabsRef.current.filter((t) => t.id !== newTab.id);
+          let nextFocusedTab: OpenTab | null = null;
           if (remaining.length === 0) {
             const fresh = createScratchpadTab();
             updateTabs(() => [fresh]);
             activateTab(fresh.id);
+            nextFocusedTab = fresh;
           } else {
             updateTabs(() => remaining);
             if (wasActive) {
@@ -1055,7 +1234,11 @@ export function useOpenTabs({
                 remaining.find((t) => t.id === previousActiveTabId) ??
                 remaining[0]!;
               activateTab(fallback.id);
+              nextFocusedTab = fallback;
             }
+          }
+          if (focusWasOnLoading && nextFocusedTab) {
+            onFocusTabDocumentRef.current?.(nextFocusedTab);
           }
           showToast(message, "error");
         };
@@ -1071,6 +1254,7 @@ export function useOpenTabs({
             }
             const stillOpen = tabsRef.current.find((t) => t.id === newTab.id);
             if (!stillOpen) {
+              clearPendingFocusOnOpenForTab(newTab.id);
               return;
             }
             if (doc.kind !== "text" && doc.kind !== "markdown") {
@@ -1083,6 +1267,15 @@ export function useOpenTabs({
               (t) => t.id !== newTab.id && t.path === doc.path,
             );
             if (duplicate) {
+              const hadPendingFocus = consumePendingFocusOnOpen(newTab.id);
+              const focusWasOnLoading =
+                activeTabIdRef.current === newTab.id &&
+                typeof document !== "undefined" &&
+                isElementDocumentLoadingForTab(
+                  document.activeElement,
+                  newTab.id,
+                );
+              const shouldFocus = hadPendingFocus || focusWasOnLoading;
               const wasActive = activeTabIdRef.current === newTab.id;
               disposeTabResources(stillOpen);
               updateTabs((prev) => prev.filter((t) => t.id !== newTab.id));
@@ -1091,6 +1284,16 @@ export function useOpenTabs({
                 activateTab(duplicate.id);
               }
               onFileOpenedRef.current?.(duplicate.path ?? doc.path);
+              if (shouldFocus && wasActive) {
+                const mergeOrigin =
+                  typeof document !== "undefined"
+                    ? document.activeElement
+                    : null;
+                onFocusTabDocumentRef.current?.(duplicate);
+                if (duplicate.loading) {
+                  armPendingFocusForLoadingTab(duplicate.id, mergeOrigin);
+                }
+              }
               return;
             }
 
@@ -1132,6 +1335,17 @@ export function useOpenTabs({
               saveQueues.attach(newTab.id, doc.path, doc.version);
             }
             onFileOpenedRef.current?.(doc.path);
+            const hadPendingFocus = consumePendingFocusOnOpen(newTab.id);
+            const focusWasOnLoading =
+              activeTabIdRef.current === newTab.id &&
+              typeof document !== "undefined" &&
+              isElementDocumentLoadingForTab(document.activeElement, newTab.id);
+            if (hadPendingFocus || focusWasOnLoading) {
+              const loadedTab = tabsRef.current.find((t) => t.id === newTab.id);
+              if (loadedTab) {
+                onFocusTabDocumentRef.current?.(loadedTab);
+              }
+            }
           })
           .catch((err: unknown) => {
             if (
@@ -1177,6 +1391,12 @@ export function useOpenTabs({
       } else {
         updateTabs((prev) => [...prev, newTab]);
       }
+      if (focusDocument) {
+        pendingFocusOnOpenRef.current = {
+          tabId: newTab.id,
+          originElement,
+        };
+      }
       activateTab(newTab.id);
       onFileOpenedRef.current?.(entry.path);
       void fetchIntoTab(newTab.id, entry.path);
@@ -1189,6 +1409,9 @@ export function useOpenTabs({
       saveQueues,
       showToast,
       fetchIntoTab,
+      armPendingFocusForLoadingTab,
+      consumePendingFocusOnOpen,
+      clearPendingFocusOnOpenForTab,
     ],
   );
 
@@ -1906,6 +2129,7 @@ export function useOpenTabs({
     syncReadOnlyTabFromDisk,
     markReadOnlyTabRemoved,
     requestEditorFocus,
+    noteDocumentFocusElement,
     scrollTabToTop,
     handleSelectTab,
     handleOpenFile,

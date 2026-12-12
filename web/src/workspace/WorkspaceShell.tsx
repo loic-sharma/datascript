@@ -48,12 +48,13 @@ import {
   RenameEntryDialog,
   SaveScratchpadDialog,
 } from "./Dialogs.tsx";
-import { FileTreePane } from "./FileTreePane.tsx";
+import { FileTreePane, type FileTreeFocusControl } from "./FileTreePane.tsx";
 import { InspectorPane } from "./InspectorPane.tsx";
 import {
   NotebookCanvas,
   hasCollapsibleCellOutput,
   type FocusCellFrameOptions,
+  type FocusTabContentTarget,
 } from "./NotebookCanvas.tsx";
 import { QuickOpenModal } from "./QuickOpenModal.tsx";
 import { ShortcutsCheatSheetModal } from "./ShortcutsCheatSheetModal.tsx";
@@ -93,7 +94,8 @@ import {
   computeCheckSignature,
   useLiveCheck,
 } from "./useLiveCheck.ts";
-import { useOpenTabs } from "./useOpenTabs.ts";
+import { useOpenTabs, type OpenFileOptions } from "./useOpenTabs.ts";
+import { fileRowKey } from "./treeKeyboard.ts";
 import { useSnippetInsertion } from "./useSnippetInsertion.ts";
 import { useWorkspaceSync } from "./useWorkspaceSync.ts";
 import { useWorkspaceTree } from "./useWorkspaceTree.ts";
@@ -139,7 +141,14 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
 
   // Left pane layout state (right-pane Contextual Inspector state lives in `useInspectorState`)
   const [leftOpen, setLeftOpen] = useState(true);
+  const leftOpenRef = useRef(leftOpen);
+  leftOpenRef.current = leftOpen;
   const [leftWidth, setLeftWidth] = useState(DEFAULT_LEFT_WIDTH);
+  // Persisted in WorkspaceShell so roving focus survives left-sidebar collapse/remount (M4-36).
+  const [treeLastFocusedKey, setTreeLastFocusedKey] = useState<string | null>(
+    null,
+  );
+  const [pendingTreeFocusNonce, setPendingTreeFocusNonce] = useState(0);
 
   // Dialogs & toast feedback
   const [newNotebookOpen, setNewNotebookOpen] = useState(false);
@@ -163,11 +172,21 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   const [collapsedOutputsByTab, setCollapsedOutputsByTab] = useState<
     Readonly<Record<string, ReadonlySet<string>>>
   >({});
-  const fileTreeFocusRowRef = useRef<((path: string) => boolean) | null>(null);
+  const fileTreeFocusControlRef = useRef<FileTreeFocusControl | null>(null);
   const focusCellFrameRef = useRef<
     ((cellId: string | null, options?: FocusCellFrameOptions) => void) | null
   >(null);
-  const dialogReturnFocusPathRef = useRef<string | null>(null);
+  const focusTabContentRef = useRef<
+    | ((target: FocusTabContentTarget, options?: FocusCellFrameOptions) => void)
+    | null
+  >(null);
+  const lastDocumentFocusByTabRef = useRef<Map<string, HTMLElement>>(new Map());
+  const dialogReturnFocusRef = useRef<
+    | { readonly type: "row"; readonly key: string }
+    | { readonly type: "fallback" }
+    | { readonly type: "document" }
+    | null
+  >(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -217,11 +236,18 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     runDataTabOnOpenRef.current?.(tab);
   }, []);
 
+  // Ref bridging focus-on-open (`Enter` in File Explorer, M4-36) to `focusTabDocument`.
+  const focusTabDocumentRef = useRef<((tab: OpenTab) => void) | null>(null);
+  const handleFocusTabDocument = useCallback((tab: OpenTab) => {
+    focusTabDocumentRef.current?.(tab);
+  }, []);
+
   const tabsState = useOpenTabs({
     runtime,
     showToast,
     onFileOpened: handleFileOpened,
     onDataTabOpened: handleDataTabOpened,
+    onFocusTabDocument: handleFocusTabDocument,
   });
 
   const defaultRowLimit =
@@ -361,6 +387,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     handleFocusCell,
     handleCellChange,
     handleSetCellEditing,
+    noteDocumentFocusElement,
   } = tabsState;
   const checkByTabIdRef = useRef(liveCheck.checkByTabId);
   checkByTabIdRef.current = liveCheck.checkByTabId;
@@ -1069,25 +1096,194 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     });
   }, [resolvedTheme, setTheme, runtime, showToast]);
 
-  const handleRegisterFocusTreeRow = useCallback(
-    (fn: ((path: string) => boolean) | null) => {
-      fileTreeFocusRowRef.current = fn;
+  const handleRegisterFocusTreeControl = useCallback(
+    (control: FileTreeFocusControl | null) => {
+      fileTreeFocusControlRef.current = control;
     },
     [],
   );
 
-  const handleDialogCloseAutoFocus = useCallback((event: Event) => {
-    const path = dialogReturnFocusPathRef.current;
-    dialogReturnFocusPathRef.current = null;
-    if (path && fileTreeFocusRowRef.current?.(path)) {
-      event.preventDefault();
+  const handleRegisterFocusTabContent = useCallback(
+    (
+      fn:
+        | ((
+            target: FocusTabContentTarget,
+            options?: FocusCellFrameOptions,
+          ) => void)
+        | null,
+    ) => {
+      focusTabContentRef.current = fn;
+    },
+    [],
+  );
+
+  const handleDocumentFocus = useCallback(
+    (tabId: string, element: HTMLElement) => {
+      lastDocumentFocusByTabRef.current.set(tabId, element);
+      noteDocumentFocusElement(tabId, element);
+    },
+    [noteDocumentFocusElement],
+  );
+
+  const focusTabDocument = useCallback(
+    (tab: OpenTab) => {
+      const renderedTab = tabsState.activeTab;
+      const isAlreadyRendered =
+        renderedTab.id === tab.id &&
+        renderedTab.kind === tab.kind &&
+        renderedTab.loading === tab.loading &&
+        renderedTab.loadError === tab.loadError &&
+        Boolean(renderedTab.readOnly) === Boolean(tab.readOnly) &&
+        Boolean(renderedTab.markdownEditing) === Boolean(tab.markdownEditing);
+      if (tab.loading) {
+        focusTabContentRef.current?.("loading", {
+          defer: !isAlreadyRendered,
+          tabId: tab.id,
+        });
+        return;
+      }
+      if (tab.loadError !== null) {
+        focusTabContentRef.current?.("load-error", {
+          defer: !isAlreadyRendered,
+          tabId: tab.id,
+        });
+        return;
+      }
+      if (isNotebookTab(tab)) {
+        if (tab.cells.length === 0) {
+          focusCellFrameRef.current?.(null, {
+            defer: !(isAlreadyRendered && renderedTab.cells.length === 0),
+            tabId: tab.id,
+          });
+          return;
+        }
+        const targetCell =
+          (tab.activeCellId
+            ? tab.cells.find((c) => c.id === tab.activeCellId)
+            : undefined) ?? tab.cells[0]!;
+        focusCellFrameRef.current?.(targetCell.id, {
+          defer: !isAlreadyRendered,
+          tabId: tab.id,
+        });
+        return;
+      }
+      if (tab.kind === "markdown") {
+        if (tab.markdownEditing && !tab.readOnly) {
+          tabsState.requestEditorFocus(tab.scriptEditorId);
+        } else {
+          focusTabContentRef.current?.("markdown-card", {
+            defer: !isAlreadyRendered,
+            tabId: tab.id,
+          });
+        }
+        return;
+      }
+      if (tab.kind === "text" && tab.readOnly) {
+        focusTabContentRef.current?.("text-card", {
+          defer: !isAlreadyRendered,
+          tabId: tab.id,
+        });
+        return;
+      }
+      // `.ds` script, temporary `data` file tab, or writable plain `text` file tab
+      tabsState.requestEditorFocus(tab.scriptEditorId);
+    },
+    [tabsState],
+  );
+  focusTabDocumentRef.current = focusTabDocument;
+
+  const returnFocusToActiveDocument = useCallback(() => {
+    const activeTab = tabsRef.current.find(
+      (t) => t.id === activeTabIdRef.current,
+    );
+    if (!activeTab) {
+      return;
     }
+    const savedEl = lastDocumentFocusByTabRef.current.get(activeTab.id);
+    if (
+      savedEl &&
+      savedEl.isConnected &&
+      savedEl.closest('[data-testid="canvas-scroll"]') !== null
+    ) {
+      savedEl.focus();
+      if (
+        typeof document !== "undefined" &&
+        document.activeElement instanceof Node &&
+        (document.activeElement === savedEl ||
+          savedEl.contains(document.activeElement))
+      ) {
+        return;
+      }
+    }
+    focusTabDocument(activeTab);
+  }, [tabsRef, activeTabIdRef, focusTabDocument]);
+
+  const handleToggleLeftPane = useCallback(() => {
+    const wasOpen = leftOpenRef.current;
+    const focusWasInLeftPane =
+      wasOpen &&
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement.closest('[data-testid="left-pane"]') !== null;
+    leftOpenRef.current = !wasOpen;
+    setLeftOpen(!wasOpen);
+    if (focusWasInLeftPane) {
+      returnFocusToActiveDocument();
+    }
+  }, [returnFocusToActiveDocument]);
+
+  const handleFocusFileExplorer = useCallback(() => {
+    if (!leftOpenRef.current) {
+      leftOpenRef.current = true;
+      setLeftOpen(true);
+    }
+    setPendingTreeFocusNonce((n) => n + 1);
   }, []);
+
+  const handleConsumePendingTreeFocus = useCallback(() => {
+    setPendingTreeFocusNonce(0);
+  }, []);
+
+  const handleDialogCloseAutoFocus = useCallback(
+    (event: Event) => {
+      const target = dialogReturnFocusRef.current;
+      dialogReturnFocusRef.current = null;
+      if (!target) {
+        return;
+      }
+      if (target.type === "document") {
+        event.preventDefault();
+        returnFocusToActiveDocument();
+        return;
+      }
+      if (target.type === "row") {
+        if (
+          fileTreeFocusControlRef.current?.focusRow(target.key) ||
+          fileTreeFocusControlRef.current?.focusFallback()
+        ) {
+          event.preventDefault();
+          return;
+        }
+        event.preventDefault();
+        returnFocusToActiveDocument();
+        return;
+      }
+      if (fileTreeFocusControlRef.current?.focusFallback()) {
+        event.preventDefault();
+        return;
+      }
+      event.preventDefault();
+      returnFocusToActiveDocument();
+    },
+    [returnFocusToActiveDocument],
+  );
 
   // Dialog openers (trigger deeper folder discovery on demand when truncated)
   const openNewNotebookDialog = useCallback(
     (initialFolder?: string) => {
-      dialogReturnFocusPathRef.current = initialFolder ?? null;
+      dialogReturnFocusRef.current = initialFolder
+        ? { type: "row", key: fileRowKey(initialFolder) }
+        : null;
       setNewNotebookInitialFolder(initialFolder);
       setNewNotebookOpen(true);
       if (treeScanTruncated) {
@@ -1099,7 +1295,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
 
   const openNewFolderDialog = useCallback(
     (initialFolder?: string) => {
-      dialogReturnFocusPathRef.current = initialFolder ?? null;
+      dialogReturnFocusRef.current = initialFolder
+        ? { type: "row", key: fileRowKey(initialFolder) }
+        : null;
       setNewFolderInitialParent(initialFolder);
       setNewFolderOpen(true);
       if (treeScanTruncated) {
@@ -1111,7 +1309,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
 
   const openRenameDialog = useCallback(
     (entry: FileEntry) => {
-      dialogReturnFocusPathRef.current = entry.path;
+      const key = fileRowKey(entry.path);
+      dialogReturnFocusRef.current = fileTreeFocusControlRef.current?.hasRow(
+        key,
+      )
+        ? { type: "row", key }
+        : { type: "document" };
       setRenameTarget(entry);
       if (treeScanTruncated) {
         void scanFoldersForPicker();
@@ -1121,7 +1324,10 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   );
 
   const openDeleteDialog = useCallback((entry: FileEntry) => {
-    dialogReturnFocusPathRef.current = entry.path;
+    const key = fileRowKey(entry.path);
+    dialogReturnFocusRef.current = fileTreeFocusControlRef.current?.hasRow(key)
+      ? { type: "row", key }
+      : { type: "document" };
     setDeleteTarget(entry);
   }, []);
 
@@ -1133,12 +1339,12 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   }, [treeScanTruncated, scanFoldersForPicker]);
 
   const handleOpenFileTracked = useCallback(
-    (entry: FileEntry) => {
+    (entry: FileEntry, options?: OpenFileOptions) => {
       inspector.clearFocusedColumn();
       if (entry.kind === "data") {
         inspector.handleSelectSource({ kind: "file", entry });
       }
-      tabsState.handleOpenFile(entry);
+      tabsState.handleOpenFile(entry, options);
     },
     [inspector, tabsState],
   );
@@ -1166,9 +1372,14 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
     [],
   );
 
-  // Prune collapsed output entries for tabs that have been closed.
+  // Prune collapsed output entries and saved document focus refs for tabs that have been closed.
   useEffect(() => {
     const openIds = new Set(tabsState.tabs.map((t) => t.id));
+    for (const id of lastDocumentFocusByTabRef.current.keys()) {
+      if (!openIds.has(id)) {
+        lastDocumentFocusByTabRef.current.delete(id);
+      }
+    }
     setCollapsedOutputsByTab((prev) => {
       const keys = Object.keys(prev);
       if (keys.every((id) => openIds.has(id))) {
@@ -1346,9 +1557,11 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       }
       if (prevEl && prevEl.isConnected) {
         prevEl.focus();
+      } else if (prevEl && !prevEl.isConnected) {
+        returnFocusToActiveDocument();
       }
     },
-    [],
+    [returnFocusToActiveDocument],
   );
 
   const openQuickOpen = useCallback(() => {
@@ -1372,7 +1585,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
   }, [setOverlay]);
 
   // Global keyboard shortcuts (Cmd/Ctrl+K, Cmd/Ctrl+Shift+P, Cmd/Ctrl+P, Cmd/Ctrl+B,
-  // Cmd/Ctrl+Shift+B, Cmd/Ctrl+S, Cmd/Ctrl+Shift+Enter, Cmd/Ctrl+., Alt+W, Alt+N, ?)
+  // Cmd/Ctrl+Shift+B, Cmd/Ctrl+Shift+E, Cmd/Ctrl+S, Cmd/Ctrl+Shift+Enter, Cmd/Ctrl+., Alt+W, Alt+N, ?)
   useGlobalShortcuts({
     isReady: connection.status === "ready",
     isModalOpen:
@@ -1384,8 +1597,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       gridFullscreenOpen ||
       tabsState.pendingDiscardTab !== null,
     activeOverlay,
-    onToggleLeftPane: () => setLeftOpen((v) => !v),
+    onToggleLeftPane: handleToggleLeftPane,
     onToggleRightPane: inspector.handleToggleRightPane,
+    onFocusFileExplorer: handleFocusFileExplorer,
     onSave: () => {
       tabsState.handleSaveActiveTab({
         canSaveScratchpad:
@@ -2009,8 +2223,9 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             }
           }
         },
-        onToggleLeftPane: () => setLeftOpen((v) => !v),
+        onToggleLeftPane: handleToggleLeftPane,
         onToggleRightPane: inspector.handleToggleRightPane,
+        onFocusFileExplorer: handleFocusFileExplorer,
         onShowInspectorProfile: () => {
           if (!inspector.rightOpen) {
             inspector.handleToggleRightPane();
@@ -2069,6 +2284,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
       handleToggleCollapseOutput,
       handleClearCellOutputWithExpand,
       handleToggleTheme,
+      handleToggleLeftPane,
+      handleFocusFileExplorer,
       openShortcutsSheet,
       showToast,
     ],
@@ -2146,6 +2363,10 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             activeFilePath={getTabDisplayPath(activeTab)}
             selectedSource={inspector.selectedSource}
             hostTables={info.hostTables}
+            lastFocusedKey={treeLastFocusedKey}
+            onLastFocusedKeyChange={setTreeLastFocusedKey}
+            pendingFocusNonce={pendingTreeFocusNonce}
+            onConsumePendingFocus={handleConsumePendingTreeFocus}
             onToggleDir={tree.handleToggleDir}
             onCollapseAll={tree.handleCollapseAll}
             onToggleHidden={tree.handleToggleHidden}
@@ -2157,7 +2378,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
             onOpenFile={handleOpenFileTracked}
             onSelectSource={handleSelectSourceTracked}
             onInsertHostTable={handleInsertHostTableKeepingMode}
-            onRegisterFocusRow={handleRegisterFocusTreeRow}
+            onEscapeTree={returnFocusToActiveDocument}
+            onRegisterFocusControl={handleRegisterFocusTreeControl}
             onOpenQuickOpen={openQuickOpen}
           />
           <Splitter
@@ -2208,7 +2430,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
               : () => handleRunAllWithExpand(activeTab.id)
           }
           onCancelActiveTab={() => execution.cancelTabRuns(activeTab.id)}
-          onToggleLeft={() => setLeftOpen((v) => !v)}
+          onToggleLeft={handleToggleLeftPane}
           onToggleRight={inspector.handleToggleRightPane}
           onToggleTheme={handleToggleTheme}
           onOpenCommandPalette={openCommandPalette}
@@ -2243,6 +2465,8 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           }
           onRegisterEditorHandle={tabsState.handleRegisterEditorHandle}
           onRegisterFocusCellFrame={handleRegisterFocusCellFrame}
+          onRegisterFocusTabContent={handleRegisterFocusTabContent}
+          onDocumentFocus={handleDocumentFocus}
           onCellChange={tabsState.handleCellChange}
           onScriptChange={tabsState.handleScriptChange}
           onFocusCell={inspector.handleFocusCellWithInspector}
@@ -2367,7 +2591,7 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         foldersTruncated={tree.treeScanTruncated}
         onCreate={async (fullPath) => {
           await fileCreation.handleCreateNotebook(fullPath);
-          dialogReturnFocusPathRef.current = null;
+          dialogReturnFocusRef.current = null;
         }}
         onCloseAutoFocus={handleDialogCloseAutoFocus}
       />
@@ -2388,11 +2612,16 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
         folders={tree.workspaceFolders}
         foldersTruncated={tree.treeScanTruncated}
         onRename={async (entry, targetPath) => {
+          const hadVisibleRow =
+            fileTreeFocusControlRef.current?.hasRow(fileRowKey(entry.path)) ??
+            false;
           const renamed = await fileManagement.handleRenameEntry(
             entry,
             targetPath,
           );
-          dialogReturnFocusPathRef.current = renamed.path;
+          dialogReturnFocusRef.current = hadVisibleRow
+            ? { type: "row", key: fileRowKey(renamed.path) }
+            : { type: "document" };
         }}
         onCloseAutoFocus={handleDialogCloseAutoFocus}
       />
@@ -2403,7 +2632,23 @@ export function WorkspaceShell({ runtime }: WorkspaceShellProps) {
           deleteTarget ? fileManagement.getAffectedOpenTabs(deleteTarget) : []
         }
         onClose={() => setDeleteTarget(null)}
-        onConfirmDelete={fileManagement.handleDeleteEntry}
+        onConfirmDelete={async (entry) => {
+          const hadVisibleRow =
+            fileTreeFocusControlRef.current?.hasRow(fileRowKey(entry.path)) ??
+            false;
+          const nextFocusKey = hadVisibleRow
+            ? (fileTreeFocusControlRef.current?.getNextFocusAfterDelete(
+                entry.path,
+                entry.kind === "directory",
+              ) ?? null)
+            : null;
+          await fileManagement.handleDeleteEntry(entry);
+          dialogReturnFocusRef.current = hadVisibleRow
+            ? nextFocusKey !== null
+              ? { type: "row", key: nextFocusKey }
+              : { type: "fallback" }
+            : { type: "document" };
+        }}
         onCloseAutoFocus={handleDialogCloseAutoFocus}
       />
 

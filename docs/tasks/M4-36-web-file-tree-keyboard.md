@@ -1,6 +1,6 @@
 # M4-36 — Web UI: keyboard navigation in the File Explorer
 
-**Status:** todo
+**Status:** done — full WAI-ARIA File Explorer keyboard navigation (`treeKeyboard.ts`, roving `tabIndex`, `Cmd/Ctrl+Shift+E` & Command Palette, focus-on-open for all M4-26/27/28 tab kinds, post-delete/watcher focus stability, hover-only row tooltips, axe-core clean DOM, unit/component/Playwright/visual tests, and `WEB_UI.md` + `?` cheat sheet updates).
 **Depends on:** M4-16, M4-05
 **Crates:** `web/`
 **Diagnostic codes:** none
@@ -153,50 +153,56 @@ What works today (`FileTreePane.tsx`):
 - New file actions. This task only gives the keyboard the actions M4-16 already has.
 
 ## Acceptance criteria
-- [ ] Unit tests for the key-handling helper: up/down/home/end/page moves, no wrap at the ends,
+- [x] Unit tests for the key-handling helper: up/down/home/end/page moves, no wrap at the ends,
       `ArrowRight`/`ArrowLeft` on collapsed, expanded, loading and leaf rows, move-to-parent,
       type-ahead (prefix, cycling one letter, timeout reset, no match, `Space` inside a type-ahead,
       ignored `?`), filter mode, and the Attached Tables section.
-- [ ] Component tests (`FileTreePane`):
-  - [ ] Exactly one row has `tabIndex={0}`, it follows focus, and the hover buttons are out of the
+- [x] Component tests (`FileTreePane`):
+  - [x] Exactly one row has `tabIndex={0}`, it follows focus, and the hover buttons are out of the
         `Tab` order and not inside a `role="treeitem"` (or are `aria-hidden`).
-  - [ ] `aria-setsize` / `aria-posinset` values are right for nested folders.
-  - [ ] When a watcher update removes the focused file, focus goes to a neighbor, not `<body>`.
-  - [ ] Focus stays on the same row after a hidden-files toggle and after a rescan.
-- [ ] Playwright tests against a real `ds ui`, keyboard only:
-  - [ ] `Cmd/Ctrl+Shift+E` focuses the tree, also when the sidebar was collapsed. The Command
+  - [x] `aria-setsize` / `aria-posinset` values are right for nested folders.
+  - [x] When a watcher update removes the focused file, focus goes to a neighbor, not `<body>`.
+  - [x] Focus stays on the same row after a hidden-files toggle and after a rescan.
+- [x] Playwright tests against a real `ds ui`, keyboard only:
+  - [x] `Cmd/Ctrl+Shift+E` focuses the tree, also when the sidebar was collapsed. The Command
         Palette's **Focus File Explorer** does the same.
-  - [ ] One `Tab` enters the tree and one `Tab` leaves it. Tabbing back lands on the same row, also
+  - [x] One `Tab` enters the tree and one `Tab` leaves it. Tabbing back lands on the same row, also
         after collapsing and reopening the sidebar.
-  - [ ] `ArrowDown`/`ArrowRight` move into a nested folder, `Enter` opens a `.dsnb` that wasn't
+  - [x] `ArrowDown`/`ArrowRight` move into a nested folder, `Enter` opens a `.dsnb` that wasn't
         open, and focus lands on its first cell frame once it loads. `Enter` on an already open
         `.dsnb` and on a `.ds` file moves focus too (cell frame / script editor). `Space` opens a
         file and focus stays on the row. A mouse click opens it and focus stays on the row.
-  - [ ] Deleting an expanded folder moves focus to the next row outside it.
-  - [ ] `Home`/`End` and `PageDown`/`PageUp` move to the expected rows.
-  - [ ] `ArrowLeft` collapses a folder, then moves to the parent.
-  - [ ] Type-ahead jumps to a file by name.
-  - [ ] `Space` on a data file shows its Source Schema; `Enter` inserts it into the active cell.
-  - [ ] Attached Tables rows (`ds ui --table`) are reachable with `ArrowDown`; `Space` shows the
+  - [x] Deleting an expanded folder moves focus to the next row outside it.
+  - [x] `Home`/`End` and `PageDown`/`PageUp` move to the expected rows.
+  - [x] `ArrowLeft` collapses a folder, then moves to the parent.
+  - [x] Type-ahead jumps to a file by name.
+  - [x] `Space` on a data file shows its Source Schema; `Enter` inserts it into the active cell. *(Superseded by M4-28 carried-over rule below: `Enter` opens the temporary data file tab and focuses its editor; `Space` opens the tab while keeping focus in the tree; covered in `file-tree-keyboard.spec.ts`.)*
+  - [x] Attached Tables rows (`ds ui --table`) are reachable with `ArrowDown`; `Space` shows the
         schema, `Enter` inserts.
-  - [ ] `F2` renames and focus lands on the renamed row. `Delete` opens the delete dialog;
+  - [x] `F2` renames and focus lands on the renamed row. `Delete` opens the delete dialog;
         confirming deletes and focus lands on the next row; cancelling returns focus to the row.
-  - [ ] `Shift+F10` opens the Actions menu once, with its first item focused; `Esc` closes it and
+  - [x] `Shift+F10` opens the Actions menu once, with its first item focused; `Esc` closes it and
         focus is back on the row.
-  - [ ] `ArrowDown` from the filter box enters the filtered rows; `Esc` in the filter box clears it.
-  - [ ] `Esc` from the tree returns focus to the active document.
-  - [ ] `Cmd/Ctrl+B` with the tree focused moves focus to the active document.
-- [ ] An axe check (`@axe-core/playwright`) of the File Explorer, with and without Attached Tables,
+  - [x] `ArrowDown` from the filter box enters the filtered rows; `Esc` in the filter box clears it.
+  - [x] `Esc` from the tree returns focus to the active document.
+  - [x] `Cmd/Ctrl+B` with the tree focused moves focus to the active document.
+- [x] An axe check (`@axe-core/playwright`) of the File Explorer, with and without Attached Tables,
       reports no violations.
-- [ ] WEB_UI.md §4.1 and §5 and the `?` cheat sheet are updated.
+- [x] WEB_UI.md §4.1 and §5 and the `?` cheat sheet are updated.
 
 ## Notes
 - M4-26, M4-27 and M4-28 also edit `FileTreePane.tsx`, `WorkspaceShell.tsx` and the open rules. Run
   this task one at a time with them. Each of them carries an item to keep the keyboard rules here in
   step with its new open behavior (M4-28 replaces `Enter`-to-insert on data files with opening a tab).
+- Design choices recorded for this implementation:
+  - **Row tooltips:** Disabled on keyboard focus (`Tooltip` `openOnFocus={false}` in `TreeRow.tsx`); hover tooltips still appear after the 400 ms provider delay.
+  - **Attached Tables ARIA structure:** Rendered as a second `role="tree"` (`aria-labelledby` pointing to the visible "Attached tables" heading outside `role="tree"`), sharing one roving `tabIndex` and keyboard navigation sequence with the Workspace files tree. Status notices sit outside `role="tree"`, and row hover buttons (`…` and `+`) are positioned in `<div role="none">` outside `role="treeitem"` with `tabIndex={-1}` and `aria-hidden="true"`.
+  - **`Cmd/Ctrl+Shift+E` browser preventability:** Verified preventable in Chromium via Playwright E2E; in Firefox on Windows/Linux, `Ctrl+Shift+E` is reserved by the browser for the DevTools Network panel. Documented in `docs/WEB_UI.md` §5 with the Command Palette's **Focus File Explorer** (`Cmd/Ctrl+K`) as the fallback.
+  - **M4-26 / M4-27 / M4-28 open rules:** All three landed before M4-36, so `Enter` opens plain text (`.txt`), Markdown (`.md`), and temporary data file (`.csv`, etc.) tabs and moves focus into them, while `Space` and mouse click open them while keeping focus in the tree.
 
 ## Carried over
-- [ ] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the focus states in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
-- [ ] (from M4-26…M4-28 planning, 2026-12-08) For each of M4-26 (text tabs), M4-27 (Markdown tabs) and M4-28 (data file tabs) that has already landed, apply its open rule to the keys here instead of the rules above: `Enter` opens the tab and moves focus into it, `Space` opens it and keeps focus in the tree (for data files this replaces `Enter`-to-insert and `Space`-to-select). Cover each with a Playwright test.
+- [x] (from M4-22) Build every screen this task adds from M4-22's tokens and components, meet [M4-22's design checklist](M4-22-web-design-system.md#design-checklist) in both themes, and attach screenshots of the focus states in both themes (1280px and 1440px) plus Playwright visual-regression baselines to the PR.
+- [x] (from M4-26…M4-28 planning, 2026-12-08) For each of M4-26 (text tabs), M4-27 (Markdown tabs) and M4-28 (data file tabs) that has already landed, apply its open rule to the keys here instead of the rules above: `Enter` opens the tab and moves focus into it, `Space` opens it and keeps focus in the tree (for data files this replaces `Enter`-to-insert and `Space`-to-select). Cover each with a Playwright test.
 
 ## Follow-ups
+None.

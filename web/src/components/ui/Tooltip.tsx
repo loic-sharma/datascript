@@ -1,5 +1,11 @@
 import * as TooltipPrimitive from "@radix-ui/react-tooltip";
-import type { ReactElement, ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { cn } from "./cn.ts";
 import { Kbd, KbdGroup } from "./Kbd.tsx";
 
@@ -72,6 +78,12 @@ export interface TooltipProps {
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   delayDuration?: number;
+  /**
+   * Whether keyboard focus opens the tooltip immediately (Radix default: `true`).
+   * Pass `false` on dense keyboard-navigable rows (e.g. `TreeRow`, M4-36) so arrow-key
+   * navigation does not flash a tooltip on every move while hover tooltips still work.
+   */
+  openOnFocus?: boolean;
   children: ReactElement;
 }
 
@@ -88,20 +100,95 @@ export function Tooltip({
   defaultOpen,
   onOpenChange,
   delayDuration,
+  openOnFocus = true,
   children,
 }: TooltipProps) {
-  if (content === undefined || content === null || content === "") {
+  const [hoverOnlyOpen, setHoverOnlyOpen] = useState(false);
+  const isPointerInsideRef = useRef(false);
+  const suppressFocusOpenRef = useRef(false);
+  const hasContent =
+    content !== undefined && content !== null && content !== "";
+
+  useEffect(() => {
+    if (!hasContent) {
+      isPointerInsideRef.current = false;
+      setHoverOnlyOpen(false);
+    }
+  }, [hasContent]);
+
+  if (!hasContent) {
     return <>{children}</>;
   }
 
+  const isControlled = open !== undefined;
+  const resolvedOpen = isControlled
+    ? open
+    : openOnFocus
+      ? undefined
+      : hoverOnlyOpen;
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!openOnFocus) {
+      if (
+        nextOpen &&
+        (suppressFocusOpenRef.current || !isPointerInsideRef.current)
+      ) {
+        return;
+      }
+      if (!isControlled) {
+        setHoverOnlyOpen(nextOpen);
+      }
+    }
+    onOpenChange?.(nextOpen);
+  };
+
   return (
     <TooltipPrimitive.Root
-      open={open}
-      defaultOpen={defaultOpen}
-      onOpenChange={onOpenChange}
+      open={resolvedOpen}
+      defaultOpen={openOnFocus ? defaultOpen : undefined}
+      onOpenChange={handleOpenChange}
       delayDuration={delayDuration}
     >
-      <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
+      <TooltipPrimitive.Trigger
+        asChild
+        onPointerEnter={
+          openOnFocus
+            ? undefined
+            : (e) => {
+                if (e.pointerType !== "touch") {
+                  isPointerInsideRef.current = true;
+                }
+              }
+        }
+        onPointerMove={
+          openOnFocus
+            ? undefined
+            : (e) => {
+                if (e.pointerType !== "touch") {
+                  isPointerInsideRef.current = true;
+                }
+              }
+        }
+        onPointerLeave={
+          openOnFocus
+            ? undefined
+            : () => {
+                isPointerInsideRef.current = false;
+              }
+        }
+        onFocus={
+          openOnFocus
+            ? undefined
+            : () => {
+                suppressFocusOpenRef.current = true;
+                queueMicrotask(() => {
+                  suppressFocusOpenRef.current = false;
+                });
+              }
+        }
+      >
+        {children}
+      </TooltipPrimitive.Trigger>
       <TooltipPrimitive.Portal>
         <TooltipPrimitive.Content
           side={side}

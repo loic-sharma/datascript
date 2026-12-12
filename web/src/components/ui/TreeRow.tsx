@@ -169,7 +169,12 @@ export const TreeRow = forwardRef<HTMLDivElement, TreeRowProps>(
     }
 
     return (
-      <Tooltip content={tooltipContent} side="right" align="center">
+      <Tooltip
+        content={tooltipContent}
+        side="right"
+        align="center"
+        openOnFocus={false}
+      >
         {rowNode}
       </Tooltip>
     );

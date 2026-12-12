@@ -159,7 +159,7 @@ test.describe("M4-28: Data file tabs (temporary, run on open)", () => {
       const attachedRow = page.getByTestId("attached-table-live_orders");
       await attachedRow.hover();
       await expect(
-        attachedRow.getByRole("button", { name: "Insert live_orders" }),
+        page.getByTestId("insert-table-live_orders"),
       ).toBeVisible();
 
       // 3. Single-clicking `data/orders.csv` opens a new temporary tab and runs immediately

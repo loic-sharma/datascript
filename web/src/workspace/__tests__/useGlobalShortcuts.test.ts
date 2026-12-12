@@ -117,6 +117,39 @@ describe("createGlobalShortcutHandler", () => {
     expect(options.onSave).toHaveBeenCalledTimes(1);
   });
 
+  it("handles Cmd+Shift+E (macOS) and Ctrl+Shift+E (Win/Linux) for Focus File Explorer", () => {
+    const onFocusMac = vi.fn();
+    const macSetup = setup({ onFocusFileExplorer: onFocusMac }, true);
+    const cmdShiftE = makeEvent({
+      key: "E",
+      code: "KeyE",
+      metaKey: true,
+      shiftKey: true,
+    });
+    macSetup.handler(cmdShiftE);
+    expect(cmdShiftE.preventDefault).toHaveBeenCalledTimes(1);
+    expect(onFocusMac).toHaveBeenCalledTimes(1);
+
+    // Bare Cmd+E without Shift must not trigger Focus File Explorer.
+    const cmdE = makeEvent({ key: "e", code: "KeyE", metaKey: true });
+    macSetup.handler(cmdE);
+    expect(cmdE.preventDefault).not.toHaveBeenCalled();
+    expect(onFocusMac).toHaveBeenCalledTimes(1);
+
+    // Non-macOS uses Ctrl+Shift+E.
+    const onFocusLin = vi.fn();
+    const linSetup = setup({ onFocusFileExplorer: onFocusLin }, false);
+    const ctrlShiftE = makeEvent({
+      key: "E",
+      code: "KeyE",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    linSetup.handler(ctrlShiftE);
+    expect(ctrlShiftE.preventDefault).toHaveBeenCalledTimes(1);
+    expect(onFocusLin).toHaveBeenCalledTimes(1);
+  });
+
   it("uses Ctrl on non-macOS and ignores Meta and Alt combinations", () => {
     const { options, handler } = setup({}, false);
 
