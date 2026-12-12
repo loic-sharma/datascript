@@ -324,8 +324,6 @@ export interface CodeMirrorEditorProps {
   onModAltEnter?: () => boolean;
   /** Optional low-priority `Escape` handler (return `true` when handled). */
   onEscape?: () => boolean;
-  /** When `true`, focuses the editor automatically on mount. */
-  autoFocus?: boolean;
   /** Registers an imperative handle for snippet insertion, edits, and focusing. */
   registerHandle?: (editorId: string, handle: CodeMirrorHandle | null) => void;
   className?: string;
@@ -354,7 +352,6 @@ export function CodeMirrorEditor({
   onShiftEnter,
   onModAltEnter,
   onEscape,
-  autoFocus = false,
   registerHandle,
   className,
 }: CodeMirrorEditorProps) {
@@ -601,9 +598,6 @@ export function CodeMirrorEditor({
       },
     };
     registerHandle?.(editorId, handle);
-    if (autoFocus) {
-      view.focus();
-    }
 
     return () => {
       if (stateCache.has(editorId)) {

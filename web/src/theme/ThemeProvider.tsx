@@ -32,20 +32,17 @@ export interface ThemeContextValue {
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export interface ThemeProviderProps {
-  /** Optional initial preference override (useful in the gallery or tests). */
-  initialTheme?: Theme;
   /** When false, does not write to `localStorage` (e.g. gallery preview). */
   persistLocal?: boolean;
   children: ReactNode;
 }
 
 export function ThemeProvider({
-  initialTheme,
   persistLocal = true,
   children,
 }: ThemeProviderProps) {
-  const [preference, setPreference] = useState<Theme>(
-    () => initialTheme ?? readInitialThemePref(),
+  const [preference, setPreference] = useState<Theme>(() =>
+    readInitialThemePref(),
   );
   const [prefersLight, setPrefersLight] = useState<boolean>(() =>
     getSystemPrefersLight(),

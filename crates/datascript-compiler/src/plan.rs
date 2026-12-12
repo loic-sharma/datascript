@@ -92,7 +92,7 @@ fn plan_source(source: &hir::Source) -> Result<Planned, Diagnostic> {
             columns.clone(),
             *span,
         )),
-        hir::Source::Let { pipeline, .. } | hir::Source::Subquery { pipeline, .. } => {
+        hir::Source::Let { pipeline } | hir::Source::Subquery { pipeline } => {
             plan_pipeline(pipeline)
         }
         hir::Source::Error { span } => Err(internal(*span, "a source with an error")),

@@ -3,7 +3,7 @@
  * `crates/datascript-syntax/src/syntax_kind.rs`). Any other keyword is contextual and may be used
  * unquoted as an identifier unless a specific clause grammar forbids it.
  */
-export const RESERVED_IDENTIFIERS: ReadonlySet<string> = new Set([
+const RESERVED_IDENTIFIERS: ReadonlySet<string> = new Set([
   "let",
   "true",
   "false",

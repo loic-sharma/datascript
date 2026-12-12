@@ -16,7 +16,7 @@
 //! syntax diagnostics), for workspaces the user does not trust.
 //!
 //! Run (M3-05, D-054): a "▶ Run" CodeLens over each query statement, and the custom request
-//! `datascript/run` ([`RunParams`] → [`RunResult`]) that runs the server's text of an open
+//! `datascript/run` (`RunParams` → `RunResult`) that runs the server's text of an open
 //! document and returns what `ds run` prints for it. Its runtime error is published with the
 //! document's diagnostics until the next edit. A syntax-only server runs nothing.
 //!
@@ -28,8 +28,4 @@ mod ide;
 mod run;
 mod server;
 
-pub use run::{
-    ArrowColumn, ArrowQueryResult, RUN_FILE_COMMAND, RUN_METHOD, RUN_STATEMENT_COMMAND, RunFormat,
-    RunParams, RunResult,
-};
-pub use server::{Backend, Config, serve, serve_stdio, service};
+pub use server::{Config, serve, serve_stdio};

@@ -222,7 +222,7 @@ pub fn encode_batch_frame(
     Ok(frame)
 }
 
-/// Decodes a binary WebSocket `batch` frame produced by [`encode_batch_frame`] into its
+/// Decodes a binary WebSocket `batch` frame produced by `encode_batch_frame` into its
 /// [`WsBatchHeader`] and raw Arrow IPC Stream payload slice.
 pub fn decode_batch_frame(frame: &[u8]) -> Result<(WsBatchHeader, &[u8]), String> {
     if frame.len() < 4 {

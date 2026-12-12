@@ -38,17 +38,16 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 
 pub use api::{
-    ApiError, CellCheckResult, CheckRequest, CheckResponse, MAX_DOCUMENT_JSON_BODY_BYTES,
-    SchemaColumn, SchemaKind, SchemaResponse,
+    ApiError, CellCheckResult, CheckResponse, MAX_DOCUMENT_JSON_BODY_BYTES, SchemaColumn,
+    SchemaKind, SchemaResponse,
 };
 pub use assets::CONTENT_SECURITY_POLICY;
 pub use export::{
     DEFAULT_EXPORT_TICKET_TTL, EXPORT_FORMATS, ExportDiagnosticsResponse, ExportFailedEvent,
-    ExportRequest, ExportTicketResponse,
+    ExportTicketResponse,
 };
 pub use files::{
-    CreateDirRequest, CreateFileRequest, DeleteResult, FileDocument, FileEntry, FileListResponse,
-    MAX_EDITABLE_FILE_BYTES, PartialDeleteError, RenameFileRequest, WriteFileRequest, WriteResult,
+    DeleteResult, FileDocument, FileEntry, FileListResponse, MAX_EDITABLE_FILE_BYTES, WriteResult,
     compute_file_version,
 };
 pub use ide::{
@@ -56,20 +55,17 @@ pub use ide::{
     SignatureHelpResponse, SignatureInfo, SignatureParameter,
 };
 pub use output_cache::{
-    CachedCellMeta, CachedEntryCandidate, CachedResultMeta, DEFAULT_MAX_CACHE_BYTES,
-    DEFAULT_MAX_CACHE_ENTRIES, DEFAULT_MAX_LOOKUP_RESPONSE_BYTES, MAX_CACHE_ENTRY_BYTES,
-    MAX_CACHE_REQUEST_BODY_BYTES, OUTPUT_CACHE_BATCH_MAGIC, OUTPUT_CACHE_ENTRY_MAGIC,
-    OUTPUT_CACHE_SCHEMA_VERSION, OutputCacheClearResponse, OutputCacheConfig, OutputCacheError,
-    OutputCacheLookupCell, OutputCacheLookupRequest, OutputCachePutResponse, OutputCacheStore,
-    decode_cached_cell_frame, decode_lookup_batch_frame, encode_cached_cell_frame,
-    encode_lookup_batch_frame, match_cells_to_cached_entries,
+    CachedCellMeta, CachedResultMeta, OUTPUT_CACHE_SCHEMA_VERSION, OutputCacheClearResponse,
+    OutputCacheConfig, OutputCacheError, OutputCacheLookupCell, OutputCacheLookupRequest,
+    OutputCachePutResponse, decode_cached_cell_frame, decode_lookup_batch_frame,
+    encode_cached_cell_frame,
 };
 pub use path_guard::{FileEntryKind, ReadOnlyReason, WorkspaceFileKind};
-pub use prefs::{DEFAULT_ROW_LIMIT, PrefsPatch, Theme, WorkspacePrefs};
+pub use prefs::{DEFAULT_ROW_LIMIT, Theme, WorkspacePrefs};
 pub use watcher::{CLIENT_ID_HEADER, FileChangeKind, WorkspaceChangedEvent, WorkspaceFileChange};
 pub use ws::{
     MAX_CONCURRENT_RUNS, RunMode, WsBatchHeader, WsClientMessage, WsRunRequest, WsServerMessage,
-    decode_batch_frame, encode_batch_frame,
+    decode_batch_frame,
 };
 
 /// Server capabilities reported by `GET /api/info` (WEB_UI.md §6).
@@ -305,8 +301,9 @@ impl BoundServer {
             .route("/export/{ticket}", get(export::get_export))
             .route(
                 "/output-cache",
-                put(output_cache::put_output_cache
-                    .layer(DefaultBodyLimit::max(MAX_CACHE_REQUEST_BODY_BYTES)))
+                put(output_cache::put_output_cache.layer(DefaultBodyLimit::max(
+                    output_cache::MAX_CACHE_REQUEST_BODY_BYTES,
+                )))
                 .delete(output_cache::delete_output_cache),
             )
             .route(

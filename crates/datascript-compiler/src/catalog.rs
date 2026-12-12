@@ -233,9 +233,7 @@ pub struct FunctionDef {
 
 /// The result of resolving a call.
 #[derive(Debug, Clone)]
-pub struct Resolved<'c> {
-    /// The function called.
-    pub function: &'c FunctionDef,
+pub struct Resolved {
     /// The type each argument converts to before the call. An untyped `null` gets the
     /// parameter's type when the parameter has one exact type or is `T`.
     pub arg_types: Vec<Type>,
@@ -314,7 +312,7 @@ impl FunctionDef {
     /// often, and among equals the first form. Equally good forms failing at that argument have
     /// their expectations merged. So `bin(ts, 5)` with `ts: datetime` blames `5` (the datetime
     /// form matched `ts`), and `bin("x", 1h)` lists every form's first parameter.
-    pub fn resolve(&self, args: &[Type]) -> Result<Resolved<'_>, ResolveError> {
+    pub fn resolve(&self, args: &[Type]) -> Result<Resolved, ResolveError> {
         let n = args.len();
         let candidates: Vec<&Signature> = self
             .signatures
@@ -338,7 +336,6 @@ impl FunctionDef {
                         ReturnRule::IntegerAsLong(i) => arg_types[i],
                     };
                     return Ok(Resolved {
-                        function: self,
                         arg_types,
                         return_type,
                     });

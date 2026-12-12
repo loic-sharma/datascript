@@ -24,8 +24,8 @@ pub mod pipeline;
 pub mod runner;
 pub mod schema;
 
-pub use case::{CaseError, ExpectedSection, Mode, Order, TestCase};
-pub use driver::{CaseInput, Driver, DriverConfig, DriverError, DriverResult};
+pub use case::{Mode, TestCase};
+pub use driver::{CaseInput, Driver, DriverConfig, DriverResult};
 pub use fixes::apply_suggestions;
 pub use pipeline::PipelineDriver;
 pub use runner::Drivers;

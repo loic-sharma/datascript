@@ -66,7 +66,6 @@ pub struct Query {
 /// `from source | stage | stage ...`
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pipeline {
-    pub span: Span,
     pub source: Source,
     pub stages: Vec<Stage>,
     /// The output columns; `None` if they are not known (an error or a pending source).
@@ -96,13 +95,9 @@ pub enum Source {
         columns: Vec<Column>,
     },
     /// A tabular `let`.
-    Let {
-        name: String,
-        span: Span,
-        pipeline: Arc<Pipeline>,
-    },
+    Let { pipeline: Arc<Pipeline> },
     /// A pipeline in parentheses.
-    Subquery { span: Span, pipeline: Arc<Pipeline> },
+    Subquery { pipeline: Arc<Pipeline> },
     /// The source has an error, or its schema is pending.
     Error { span: Span },
 }

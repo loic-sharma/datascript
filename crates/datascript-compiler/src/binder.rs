@@ -321,10 +321,14 @@ impl<'a> Binder<'a> {
     // --- Pipelines ---
 
     fn bind_pipeline(&mut self, pipeline: &ast::Pipeline) -> Arc<Pipeline> {
-        let span = self.span(pipeline);
         let (source, mut columns) = match pipeline.source() {
             Some(source) => self.bind_source(&source),
-            None => (Source::Error { span }, None),
+            None => (
+                Source::Error {
+                    span: self.span(pipeline),
+                },
+                None,
+            ),
         };
         let mut stages = Vec::new();
         for op in pipeline.operators() {
@@ -344,7 +348,6 @@ impl<'a> Binder<'a> {
             });
         }
         Arc::new(Pipeline {
-            span,
             source,
             stages,
             columns,

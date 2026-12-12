@@ -4,13 +4,7 @@ import {
 } from "../components/results/statementSplitter.ts";
 import type { Cell } from "../runtime/types.ts";
 
-export {
-  scanStringLiteral,
-  skipTrivia,
-  splitStatements,
-  type ParsedStatement,
-  type StatementSplitResult,
-} from "../components/results/statementSplitter.ts";
+export { splitStatements } from "../components/results/statementSplitter.ts";
 
 export type CursorRunTarget =
   | { readonly mode: "statement"; readonly statementIndex: number }

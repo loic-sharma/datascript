@@ -23,7 +23,7 @@ import type {
 
 const DEFAULT_ROW_LIMIT = 10_000;
 
-export interface PanelViewState {
+interface PanelViewState {
   readonly runId: string;
   readonly title: string;
   readonly output: CellRunOutput | null;
@@ -138,33 +138,26 @@ function collectRenderSummary(
 
 export interface ResultsWebviewAppProps {
   readonly vscodeApi?: VsCodeApi;
-  readonly initialState?: PanelViewState;
 }
 
 /**
  * Standalone VS Code results webview root (M3-06), reusing `CellResultsView`, `ArrowResultsGrid`,
  * `ChartResultsView`, and `DiagnosticCard` directly from `web/src/components/`.
  */
-export function ResultsWebviewApp({
-  vscodeApi,
-  initialState,
-}: ResultsWebviewAppProps) {
+export function ResultsWebviewApp({ vscodeApi }: ResultsWebviewAppProps) {
   const [theme, setTheme] = useState<ChartResolvedTheme>(() =>
     detectVsCodeTheme(),
   );
-  const [state, setState] = useState<PanelViewState>(
-    () =>
-      initialState ?? {
-        runId: "",
-        title: "DataScript Results",
-        output: null,
-        rowLimit: DEFAULT_ROW_LIMIT,
-      },
-  );
+  const [state, setState] = useState<PanelViewState>({
+    runId: "",
+    title: "DataScript Results",
+    output: null,
+    rowLimit: DEFAULT_ROW_LIMIT,
+  });
   const [activeSubTab, setActiveSubTab] = useState(0);
   const [reportRender, setReportRender] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const hasConfiguredRowLimitRef = useRef(initialState !== undefined);
+  const hasConfiguredRowLimitRef = useRef(false);
 
   // Keep `<html data-theme>` and chart palettes synced with VS Code's active theme class.
   useEffect(() => {

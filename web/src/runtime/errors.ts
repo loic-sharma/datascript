@@ -20,8 +20,7 @@ export type RuntimeErrorKind =
   | "network"
   | "timeout"
   | "aborted"
-  | "disposed"
-  | "not_implemented";
+  | "disposed";
 
 export interface RuntimeErrorOptions {
   status?: number;

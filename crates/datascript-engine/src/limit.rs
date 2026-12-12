@@ -189,11 +189,6 @@ impl LimitedQueryStream {
         self.batches.is_truncated()
     }
 
-    /// The configured row limit, if any.
-    pub fn row_limit(&self) -> Option<usize> {
-        self.batches.row_limit()
-    }
-
     /// Returns the `DS4060` info diagnostic if this query was truncated at its `row_limit`
     /// (WEB_UI.md §3, D-066).
     pub fn truncation_diagnostic(&self) -> Option<Diagnostic> {
@@ -300,7 +295,7 @@ fn arrow_to_io(error: ArrowError) -> io::Error {
 
 /// Builds the `DS4060` info diagnostic emitted when a UI run truncates a query result at
 /// `row_limit` (WEB_UI.md §3, D-066).
-pub fn truncation_diagnostic(row_limit: usize, statement: Span) -> Diagnostic {
+fn truncation_diagnostic(row_limit: usize, statement: Span) -> Diagnostic {
     let message = if row_limit == 1 {
         "result truncated to the first 1 row".to_string()
     } else {

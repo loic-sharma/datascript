@@ -200,7 +200,6 @@ const INITIAL_CHART_CAPS: ChartExportCapabilities = {
   canExportImage: false,
   supportsZoom: false,
   isZoomed: false,
-  isDegraded: false,
 };
 
 function getSubTabTitle(result: StatementResultState, displayIdx: number): string {

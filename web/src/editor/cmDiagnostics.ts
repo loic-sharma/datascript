@@ -2,8 +2,6 @@ import type { Diagnostic as CMDiagnostic } from "@codemirror/lint";
 import { getPrimaryMachineApplicableFix } from "../components/diagnostics/diagnosticHelpers.ts";
 import type { CellDiagnostic, CellSuggestion } from "../runtime/types.ts";
 
-export { getPrimaryMachineApplicableFix };
-
 /**
  * Clamps a UTF-16 diagnostic range `[start, end]` safely into `[0, docLength]`, widening a
  * zero-width span by one character when possible so inline wavy squiggles remain visible.

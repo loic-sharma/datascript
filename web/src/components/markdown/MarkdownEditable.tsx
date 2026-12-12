@@ -53,8 +53,6 @@ export interface MarkdownEditableProps {
   editToolbarActions?: ReactNode;
   /** Optional extra trailing toolbar controls shown in rendered view's floating pill (e.g. overflow menu). */
   viewToolbarActions?: ReactNode;
-  /** Extra classes for the rendered prose container. */
-  viewClassName?: string;
   /** Extra classes for the CodeMirror editor wrapper. */
   editorClassName?: string;
 }
@@ -83,7 +81,6 @@ export function MarkdownEditable({
   editHeaderLeading,
   editToolbarActions,
   viewToolbarActions,
-  viewClassName,
   editorClassName,
 }: MarkdownEditableProps) {
   const renderShortcut = formatShortcutKeys("↵", { mod: true });
@@ -239,11 +236,7 @@ export function MarkdownEditable({
       <MarkdownView
         source={value}
         emptyPlaceholder={readOnly ? "Empty Markdown file" : emptyPlaceholder}
-        className={cn(
-          "px-4 py-2",
-          !readOnly && "cursor-text",
-          viewClassName,
-        )}
+        className={cn("px-4 py-2", !readOnly && "cursor-text")}
       />
     </div>
   );

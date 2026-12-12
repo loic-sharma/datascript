@@ -50,8 +50,6 @@ export interface DataScriptApi {
   lastRun(): RunRecord | undefined;
   /** Whether the results webview panel is currently open. */
   isPanelOpen(): boolean;
-  /** Latest DOM render summary reported by the results webview panel. */
-  lastPanelRender(): WebviewRenderSummary | undefined;
   /** Waits until the results panel renders `runId` matching optional `predicate`. */
   waitForPanelRender(
     runId: string,
@@ -102,7 +100,6 @@ export function activate(context: vscode.ExtensionContext): DataScriptApi {
     ready: () => queue,
     lastRun: () => run.lastRun(),
     isPanelOpen: () => run.isPanelOpen(),
-    lastPanelRender: () => run.lastPanelRender(),
     waitForPanelRender: (runId, predicate, timeoutMs) =>
       run.waitForPanelRender(runId, predicate, timeoutMs),
     closePanel: () => run.closePanel(),
