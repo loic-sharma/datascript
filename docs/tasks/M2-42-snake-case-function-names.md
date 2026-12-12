@@ -73,9 +73,20 @@ the new names.
 - [ ] `datetime_part("day_of_year", ts)` and `datetime_part("dayofyear", ts)` give the same value,
       with golden cases; a misspelled part name's `DS4004` suggests `day_of_year`.
 - [ ] A unit test pins the set of functions with the method flag to D-077's list.
+- [ ] `day_of_week` and the week functions follow D-084 (see "Carried over"), with golden cases.
 - [ ] `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, the wasm32 check for the core
       crates, and the web and VS Code test suites pass.
 
 ## Carried over
+- [ ] (from D-084) In the same change as the rename, so the golden files are re-blessed once:
+      `day_of_week` returns a `long` from 1 (Monday) to 7 (Sunday) instead of a `timespan` since
+      Sunday; `start_of_week`, `end_of_week` and `datetime_diff("week", …)` start weeks on Monday,
+      matching `datetime_part("week_of_year", …)`; `start_of_week` and `end_of_week` take an
+      optional `"monday"`/`"sunday"` argument (anything else is `DS4004`, at check time when
+      constant). The `DS1004` help for `dayofweek` says the result is now a number from 1
+      (Monday) to 7 (Sunday). Update LANGUAGE.md §7 (both marked ≠ KQL) and D-014's
+      "`startofweek` starts on Sunday" remark in §7, and add golden cases: a Sunday date through
+      each week function, `day_of_week` as a `summarize` key, `start_of_week(ts, "sunday")`, a bad
+      week-start name, and `ts.day_of_week() == 1d` giving `DS2003`.
 
 ## Follow-ups

@@ -131,7 +131,7 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS4001–DS4049 | M1-07 / M1-09 engine |
 | DS5001–DS5049 | M1-10 render |
 | DS0004, DS9001 | M0-02 diagnostics core |
-| DS0200–DS0209, DS1050–DS1054, DS2200–DS2209 | M2-01 remaining tabular operators (`lookup`, `as`, `sample`, `project-reorder`) |
+| DS0200–DS0209, DS1050–DS1054, DS2200–DS2209 | M2-01 remaining tabular operators (`sample`, `project-reorder`; errors for `lookup` and `as`, D-093) |
 | DS0210–DS0219, DS2210–DS2219 | M2-52 row generators (`range`, `datatable`, `print`) |
 | DS1055–DS1059 | M2-53 `union withsource` |
 | DS0220–DS0229, DS2220–DS2229, DS4050–DS4054 | M2-02 `parse` operator |
@@ -141,7 +141,7 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS0240–DS0249, DS2250–DS2259, DS5050–DS5054 | M2-04 `make-series` |
 | DS0250–DS0269, DS1060–DS1079, DS2260–DS2279 | M2-05 user-defined functions |
 | DS0275–DS0279, DS2280–DS2284 | M2-06 function library: aggregates, `arg_max(x, *)`, unsupported functions |
-| DS0270–DS0274 | M2-49 infix string operators (`has_any`, `has_all`, `has_prefix`, `has_suffix`) |
+| DS0270–DS0274 | M2-49 string operators: one case rule, `has_any` (D-085) |
 | DS2285–DS2289, DS4055–DS4056 | M2-50 string functions |
 | DS2290–DS2299, DS4057–DS4059 | M2-51 datetime and math functions |
 | DS0280–DS0289, DS1080–DS1084, DS2300–DS2309, DS3050–DS3059 | M2-09 reader schema overrides |
@@ -164,6 +164,12 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS0300–DS0309 | M2-43 operator names (old and underscore spellings, D-079) |
 | DS0310–DS0314, DS2105, DS2345–DS2349 | M2-44 method calls: syntax and binding (also retires DS0113) |
 | DS0315–DS0319, DS2350–DS2359 | M2-54 method calls: one form per function |
+| DS2360–DS2364, DS4075–DS4079 | M2-57 conversions that fail on a value, `try_` versions (D-089) |
+| DS0320–DS0329, DS1090–DS1094, DS2365–DS2379 | M2-58 window functions (D-090) |
+| DS1095–DS1099, DS2380–DS2389 | M2-59 native `list`, `struct` and `map` types (D-091) |
+| DS0020–DS0024, DS2390–DS2399 | M2-60 `date` type and integer widths (D-092) |
+| DS2400–DS2404 | M2-61 time formats and literals (D-086; literals reuse DS0003, formats DS4004) |
+| DS2405–DS2409 | M2-62 time zones (D-087; unknown zones reuse DS4004) |
 | DS3100–DS3119 | M7-01 HTTPS sources |
 | DS3120–DS3139 | M7-02 S3, GCS and Azure sources |
 

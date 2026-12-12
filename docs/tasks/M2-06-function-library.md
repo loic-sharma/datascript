@@ -14,7 +14,7 @@ in a session:
 | Task | Scope |
 |---|---|
 | **M2-06** (this) | The remaining §7 aggregates (`arg_max(x, *)`, `arg_min(x, *)`), the other conditional aggregates, the `iif` error, and the table of deliberately unsupported functions |
-| [M2-49](M2-49-infix-string-operators.md) | Infix string operators `has_any`, `has_all`, `has_prefix`, `has_suffix` |
+| [M2-49](M2-49-infix-string-operators.md) | String operators: one case rule (`~` ignores case), `has_any` (D-085) |
 | [M2-50](M2-50-string-functions.md) | String functions, including `trim_start`/`trim_end` |
 | [M2-51](M2-51-datetime-math-functions.md) | Datetime and math functions, including the `floor(x, size)` hint |
 
@@ -24,8 +24,9 @@ Not this task's: `split`, `make_list` and `make_set` belong to M2-35 (they need 
 `todecimal`, `toguid` and `new_guid` belong to M2-10.
 
 ## Scope
-Candidate list, written at the split (2026-12-11). Confirm each against KQL's current
-documentation, implement it or move it to the unsupported table with a reason, and tick it off.
+Candidate list, written at the split (2026-12-11). Decide each by D-083 (what an analyst coming
+from SQL or DuckDB expects; KQL's name where it fits), implement it or move it to the unsupported
+table with a reason, and tick it off.
 Name each by D-077 (snake_case, method flag by its rule) and add the KQL name to `FOREIGN_NAMES`
 when it differs.
 
@@ -33,8 +34,9 @@ when it differs.
       argument (see "Carried over"), decide the output columns (KQL: the `x` column, then every
       other column; with explicit columns, those), and decide how ties pick a row. Remove them from
       `PLANNED`.
-- [ ] Conditional aggregates beside `count_if`/`sum_if`: KQL's `avgif`, `minif`, `maxif`,
-      `dcountif`, `take_anyif`. Add the new predicate-taking names to `PREDICATE_FUNCTIONS`
+- [ ] Conditional aggregates beside `count_if`/`sum_if` (kept by D-088): KQL's `avgif`, `minif`,
+      `maxif`, `dcountif`, `take_anyif`, as `avg_if`, `min_if`, `max_if`, `count_distinct_if`,
+      `take_any_if`. Add the new predicate-taking names to `PREDICATE_FUNCTIONS`
       (`targeted.rs`) so `=` in their predicate gets `DS0110`.
 - [ ] **Unsupported functions.** A table in the catalog (beside `PLANNED` and `FOREIGN_NAMES`) of
       KQL functions DataScript deliberately does not offer, each with a reason, so calling one gives
@@ -43,6 +45,11 @@ when it differs.
       `hll`, `hll_merge`, `tdigest`, `tdigest_merge` (DataScript's aggregates are exact), and
       `percentiles`/`percentiles_array` until `dynamic` arrays can carry them (or hand those to a
       new task after M2-35).
+- [ ] **KQL row functions** (D-090): `prev`, `next`, `row_cumsum`, `row_rank_dense`,
+      `row_rank_min`, `row_window_session` go into the unsupported table, with the reason
+      "DataScript uses window functions: `lag(x) over (by … sort by …)`" and a pointer to M2-58.
+      If M2-58 has not landed, say that window functions are planned. (`row_number` is a window
+      function in M2-58; until then it is unknown. `| serialize` is M2-58's.)
 
 ## Acceptance criteria
 - [ ] Every function added has catalog docs, an example, and a golden case.

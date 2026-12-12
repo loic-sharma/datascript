@@ -1,4 +1,4 @@
-# M2-49 — Infix string operators `has_any`, `has_all`, `has_prefix`, `has_suffix`
+# M2-49 — String operators: one case rule (`~` ignores case), `has_any`
 
 **Status:** todo
 **Depends on:** M2-54
@@ -7,42 +7,70 @@
 code.
 
 ## Goal
-Split from [M2-06](M2-06-function-library.md) (2026-12-11). The everyday log-filtering infix
-string operators, with their `_cs` and `!` forms where KQL has them:
+Carry out [D-085](../DECISIONS.md#d-085--string-operators-case-sensitive-by-default--ignores-case-m2-49)
+(rescoped 2026-12-12; this task first added `has_any`, `has_all`, `has_prefix` and `has_suffix`
+with KQL's case rules). Every string operator respects case, like `==`; a trailing `~` ignores
+case, as in `=~` and `in~`. Add `has_any`, and give the KQL spellings that are not kept an error
+with a fix:
 
 ```ds
-from logs | where message has_any ('timeout', 'refused') and path has_prefix '/api/'
+from logs
+| where message contains~ "timeout"                 // any case
+| where path starts_with "/api/"                    // exact case
+| where message has_any ("refused", "reset")        // whole words, exact case
+| where user_agent matches regex @"\bcurl"          // instead of has_prefix "curl"
 ```
 
 These are operators, not functions, so they touch the lexer, the parser, both editor grammars and
-completion rather than the catalog; that is why they are a task of their own.
+completion rather than the catalog.
 
 ## Scope
-- `has_any (...)` and `has_all (...)` take a parenthesized list like `in`, with optional trailing
-  commas (D-059). `has_prefix` and `has_suffix` take one string, like `starts_with`.
-- Semantics follow KQL's term matching for `has` (LANGUAGE.md §4); write each operator's rule,
-  including case sensitivity and the `_cs`/`!` forms, in LANGUAGE.md §4 before implementing.
-- Lowering in `datascript-datafusion`, beside the existing `has` lowering.
+- **Spec first.** Rewrite LANGUAGE.md §4's string-operator paragraph and table rows: the
+  case-sensitive default marked ≠ KQL (D-085), the `~` forms, `has_any`, and the spellings that are
+  errors. Keep the definition of a `has` term.
+- **Case-sensitive default.** `contains`, `has`, `starts_with`, `ends_with` and their `!` forms
+  compare exactly. Today they compare Unicode lowercase forms; the lowering in
+  `datascript-datafusion` changes, and every golden case that relies on case-insensitive matching
+  is re-blessed or rewritten with `~` (review the diff: a case that changes result is the point
+  of the change, not a regression).
+- **`~` forms.** `contains~`, `!contains~`, `has~`, `!has~`, `starts_with~`, `!starts_with~`,
+  `ends_with~`, `!ends_with~`, `has_any~`. Decide how the lexer reads them (one token, like `in~`,
+  is the obvious choice) and give a space before the `~` (`contains ~ "x"`) a targeted error with
+  a fix.
+- **`has_any (...)`** takes a parenthesized list like `in`, with optional trailing commas (D-059),
+  and `!has_any` if KQL has it. Decide what an empty list does (error or always false).
+- **Retired spellings** give M2-43's old-operator error with a machine-applicable fix:
+  - every `_cs` form (`contains_cs`, `!has_cs`, `starts_with_cs`, …, and KQL's `startswith_cs`)
+    → the plain operator, which now means the same;
+  - `has_prefix`, `has_suffix` and KQL's `hasprefix`, `hassuffix` (and `_cs`, `!` forms): when the
+    operand is a string literal, `matches regex` with `\b` and the regex-escaped text, with `(?i)`
+    for the case-insensitive spellings (`has_prefix "curl"` → `matches regex @"(?i)\bcurl"`,
+    `has_suffix_cs ".log"` → `matches regex @"\.log\b"`); otherwise help only. The `!` forms
+    become `not(… matches regex …)`;
+  - `has_all (a, b)` → `has a and … has b` (with `has~` for KQL's case-insensitive form) when the
+    left operand is a column or other simple expression; otherwise help only.
+- **Lowering** in `datascript-datafusion`, beside the existing `has` lowering.
 
 ## Acceptance criteria
-- [ ] Golden `run` cases for each operator and each of its `_cs` and `!` forms.
-- [ ] Golden `check` cases: an empty `has_any ()` list (decide: error or always false), a
-      non-string operand, each old spelling with M2-43's error and fix, and
-      `s.has_prefix('x')` with M2-44's string-operator-as-method error and fix.
+- [ ] Golden `run` cases for each kept operator and each of its `!` and `~` forms, including a
+      value that matches only when case is ignored.
+- [ ] Golden `check` cases: each retired spelling with its error and fix (literal and non-literal
+      operand), an empty `has_any ()` list, a non-string operand, `contains ~ "x"` with a space,
+      and `s.has_any(...)` with M2-44's string-operator-as-method error and fix.
 - [ ] The VS Code and web grammars highlight the new operators, and their tests pass (D-053).
-- [ ] Completion offers them where `INFIX` operators are offered.
+- [ ] Completion offers the kept operators and their `~` forms where `INFIX` operators are
+      offered, and not the retired ones.
+- [ ] LANGUAGE.md §4 and DIAGNOSTICS.md are updated in the same change.
 - [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
       `cargo test --workspace`, and the wasm32 check for the core crates pass.
 
 ## Carried over
-- [ ] (from KQL review, 2026-11) Prioritize the everyday log-filtering infix string operators:
-      `has_any`, `has_all`, `has_prefix`, `has_suffix` (D-077; and their `_cs` / `!` forms where KQL has
-      them). `has_any`/`has_all` take a `(...)` list like `in` (respecting M2-19 trailing commas).
-      Update the lexer (`NEGATABLE`), `editors/vscode/syntaxes/datascript.tmLanguage.json` (checked
-      against the lexer per D-053), and `INFIX` in `crates/datascript-compiler/src/ide/complete.rs`.
-- [ ] (from D-077, via M2-06) New string operators (`has_prefix`, `has_suffix`) are not
-      functions: give their old spellings (`hasprefix`, `!hasprefix`, `hassuffix_cs`, …) M2-43's
-      old-operator error with a fix, and add them to M2-44's list of string operators called as
-      methods (`s.has_prefix('x')` → `s has_prefix 'x'`).
+- [ ] (from KQL review, 2026-11; changed by D-085) `has_any` takes a `(...)` list like `in`
+      (respecting M2-19 trailing commas). Update the lexer (`NEGATABLE`),
+      `editors/vscode/syntaxes/datascript.tmLanguage.json` (checked against the lexer per D-053),
+      and `INFIX` in `crates/datascript-compiler/src/ide/complete.rs`.
+- [ ] (from D-077, via M2-06; changed by D-085) Retired string-operator spellings are not
+      functions: give them M2-43's old-operator error, and add `has_any` and the `~` forms to
+      M2-44's list of string operators called as methods (`s.has_any('x')` → `s has_any ('x')`).
 
 ## Follow-ups

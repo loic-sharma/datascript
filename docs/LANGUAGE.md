@@ -127,7 +127,7 @@ from big | summarize count() by customer_id               // query statement (pr
   including a `let` bound to a string or to a bare name, is scalar: `let alias = orders;` does not
   make `alias` a table even if `orders` is one; write `let alias = from orders;`. "Is", not "starts
   with": `let x = (from t | count) + 1` is a scalar expression, which the binder rejects.
-  A **constant string** in a table position (after `from`, right side of `join`/`union`/`lookup`)
+  A **constant string** in a table position (after `from`, right side of `join`/`union`)
   is a file source, whether it is written as a literal or as the name of a scalar `let` bound to
   one (D-020). So one name can serve as a path and as a string:
 
@@ -202,7 +202,7 @@ Three forms start a pipeline without `from`:
   `print` (M2).
 - A **parenthesized pipeline** already starts with `from`: `(from t | where a > 1) | take 5`.
   `from (from t | where a > 1)` is also valid.
-- The **right side of `join`, `union` and `lookup`** is already a table position, so it takes a
+- The **right side of `join` and `union`** is already a table position, so it takes a
   table directly: `join customers on id`, `union 'b.csv'`. A pipeline there is parenthesized:
   `join (from 'c.csv' | where active) on id`.
 
@@ -302,16 +302,14 @@ Implemented operators are marked ●, planned M2 operators ○.
 | ● `render` | `render timechart [with (title = "...")]` | Must be last (`DS0120`), and only in a query statement (`DS5008`). Passes its input columns through. See §6 |
 | ● `getschema` | `getschema` | Returns the table `column_name: string, column_ordinal: long, data_type: string` (**≠ KQL**, D-072: KQL uses PascalCase here). Ordinals start at 0; a column with no DataScript type shows its Arrow type (D-042). Reads metadata only, never data |
 | ● `describe` | `describe` | ≠ KQL (D-062). Summarizes every input column in input-column order: `column_name: string, column_type: string` (as `getschema`'s `data_type`), `count: long, null_percentage: real, approx_unique: long, min: string, max: string, avg: real, std: real, q25: string, q50: string, q75: string`. `q25`–`q75` are continuous interpolated quartiles (exact up to 2,048 non-null values, t-digest above); numeric quartiles (including for integer columns) are interpolated reals formatted with `tostring`. Reads every row; use `getschema` for column names and types without reading data. Takes no arguments (`DS0290`). Columns with no DataScript type (`DS2008`) and `dynamic` columns (§5.2) report only `count` and `null_percentage` |
-| ○ `lookup` | `lookup (dim) on key` | |
 | ○ `mv-expand` | `mv-expand tags` | Needs `dynamic` |
 | ○ `parse` | `parse msg with "user=" user " id=" id:long` | |
 | ○ `make-series` | `make-series sum(x) on ts step 1h` | |
 | ○ `sample` | `sample 100` | |
-| ○ `as` | `as name` | Names a sub-result for later reference. Follows the no-shadowing rule (`DS1003`) |
 | ○ `project-reorder` | `project-reorder c, a*` | |
 | ○ `print` | `print x = 1, y = now()` | A source producing one row |
 
-A right-hand table in `join`/`union`/`lookup` is a name, a path string, or a parenthesized tabular
+A right-hand table in `join`/`union` is a name, a path string, or a parenthesized tabular
 expression, written without `from` (D-036): `join 'customers.csv' on customer_id` works, and so
 does `join (from 'customers.csv' | where active) on customer_id`.
 
@@ -734,7 +732,10 @@ never gives `DS5001`. The CLI prints it on stderr whatever the `--format`.
 ## 7. Functions (M1 core set)
 
 The authoritative list is the function catalog in `datascript-compiler` (it generates the reference docs).
-Semantics follow KQL unless noted (D-014). All datetime functions work in UTC.
+Where this section is silent, behaviour follows what an analyst coming from SQL or DuckDB would
+expect, and differences from KQL are marked ≠ KQL (D-083, amending D-014). Existing entries still
+describe KQL's behaviour until the tasks that change them land (D-084…D-092). All datetime
+functions work in UTC.
 
 A bad value for an argument the language restricts (a regular expression, a datetime part, a
 format, a percentage) is `DS4004`. When the argument is a constant (a literal, or a scalar `let`
@@ -834,3 +835,14 @@ The parser accepts more than this sketch in table positions: a source after `fro
 
 Database/cluster functions (`cluster()`, `database()`), management commands (`.show`), ingestion,
 `materialize()` (may come later as an engine hint), and query parameters (`declare query_parameters`).
+
+KQL features left out because DataScript already has an equivalent (each gets an error that shows
+it, so pasted KQL is easy to fix):
+
+- `lookup`: use `join kind = leftouter`, which already keeps one key column (D-019, D-093).
+- `as`: use `let` (D-093).
+- `serialize` and the row functions `prev`, `next`, `row_cumsum`, `row_rank_dense`,
+  `row_rank_min` and `row_window_session`: use window functions, `lag(x) over (by … sort by …)`
+  (D-090, M2-58).
+- The `has_prefix`, `has_suffix` and `has_all` string operators and the `_cs` forms: string
+  operators respect case, `~` ignores it, and `matches regex` covers word prefixes (D-085, M2-49).
