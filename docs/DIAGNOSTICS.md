@@ -169,7 +169,8 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS2380–DS2381 | M2-59 nested types, part 1: parameterized `Type` (D-091) |
 | DS1095–DS1099, DS2382–DS2386 | M2-63 nested types, part 2: native scan, field access, indexing (D-091) |
 | DS2387–DS2389 | M2-64 nested types, part 3: comparisons, write-back, JSON inference (D-091) |
-| DS0020–DS0024, DS2390–DS2399 | M2-60 `date` type and integer widths (D-092) |
+| DS0020–DS0024, DS2390–DS2394 | M2-60 `date` type (D-092) |
+| DS2395–DS2399 | M2-65 integer and float widths (Q-012) |
 | DS2400–DS2404 | M2-61 time formats and literals (D-086; literals reuse DS0003, formats DS4004) |
 | DS2405–DS2409 | M2-62 time zones (D-087; unknown zones reuse DS4004) |
 | DS3100–DS3119 | M7-01 HTTPS sources |

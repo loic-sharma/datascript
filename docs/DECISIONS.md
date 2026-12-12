@@ -177,7 +177,7 @@ With `Int8`–`Int32` columns read as `int` and `int * int` staying `int`, every
 (`qty * price_cents`) would overflow at 2³¹ and raise `DS4003`. Now every integer source column
 widens to `long` at the scan, integer arithmetic always returns `long`, and `sum` of integers is
 `long`. `int` remains as a type for `toint()` and `int(null)` (KQL compatibility). *(Design review 2, 2026-11-20.)*
-*(Amended by D-092: integer columns keep their width as read; arithmetic still returns `long`.)*
+*(Under review in Q-012: whether integer and float columns keep their width as read.)*
 
 ### D-022 — Sources are resolved by re-binding, not by a pre-pass
 The first design walked the tree in a separate `collect_sources` pass before binding. That pass
@@ -2198,9 +2198,11 @@ from orders
   (M2-59, M2-63); equality, ordering and grouping on nested types (DuckDB allows all three), and
   whether D-061's JSON inference produces a `struct` when every sampled record agrees (M2-64).
 
-### D-092 — A `date` type, and integer columns keep their width; amends D-021 (M2-60)
+### D-092 — A `date` type (M2-60)
 **Accepted.** DataScript reads other people's files and, once `output` lands (M2-25), writes them
-back, so reading should not change a column's type. *(Maintainer, 2026-12-12.)*
+back, so reading should not change a column's type. *(Maintainer, 2026-12-12. This first also
+kept integer widths as read; that part moved to Q-012 the same day, so it can be decided with
+its edge cases before anyone builds it.)*
 
 - **`date`**, stored as Arrow `Date32`. Parquet `Date32`/`Date64` columns read as `date`, not as
   `datetime` at midnight UTC, and CSV columns that hold only `yyyy-mm-dd` read as `date`.
@@ -2208,12 +2210,8 @@ back, so reading should not change a column's type. *(Maintainer, 2026-12-12.)*
   `start_of_month` and the other `start_of_*`/`end_of_*` functions accept dates. Comparing a
   `date` with a `datetime` widens the date to midnight UTC. Open for M2-60: the type of
   `date + timespan` (DuckDB: `date + integer` is a date, `date + interval` a timestamp).
-- **Integer widths.** Integer columns keep their width and signedness as read instead of widening
-  to `long` at the scan. Arithmetic still returns `long`, so D-021's guarantee (no overflow at
-  2³¹ in `qty * price_cents`) holds. `uint64` values above `i64::MAX` no longer fail at the scan;
-  they can be projected, filtered and written back, and M2-60 decides how arithmetic treats them.
-- **Not part of this decision.** Nanosecond timestamps stay truncated to microseconds (LANGUAGE.md
-  §5.1). `decimal` is M2-10's.
+- **Not part of this decision.** Integer and float widths (Q-012, M2-65). Nanosecond timestamps
+  stay truncated to microseconds (LANGUAGE.md §5.1). `decimal` is M2-10's.
 
 ### D-093 — No `lookup` or `as` operators (M2-01)
 **Accepted.** Each duplicates something DataScript already has. *(Maintainer, 2026-12-12.)*
@@ -2284,3 +2282,36 @@ available yet" error from the planned-operator list. Revisit when one of these g
   need no arrays, which removes half of `make-series`'s purpose. *(Planned on 2026-12-12: D-090,
   M2-58. Revisit when M2-58 lands.)*
 - A user asks for `series_*` analysis (anomaly detection, curve fitting): the case for arrays.
+
+### Q-012 — Keep integer and float widths as read?
+Today every integer column widens to `long` at the scan and every float column to `real` (D-021,
+LANGUAGE.md §5.1). Keeping the file's widths instead means a file read and written back (once
+`output` lands) keeps its schema, `uint64` values above `i64::MAX` no longer fail at the scan
+(`DS4003`), and narrow columns use less memory. It was first part of D-092 and was split out on
+2026-12-12 so that the names and edge cases are decided before any code is written. Arithmetic
+would still return `long` or `real`, so D-021's guarantee against overflow at 2³¹ holds either way.
+
+**Type names.**
+
+| | Names | Cost |
+|---|---|---|
+| **A. Keep `int` and `long`** | `long` (Int64) and `int` (Int32) stay; the others are `int8`, `int16`, `uint8`, `uint16`, `uint32`, `uint64` (and `float32`, if floats follow) | Two naming styles, but narrow types show only in `getschema`, `describe` and pass-through columns, because arithmetic returns `long`. No churn in the spec, golden files or typed nulls (`long(null)`). DuckDB mixes styles too (`BIGINT`, alias `INT8`). |
+| **B. Width names everywhere** | `int8` … `int64`, `uint8` … `uint64`, `float32`, `float64`; `int`, `long` and `real` accepted as aliases | One consistent scheme, but every result now shown as `long` or `real` changes name: the whole spec, most golden files, typed nulls and error messages. |
+
+Leaning (2026-12-12): A, because `long` is the type users see almost all the time.
+
+**Edge cases**, each with the leaning from the review:
+- **`int64` with `uint64`** in arithmetic and comparisons. DuckDB widens to `int128`; Arrow has no
+  128-bit integer. Leaning: an error suggesting `to_real()`, or `to_decimal()` once M2-10 lands.
+- **`uint64` against an integer literal** (`id > 5`): allowed when the literal fits the column's
+  type; otherwise an error.
+- **`min`, `max`, `take_any`, `arg_max`**: keep the input's width (they cannot overflow). `sum`
+  stays `long` (D-021). `avg` stays `real`.
+- **`float32`**: follows the same rule (kept as read, `real` in arithmetic); otherwise a round trip
+  still changes the schema.
+- **Conversions and typed nulls** for the new names (`x.to_int16()`, `uint64(null)`?), and what
+  schema overrides (M2-09) accept.
+- **Engines.** DataFusion's own coercion of mixed widths differs from these rules in places; the
+  binder inserts the casts so the result does not depend on the engine.
+
+Until this is decided, D-021's widening stays, and M2-65 is `blocked` on this question.
