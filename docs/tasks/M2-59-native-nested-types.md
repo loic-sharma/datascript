@@ -34,6 +34,10 @@ places across 47 files. This task changes its shape so the next two tasks only a
   whose struct columns differ only in Arrow's `nullable` flags still `union` and `iff` (decide
   whether `Type` stores it at all, or only the Arrow mapping does). Unsupported leaves (D-074's list: `Binary`, non-primitive
   map keys, `FixedSizeList`, …) still map to "no DataScript type" (`DS2008`).
+  Check a field's extension type before its storage type: a future Arrow Variant column
+  (`arrow.parquet.variant`) is stored as a `Struct` whose shredded `typed_value` field differs
+  between files, and must not be read as a `struct` (today `from_arrow_source` would turn it into
+  `dynamic` JSON of its raw storage). Do not assume `dynamic` has one fixed Arrow type (D-074).
 - **Catalog signatures** with a type parameter (`list<T>` → `T`, `map<K, V>` → `V`), so M2-35's
   `array_length` and M2-63's indexing can be written once. Unit-test the matcher.
 - **No behaviour change.** The scan still converts nested Parquet columns to `arrow.json` (D-074)

@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M2-20, M2-54
-**Crates:** `datascript-compiler` (catalog, builtins), `datascript-diagnostics`, `datascript-datafusion` (conversion UDFs, `udf.rs`), `datascript-tests`
+**Crates:** `datascript-compiler` (catalog, builtins), `datascript-diagnostics`, `datascript-datafusion` (conversion UDFs: `udf.rs` for typed arguments, `dynamic.rs` for `dynamic` ones, D-074), `datascript-tests`
 **Diagnostic codes:** DS2360–DS2364 (types), DS4075–DS4079 (runtime) (D-018)
 
 ## Goal

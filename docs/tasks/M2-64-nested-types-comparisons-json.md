@@ -21,6 +21,9 @@ the rules M2-63 left out, each of which needs its own decision.
   every sampled record agrees, and `dynamic` only when they do not. Weigh what happens when a
   later record disagrees with the sample (an error, or falling back to `dynamic`). If the answer
   is yes but it does not fit in this session, hand it to a new task file with an index row.
+  Weigh it against a future move of `dynamic` to Arrow Variant (D-074): shredded Variant stores
+  mostly uniform JSON as typed columns without failing when record 1,001 differs, which may make
+  keeping objects and arrays `dynamic` the better answer.
 
 ## Acceptance criteria
 - [ ] Golden cases for each comparison and key rule decided, and for the write-back (or its

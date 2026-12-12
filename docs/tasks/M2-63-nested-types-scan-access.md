@@ -37,7 +37,10 @@ today keep working.
   as for `dynamic`; out of range is null), `m[key]` on a map. A name followed by `(` is a method
   call (D-077), so `.` keeps both meanings. Lower to DataFusion's field and index expressions.
 - **Conversions.** `to_dynamic()` on a nested value gives its JSON (D-074's leaf rules), so code
-  that wants `dynamic` can still have it; `to_string()` prints the same JSON.
+  that wants `dynamic` can still have it; `to_string()` prints the same JSON. Build it on
+  `datascript-datafusion/src/dynamic.rs` (`arrow_to_dynamic_udf`, D-074's isolation boundary),
+  not by writing `arrow.json` text in `lower.rs` or `udf.rs`, so a move to Arrow Variant changes
+  one module.
 - **Keys and comparisons.** Until M2-64, reject nested types in `==`, `sort`, `summarize … by`,
   `distinct` and `join` keys, as for `dynamic` (§5.2), with an error naming M2-64's rule as not
   yet available.
