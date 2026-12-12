@@ -14,6 +14,10 @@ the rules M2-63 left out, each of which needs its own decision.
   all three: structs compare field by field, lists element by element), and whether nested types
   may be `join`, `distinct`, `sort` and `summarize … by` keys. Write the rules in LANGUAGE.md and
   DECISIONS.md, implement them, and replace M2-63's "not yet available" errors.
+  The rule may differ per type: check what Arrow and DataFusion support first (equality,
+  ordering and hashing for `Struct`, `List` and `Map` columns), and keep a type restricted, or
+  equality-only, where the engine lacks it (`map` is the likely case) rather than reimplement
+  DuckDB's rule. Record the gaps in DECISIONS.md.
 - **Write-back.** If `output` (M2-25…M2-27) has landed, Parquet writes nested types back unchanged
   (a file read and written back keeps its schema), and CSV writes them as JSON text. Otherwise
   add the round trip to M2-27's "Carried over".

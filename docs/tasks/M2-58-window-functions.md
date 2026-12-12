@@ -29,7 +29,8 @@ from orders
   `sort` (direction, `nulls first|last`) and trailing commas (D-059). Frames:
   `rows N preceding`, `rows between N preceding and M following` (also `unbounded`,
   `current row`), and `range <size> preceding` on a single sort key: a `timespan` for a
-  `datetime` key, a number for a numeric key.
+  `datetime` key, a number for a numeric key. Check whether DataFusion wants the bound as an
+  Arrow `Interval` rather than a `Duration` for a timestamp key, and convert in lowering if so.
   The default frame with `sort by` is SQL's: `range between unbounded preceding and current
   row`, so rows tied with the current row on the sort keys are included (a running total gives
   tied rows the same value, which keeps results stable despite ties); without `sort by`, the
