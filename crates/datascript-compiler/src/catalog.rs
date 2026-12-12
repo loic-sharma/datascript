@@ -65,12 +65,6 @@ pub enum ReturnRule {
     /// (D-021): `sum` and `abs` of an `int` are `long`, so `abs(toint(-2147483648))` does not
     /// overflow.
     IntegerAsLong(usize),
-    /// Computed from the converted argument types. `display` is how the result reads in a
-    /// signature. Not called when an argument has [`Type::Error`]; the result is then `Error`.
-    Custom {
-        rule: fn(&[Type]) -> Type,
-        display: &'static str,
-    },
 }
 
 /// A repeated group of parameters, as in `case(p1, v1, p2, v2, ..., else)`.
@@ -207,7 +201,6 @@ impl Signature {
                     Some(ParamType::Class(class)) => out.push_str(class.name()),
                 }
             }
-            ReturnRule::Custom { display, .. } => out.push_str(display),
         }
         out
     }
@@ -243,8 +236,6 @@ pub struct FunctionDef {
 pub struct Resolved<'c> {
     /// The function called.
     pub function: &'c FunctionDef,
-    /// The form that matched.
-    pub signature: &'c Signature,
     /// The type each argument converts to before the call. An untyped `null` gets the
     /// parameter's type when the parameter has one exact type or is `T`.
     pub arg_types: Vec<Type>,
@@ -345,14 +336,9 @@ impl FunctionDef {
                         ReturnRule::SameAsArg(i) => arg_types[i],
                         ReturnRule::IntegerAsLong(i) if arg_types[i].is_integer() => Type::Long,
                         ReturnRule::IntegerAsLong(i) => arg_types[i],
-                        ReturnRule::Custom { .. } if arg_types.iter().any(|t| t.is_error()) => {
-                            Type::Error
-                        }
-                        ReturnRule::Custom { rule, .. } => rule(&arg_types),
                     };
                     return Ok(Resolved {
                         function: self,
-                        signature: sig,
                         arg_types,
                         return_type,
                     });

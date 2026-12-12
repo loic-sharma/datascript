@@ -21,8 +21,6 @@ pub struct Lint {
     pub code: Code,
     /// The severity it is reported with unless configured otherwise.
     pub default_severity: Severity,
-    /// What it reports, in a few words.
-    pub summary: &'static str,
     check: fn(&LintCx<'_>, &Stage, &mut Vec<Diagnostic>),
 }
 
@@ -31,13 +29,11 @@ pub const LINTS: &[Lint] = &[
     Lint {
         code: DS2102,
         default_severity: Severity::Warning,
-        summary: "`where` condition that is always true or always false",
         check: constant_predicate,
     },
     Lint {
         code: DS2103,
         default_severity: Severity::Warning,
-        summary: "`sort` key without `asc` or `desc`",
         check: sort_without_direction,
     },
 ];

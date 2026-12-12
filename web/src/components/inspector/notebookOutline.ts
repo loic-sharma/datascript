@@ -8,8 +8,6 @@ import {
 
 const outlineMarked = new Marked({ gfm: true, breaks: false });
 
-export type OutlineItemKind = "heading" | "let" | "chart" | "query" | "empty";
-
 export interface NotebookHeadingOutlineItem {
   readonly id: string;
   readonly kind: "heading";

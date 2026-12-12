@@ -50,11 +50,6 @@ impl Diagnostics {
         self.items.iter().any(Diagnostic::is_error)
     }
 
-    /// The diagnostics in the order they were emitted.
-    pub fn iter(&self) -> impl Iterator<Item = &Diagnostic> {
-        self.items.iter()
-    }
-
     /// Sorts and de-duplicates the diagnostics without applying [`MAX_ERRORS_PER_FILE`].
     ///
     /// Callers that filter diagnostics before reporting (such as notebook cell stitching, which

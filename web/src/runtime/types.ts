@@ -16,8 +16,6 @@ export interface Cell {
   text: string;
 }
 
-export type WorkspaceFileKind = "notebook" | "script" | "text" | "markdown";
-
 export type FileEntryKind =
   | "directory"
   | "notebook"
