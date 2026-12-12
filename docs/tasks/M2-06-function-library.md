@@ -38,7 +38,9 @@ when it differs.
       `count_distinct_if` and `take_any_if`): `<aggregate call> where <predicate>` in `summarize`.
       Write the rule in LANGUAGE.md (§3.2's `summarize` row and §7's aggregates, marked ≠ KQL)
       first. Parser: `where` as a contextual keyword after a call in a `summarize` item, the
-      predicate running to the end of the item; `=` in it gets `DS0110`. Binder: the predicate is
+      predicate running to the end of the item or to the closing `)` around the filtered call,
+      whichever comes first, so `(count() where status >= 500) * 1.0 / count()` works; `=` in it
+      gets `DS0110`. Binder: the predicate is
       a row-level `bool` (an aggregate inside it, a filter on a non-aggregate call, and a filter
       outside `summarize` are errors from this task's block). IR and lowering: DataFusion
       aggregates take a `filter` expression directly, so no rewrite to `iff` is needed; `explain`
@@ -47,7 +49,8 @@ when it differs.
 - [ ] **Retire `count_if` and `sum_if`** (D-088): they and KQL's `countif`, `sumif`, `avgif`,
       `minif`, `maxif`, `dcountif`, `take_anyif` become errors with a machine-applicable fix to the
       filter form (`count_if(p)` → `count() where p`, `sum_if(x, p)` → `sum(x) where p`), keeping
-      the item's output name. `FOREIGN_NAMES` only maps one name to another, so this needs its
+      the item's output name, and wrapping the result in parentheses when the call is not the
+      whole item (`count_if(ok) / count()` → `(count() where ok) / count()`). `FOREIGN_NAMES` only maps one name to another, so this needs its
       own fix; reuse `DS1004` if its wording fits. Rewrite every `count_if`/`sum_if` in
       `tests/cases/`, `examples/`, `docs/` (not DECISIONS.md) and the catalog by applying the fix,
       and re-bless. Keep the `_if` names in `PREDICATE_FUNCTIONS` (`targeted.rs`) so
@@ -69,8 +72,10 @@ when it differs.
 
 ## Acceptance criteria
 - [ ] Golden `run` cases for filtered `count`, `sum`, `avg`, `count_distinct` and `percentile`,
-      a filter that keeps no rows (null, or 0 for `count`), and `explain` output; golden `check`
-      cases for each new error, `=` in a filter, and each retired `_if` name with its fix.
+      a filter that keeps no rows (null, or 0 for `count`), a rate
+      (`(count() where p) * 1.0 / count()`), and `explain` output; golden `check` cases for each
+      new error, `=` in a filter, a filter without parentheses inside a larger expression, and
+      each retired `_if` name with its fix, including one inside a ratio.
 - [ ] Every function added has catalog docs, an example, and a golden case.
 - [ ] Every candidate above is either implemented or in the unsupported table with a reason.
 - [ ] Calling an unsupported function gives the tailored error, with a golden case.

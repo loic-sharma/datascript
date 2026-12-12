@@ -6,8 +6,9 @@ Change it deliberately, in the same change as the code, and log notable decision
 
 DataScript is *KQL-like, free to diverge*. It keeps KQL's feel, operator names, and function names.
 It departs from KQL where KQL is surprising or where a change gives clearer errors. Each divergence
-is marked **≠ KQL**. Where this document and the function catalog are silent, behaviour follows KQL
-(D-014).
+is marked **≠ KQL**. Where this document and the function catalog are silent, behaviour follows
+what an analyst coming from SQL or DuckDB would expect, and the difference from KQL is marked
+(D-083, amending D-014).
 
 ## 1. Lexical structure
 

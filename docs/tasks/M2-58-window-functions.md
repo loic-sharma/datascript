@@ -3,7 +3,7 @@
 **Status:** todo
 **Depends on:** M2-06, M2-54
 **Crates:** `datascript-syntax` (parser), `datascript-compiler` (binder, IR, catalog, `ide/`), `datascript-diagnostics`, `datascript-datafusion` (lowering), `datascript-tests`, `editors/vscode` and `web` (grammars)
-**Diagnostic codes:** DS0320–DS0329 (syntax), DS1090–DS1094 (names), DS2365–DS2379 (types) (D-018)
+**Diagnostic codes:** DS0320–DS0329 (syntax), DS1090–DS1094 (names), DS2365–DS2379 (types), DS2106 (the frame warning, in the lint range) (D-018)
 
 ## Goal
 Carry out [D-090](../DECISIONS.md) (2026-12-12): window functions in the SQL style, where each call
@@ -29,16 +29,22 @@ from orders
   `sort` (direction, `nulls first|last`) and trailing commas (D-059). Frames:
   `rows N preceding`, `rows between N preceding and M following` (also `unbounded`,
   `current row`), and `range <timespan> preceding` on a single `datetime` or numeric sort key.
+  The default frame with `sort by` is SQL's: `range between unbounded preceding and current
+  row`, so rows tied with the current row on the sort keys are included (a running total gives
+  tied rows the same value, which keeps results stable despite ties); without `sort by`, the
+  whole group.
   `over` becomes a keyword only after a call; check that it breaks no column named `over`.
 - **Functions.** `row_number`, `rank`, `dense_rank`, `ntile`, `percent_rank`, `lag`, `lead`
   (with offset and default), `first_value`, `last_value`, and every aggregate in the catalog.
+  All are top-level, like aggregates (D-077): the method flag is off for `lag`, `lead`,
+  `first_value` and `last_value` too, so `amount.lag()` gets M2-54's "not a method" error.
   Decide whether `ignore nulls` is in scope (useful for carrying a value forward).
 - **Where.** Allowed in `extend` and `project`. In `where`, `summarize` or a `sort` key it is an
   error from this task's block whose help shows `extend` then `where`. A window-only function
   without `over` (`row_number()`, `lag(x)`) is an error with help showing an `over` clause.
 - **Checks.** Unknown columns in `by`/`sort by` with did-you-mean; an order-dependent function
   without `sort by`; a `dynamic` key in `by` or `sort by` (as in `summarize` and `sort`); a frame
-  on a function that ignores frames (warning, from the lint range; reserve one); a `range` frame
+  on a function that ignores frames (warning `DS2106`, a row of `lints::LINTS`); a `range` frame
   whose size does not match the sort key's type; a missing sort direction (`DS2103`).
 - **IR and lowering.** A window expression in the logical plan, shown by `explain`, lowered to
   DataFusion's window operator.
@@ -64,8 +70,9 @@ from orders
       lands, add a note under Q-011 in DECISIONS.md on what they make easy (moving averages,
       comparisons with earlier buckets) so the maintainer can revisit it.
 - [ ] (from D-088) Aggregate filters (`sum(x) where p`, M2-06) may combine with `over`, as SQL's
-      `sum(x) FILTER (WHERE p) OVER (…)` does. Decide the order (`sum(x) where p over (…)` reads
-      as if `over` were part of the predicate, so `sum(x) over (…) where p` or not supporting it
-      at first are the alternatives) and write it down.
+      `sum(x) FILTER (WHERE p) OVER (…)` does. Decide the order and write it down. Since the
+      predicate runs to the closing `)` (D-088), `(sum(x) where p) over (…)` parses, but lets
+      `over` follow any parenthesized expression; `sum(x) over (…) where p` and not supporting
+      the combination at first are the alternatives.
 
 ## Follow-ups

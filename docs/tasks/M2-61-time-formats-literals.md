@@ -12,7 +12,7 @@ leftovers in time handling.
 
 ```ds
 | extend day = ts.format_datetime("%Y-%m-%d")            // was "yyyy-MM-dd"
-| extend d = parse_datetime(raw, "%d/%m/%Y")             // new: "11/12/2026"
+| extend d = raw.parse_datetime("%d/%m/%Y")              // new: "11/12/2026"
 | where duration > 1d + 2h + 3m + 4s                     // was timespan(1.02:03:04)
 ```
 
@@ -32,7 +32,8 @@ leftovers in time handling.
   maps). An unknown code is `DS4004`.
 - **`format_timespan`** (M2-51 left it here): add it with strftime-like codes, or decide a smaller
   set; write it down.
-- **`parse_datetime(s, format)`** with the same codes; a value that does not match follows D-089
+- **`s.parse_datetime(format)`** (method flag on: its first parameter is the value, D-077) with
+  the same codes; a value that does not match follows D-089
   (an error if M2-57 has landed, with `try_parse_datetime`; otherwise null, and hand the change to
   M2-57's "Carried over").
 - Rewrite every golden case and example that uses .NET format codes, `tick` or the long timespan

@@ -2,7 +2,7 @@
 
 **Status:** todo
 **Depends on:** M1-13, M2-13, M2-54
-**Crates:** `datascript-syntax` (lexer: `date(...)` literal), `datascript-compiler` (types, catalog, binder, `arrow.rs`), `datascript-diagnostics`, `datascript-datafusion` (scan, lowering), `datascript-engine` (formatting, writers), `datascript-tests`, `web` (grid formatting)
+**Crates:** `datascript-syntax` (lexer: `date(...)` literal), `datascript-compiler` (types, catalog, binder, `arrow.rs`, render), `datascript-diagnostics`, `datascript-datafusion` (scan, lowering), `datascript-engine` (formatting, writers), `datascript-tests`, `web` (grid formatting, charts), `editors/vscode` (results panel charts)
 **Diagnostic codes:** DS0020–DS0024 (lexical), DS2390–DS2394 (types) (D-018)
 
 ## Goal
@@ -34,14 +34,19 @@ Integer and float widths were split out on 2026-12-12: they wait for
   - `start_of_*`/`end_of_*`, `day_of_week`, `datetime_part` and `bin` accept dates; decide which
     return `date`.
   - Comparing a `date` with a `datetime` widens the date to midnight UTC.
+- **Charts.** `render` accepts a `date` column wherever it accepts a `datetime` one (LANGUAGE.md
+  §6.2: the x-axis of `timechart`, `linechart`, `areachart` and `scatterchart`, and D-073's
+  categorical fallback), so a CSV with `yyyy-mm-dd` dates still draws with `render timechart`.
+  Check `RenderSpec` resolution in the compiler, the web charts and the VS Code panel, and update
+  the "needs a `datetime` column" messages.
 - **Output.** CLI tables, JSON output, the WASM API and the web grid show dates without a time. If
   `output` (M2-25) has landed, writers keep `date`; otherwise add the round trip to M2-27's
   "Carried over".
 
 ## Acceptance criteria
 - [ ] Golden cases: a Parquet `Date32` column in `getschema` and in a result, the literal and a bad
-      literal, each arithmetic rule, `to_date()`, a date/datetime comparison, and a CSV date
-      column.
+      literal, each arithmetic rule, `to_date()`, a date/datetime comparison, a CSV date
+      column, and `render timechart` with a `date` x-axis.
 - [ ] Existing golden cases that show dates as `datetime` are re-blessed and reviewed.
 - [ ] LANGUAGE.md, DIAGNOSTICS.md and DECISIONS.md are updated in the same change.
 - [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,

@@ -1574,6 +1574,8 @@ carrying Arrow's canonical extension type `arrow.json` in field metadata (D-024)
   - `todatetime` / `totimespan`: JSON string parsed with §1 syntax; all other kinds → `null`.
   - `isempty` / `isnotempty`: follow KQL (`true` for `null` and JSON empty string `""`; `false`
     for `[]` and `{}`).
+  *(Amended by D-089: a non-null value that does not convert, including an array or object, is a
+  runtime error instead of `null`; the `try_` versions keep these `null` results. M2-57.)*
 - **`dynamic(...)` literals.** Strictly literals only (no columns, `let`s, calls, or binary
   expressions; unary `-` on numeric literals is allowed). Accepts JSON-native scalars only
   (`null`, `true`, `false`, DataScript numbers and strings `"..."`/`'...'`/`@"..."`/`@'...'`),
@@ -2035,8 +2037,11 @@ once. *(Maintainer, 2026-12-12.)*
 - **Weeks start on Monday** in every week function: `start_of_week`, `end_of_week`,
   `datetime_diff("week", …)` and `datetime_part("week_of_year", …)` (already ISO). Before this,
   the first three used Sunday and the last used ISO weeks, so a Sunday order fell into different
-  weeks depending on the function. `start_of_week` and `end_of_week` take an optional second
-  argument, `"monday"` (the default) or `"sunday"`; any other value is `DS4004`.
+  weeks depending on the function. `start_of_week` and `end_of_week` already take KQL's optional
+  integer offset in weeks as their second argument (`start_of_week(ts, -1)`); the week start is
+  an optional string after it, `"monday"` (the default) or `"sunday"`, and may also be the second
+  argument when there is no offset (`ts.start_of_week("sunday")`,
+  `ts.start_of_week(-1, "sunday")`). Any other string is `DS4004`.
 - **Silent part.** The week-start change gives no error for old code, so LANGUAGE.md §7 marks it
   ≠ KQL.
 
@@ -2051,9 +2056,11 @@ forms). *(Maintainer, 2026-12-12.)*
 - **`_cs` forms retire.** `contains_cs`, `has_cs`, `starts_with_cs` and the rest mean what the plain
   operator now means, so each is an error with a machine-applicable fix to the plain form.
 - **Not added.** `has_prefix` and `has_suffix` (easy to confuse with `starts_with`/`ends_with`):
-  an error whose fix, when the operand is a string literal, is `matches regex` with `\b` and the
-  escaped text, keeping KQL's case-insensitivity with `(?i)` (`has_prefix "curl"` →
-  `matches regex @"(?i)\bcurl"`). `has_all`: an error whose fix, for a literal list, is one
+  an error whose fix, when the operand is a string literal, is `matches regex` with the escaped
+  text, keeping KQL's case-insensitivity with `(?i)` (`has_prefix "curl"` →
+  `matches regex @"(?i)\bcurl"`). `\b` differs from KQL's terms on `_` and before punctuation,
+  so that form is only a suggestion; M2-49 decides whether an exact pattern is worth a
+  machine-applicable fix. `has_all`: an error whose fix, for a literal list, is one
   `has` per item joined with `and`.
 - **Kept.** `contains`, `starts_with`, `ends_with`, `in`, `==`, `!=`, `=~`, `in~`,
   `matches regex`, and `has` and `has_any` for searching logs by word. Kusto's `has` is fast
@@ -2076,7 +2083,7 @@ Each is ≠ KQL. *(Maintainer, 2026-12-12.)*
   the convention of DuckDB, Python, Polars, C and Rust's `chrono` (which DataFusion's `to_char`
   uses). .NET codes are easy to get wrong (`MM` is the month, `mm` the minute). A format with no
   `%` that contains `yyyy`, `MM`, `dd` or `HH` is `DS4004` naming the strftime equivalent.
-- **`parse_datetime(s, format)`**, DuckDB's `strptime`, for dates such as `11/12/2026`.
+- **`s.parse_datetime(format)`**, DuckDB's `strptime`, for dates such as `11/12/2026`.
 - **Epoch numbers take a unit.** `n.to_datetime(1ms)` reads milliseconds since 1970-01-01, and
   `ts.to_long(1ms)` is the inverse; any positive `timespan` constant is a unit, as in `bin(1h)`.
   This replaces KQL's four `unixtime_*_todatetime` functions, which go into `FOREIGN_NAMES` with a
@@ -2115,18 +2122,23 @@ from orders
   user-defined aggregates (M2-05), where the `_if` family would need a new function each time
   (`avg_if`, `min_if`, `max_if`, `count_distinct_if`, `take_any_if`, `percentile_if`, …) and
   adds names without adding power.
-- **Scope of the predicate.** `where` takes everything to the end of the item, so
-  `count() where a > 1 and b < 2` filters on both conditions. The predicate sees the input row's
-  columns, like the aggregate's argument; it must be `bool`, and an aggregate inside it is an
-  error. `=` in the predicate gets `DS0110`'s fix to `==`.
+- **Scope of the predicate.** The predicate runs to the end of the enclosing item or to the
+  closing `)` of the parentheses the filtered call sits in, whichever comes first, so
+  `count() where a > 1 and b < 2` filters on both conditions, and a filtered aggregate inside a
+  larger expression is written in parentheses. Rates, the main use, read naturally:
+  `error_rate = (count() where status >= 500) * 1.0 / count()`. Without parentheses,
+  `count() where ok / count()` reads `ok / count()` as the predicate (a type error, since an
+  aggregate inside the predicate is an error). The predicate sees the input row's columns, like
+  the aggregate's argument; it must be `bool`. `=` in the predicate gets `DS0110`'s fix to `==`.
 - **Parsing.** `where` after an aggregate call inside `summarize` (and later in a window call,
   M2-58) is a contextual keyword; after a call nothing else can start with `where`, so there is no
   ambiguity. A filter on a call that is not an aggregate, or outside `summarize`, is an error.
 - **`_if` functions retire.** `count_if(p)` and `sum_if(x, p)` (and KQL's `countif`, `sumif`,
   `avgif`, `minif`, `maxif`, `dcountif`, `take_anyif`) are errors with a machine-applicable fix to
-  the filter form: `count_if(p)` → `count() where p`, `sum_if(x, p)` → `sum(x) where p`. The fix
-  keeps the item's name, adding the generated one if the item had none, so the output column does
-  not change.
+  the filter form: `count_if(p)` → `count() where p`, `sum_if(x, p)` → `sum(x) where p`. When the
+  call is not the whole item, the fix wraps it in parentheses
+  (`count_if(ok) / count()` → `(count() where ok) / count()`). The fix keeps the item's name,
+  adding the generated one if the item had none, so the output column does not change.
 - **Generated names.** An unnamed filtered aggregate would otherwise collide with the same
   aggregate unfiltered (`avg(amount)` and `avg(amount) where …` are both `avg_amount`). M2-06
   decides between D-040's collision numbering and requiring a name (an error with a fix that
@@ -2165,8 +2177,9 @@ from orders
   `sum(amount) over (by customer_id sort by ts asc)`,
   `avg(x) over (sort by day asc rows 6 preceding)`, `sum(x) over (sort by ts asc range 7d preceding)`.
 - **Frames.** `rows N preceding`, `rows between N preceding and M following`, and time ranges.
-  Without a frame, the SQL default: the start of the group to the current row when there is a
-  `sort by`, the whole group otherwise.
+  Without a frame, the SQL default: with a `sort by`, the start of the group to the current row
+  and every row tied with it on the sort keys (`range between unbounded preceding and current
+  row`), so tied rows get the same running total; the whole group otherwise.
 - **Where.** In `extend` and `project`. A window result is filtered with an ordinary `where` after
   the `extend`, so no `QUALIFY` clause is needed.
 - **Checks.** Unknown columns in `by`/`sort by` get did-you-mean; an order-dependent function
@@ -2291,7 +2304,14 @@ LANGUAGE.md §5.1). Keeping the file's widths instead means a file read and writ
 2026-12-12 so that the names and edge cases are decided before any code is written. Arithmetic
 would still return `long` or `real`, so D-021's guarantee against overflow at 2³¹ holds either way.
 
-**Type names.**
+**First: whether to do it at all.** Closing this as won't-do is a real option: keep D-021's
+widening permanently, drop M2-65, and handle the two concrete problems separately. `uint64` values
+above `i64::MAX` could read as `decimal` once M2-10 lands (or stay a runtime error naming the
+column), and `output` could take a schema (as readers do, M2-09) so a writer can restore a
+narrower type. This costs no new types and no typing rules, but a file read and written back
+without a schema still changes its integer widths.
+
+**Type names**, if widths are kept.
 
 | | Names | Cost |
 |---|---|---|

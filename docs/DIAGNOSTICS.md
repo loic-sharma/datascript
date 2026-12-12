@@ -126,7 +126,7 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS1030–DS1049, DS2030–DS2039 | M1-16 operator schemas and joins (also implements the registered DS1005, DS1007) |
 | DS2040–DS2049 | M1-17 source resolution and capability pass (also implements the registered DS2008, DS3006, DS4001, and builds DS3002 and DS3003 in the binder, D-041) |
 | DS2050–DS2059 | M1-13 M1 acceptance and polish |
-| DS2100–DS2149 | M1-14 lints (every lint takes its code here: DS2104 is M2-42's `trim` warning, DS2105 M2-44's `dynamic` lint) |
+| DS2100–DS2149 | M1-14 lints (every lint takes its code here: DS2104 is M2-42's `trim` warning, DS2105 M2-44's `dynamic` lint, DS2106 M2-58's frame warning) |
 | DS3001–DS3049 | M1-08 sources (DS3007 reserved for M4-12) |
 | DS4001–DS4049 | M1-07 / M1-09 engine |
 | DS5001–DS5049 | M1-10 render |
@@ -165,7 +165,7 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS0310–DS0314, DS2105, DS2345–DS2349 | M2-44 method calls: syntax and binding (also retires DS0113) |
 | DS0315–DS0319, DS2350–DS2359 | M2-54 method calls: one form per function |
 | DS2360–DS2364, DS4075–DS4079 | M2-57 conversions that fail on a value, `try_` versions (D-089) |
-| DS0320–DS0329, DS1090–DS1094, DS2365–DS2379 | M2-58 window functions (D-090) |
+| DS0320–DS0329, DS1090–DS1094, DS2365–DS2379, DS2106 | M2-58 window functions (D-090) |
 | DS2380–DS2381 | M2-59 nested types, part 1: parameterized `Type` (D-091) |
 | DS1095–DS1099, DS2382–DS2386 | M2-63 nested types, part 2: native scan, field access, indexing (D-091) |
 | DS2387–DS2389 | M2-64 nested types, part 3: comparisons, write-back, JSON inference (D-091) |

@@ -43,10 +43,14 @@ completion rather than the catalog.
   - every `_cs` form (`contains_cs`, `!has_cs`, `starts_with_cs`, …, and KQL's `startswith_cs`)
     → the plain operator, which now means the same;
   - `has_prefix`, `has_suffix` and KQL's `hasprefix`, `hassuffix` (and `_cs`, `!` forms): when the
-    operand is a string literal, `matches regex` with `\b` and the regex-escaped text, with `(?i)`
-    for the case-insensitive spellings (`has_prefix "curl"` → `matches regex @"(?i)\bcurl"`,
-    `has_suffix_cs ".log"` → `matches regex @"\.log\b"`); otherwise help only. The `!` forms
-    become `not(… matches regex …)`;
+    operand is a string literal, `matches regex` with the regex-escaped text, with `(?i)` for the
+    case-insensitive spellings; otherwise help only. The `!` forms become
+    `not(… matches regex …)`. `\b` is the readable form (`has_prefix "curl"` →
+    `matches regex @"(?i)\bcurl"`) but differs from KQL's terms: `_` counts as a word character
+    for `\b` and not for a term, and `\b` before a literal that starts with punctuation
+    (`has_suffix ".log"`) needs a word character before it. So the `\b` fix is `MaybeIncorrect`.
+    A machine-applicable fix needs the exact term rule, e.g. `(^|[^\p{L}\p{N}])curl` for a prefix
+    and `\.log($|[^\p{L}\p{N}])` for a suffix; pick one and test both kinds of literal;
   - `has_all (a, b)` → `has a and … has b` (with `has~` for KQL's case-insensitive form) when the
     left operand is a column or other simple expression; otherwise help only.
 - **Lowering** in `datascript-datafusion`, beside the existing `has` lowering.
