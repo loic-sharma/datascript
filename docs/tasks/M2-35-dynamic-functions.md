@@ -1,7 +1,7 @@
 # M2-35 — `dynamic` functions
 
 **Status:** todo
-**Depends on:** M2-03, M2-54, M2-59
+**Depends on:** M2-03, M2-54, M2-63
 **Crates:** `datascript-compiler` (catalog), `datascript-datafusion`, `datascript-tests`
 **Diagnostic codes:** DS2240–DS2244 (types), DS4070–DS4074 (runtime) (D-018)
 
@@ -56,11 +56,11 @@ help pick it up.
       `bag_keys`, `array_length`, `split`, `make_list`, `make_set`. Set the method flag on
       `parse_json`, `to_dynamic`, `bag_keys`, `array_length` and `split`, and add `todynamic` to the
       old-name table (`FOREIGN_NAMES`).
-- [ ] (from D-091) Native `list`, `struct` and `map` types (M2-59) land first. Decide for each
-      function whether it returns a native type or `dynamic`: `split` and `make_list`/`make_set`
-      over a typed column are the obvious candidates for `list<T>`, while `parse_json` stays
-      `dynamic`. `array_length` (and `bag_keys` for `map`) should accept both. Record the choice in
-      DECISIONS.md.
+- [ ] (from D-091) Native `list`, `struct` and `map` types (M2-59, M2-63) land first. Decide for
+      each function whether it returns a native type or `dynamic`: `split` and
+      `make_list`/`make_set` over a typed column are the obvious candidates for `list<T>`, while
+      `parse_json` stays `dynamic`. `array_length` (and `bag_keys` for `map`) should accept both.
+      Record the choice in DECISIONS.md.
 - [ ] (from D-089) For invalid JSON, D-083 and D-089 favour a runtime error plus `try_parse_json`
       (null) over KQL's behaviour; weigh this when deciding what `parse_json` returns.
 

@@ -1,55 +1,49 @@
-# M2-59 — Native `list`, `struct` and `map` types
+# M2-59 — Nested types, part 1: parameterized `Type` and Arrow mapping
 
 **Status:** todo
 **Depends on:** M2-03, M2-54
-**Crates:** `datascript-compiler` (types, binder, `arrow.rs`, `ide/`), `datascript-diagnostics`, `datascript-datafusion` (scan, access lowering), `datascript-engine` (result formatting, writers), `datascript-tests`, `web` (grid formatting)
-**Diagnostic codes:** DS1095–DS1099 (names), DS2380–DS2389 (types) (D-018)
+**Crates:** `datascript-compiler` (`types.rs`, catalog signatures, `arrow.rs`, every user of `Type`), `datascript-datafusion`, `datascript-engine`, `datascript-lsp`, `datascript-tests`
+**Diagnostic codes:** DS2380–DS2381 (types) (D-018)
 
 ## Goal
-Carry out [D-091](../DECISIONS.md) (2026-12-12). Parquet `Struct`, `List`/`LargeList` and `Map`
-columns read as typed `struct{…}`, `list<T>` and `map<K, V>` values instead of being converted to
-JSON text at the scan (D-074), so field access is typed and checked:
+Part 1 of 3 of [D-091](../DECISIONS.md) (native `list`, `struct` and `map` types), split on
+2026-12-12 because the whole decision is more than one session:
 
-```ds
-from 'orders.parquet'                 // items: list<struct{sku: string, qty: long, price: real}>
-| extend first_sku = items[0].sku, n = items.array_length()
-| where items[0].qtty > 1             // error: `items[0]` has no field `qtty`; did you mean `qty`?
-```
+| Task | Scope |
+|---|---|
+| **M2-59** (this) | `Type` becomes able to hold `list<T>`, `struct{…}` and `map<K, V>`; Arrow mapping both ways; type display; catalog signatures with type parameters. No change users can see. |
+| [M2-63](M2-63-nested-types-scan-access.md) | Parquet nested columns read as native types (the scan stops converting to `arrow.json`), field access, indexing, `to_dynamic()`/`to_string()`, result formatting, re-blessed golden files |
+| [M2-64](M2-64-nested-types-comparisons-json.md) | Equality, ordering and grouping on nested types, Parquet write-back, JSON inference producing `struct` |
 
-`mv-expand` over a `list` is M2-36's, and functions that build lists are M2-35's; both wait for
-this task.
+Today `Type` (`crates/datascript-compiler/src/types.rs`) is a flat `Copy` enum used in about 1,000
+places across 47 files. This task changes its shape so the next two tasks only add behaviour.
 
 ## Scope
-- **Spec first.** LANGUAGE.md §5 (a row per type and a subsection), §5.1 (nested Arrow types read
-  natively), and §4 (field access and indexing). Record what differs from D-074 in DECISIONS.md.
-- **Types.** Parameterized types in the type system and the catalog (`list<T>`, `struct{…}`,
-  `map<K, V>`), how they print in `getschema`, hover and errors, and how they map to Arrow
-  (keep the file's own field order, names and nullability). Leaves follow §5.1 as today
-  (integer widths may change with M2-60).
-- **Access.** `s.field` on a struct (unknown field: an error with did-you-mean and the list of
-  fields), `l[i]` on a list (0-based, negative from the end as for `dynamic`; out of range is
-  null), `m[key]` on a map. Decide how field access and method calls (`a.f(x)`, D-077) share the
-  `.`: a name followed by `(` is a call.
-- **Comparisons.** Decide equality, ordering and grouping on nested types (DuckDB allows all
-  three). Rejecting them as keys, as for `dynamic` (§5.2), is an acceptable first step if written
-  down.
-- **Conversions.** `to_dynamic()` on a nested value gives its JSON (D-074's leaf rules), so code
-  that wants `dynamic` can still have it, and `to_string()` prints the same JSON.
-- **Output.** CLI tables, JSON output, the WASM API and the web grid show nested values (as JSON
-  text is fine). If `output` (M2-25) has landed, Parquet writes the nested types back unchanged;
-  otherwise add the round trip to M2-27's "Carried over".
-- **JSON reader.** Decide whether D-061's inference produces a `struct` when every sampled record
-  agrees, and `dynamic` only when they do not. If that does not fit in this session, hand it to a
-  new task file with an index row.
+- **Representation.** Add `List`, `Struct` and `Map` variants holding their element, field and
+  key/value types. Choose how to keep `Type` cheap to pass around: `Box`/`Arc` children with
+  `Type: Clone` (and fix every place that relied on `Copy`), or interned types with a small `Copy`
+  id. Record the choice and why in DECISIONS.md. Keep `PartialEq`, `Hash` and the serde form
+  stable for the existing variants (the LSP and the server serialize types).
+- **Classes.** `TypeClass` and the helpers that match on `Type` (`NAMED`, widening in §4.2,
+  `is_numeric`-style checks): nested types widen with nothing, and `NAMED` stays the list of types
+  a user can name until M2-63 decides the spelling.
+- **Display.** `list<long>`, `struct{sku: string, qty: long}`, `map<string, long>` in errors,
+  hover and `getschema`'s `data_type` (D-042), with a length limit for deep or wide types.
+- **Arrow mapping** (`arrow.rs`): DataScript type → Arrow type and back for nested types, keeping
+  field names, order and nullability. Unsupported leaves (D-074's list: `Binary`, non-primitive
+  map keys, `FixedSizeList`, …) still map to "no DataScript type" (`DS2008`).
+- **Catalog signatures** with a type parameter (`list<T>` → `T`, `map<K, V>` → `V`), so M2-35's
+  `array_length` and M2-63's indexing can be written once. Unit-test the matcher.
+- **No behaviour change.** The scan still converts nested Parquet columns to `arrow.json` (D-074)
+  until M2-63, so no golden file changes. Use the new variants only in unit tests here.
 
 ## Acceptance criteria
-- [ ] Golden cases over a Parquet fixture with a struct, a list of structs and a map column:
-      `getschema`, field access, indexing, a misspelled field, a wrong-type comparison, and
-      `to_dynamic()`.
-- [ ] Existing golden cases that read nested Parquet as `dynamic` are re-blessed and reviewed.
-- [ ] LANGUAGE.md, DIAGNOSTICS.md and DECISIONS.md are updated in the same change.
+- [ ] Unit tests: display of each nested type, the Arrow round trip for a struct, a list of structs
+      and a map, and signature matching with a type parameter.
+- [ ] `DS_BLESS=1 cargo test -p datascript-tests` changes no golden file.
+- [ ] DECISIONS.md records the representation choice.
 - [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
-      `cargo test --workspace`, the wasm32 check for the core crates, and the web test suite pass.
+      `cargo test --workspace`, and the wasm32 check for the core crates pass.
 
 ## Carried over
 

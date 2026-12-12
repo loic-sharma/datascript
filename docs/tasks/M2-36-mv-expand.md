@@ -1,7 +1,7 @@
 # M2-36 — `mv-expand` operator
 
 **Status:** todo
-**Depends on:** M2-03, M2-54, M2-59
+**Depends on:** M2-03, M2-54, M2-63
 **Crates:** `datascript-syntax`, `datascript-compiler`, `datascript-datafusion`, `datascript-tests`
 **Diagnostic codes:** DS0237–DS0239 (syntax), DS2245–DS2249 (types) (D-018)
 
@@ -44,8 +44,8 @@ implementing, and record anything that differs from KQL in DECISIONS.md:
       underscore spelling `mv_expand` an error whose fix follows `LATER_OPERATORS`, so removing
       `mv-expand` from that list adds the fix on its own; re-bless the `mv_expand` golden case and
       check that it now has the fix.
-- [ ] (from D-091) Native `list` and `map` types (M2-59) land first. `mv-expand` over a `list<T>`
-      lowers straight to DataFusion's `unnest`, and the expanded column has type `T` (so
+- [ ] (from D-091) Native `list` and `map` types (M2-59, M2-63) land first. `mv-expand` over a
+      `list<T>` lowers straight to DataFusion's `unnest`, and the expanded column has type `T` (so
       `item.qty` after expanding a `list<struct{…}>` is typed). Decide what a `map` expands to.
       `dynamic` keeps the plan above. Golden cases for both.
 

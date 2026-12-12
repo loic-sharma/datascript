@@ -166,7 +166,9 @@ a new block in this table in a separate small commit to `main` before using it.
 | DS0315–DS0319, DS2350–DS2359 | M2-54 method calls: one form per function |
 | DS2360–DS2364, DS4075–DS4079 | M2-57 conversions that fail on a value, `try_` versions (D-089) |
 | DS0320–DS0329, DS1090–DS1094, DS2365–DS2379 | M2-58 window functions (D-090) |
-| DS1095–DS1099, DS2380–DS2389 | M2-59 native `list`, `struct` and `map` types (D-091) |
+| DS2380–DS2381 | M2-59 nested types, part 1: parameterized `Type` (D-091) |
+| DS1095–DS1099, DS2382–DS2386 | M2-63 nested types, part 2: native scan, field access, indexing (D-091) |
+| DS2387–DS2389 | M2-64 nested types, part 3: comparisons, write-back, JSON inference (D-091) |
 | DS0020–DS0024, DS2390–DS2399 | M2-60 `date` type and integer widths (D-092) |
 | DS2400–DS2404 | M2-61 time formats and literals (D-086; literals reuse DS0003, formats DS4004) |
 | DS2405–DS2409 | M2-62 time zones (D-087; unknown zones reuse DS4004) |

@@ -2179,7 +2179,7 @@ from orders
   for `lag(x)`, still requiring an `over` with a `sort by`.
 - **Q-011.** Window functions are one of the triggers for revisiting gap filling.
 
-### D-091 — Native `list`, `struct` and `map` types beside `dynamic`; amends D-074 (M2-59)
+### D-091 — Native `list`, `struct` and `map` types beside `dynamic`; amends D-074 (M2-59, M2-63, M2-64)
 **Accepted.** *(Maintainer, 2026-12-12, before M2-35 and M2-36 start.)*
 
 - **Types.** `list<T>`, `struct{name: T, …}` and `map<K, V>` keep Arrow's `List`/`LargeList`,
@@ -2194,9 +2194,9 @@ from orders
 - **Access.** `item.qty` is a typed field access (an unknown field is an error with did-you-mean
   and the list of fields); `items[0]`, `attributes["color"]` index lists and maps.
   `mv-expand` over a `list` lowers to DataFusion's `unnest`.
-- **Open points for M2-59.** Equality, ordering and grouping on nested types (DuckDB allows all
-  three), how the types are spelled in `getschema` and in schema overrides (M2-09), and whether
-  D-061's JSON inference produces a `struct` when every sampled record agrees.
+- **Open points.** How the types are spelled in `getschema` and in schema overrides (M2-09)
+  (M2-59, M2-63); equality, ordering and grouping on nested types (DuckDB allows all three), and
+  whether D-061's JSON inference produces a `struct` when every sampled record agrees (M2-64).
 
 ### D-092 — A `date` type, and integer columns keep their width; amends D-021 (M2-60)
 **Accepted.** DataScript reads other people's files and, once `output` lands (M2-25), writes them

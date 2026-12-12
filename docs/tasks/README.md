@@ -112,8 +112,8 @@ Two shared files are touched by many tasks:
 | [M2-32](M2-32-compiler-ide-bug-fixes.md) | Compiler, IDE and diagnostics bug fixes from the test audit | — | done |
 | [M2-33](M2-33-json-reader-arrow-json.md) | Custom JSON/NDJSON reader with `arrow.json` columns | M1-13, M2-13 | done |
 | [M2-34](M2-34-json-read-diagnostics.md) | Accurate `DS3008` diagnostics for JSON/NDJSON errors | M2-33 | todo |
-| [M2-35](M2-35-dynamic-functions.md) | `dynamic` functions (`parse_json`, `split`, `make_list`, …) | M2-03, M2-54, M2-59 | todo |
-| [M2-36](M2-36-mv-expand.md) | `mv-expand` operator | M2-03, M2-54, M2-59 | todo |
+| [M2-35](M2-35-dynamic-functions.md) | `dynamic` functions (`parse_json`, `split`, `make_list`, …) | M2-03, M2-54, M2-63 | todo |
+| [M2-36](M2-36-mv-expand.md) | `mv-expand` operator | M2-03, M2-54, M2-63 | todo |
 | [M2-37](M2-37-snake-case-generated-names.md) | snake_case generated column names (`column_1`, `count`, `column_name`) | M1-13 | done |
 | [M2-38](M2-38-snake-case-fixtures-examples.md) | snake_case test fixture columns and examples | M1-13 | done |
 | [M2-39](M2-39-snake-case-docs-editor-web.md) | snake_case in docs, catalog examples, editor and web content | M2-37, M2-38 | done |
@@ -136,10 +136,12 @@ Two shared files are touched by many tasks:
 | [M2-56](M2-56-udf-ide.md) | IDE support for user-defined functions | M2-05 | todo |
 | [M2-57](M2-57-conversion-runtime-errors.md) | Conversions that fail on a value: runtime errors and `try_` versions (D-089) | M2-20, M2-54 | todo |
 | [M2-58](M2-58-window-functions.md) | Window functions (D-090) | M2-06, M2-54 | todo |
-| [M2-59](M2-59-native-nested-types.md) | Native `list`, `struct` and `map` types (D-091) | M2-03, M2-54 | todo |
+| [M2-59](M2-59-native-nested-types.md) | Nested types, part 1: parameterized `Type` and Arrow mapping (D-091) | M2-03, M2-54 | todo |
 | [M2-60](M2-60-date-type-integer-widths.md) | `date` type, and integer columns keep their width (D-092) | M1-13, M2-13, M2-54 | todo |
 | [M2-61](M2-61-time-formats-literals.md) | Time formats and literals: strftime, `parse_datetime`, no `tick` (D-086) | M2-51 | todo |
 | [M2-62](M2-62-time-zones.md) | Time zones: `utc_to_local`, `local_to_utc` (D-087) | M2-51 | todo |
+| [M2-63](M2-63-nested-types-scan-access.md) | Nested types, part 2: native scan, field access and indexing (D-091) | M2-59 | todo |
+| [M2-64](M2-64-nested-types-comparisons-json.md) | Nested types, part 3: comparisons, write-back and JSON inference (D-091) | M2-63 | todo |
 
 ## M3 — Editor experience
 
@@ -376,18 +378,18 @@ and the first part):
   and VS Code).
 - M2-05 was split into M2-05 (the language feature), then M2-56 (IDE support).
 
-A review of DataScript against DuckDB (2026-12-12, D-083…D-093) changed several M2 tasks before
-they started: where the spec is silent, behaviour now follows what SQL and DuckDB users expect
-(D-083, amending D-014). M2-06 replaces the `_if` aggregates with aggregate filters,
-`agg(...) where pred` (D-088). M2-42 also makes `day_of_week` a number and starts weeks on Monday
-(D-084); M2-49 was rescoped to one case rule for string operators (D-085); M2-01 drops `lookup`
-and `as` (D-093); M2-50 and M2-51 have revised candidate lists, and M2-51 hands formats and
-literals to M2-61 and time zones to M2-62 (D-086, D-087). New tasks: M2-57 (runtime conversion
-errors, D-089), M2-58 (window functions, D-090), M2-59 (native nested types, D-091), which M2-35
-and M2-36 now wait for, and M2-60 (`date` and integer widths, D-092). M2-59 and M2-60 change how
-files are read, so they re-bless many golden files: run them one at a time, and not alongside
-M2-42, M2-43 or M2-54. M2-61 and M2-62 both edit `builtins.rs` and `catalog.rs`, like M2-50; the
-one that lands second rebases.
+A review of DataScript against DuckDB (2026-12-12, D-083…D-093) changed several M2 tasks before they
+started: where the spec is silent, behaviour now follows what SQL and DuckDB users expect (D-083,
+amending D-014). M2-06 replaces the `_if` aggregates with aggregate filters, `agg(...) where pred`
+(D-088). M2-42 also makes `day_of_week` a number and starts weeks on Monday (D-084); M2-49 was
+rescoped to one case rule for string operators (D-085); M2-01 drops `lookup` and `as` (D-093); M2-50
+and M2-51 have revised candidate lists, and M2-51 hands formats and literals to M2-61 and time zones
+to M2-62 (D-086, D-087). New tasks: M2-57 (runtime conversion errors, D-089), M2-58 (window
+functions, D-090), M2-59, M2-63 and M2-64 (native nested types in three parts, D-091; M2-35 and
+M2-36 wait for M2-63), and M2-60 (`date` and integer widths, D-092). M2-59 touches every user of
+`Type`, and M2-63 and M2-60 change how files are read and re-bless many golden files: run these one
+at a time, and not alongside M2-42, M2-43 or M2-54. M2-61 and M2-62 both edit `builtins.rs` and
+`catalog.rs`, like M2-50; the one that lands second rebases.
 
 M2-52 (`datatable`), M2-09 (`schema = (…)`) and M2-05 (tabular parameter schemas) all need a
 `name: type` list in the parser. M2-09 builds it (it is unblocked first); M2-52 and M2-05 wait for

@@ -1,0 +1,53 @@
+# M2-63 — Nested types, part 2: native scan, field access and indexing
+
+**Status:** todo
+**Depends on:** M2-59
+**Crates:** `datascript-compiler` (binder, `ide/`), `datascript-diagnostics`, `datascript-datafusion` (scan, access lowering), `datascript-engine` (result formatting, JSON output), `datascript-tests`, `web` (grid formatting)
+**Diagnostic codes:** DS1095–DS1099 (names), DS2382–DS2386 (types) (D-018)
+
+## Goal
+Part 2 of 3 of [D-091](../DECISIONS.md) (see [M2-59](M2-59-native-nested-types.md) for the split).
+Parquet `Struct`, `List`/`LargeList` and `Map` columns read as typed values instead of JSON text,
+and field access is typed and checked:
+
+```ds
+from 'orders.parquet'                 // items: list<struct{sku: string, qty: long, price: real}>
+| extend first_sku = items[0].sku
+| where items[0].qtty > 1             // error: `items[0]` has no field `qtty`; did you mean `qty`?
+```
+
+The scan change and field access land together, so queries that use `item.qty` on nested Parquet
+today keep working.
+
+## Scope
+- **Spec first.** LANGUAGE.md §5 (a row per nested type and a subsection), §5.1 (nested Arrow
+  types read natively, replacing the `arrow.json` row), and §4 (field access and indexing on
+  nested types). Record what differs from D-074 in DECISIONS.md.
+- **Scan.** Nested Parquet columns keep their Arrow type at the scan; drop the conversion to
+  `arrow.json` for them. Leaves follow §5.1 as today (integer widths may change with M2-60).
+- **Access.** `s.field` on a struct (an unknown field is an error from this task's block with a
+  did-you-mean and the list of fields), `l[i]` on a list (0-based; negative counts from the end,
+  as for `dynamic`; out of range is null), `m[key]` on a map. A name followed by `(` is a method
+  call (D-077), so `.` keeps both meanings. Lower to DataFusion's field and index expressions.
+- **Conversions.** `to_dynamic()` on a nested value gives its JSON (D-074's leaf rules), so code
+  that wants `dynamic` can still have it; `to_string()` prints the same JSON.
+- **Keys and comparisons.** Until M2-64, reject nested types in `==`, `sort`, `summarize … by`,
+  `distinct` and `join` keys, as for `dynamic` (§5.2), with an error naming M2-64's rule as not
+  yet available.
+- **Output.** CLI tables, JSON output, the WASM API and the web grid show nested values (as
+  compact JSON text). Writers that cannot write a nested type yet give a clear error.
+- **IDE.** Completion after `s.` on a struct lists its fields (beside the methods), and hover shows
+  the nested type.
+- **Golden files.** Re-bless the cases that read nested Parquet as `dynamic` and review each change.
+
+## Acceptance criteria
+- [ ] Golden cases over a Parquet fixture with a struct, a list of structs and a map column:
+      `getschema`, field access, indexing (in range, out of range, negative), a misspelled field,
+      a nested type used as a `sort` key, `to_dynamic()` and `to_string()`.
+- [ ] LANGUAGE.md, DIAGNOSTICS.md and DECISIONS.md are updated in the same change.
+- [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
+      `cargo test --workspace`, the wasm32 check for the core crates, and the web test suite pass.
+
+## Carried over
+
+## Follow-ups
