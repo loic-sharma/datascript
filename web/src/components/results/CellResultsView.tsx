@@ -198,7 +198,6 @@ type OutputViewMode = "chart" | "table";
 
 const INITIAL_CHART_CAPS: ChartExportCapabilities = {
   canExportImage: false,
-  supportsZoom: false,
   isZoomed: false,
 };
 

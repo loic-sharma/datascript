@@ -30,7 +30,6 @@ import { KpiCardView } from "./KpiCardView.tsx";
 
 export interface ChartExportCapabilities {
   readonly canExportImage: boolean;
-  readonly supportsZoom: boolean;
   readonly isZoomed: boolean;
 }
 
@@ -348,7 +347,6 @@ export const ChartResultsView = forwardRef<
   useEffect(() => {
     onCapabilitiesChangeRef.current?.({
       canExportImage: isECharts,
-      supportsZoom,
       isZoomed: supportsZoom && isZoomed,
     });
   }, [isECharts, supportsZoom, isZoomed]);
