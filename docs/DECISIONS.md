@@ -2026,3 +2026,27 @@ close this question.
 about scalar integer overflow or division by zero (only `series_divide` documents IEEE behaviour
 for its element-wise division). The rule stays, LANGUAGE.md §4.1 keeps its "not yet verified"
 note, and the check is carried over to M6-01, whose reference docs carry the ≠ KQL marks.
+
+### Q-011 — Gap filling: `make-series`, `densify`, or both?
+`summarize … by bin(ts, 1d)` returns only the buckets that have rows, so charts draw lines across
+missing days and averages per bucket come out too high. Two ways to fill the gaps:
+
+- **`make-series`** (KQL, M2-04 and M2-55): one row per series, with `dynamic` arrays of bucket
+  values. It fills gaps and feeds KQL's `series_*` functions, but its output is not an ordinary
+  table (filtering a bucket needs `mv-expand` first), it depends on `dynamic` arrays (D-074), and
+  `RenderSpec`, the web charts and the VS Code panel each need a special case to draw it.
+- **`densify`** (≠ KQL): `densify day [from lo to hi] step 1d [by keys]` adds the missing rows,
+  with nulls in the other columns, and an optional `fill revenue = 0` replaces them. The output is
+  an ordinary table, so every operator and chart works unchanged, and it lowers to a generated
+  range, a cross join with the distinct keys and a left join.
+
+*Deferred (maintainer, 2026-12-12):* `densify` looks promising but the choice is not settled.
+Deferring `densify` alone would leave M2-04 to build `make-series` by default, which is the option
+that is hard to reverse, so both wait. M2-04 and M2-55 are `blocked` on this question, and M2's
+exit no longer requires `make-series` (ROADMAP.md). Until then `make-series` keeps its "not
+available yet" error from the planned-operator list. Revisit when one of these gives evidence:
+- `range` (M2-52) lands: gap filling by hand (`range` the buckets, then `join kind = leftouter`
+  the aggregates) shows how much a dedicated operator would save.
+- Window functions are planned or land: moving averages and comparisons with earlier buckets then
+  need no arrays, which removes half of `make-series`'s purpose.
+- A user asks for `series_*` analysis (anomaly detection, curve fitting): the case for arrays.

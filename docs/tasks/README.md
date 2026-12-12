@@ -81,7 +81,7 @@ Two shared files are touched by many tasks:
 | [M2-01](M2-01-tabular-operators.md) | Remaining tabular operators: `lookup`, `as`, `sample`, `project-reorder` | M1-13, M2-13, M2-54 | todo |
 | [M2-02](M2-02-parse-operator.md) | `parse` operator | M1-13, M2-13 | todo |
 | [M2-03](M2-03-dynamic-type.md) | `dynamic` type: representation, literals, access, sources | M1-13, M2-13 | done |
-| [M2-04](M2-04-make-series.md) | `make-series` | M2-03, M2-35, M2-13, M2-54 | todo |
+| [M2-04](M2-04-make-series.md) | `make-series` | M2-03, M2-35, M2-13, M2-54 | blocked |
 | [M2-05](M2-05-user-defined-functions.md) | User-defined functions | M1-13, M2-09, M2-13, M2-54 | todo |
 | [M2-06](M2-06-function-library.md) | Function library: aggregates, `arg_max(x, *)`, unsupported functions | M1-13, M2-13, M2-54 | todo |
 | [M2-07](M2-07-formatter.md) | Formatter (`ds fmt`): engine, pipeline layout, spacing, comments, LSP | M1-13 | todo |
@@ -132,7 +132,7 @@ Two shared files are touched by many tasks:
 | [M2-52](M2-52-row-generators.md) | Row generators: `range`, `datatable`, `print` | M1-13, M2-09, M2-13, M2-54 | todo |
 | [M2-53](M2-53-union-withsource.md) | `union withsource = <col>` | M1-13, M2-13, M2-54 | todo |
 | [M2-54](M2-54-method-call-one-form.md) | Method calls: one form per function, and the migration | M2-44 | todo |
-| [M2-55](M2-55-make-series-charts.md) | Charts for `make-series` output | M2-04 | todo |
+| [M2-55](M2-55-make-series-charts.md) | Charts for `make-series` output | M2-04 | blocked |
 | [M2-56](M2-56-udf-ide.md) | IDE support for user-defined functions | M2-05 | todo |
 
 ## M3 — Editor experience
