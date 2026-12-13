@@ -1592,7 +1592,10 @@ impl<'a> Binder<'a> {
             }
             match ty.common(item.ty) {
                 Some(common) => {
-                    if first_typed.is_none() && !item.ty.is_null() && !item.ty.is_error() {
+                    if !item.ty.is_null()
+                        && !item.ty.is_error()
+                        && (first_typed.is_none() || common != ty)
+                    {
                         first_typed = Some(item);
                     }
                     ty = common;

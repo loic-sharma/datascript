@@ -124,7 +124,7 @@ struct Parser<'t> {
     /// Whether a token directly follows the previous significant token, with no trivia between.
     joined: Vec<bool>,
     pos: usize,
-    /// Deterministic count of lookaheads, token bumps, and node starts (for linear-time tests).
+    /// Deterministic count of lookaheads and token bumps (for linear-time tests).
     steps: Cell<usize>,
     events: Vec<Event>,
     errors: Vec<Diagnostic>,

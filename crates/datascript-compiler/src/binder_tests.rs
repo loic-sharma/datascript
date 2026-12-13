@@ -844,6 +844,45 @@ fn arrow_only_columns_rejected_in_join_union_and_distinct_star() {
     );
     assert!(ok.diagnostics.is_empty(), "{:?}", ok.diagnostics);
     crate::program_of(ok, FileId(0)).expect("identical arrow_only union plans cleanly");
+
+    // When the `arrow_only` column comes from the right-hand table, the DS2008 note names that
+    // source rather than the left-hand scalar table.
+    let rhs_arrow = check(
+        &SourceFile::new("q", "from 'b.parquet' | union 'a.parquet'"),
+        FileId(0),
+        &TwoTables,
+        &Capabilities::full(),
+    );
+    let fixed_diag = rhs_arrow
+        .diagnostics
+        .iter()
+        .find(|d| d.message.contains("`fixed`"))
+        .expect("DS2008 for `fixed`");
+    assert!(
+        fixed_diag
+            .notes
+            .iter()
+            .any(|n| n == "column `fixed` was read from a.parquet"),
+        "expected note blaming `a.parquet`, got {:?}",
+        fixed_diag.notes
+    );
+}
+
+#[test]
+fn null_in_list_secondary_label_points_at_widened_item() {
+    let text = "from 'orders.csv' | where null in (1, 2.5, 'a')";
+    let analysis = check(
+        &SourceFile::new("q", text),
+        FileId(0),
+        &Orders,
+        &Capabilities::full(),
+    );
+    assert_eq!(analysis.diagnostics.len(), 1);
+    let d = &analysis.diagnostics[0];
+    assert_eq!(d.code, codes::DS2003);
+    assert_eq!(d.secondary.len(), 1);
+    assert_eq!(&text[d.secondary[0].span.range()], "2.5");
+    assert_eq!(d.secondary[0].message, "earlier item is `real`");
 }
 
 #[test]

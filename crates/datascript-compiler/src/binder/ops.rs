@@ -781,7 +781,12 @@ impl Binder<'_> {
         .help(format!(
             "remove `{shown}` before the `union` with `project-away {shown}`"
         ));
-        if let Some(source) = before.read_from.as_ref().or(column.read_from.as_ref()) {
+        let source = before
+            .arrow_only
+            .as_ref()
+            .and(before.read_from.as_ref())
+            .or_else(|| column.arrow_only.as_ref().and(column.read_from.as_ref()));
+        if let Some(source) = source {
             d = d.note(format!("column `{name}` was read from {source}"));
         }
         d

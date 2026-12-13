@@ -679,16 +679,12 @@ impl Binder<'_> {
         let text = &self.text[span.range()];
         let (open_len, inner) = if let Some(rest) = text.strip_prefix('@') {
             match rest.as_bytes() {
-                [q @ (b'\'' | b'"'), .., end] if rest.len() >= 2 && end == q => {
-                    (2u32, Some(&rest[1..rest.len() - 1]))
-                }
+                [q @ (b'\'' | b'"'), .., end] if end == q => (2u32, Some(&rest[1..rest.len() - 1])),
                 _ => (0, None),
             }
         } else {
             match text.as_bytes() {
-                [q @ (b'\'' | b'"'), .., end] if text.len() >= 2 && end == q => {
-                    (1u32, Some(&text[1..text.len() - 1]))
-                }
+                [q @ (b'\'' | b'"'), .., end] if end == q => (1u32, Some(&text[1..text.len() - 1])),
                 _ => (0, None),
             }
         };
