@@ -555,7 +555,14 @@ impl Accumulator for DescribeQuantileAccumulator {
 mod tests {
     use std::hash::{DefaultHasher, Hash, Hasher};
 
+    use arrow_schema::TimeUnit;
+    use datafusion::arrow::array::{
+        DurationMicrosecondArray, Int32Array, Int64Array, TimestampMicrosecondArray,
+    };
     use datascript_diagnostics::FileId;
+    use datascript_diagnostics::codes::{DS4003, DS4004};
+
+    use crate::errors::{ErrorContext, find_cause};
 
     use super::*;
 
@@ -563,6 +570,16 @@ mod tests {
         let mut hasher = DefaultHasher::new();
         value.hash(&mut hasher);
         hasher.finish()
+    }
+
+    fn states_to_arrays(states: &[Vec<ScalarValue>]) -> Vec<ArrayRef> {
+        let field_count = states[0].len();
+        (0..field_count)
+            .map(|col| {
+                let col_vals = states.iter().map(|row| row[col].clone());
+                ScalarValue::iter_to_array(col_vals).unwrap()
+            })
+            .collect()
     }
 
     #[test]
@@ -575,6 +592,306 @@ mod tests {
         assert_eq!(sumif.name(), "ds_sumif");
         assert_ne!(sum, sumif);
         assert_ne!(hash_of(&sum), hash_of(&sumif));
+    }
+
+    fn sum_acc(what: &str, ret: DataType, ty: &'static str, span: Span) -> SumAccumulator {
+        SumAccumulator {
+            sum: None,
+            ret,
+            what: what.to_string(),
+            ty,
+            span,
+        }
+    }
+
+    #[test]
+    fn checked_sum_state_and_merge_batch_cover_ints_timespans_and_overflow() {
+        let span = Span::new(FileId(0), 10, 20);
+
+        // Integer `sum`: mix of non-empty, all-null, and negative partitions.
+        let mut p1 = sum_acc("`sum`", DataType::Int64, "long", span);
+        p1.update_batch(&[Arc::new(Int64Array::from(vec![Some(10), None, Some(20)]))])
+            .unwrap();
+        let mut p2 = sum_acc("`sum`", DataType::Int64, "long", span);
+        p2.update_batch(&[Arc::new(Int64Array::from(vec![None, None]))])
+            .unwrap();
+        let mut p3 = sum_acc("`sum`", DataType::Int64, "long", span);
+        p3.update_batch(&[Arc::new(Int64Array::from(vec![Some(-5)]))])
+            .unwrap();
+
+        let states = vec![
+            p1.state().unwrap(),
+            p2.state().unwrap(),
+            p3.state().unwrap(),
+        ];
+        assert_eq!(states[0], vec![ScalarValue::Int64(Some(30))]);
+        assert_eq!(states[1], vec![ScalarValue::Int64(None)]);
+        assert_eq!(states[2], vec![ScalarValue::Int64(Some(-5))]);
+
+        let mut merged = sum_acc("`sum`", DataType::Int64, "long", span);
+        merged.merge_batch(&states_to_arrays(&states)).unwrap();
+        assert_eq!(merged.evaluate().unwrap(), ScalarValue::Int64(Some(25)));
+
+        // Merging only all-null partial states keeps the sum null.
+        let mut empty_merged = sum_acc("`sum`", DataType::Int64, "long", span);
+        empty_merged
+            .merge_batch(&states_to_arrays(&[p2.state().unwrap()]))
+            .unwrap();
+        assert_eq!(empty_merged.evaluate().unwrap(), ScalarValue::Int64(None));
+
+        // `DurationMicrosecond` `sumif`: partial states serialize as `Int64` and evaluate back as
+        // `DurationMicrosecond`.
+        let dur_ty = DataType::Duration(TimeUnit::Microsecond);
+        let mut d1 = sum_acc("`sumif`", dur_ty.clone(), "timespan", span);
+        d1.update_batch(&[Arc::new(DurationMicrosecondArray::from(vec![
+            Some(1_500_000),
+            None,
+        ]))])
+        .unwrap();
+        let mut d2 = sum_acc("`sumif`", dur_ty.clone(), "timespan", span);
+        d2.update_batch(&[Arc::new(DurationMicrosecondArray::from(vec![Some(
+            2_500_000,
+        )]))])
+        .unwrap();
+        let mut d_merged = sum_acc("`sumif`", dur_ty.clone(), "timespan", span);
+        d_merged
+            .merge_batch(&states_to_arrays(&[
+                d1.state().unwrap(),
+                d2.state().unwrap(),
+            ]))
+            .unwrap();
+        assert_eq!(
+            d_merged.evaluate().unwrap(),
+            ScalarValue::DurationMicrosecond(Some(4_000_000))
+        );
+
+        // Cross-partition overflow on integer `sum`: each partition fits on its own, merging fails.
+        let mut o1 = sum_acc("`sum`", DataType::Int64, "long", span);
+        o1.update_batch(&[Arc::new(Int64Array::from(vec![Some(i64::MAX - 10)]))])
+            .unwrap();
+        let mut o2 = sum_acc("`sum`", DataType::Int64, "long", span);
+        o2.update_batch(&[Arc::new(Int64Array::from(vec![Some(20)]))])
+            .unwrap();
+        let mut o_merged = sum_acc("`sum`", DataType::Int64, "long", span);
+        let err = o_merged
+            .merge_batch(&states_to_arrays(&[
+                o1.state().unwrap(),
+                o2.state().unwrap(),
+            ]))
+            .unwrap_err();
+        let runtime = find_cause::<RuntimeError>(&err).expect("RuntimeError");
+        assert_eq!(runtime.span, span);
+        assert_eq!(runtime.what, "`sum`");
+        assert_eq!(runtime.ty, "long");
+        assert_eq!(runtime.fail, Fail::Overflow);
+        let diag = ErrorContext { scans: vec![] }.diagnostic(span, &err);
+        assert_eq!(diag.code, DS4003);
+
+        // Cross-partition overflow on timespan `sumif`.
+        let mut t1 = sum_acc("`sumif`", dur_ty.clone(), "timespan", span);
+        t1.update_batch(&[Arc::new(DurationMicrosecondArray::from(vec![Some(
+            i64::MIN + 5,
+        )]))])
+        .unwrap();
+        let mut t2 = sum_acc("`sumif`", dur_ty.clone(), "timespan", span);
+        t2.update_batch(&[Arc::new(DurationMicrosecondArray::from(vec![Some(-10)]))])
+            .unwrap();
+        let mut t_merged = sum_acc("`sumif`", dur_ty, "timespan", span);
+        let err = t_merged
+            .merge_batch(&states_to_arrays(&[
+                t1.state().unwrap(),
+                t2.state().unwrap(),
+            ]))
+            .unwrap_err();
+        let runtime = find_cause::<RuntimeError>(&err).expect("RuntimeError");
+        assert_eq!(runtime.what, "`sumif`");
+        assert_eq!(runtime.ty, "timespan");
+        assert_eq!(runtime.fail, Fail::Overflow);
+    }
+
+    fn pct_acc(ret: DataType, span: Span) -> PercentileAccumulator {
+        PercentileAccumulator {
+            ints: Vec::new(),
+            reals: Vec::new(),
+            p: None,
+            real: ret == DataType::Float64,
+            ret,
+            span,
+        }
+    }
+
+    fn merge_percentile(
+        ret: DataType,
+        span: Span,
+        parts: &[(ArrayRef, ArrayRef)],
+    ) -> Result<ScalarValue> {
+        let mut states = Vec::with_capacity(parts.len());
+        for (vals, ps) in parts {
+            let mut acc = pct_acc(ret.clone(), span);
+            acc.update_batch(&[vals.clone(), ps.clone()])?;
+            states.push(acc.state()?);
+        }
+        let mut merged = pct_acc(ret, span);
+        merged.merge_batch(&states_to_arrays(&states))?;
+        merged.evaluate()
+    }
+
+    #[test]
+    fn percentile_state_and_merge_batch_cover_all_types_empty_states_and_ds4004() {
+        let span = Span::new(FileId(0), 5, 25);
+        let empty_p = || Arc::new(Float64Array::from(Vec::<Option<f64>>::new())) as ArrayRef;
+        let p_of = |p: f64, n: usize| Arc::new(Float64Array::from(vec![Some(p); n])) as ArrayRef;
+
+        // `int` (Int32): leading empty partition (`p = None`), then two populated partitions.
+        let int_res = merge_percentile(
+            DataType::Int32,
+            span,
+            &[
+                (
+                    Arc::new(Int32Array::from(Vec::<Option<i32>>::new())),
+                    empty_p(),
+                ),
+                (
+                    Arc::new(Int32Array::from(vec![Some(40), None, Some(10)])),
+                    p_of(50.0, 3),
+                ),
+                (
+                    Arc::new(Int32Array::from(vec![Some(30), Some(20)])),
+                    p_of(50.0, 2),
+                ),
+            ],
+        )
+        .unwrap();
+        // Sorted [10, 20, 30, 40], nearest-rank 50% = ceil(2.0) = 2nd = 20.
+        assert_eq!(int_res, ScalarValue::Int32(Some(20)));
+
+        // `long` (Int64) with a trailing empty partition.
+        let long_res = merge_percentile(
+            DataType::Int64,
+            span,
+            &[
+                (
+                    Arc::new(Int64Array::from(vec![Some(100), Some(50)])),
+                    p_of(75.0, 2),
+                ),
+                (
+                    Arc::new(Int64Array::from(vec![Some(200), Some(150)])),
+                    p_of(75.0, 2),
+                ),
+                (
+                    Arc::new(Int64Array::from(Vec::<Option<i64>>::new())),
+                    empty_p(),
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(long_res, ScalarValue::Int64(Some(150)));
+
+        // `real` (Float64).
+        let real_res = merge_percentile(
+            DataType::Float64,
+            span,
+            &[
+                (
+                    Arc::new(Float64Array::from(Vec::<Option<f64>>::new())),
+                    empty_p(),
+                ),
+                (
+                    Arc::new(Float64Array::from(vec![Some(3.5), Some(1.5)])),
+                    p_of(0.0, 2),
+                ),
+                (Arc::new(Float64Array::from(vec![Some(2.5)])), p_of(0.0, 1)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(real_res, ScalarValue::Float64(Some(1.5)));
+
+        // `datetime` (TimestampMicrosecond UTC).
+        let dt_ty = DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
+        let dt_res = merge_percentile(
+            dt_ty,
+            span,
+            &[
+                (
+                    Arc::new(
+                        TimestampMicrosecondArray::from(vec![Some(3_000_000), Some(1_000_000)])
+                            .with_timezone("UTC"),
+                    ),
+                    p_of(50.0, 2),
+                ),
+                (
+                    Arc::new(
+                        TimestampMicrosecondArray::from(vec![Some(2_000_000)]).with_timezone("UTC"),
+                    ),
+                    p_of(50.0, 1),
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            dt_res,
+            ScalarValue::TimestampMicrosecond(Some(2_000_000), Some("UTC".into()))
+        );
+
+        // `timespan` (DurationMicrosecond).
+        let ts_ty = DataType::Duration(TimeUnit::Microsecond);
+        let ts_res = merge_percentile(
+            ts_ty.clone(),
+            span,
+            &[
+                (
+                    Arc::new(DurationMicrosecondArray::from(vec![Some(5_000_000)])),
+                    p_of(100.0, 1),
+                ),
+                (
+                    Arc::new(DurationMicrosecondArray::from(vec![
+                        Some(1_000_000),
+                        Some(9_000_000),
+                    ])),
+                    p_of(100.0, 2),
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(ts_res, ScalarValue::DurationMicrosecond(Some(9_000_000)));
+
+        // All-empty partitions (no values and `p = None`) evaluate to typed null.
+        let null_res = merge_percentile(
+            ts_ty,
+            span,
+            &[
+                (
+                    Arc::new(DurationMicrosecondArray::from(Vec::<Option<i64>>::new())),
+                    empty_p(),
+                ),
+                (
+                    Arc::new(DurationMicrosecondArray::from(vec![None])),
+                    Arc::new(Float64Array::from(vec![None])),
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(null_res, ScalarValue::DurationMicrosecond(None));
+
+        // Invalid `p` arriving from a later partition triggers `DS4004` at `span`.
+        let err = merge_percentile(
+            DataType::Int64,
+            span,
+            &[
+                (
+                    Arc::new(Int64Array::from(vec![Some(10)])),
+                    Arc::new(Float64Array::from(vec![None])),
+                ),
+                (Arc::new(Int64Array::from(vec![Some(20)])), p_of(105.0, 1)),
+            ],
+        )
+        .unwrap_err();
+        let runtime = find_cause::<RuntimeError>(&err).expect("RuntimeError");
+        assert_eq!(runtime.span, span);
+        assert_eq!(runtime.what, "`percentile`");
+        assert!(matches!(runtime.fail, Fail::Invalid { .. }));
+        let diag = ErrorContext { scans: vec![] }.diagnostic(span, &err);
+        assert_eq!(diag.code, DS4004);
     }
 
     fn eval_quantile(percentile: f64, values: &[Option<f64>]) -> Option<f64> {
@@ -595,13 +912,7 @@ mod tests {
             acc.update_batch(&[arr]).unwrap();
             states.push(acc.state().unwrap());
         }
-        let field_count = states[0].len();
-        let state_arrays: Vec<ArrayRef> = (0..field_count)
-            .map(|col| {
-                let col_vals = states.iter().map(|row| row[col].clone());
-                ScalarValue::iter_to_array(col_vals).unwrap()
-            })
-            .collect();
+        let state_arrays = states_to_arrays(&states);
         let mut merged = DescribeQuantileAccumulator::new(percentile);
         merged.merge_batch(&state_arrays).unwrap();
         match merged.evaluate().unwrap() {
@@ -664,5 +975,88 @@ mod tests {
         let large2: Vec<f64> = (3000..6000).map(|x| x as f64).collect();
         let q50 = merge_states(0.50, &[small, large1, large2]).unwrap();
         assert!((q50 - 3000.0).abs() < 30.0, "q50={q50}");
+    }
+
+    #[test]
+    fn describe_quantile_handles_non_finite_and_extreme_floats() {
+        // Exact mode: `f64::MAX - f64::MIN` overflows to +inf; interpolation falls back to
+        // `(1 - frac) * lo + frac * hi`, producing 0.0 instead of NaN/inf.
+        assert_eq!(
+            eval_quantile(0.50, &[Some(f64::MIN), Some(f64::MAX)]),
+            Some(0.0)
+        );
+        assert_eq!(
+            eval_quantile(0.25, &[Some(f64::MIN), Some(f64::MAX)]),
+            Some(0.75 * f64::MIN + 0.25 * f64::MAX)
+        );
+
+        // Exact mode with ±inf and multiple NaN bit patterns (`total_cmp` orders -inf < finite < +inf < NaN).
+        let nan1 = f64::from_bits(0x7ff8_0000_0000_0001);
+        let nan2 = f64::from_bits(0xfff8_0000_0000_0002);
+        assert_eq!(
+            eval_quantile(
+                0.50,
+                &[Some(f64::NEG_INFINITY), Some(0.0), Some(f64::INFINITY)]
+            ),
+            Some(0.0)
+        );
+        assert_eq!(
+            eval_quantile(
+                0.25,
+                &[Some(f64::NEG_INFINITY), Some(0.0), Some(f64::INFINITY)]
+            ),
+            Some(f64::NEG_INFINITY)
+        );
+        assert_eq!(
+            eval_quantile(
+                0.75,
+                &[Some(f64::NEG_INFINITY), Some(0.0), Some(f64::INFINITY)]
+            ),
+            Some(f64::INFINITY)
+        );
+        assert!(
+            eval_quantile(0.50, &[Some(f64::NEG_INFINITY), Some(f64::INFINITY)])
+                .unwrap()
+                .is_nan()
+        );
+        // Multiple NaN bit patterns in exact mode do not panic and sort deterministically.
+        assert_eq!(
+            eval_quantile(0.50, &[Some(nan1), Some(10.0), Some(20.0), Some(nan2)]),
+            Some(15.0)
+        );
+
+        // Spilled t-digest mode (> DESCRIBE_EXACT_LIMIT) with finite + extreme + ±inf + NaN values.
+        let mut spilled: Vec<Option<f64>> = (0..2500).map(|i| Some(i as f64)).collect();
+        spilled.extend([
+            Some(f64::MIN),
+            Some(f64::MAX),
+            Some(f64::NEG_INFINITY),
+            Some(f64::INFINITY),
+            Some(nan1),
+            Some(nan2),
+            None,
+        ]);
+        // Evaluate across both single-partition spill and multi-partition merge without panicking.
+        for p in [0.25, 0.50, 0.75] {
+            let mut acc = DescribeQuantileAccumulator::new(p);
+            let arr: ArrayRef = Arc::new(Float64Array::from(spilled.clone()));
+            acc.update_batch(&[arr]).unwrap();
+            assert!(acc.exact.is_none(), "should have spilled to t-digest");
+            let val = acc.evaluate().unwrap();
+            assert!(
+                matches!(val, ScalarValue::Float64(Some(_))),
+                "p={p}: {val:?}"
+            );
+        }
+
+        let part1: Vec<f64> = (0..1500)
+            .map(|i| i as f64)
+            .chain([f64::MIN, f64::NEG_INFINITY, nan1])
+            .collect();
+        let part2: Vec<f64> = (1500..3000)
+            .map(|i| i as f64)
+            .chain([f64::MAX, f64::INFINITY, nan2])
+            .collect();
+        assert!(merge_states(0.50, &[part1, part2]).is_some());
     }
 }

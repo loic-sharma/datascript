@@ -144,7 +144,7 @@ Two shared files are touched by many tasks:
 | [M2-64](M2-64-nested-types-comparisons-json.md) | Nested types, part 3: comparisons, write-back and JSON inference (D-091) | M2-63 | todo |
 | [M2-65](M2-65-numeric-widths.md) | Integer and float columns keep their width (Q-012) | M1-13, M2-13, M2-54 | blocked |
 | [M2-66](M2-66-frontend-bug-fixes-and-test-gaps.md) | Frontend, diagnostics, and harness bug fixes and test gaps | M2-32 | done |
-| [M2-67](M2-67-datafusion-udf-udaf-and-runtime-fixes.md) | DataFusion UDF/UDAF bug fixes and runtime execution test gaps | M2-29 | todo |
+| [M2-67](M2-67-datafusion-udf-udaf-and-runtime-fixes.md) | DataFusion UDF/UDAF bug fixes and runtime execution test gaps | M2-29 | done |
 | [M2-68](M2-68-engine-sources-sandbox-and-printer-tests.md) | Engine, DataFusion sources, sandbox, and printer test gaps | M2-29, M4-19 | todo |
 | [M2-69](M2-69-cli-repl-pty-and-edge-tests.md) | CLI and interactive TTY REPL test gaps | M2-31 | todo |
 

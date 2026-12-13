@@ -458,7 +458,7 @@ pub(crate) fn k_round(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
                 Some(if scaled.is_finite() && factor != 0.0 {
                     let r = scaled.round() / factor;
                     if r.is_finite() { r } else { x }
-                } else if factor == 0.0 {
+                } else if factor == 0.0 && x.is_finite() {
                     0.0 * x.signum()
                 } else {
                     x
@@ -475,7 +475,7 @@ pub(crate) fn k_round(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
             if digits >= 0 {
                 return Ok(Some(x));
             }
-            let Some(p) = u32::try_from(-digits)
+            let Some(p) = u32::try_from(digits.unsigned_abs())
                 .ok()
                 .and_then(|e| 10i64.checked_pow(e))
             else {
@@ -772,14 +772,18 @@ pub(crate) fn k_indexof(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef>
         let chars: Vec<char> = s.chars().collect();
         let needle: Vec<char> = lookup.chars().collect();
         let n = chars.len() as i64;
-        let start = if start < 0 { (n + start).max(0) } else { start };
+        let start = if start < 0 {
+            n.saturating_add(start).max(0)
+        } else {
+            start
+        };
         if start > n {
             return Ok(Some(-1));
         }
         let end = if length == -1 {
             n
         } else {
-            (start + length).min(n)
+            start.saturating_add(length).min(n)
         } as usize;
         let mut seen = 0;
         let mut p = start as usize;
@@ -1120,6 +1124,14 @@ mod tests {
         Arc::new(Int64Array::from(values.to_vec()))
     }
 
+    fn reals(values: &[Option<f64>]) -> ArrayRef {
+        Arc::new(Float64Array::from(values.to_vec()))
+    }
+
+    fn strings(values: &[Option<&str>]) -> ArrayRef {
+        Arc::new(StringArray::from(values.to_vec()))
+    }
+
     #[test]
     fn integer_arithmetic_is_checked() {
         let a = longs(&[Some(i64::MAX), Some(-7), None]);
@@ -1143,5 +1155,197 @@ mod tests {
         );
         assert!(k_div(&[longs(&[Some(1)]), longs(&[Some(0)])], &DataType::Int64).is_err());
         assert!(k_neg(&[longs(&[Some(i64::MIN)])], &DataType::Int64).is_err());
+    }
+
+    #[test]
+    fn indexof_handles_boundary_start_length_and_empty_needle() {
+        let eval = |args: &[ArrayRef]| -> Option<i64> {
+            let out = k_indexof(args, &DataType::Int64).unwrap();
+            let arr = out.as_primitive::<datafusion::arrow::datatypes::Int64Type>();
+            arr.is_valid(0).then(|| arr.value(0))
+        };
+        // `start + length` overflows `i64` without saturating arithmetic (debug panic, release OOB).
+        assert_eq!(
+            eval(&[
+                strings(&[Some("abc")]),
+                strings(&[Some("x")]),
+                longs(&[Some(1)]),
+                longs(&[Some(i64::MAX)]),
+            ]),
+            Some(-1)
+        );
+        assert_eq!(
+            eval(&[
+                strings(&[Some("abc")]),
+                strings(&[Some("c")]),
+                longs(&[Some(1)]),
+                longs(&[Some(i64::MAX)]),
+            ]),
+            Some(2)
+        );
+        // `start == n` with `length == i64::MAX`.
+        assert_eq!(
+            eval(&[
+                strings(&[Some("abc")]),
+                strings(&[Some("a")]),
+                longs(&[Some(3)]),
+                longs(&[Some(i64::MAX)]),
+            ]),
+            Some(-1)
+        );
+        // `i64::MIN` start clamps to 0.
+        assert_eq!(
+            eval(&[
+                strings(&[Some("abc")]),
+                strings(&[Some("a")]),
+                longs(&[Some(i64::MIN)]),
+                longs(&[Some(10)]),
+            ]),
+            Some(0)
+        );
+        // `start > n` returns -1.
+        assert_eq!(
+            eval(&[
+                strings(&[Some("abc")]),
+                strings(&[Some("a")]),
+                longs(&[Some(99)]),
+            ]),
+            Some(-1)
+        );
+        // `length < -1` returns null.
+        assert_eq!(
+            eval(&[
+                strings(&[Some("abc")]),
+                strings(&[Some("a")]),
+                longs(&[Some(0)]),
+                longs(&[Some(-2)]),
+            ]),
+            None
+        );
+        // Empty needle matches immediately at `start`.
+        assert_eq!(
+            eval(&[
+                strings(&[Some("abc")]),
+                strings(&[Some("")]),
+                longs(&[Some(1)]),
+                longs(&[Some(2)]),
+            ]),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn round_handles_i64_min_digits_and_non_finite_floats() {
+        let eval_int = |x: i64, digits: i64| -> Result<Option<i64>> {
+            let out = k_round(
+                &[longs(&[Some(x)]), longs(&[Some(digits)])],
+                &DataType::Int64,
+            )?;
+            let arr = out.as_primitive::<datafusion::arrow::datatypes::Int64Type>();
+            Ok(arr.is_valid(0).then(|| arr.value(0)))
+        };
+        let eval_real = |x: f64, digits: i64| -> f64 {
+            let out = k_round(
+                &[reals(&[Some(x)]), longs(&[Some(digits)])],
+                &DataType::Float64,
+            )
+            .unwrap();
+            out.as_primitive::<Float64Type>().value(0)
+        };
+
+        // `-digits` would overflow `i64` for `i64::MIN`.
+        assert_eq!(eval_int(42, i64::MIN).unwrap(), Some(0));
+        assert_eq!(eval_int(123, -20).unwrap(), Some(0));
+        assert_eq!(eval_int(7, 2).unwrap(), Some(7));
+        assert!(matches!(
+            eval_int(i64::MAX, -1),
+            Err(DataFusionError::External(e)) if e.downcast_ref::<Fail>() == Some(&Fail::Overflow)
+        ));
+
+        // Non-finite floats stay non-finite even when `10f64.powi(digits)` underflows to 0.0.
+        assert_eq!(eval_real(f64::INFINITY, -400), f64::INFINITY);
+        assert_eq!(eval_real(f64::NEG_INFINITY, -400), f64::NEG_INFINITY);
+        assert!(eval_real(f64::NAN, -400).is_nan());
+        // Finite floats still round to signed zero when `factor == 0.0`.
+        let pos_zero = eval_real(42.5, -400);
+        assert_eq!(pos_zero, 0.0);
+        assert!(pos_zero.is_sign_positive());
+        let neg_zero = eval_real(-42.5, -400);
+        assert_eq!(neg_zero, 0.0);
+        assert!(neg_zero.is_sign_negative());
+    }
+
+    #[test]
+    fn f64_hll_key_canonicalizes_signed_zero_and_nan_bit_patterns() {
+        let nan1 = f64::from_bits(0x7ff8_0000_0000_0001);
+        let nan2 = f64::from_bits(0x7ff8_0000_0000_0042);
+        let neg_nan = f64::from_bits(0xfff8_0000_0000_0007);
+        assert!(nan1.is_nan() && nan2.is_nan() && neg_nan.is_nan());
+
+        let input = reals(&[
+            Some(0.0),
+            Some(-0.0),
+            Some(f64::NAN),
+            Some(nan1),
+            Some(nan2),
+            Some(neg_nan),
+            Some(f64::INFINITY),
+            Some(f64::NEG_INFINITY),
+            Some(1.5),
+            None,
+        ]);
+        let out = k_f64_hll_key(&[input], &DataType::Int64).unwrap();
+        let keys = out.as_primitive::<datafusion::arrow::datatypes::Int64Type>();
+
+        // +0.0 and -0.0 share one canonical key.
+        assert_eq!(keys.value(0), keys.value(1));
+        assert_eq!(keys.value(0), 0.0_f64.to_bits() as i64);
+        // All NaN bit patterns share one canonical key.
+        let canonical_nan = f64::NAN.to_bits() as i64;
+        assert_eq!(keys.value(2), canonical_nan);
+        assert_eq!(keys.value(3), canonical_nan);
+        assert_eq!(keys.value(4), canonical_nan);
+        assert_eq!(keys.value(5), canonical_nan);
+        // +inf, -inf, and finite values stay distinct; nulls stay null.
+        assert_ne!(keys.value(6), keys.value(7));
+        assert_ne!(keys.value(6), canonical_nan);
+        assert_eq!(keys.value(8), 1.5_f64.to_bits() as i64);
+        assert!(keys.is_null(9));
+    }
+
+    #[test]
+    fn f64_micros_and_quantile_formatters_handle_out_of_range_and_non_finite() {
+        assert_eq!(f64_micros(0.0), Some(0));
+        assert_eq!(f64_micros(1_500_000.6), Some(1_500_001));
+        assert_eq!(f64_micros(-9_223_372_036_854_775_808.0), Some(i64::MIN));
+        // 2^63, values below -2^63, and non-finite floats fall back to `None`.
+        assert_eq!(f64_micros(9_223_372_036_854_775_808.0), None);
+        assert_eq!(f64_micros(-9_223_372_036_854_777_856.0), None);
+        assert_eq!(f64_micros(f64::MAX), None);
+        assert_eq!(f64_micros(f64::MIN), None);
+        assert_eq!(f64_micros(f64::NAN), None);
+        assert_eq!(f64_micros(f64::INFINITY), None);
+        assert_eq!(f64_micros(f64::NEG_INFINITY), None);
+
+        let input = reals(&[
+            Some(0.0),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(9_223_372_036_854_775_808.0),
+            None,
+        ]);
+        let dt_out = k_f64_to_datetime_str(std::slice::from_ref(&input), &DataType::Utf8).unwrap();
+        let dt_arr = dt_out.as_string::<i32>();
+        assert_eq!(dt_arr.value(0), "1970-01-01T00:00:00Z");
+        for i in 1..5 {
+            assert!(dt_arr.is_null(i), "row {i} should be null");
+        }
+
+        let ts_out = k_f64_to_timespan_str(&[input], &DataType::Utf8).unwrap();
+        let ts_arr = ts_out.as_string::<i32>();
+        assert_eq!(ts_arr.value(0), "00:00:00");
+        for i in 1..5 {
+            assert!(ts_arr.is_null(i), "row {i} should be null");
+        }
     }
 }

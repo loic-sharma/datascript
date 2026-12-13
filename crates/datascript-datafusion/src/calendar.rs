@@ -207,7 +207,7 @@ pub(crate) fn format(us: i64, format: &str) -> Result<String, Fail> {
             h => h,
         };
         let text = match (c, n) {
-            ('y', 1) => (p.year % 100).to_string(),
+            ('y', 1) => p.year.rem_euclid(100).to_string(),
             ('y', 2) => format!("{:02}", p.year.rem_euclid(100)),
             ('y', 4) => format!("{:04}", p.year),
             ('M', 1) => p.month.to_string(),
@@ -304,6 +304,52 @@ mod tests {
         assert_eq!(format(t, "M/d/yy h:mm tt").unwrap(), "3/5/24 1:07 PM");
         assert_eq!(format(t, "s.FFFF").unwrap(), "1.25");
         assert!(format(t, "yyyy-QQ").is_err());
+    }
+
+    #[test]
+    fn format_covers_remaining_specifiers_midnight_noon_and_negative_years() {
+        // Midnight (00:05:09.123456) -> 12 AM, single-digit H/m/s, f/fffffff, y.
+        let midnight = us(2005, 1, 2) + 5 * MICROS_PER_MINUTE + 9 * MICROS_PER_SECOND + 123_456;
+        assert_eq!(
+            format(midnight, "y yy yyyy H HH h hh m mm s ss f fffffff tt").unwrap(),
+            "5 05 2005 0 00 12 12 5 05 9 09 1 1234560 AM"
+        );
+
+        // Noon (12:00:00.0) -> 12 PM; 01:03:04 AM -> hh=01, h=1.
+        let noon = us(2024, 6, 15) + 12 * MICROS_PER_HOUR;
+        assert_eq!(
+            format(noon, "H HH h hh m tt f fffffff").unwrap(),
+            "12 12 12 12 0 PM 0 0000000"
+        );
+        let one_am =
+            us(2024, 6, 15) + MICROS_PER_HOUR + 3 * MICROS_PER_MINUTE + 4 * MICROS_PER_SECOND;
+        assert_eq!(format(one_am, "H h hh m s tt").unwrap(), "1 1 01 3 4 AM");
+
+        // Negative years: `y` and `yy` both use Euclidean remainder mod 100.
+        assert_eq!(format(us(-5, 3, 4), "y yy yyyy").unwrap(), "95 95 -005");
+        assert_eq!(format(us(-95, 3, 4), "y yy yyyy").unwrap(), "5 05 -095");
+        assert_eq!(format(us(-2024, 3, 4), "y yy yyyy").unwrap(), "76 76 -2024");
+    }
+
+    #[test]
+    fn diff_covers_minute_dayofyear_microsecond_and_nanosecond() {
+        let a = us(2024, 3, 1) + 5 * MICROS_PER_MINUTE + 1_000_005;
+        let b = us(2024, 2, 28) + 23 * MICROS_PER_HOUR + 59 * MICROS_PER_MINUTE;
+        assert_eq!(diff(Part::Minute, a, b), Ok(24 * 60 + 6));
+        assert_eq!(diff(Part::DayOfYear, a, b), Ok(2));
+
+        let t0 = us(2024, 3, 1);
+        let t1 = t0 + 1_000_005;
+        assert_eq!(diff(Part::Microsecond, t1, t0), Ok(1_000_005));
+        assert_eq!(diff(Part::Nanosecond, t1, t0), Ok(1_000_005_000));
+        assert_eq!(diff(Part::Nanosecond, t0, t1), Ok(-1_000_005_000));
+
+        // Microsecond overflow (`i64::MAX - (-1)` and far-apart years).
+        assert_eq!(diff(Part::Microsecond, i64::MAX, -1), Err(Fail::Overflow));
+        assert_eq!(diff(Part::Microsecond, i64::MIN, 1), Err(Fail::Overflow));
+        let far_hi = start_of(Period::Year, us(2000, 1, 1), 200_000).unwrap();
+        let far_lo = start_of(Period::Year, us(2000, 1, 1), -200_000).unwrap();
+        assert_eq!(diff(Part::Microsecond, far_hi, far_lo), Err(Fail::Overflow));
     }
 
     #[test]

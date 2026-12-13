@@ -1,0 +1,17 @@
+# `round` edge cases: i64::MIN digits, large negative/positive digits, and non-finite floats.
+mode: run
+---- query
+from '../../../data/orders.csv'
+| where order_id == 'o-0001'
+| project
+    min_digits = round(42, -9223372036854775808),
+    pos_inf = round(1.0 / 0.0, -400),
+    neg_inf = round(-1.0 / 0.0, -400),
+    nan_val = round(0.0 / 0.0, -400),
+    far_neg = round(123, -20),
+    pos_digits = round(7, 2)
+---- expected
+min_digits | pos_inf | neg_inf | nan_val | far_neg | pos_digits
+long       | real    | real    | real    | long    | long
+-----------+---------+---------+---------+---------+-----------
+         0 |     inf |    -inf |     NaN |       0 |          7

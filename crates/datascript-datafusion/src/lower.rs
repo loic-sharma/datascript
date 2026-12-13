@@ -1080,7 +1080,6 @@ impl Exprs {
             BinaryOp::Sub if reals => df(Operator::Minus),
             BinaryOp::Mul if reals => df(Operator::Multiply),
             BinaryOp::Div if reals => df(Operator::Divide),
-            BinaryOp::Mod if reals => df(Operator::Modulo),
             BinaryOp::Add => Ok(self.kernel("ds_add", udf::k_add, e, vec![l, r])),
             BinaryOp::Sub => Ok(self.kernel("ds_sub", udf::k_sub, e, vec![l, r])),
             BinaryOp::Mul => Ok(self.kernel("ds_mul", udf::k_mul, e, vec![l, r])),
