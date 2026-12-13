@@ -427,6 +427,7 @@ async fn overwriting_registered_file_invalidates_cached_schema() {
     let (schema, batches) = decode_ipc(&updated.results()[0].ipc().to_vec());
     assert_eq!(schema.field(0).name(), "label");
     assert_eq!(schema.field(1).name(), "score");
+    assert_eq!(batches.len(), 1);
     let labels = batches[0]
         .column(0)
         .as_any()
@@ -634,7 +635,7 @@ async fn core_semantics_parity_on_wasm32() {
     let left_rep: JsonReport = serde_json::from_str(&left_out.diagnostics()).unwrap();
     assert!(left_rep.diagnostics.is_empty(), "{:?}", left_rep);
     let all_orders = single_i64(&left_out.results()[0].ipc().to_vec(), 0);
-    // `orders.csv` contains unmatched customer IDs (e.g. `c-077`, `c-999`), so leftouter > inner.
+    // `orders.csv` contains unmatched customer IDs (e.g. `c-999`), so leftouter > inner.
     assert!(all_orders > matched);
 
     // 2. `dynamic` / JSON nested access + `ARROW:extension:name` = `"arrow.json"` IPC round-trip.
@@ -675,9 +676,11 @@ async fn core_semantics_parity_on_wasm32() {
     assert_eq!(roles.value(0), "admin");
     assert_eq!(roles.value(1), "viewer");
     assert!(roles.is_null(2));
+    assert!(roles.is_null(3));
     assert_eq!(order_ids.value(0), 101);
     assert_eq!(order_ids.value(1), 202);
     assert!(order_ids.is_null(2));
+    assert!(order_ids.is_null(3));
 
     // 3. `datetime` / `timespan` arithmetic.
     let dt_out = engine
@@ -1027,8 +1030,19 @@ async fn compressed_text_files_decode_on_wasm32() {
     assert!(single_i64(&zst.results()[0].ipc().to_vec(), 0) > 0);
 }
 
+/// RAII guard that clears the global panic handler on drop so an unexpected panic cannot leak
+/// a test callback into later tests.
+struct PanicHandlerReset;
+
+impl Drop for PanicHandlerReset {
+    fn drop(&mut self) {
+        set_panic_handler(None);
+    }
+}
+
 #[wasm_bindgen_test]
 fn engine_panic_handler_delivers_ds9001() {
+    let _reset = PanicHandlerReset;
     let captured: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let captured_cb = Rc::clone(&captured);
     let closure = Closure::<dyn FnMut(String)>::new(move |json: String| {

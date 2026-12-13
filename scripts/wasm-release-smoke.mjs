@@ -36,6 +36,7 @@ const ALLOWED_FIXTURES = new Set([
   'customers.csv',
   'json/dynamic_cases.ndjson',
   'compressed/orders.csv.gz',
+  'compressed/orders.tsv.zst',
 ]);
 
 function findChromeBinary() {
@@ -95,10 +96,14 @@ import initEngine, {
   set_panic_handler as setEnginePanicHandler,
 } from '/wasm/datascript-wasm-engine/datascript_wasm_engine.js';
 
+let lastPanic = null;
 let reported = false;
 async function report(payload) {
   if (reported) return;
   reported = true;
+  if (!payload.ok && lastPanic) {
+    payload = { ...payload, error: payload.error + '\\nLast DS9001 panic: ' + lastPanic };
+  }
   try {
     await fetch('/__result', {
       method: 'POST',
@@ -137,6 +142,19 @@ function assertEqual(actual, expected, msg) {
       'Assertion failed (' + msg + '): expected ' +
       JSON.stringify(expected) + ', got ' + JSON.stringify(actual),
     );
+  }
+}
+
+function assertBytesEqual(actual, expected, msg) {
+  assert(actual instanceof Uint8Array && expected instanceof Uint8Array, msg + ': must be Uint8Array');
+  assertEqual(actual.length, expected.length, msg + ' length');
+  for (let i = 0; i < actual.length; i++) {
+    if (actual[i] !== expected[i]) {
+      throw new Error(
+        'Assertion failed (' + msg + '): byte mismatch at offset ' + i +
+        ' (' + actual[i] + ' !== ' + expected[i] + ')',
+      );
+    }
   }
 }
 
@@ -194,7 +212,7 @@ async function runSmoke() {
     module_or_path: new URL('/wasm/datascript-wasm-compiler/opt.wasm', location.href),
   });
   setCompilerPanicHandler((json) => {
-    throw new Error('Unexpected compiler panic: ' + json);
+    lastPanic = json;
   });
 
   const validReport = JSON.parse(
@@ -233,7 +251,7 @@ async function runSmoke() {
     module_or_path: new URL('/wasm/datascript-wasm-engine/opt.wasm', location.href),
   });
   setEnginePanicHandler((json) => {
-    throw new Error('Unexpected engine panic: ' + json);
+    lastPanic = json;
   });
 
   const engine = new WasmEngine();
@@ -247,13 +265,14 @@ async function runSmoke() {
     }
     assert(threw, 'register_file(../escape.csv) must throw JS Error');
 
-    const [ordersCsv, ordersParquet, customersCsv, dynamicNdjson, ordersCsvGz] =
+    const [ordersCsv, ordersParquet, customersCsv, dynamicNdjson, ordersCsvGz, ordersTsvZst] =
       await Promise.all([
         fetchBytes('/data/orders.csv'),
         fetchBytes('/data/orders.parquet'),
         fetchBytes('/data/customers.csv'),
         fetchBytes('/data/json/dynamic_cases.ndjson'),
         fetchBytes('/data/compressed/orders.csv.gz'),
+        fetchBytes('/data/compressed/orders.tsv.zst'),
       ]);
 
     engine.register_file('data/orders.csv', ordersCsv);
@@ -261,9 +280,10 @@ async function runSmoke() {
     engine.register_file('data/customers.csv', customersCsv);
     engine.register_file('json/dynamic_cases.ndjson', dynamicNdjson);
     engine.register_file('compressed/orders.csv.gz', ordersCsvGz);
+    engine.register_file('compressed/orders.tsv.zst', ordersTsvZst);
 
     const files = engine.list_files();
-    assertEqual(files.length, 5, 'list_files count');
+    assertEqual(files.length, 6, 'list_files count');
 
     // CSV query + JS getters (out.results, res.ipc, res.truncated, res.render).
     const csvOut = await engine.run(
@@ -287,17 +307,34 @@ async function runSmoke() {
     csvOut.free();
     checks.push('engine csv + JS getters');
 
-    // Parquet + gzip decompression under wasm-opt -Oz + LTO + panic=abort.
+    // Baseline CSV summary IPC, then verify Parquet, gzip, and zstd (C zstd-sys) produce
+    // byte-identical Arrow IPC streams under wasm-opt -Oz + LTO + panic=abort.
+    const baselineOut = await engine.run(
+      "from 'data/orders.csv' | summarize n = count(), total = sum(amount)",
+      0,
+      null,
+    );
+    assertEqual(JSON.parse(baselineOut.diagnostics).diagnostics.length, 0, 'baseline diag empty');
+    const baselineResults = baselineOut.results;
+    assertEqual(baselineResults.length, 1, 'baseline results len');
+    const baselineIpc = baselineResults[0].ipc;
+    assertValidArrowIpcStream(baselineIpc, 'baseline');
+    baselineResults[0].free();
+    baselineOut.free();
+
     for (const [label, query] of [
       ['parquet', "from 'data/orders.parquet' | summarize n = count(), total = sum(amount)"],
       ['gzip', "from 'compressed/orders.csv.gz' | summarize n = count(), total = sum(amount)"],
+      ['zstd', "from 'compressed/orders.tsv.zst' | summarize n = count(), total = sum(amount)"],
     ]) {
       const out = await engine.run(query, 0, null);
       const diag = JSON.parse(out.diagnostics);
       assertEqual(diag.diagnostics.length, 0, label + ' diag empty');
       const res = out.results;
       assertEqual(res.length, 1, label + ' results len');
-      assertValidArrowIpcStream(res[0].ipc, label);
+      const ipc = res[0].ipc;
+      assertValidArrowIpcStream(ipc, label);
+      assertBytesEqual(ipc, baselineIpc, label + ' matches csv baseline IPC');
       res[0].free();
       out.free();
       checks.push('engine ' + label);
@@ -354,6 +391,7 @@ async function runSmoke() {
     const freshOut = await engine.run("from 'tmp.csv' | project b", 0, null);
     assertEqual(JSON.parse(freshOut.diagnostics).diagnostics.length, 0, 'new schema valid');
     const freshResults = freshOut.results;
+    assertEqual(freshResults.length, 1, 'overwritten results len');
     assertValidArrowIpcStream(freshResults[0].ipc, 'overwritten');
     freshResults[0].free();
     freshOut.free();
@@ -400,6 +438,47 @@ function resolveContainedPath(baseDir, relPath) {
   const rel = path.relative(baseDir, resolved);
   if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
   return resolved;
+}
+
+function signalChrome(chrome, detached, sig) {
+  if (chrome.pid == null) return;
+  if (detached) {
+    try {
+      process.kill(-chrome.pid, sig);
+      return;
+    } catch {
+      // Fall back to signaling the direct child if process-group signaling fails.
+    }
+  }
+  try {
+    chrome.kill(sig);
+  } catch {
+    // Process already exited.
+  }
+}
+
+async function stopChrome(chrome, detached) {
+  if (chrome.pid == null || chrome.exitCode !== null || chrome.signalCode !== null) {
+    return;
+  }
+  await new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(sigkillTimer);
+      clearTimeout(giveUpTimer);
+      resolve();
+    };
+    chrome.once('exit', finish);
+    signalChrome(chrome, detached, 'SIGTERM');
+    const sigkillTimer = setTimeout(() => {
+      if (chrome.exitCode === null && chrome.signalCode === null) {
+        signalChrome(chrome, detached, 'SIGKILL');
+      }
+    }, 2000);
+    const giveUpTimer = setTimeout(finish, 4000);
+  });
 }
 
 async function main() {
@@ -482,6 +561,7 @@ async function main() {
   const addr = server.address();
   const baseUrl = `http://127.0.0.1:${addr.port}/`;
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'datascript-wasm-smoke-'));
+  const detached = process.platform !== 'win32';
 
   const chromeArgs = [
     '--headless=new',
@@ -496,7 +576,8 @@ async function main() {
   ];
 
   const chrome = spawn(chromeBin, chromeArgs, {
-    stdio: ['ignore', 'pipe', 'pipe'],
+    detached,
+    stdio: ['ignore', 'ignore', 'pipe'],
   });
 
   let stderr = '';
@@ -542,23 +623,21 @@ async function main() {
     }
   } finally {
     clearTimeout(timer);
-    if (chrome.exitCode === null && chrome.signalCode === null) {
-      chrome.kill('SIGTERM');
-      await new Promise((resolve) => {
-        const killTimer = setTimeout(() => {
-          if (chrome.exitCode === null && chrome.signalCode === null) {
-            chrome.kill('SIGKILL');
-          }
-          resolve();
-        }, 2000);
-        chrome.once('exit', () => {
-          clearTimeout(killTimer);
-          resolve();
-        });
+    await stopChrome(chrome, detached);
+    await new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections?.();
+    });
+    try {
+      fs.rmSync(userDataDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
       });
+    } catch {
+      // Best-effort temp profile cleanup; Chrome helpers may still be tearing down.
     }
-    await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(userDataDir, { recursive: true, force: true });
   }
 }
 

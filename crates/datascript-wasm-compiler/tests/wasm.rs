@@ -156,8 +156,19 @@ fn check_recovers_and_reports_multiple_independent_errors() {
     assert_eq!(semantic_codes, vec!["DS1003", "DS2003"]);
 }
 
+/// RAII guard that clears the global panic handler on drop so an unexpected panic cannot leak
+/// a test callback into later tests.
+struct PanicHandlerReset;
+
+impl Drop for PanicHandlerReset {
+    fn drop(&mut self) {
+        set_panic_handler(None);
+    }
+}
+
 #[wasm_bindgen_test]
 fn panic_handler_delivers_v1_ds9001_json_with_null_file() {
+    let _reset = PanicHandlerReset;
     let captured: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let captured_cb = Rc::clone(&captured);
     let closure = Closure::<dyn FnMut(String)>::new(move |json: String| {
@@ -210,6 +221,7 @@ fn panic_handler_delivers_v1_ds9001_json_with_null_file() {
 
 #[wasm_bindgen_test]
 fn panic_handler_without_context_or_message_and_console_fallback() {
+    let _reset = PanicHandlerReset;
     // 1. Registered handler with `simulate_panic_for_test(None, None)`.
     let captured: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let captured_cb = Rc::clone(&captured);
