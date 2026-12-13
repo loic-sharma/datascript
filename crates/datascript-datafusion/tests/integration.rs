@@ -863,6 +863,7 @@ fn write_f64_parquet(path: &Path, cols: &[(&str, &[Option<f64>])]) {
 
 #[test]
 fn describe_handles_nan_inf_and_extreme_floats_in_exact_and_spilled_modes() {
+    use arrow_array::Array;
     use arrow_array::cast::AsArray;
     use arrow_array::types::{Float64Type, Int64Type};
 
@@ -932,6 +933,9 @@ fn describe_handles_nan_inf_and_extreme_floats_in_exact_and_spilled_modes() {
             .is_nan(),
         "avg of NaN/±inf should be NaN"
     );
+    assert!(!batch.column(9).as_string::<i32>().is_null(0));
+    assert_eq!(batch.column(10).as_string::<i32>().value(0), "0.5");
+    assert_eq!(batch.column(11).as_string::<i32>().value(0), "inf");
 
     // Row 1: `inf_extreme`.
     assert_eq!(batch.column(0).as_string::<i32>().value(1), "inf_extreme");
@@ -939,6 +943,9 @@ fn describe_handles_nan_inf_and_extreme_floats_in_exact_and_spilled_modes() {
     assert_eq!(batch.column(4).as_primitive::<Int64Type>().value(1), 6);
     assert_eq!(batch.column(5).as_string::<i32>().value(1), "-inf");
     assert_eq!(batch.column(6).as_string::<i32>().value(1), "inf");
+    assert!(!batch.column(9).as_string::<i32>().is_null(1));
+    assert_eq!(batch.column(10).as_string::<i32>().value(1), "0.5");
+    assert!(!batch.column(11).as_string::<i32>().is_null(1));
 
     // Spilled t-digest mode (> 2048 rows): include all edge floats plus 2500 finite values.
     let mut spilled_nan: Vec<Option<f64>> = (0..2500).map(|i| Some(i as f64)).collect();
@@ -990,6 +997,14 @@ fn describe_handles_nan_inf_and_extreme_floats_in_exact_and_spilled_modes() {
         assert_eq!(batch.column(2).as_primitive::<Int64Type>().value(1), 2508);
         assert_eq!(batch.column(5).as_string::<i32>().value(1), "-inf");
         assert_eq!(batch.column(6).as_string::<i32>().value(1), "inf");
+        for row in 0..2 {
+            for col in [9, 10, 11] {
+                assert!(
+                    !batch.column(col).as_string::<i32>().is_null(row),
+                    "partitions={partitions} row={row} col={col} should be non-null"
+                );
+            }
+        }
     }
 }
 

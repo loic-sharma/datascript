@@ -475,7 +475,17 @@ pub(crate) fn k_round(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
             if digits >= 0 {
                 return Ok(Some(x));
             }
-            let Some(p) = u32::try_from(digits.unsigned_abs())
+            let abs_digits = digits.unsigned_abs();
+            if abs_digits == 19 {
+                // `10^19` does not fit in `i64`, so halves away from zero overflow when
+                // `|x| >= 5 * 10^18` and round to 0 otherwise.
+                return if x.unsigned_abs() >= 5_000_000_000_000_000_000 {
+                    Err(overflow())
+                } else {
+                    Ok(Some(0))
+                };
+            }
+            let Some(p) = u32::try_from(abs_digits)
                 .ok()
                 .and_then(|e| 10i64.checked_pow(e))
             else {
@@ -1261,6 +1271,23 @@ mod tests {
             eval_int(i64::MAX, -1),
             Err(DataFusionError::External(e)) if e.downcast_ref::<Fail>() == Some(&Fail::Overflow)
         ));
+        // `digits == -19`: `|x| < 5 * 10^18` rounds to 0; `|x| >= 5 * 10^18` overflows `i64`.
+        assert_eq!(eval_int(4_999_999_999_999_999_999, -19).unwrap(), Some(0));
+        assert_eq!(eval_int(-4_999_999_999_999_999_999, -19).unwrap(), Some(0));
+        for x in [
+            5_000_000_000_000_000_000,
+            -5_000_000_000_000_000_000,
+            i64::MAX,
+            i64::MIN,
+        ] {
+            assert!(
+                matches!(
+                    eval_int(x, -19),
+                    Err(DataFusionError::External(e)) if e.downcast_ref::<Fail>() == Some(&Fail::Overflow)
+                ),
+                "round({x}, -19) should overflow"
+            );
+        }
 
         // Non-finite floats stay non-finite even when `10f64.powi(digits)` underflows to 0.0.
         assert_eq!(eval_real(f64::INFINITY, -400), f64::INFINITY);

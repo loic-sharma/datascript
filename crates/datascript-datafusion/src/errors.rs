@@ -164,8 +164,9 @@ impl ErrorContext {
     ///
     /// A [`RuntimeError`] points at its expression, a sandbox escape from
     /// [`crate::sandbox_store::SandboxedObjectStore`] becomes `DS3007` at the offending scan, and
-    /// a `UInt64` out of range points at the scan. A malformed row is `DS3008` at the scan when
-    /// the query reads one source; otherwise, and for every other error, `DS4002` at `fallback`.
+    /// a `UInt64` out of range points at the scan (or `fallback` when there are several scans).
+    /// Read problems become `DS3008` at the scan when the query reads one source or at `fallback`
+    /// when there are several; every other error becomes `DS4002` at `fallback`.
     pub(crate) fn diagnostic(&self, fallback: Span, error: &DataFusionError) -> Diagnostic {
         if let Some(e) = find_cause::<RuntimeError>(error) {
             return e.diagnostic();
@@ -481,11 +482,14 @@ mod tests {
             Box::new(ArrowError::ParquetError("corrupt data page".into())),
             None,
         );
+        let external_wrapped = DataFusionError::External(Box::new(
+            datafusion::parquet::errors::ParquetError::General("corrupt data page".into()),
+        ));
 
         let single = ErrorContext {
             scans: vec![scan(s1, "bad.parquet", "root/bad.parquet")],
         };
-        for err in [&err, &arrow_wrapped] {
+        for err in [&err, &arrow_wrapped, &external_wrapped] {
             let d1 = single.diagnostic(fallback, err);
             assert_eq!(d1.code, DS3008);
             assert_eq!(d1.message, "cannot read `bad.parquet`");
@@ -504,7 +508,7 @@ mod tests {
                 scan(s2, "b.parquet", "root/b.parquet"),
             ],
         };
-        for err in [&err, &arrow_wrapped] {
+        for err in [&err, &arrow_wrapped, &external_wrapped] {
             let d2 = multi.diagnostic(fallback, err);
             assert_eq!(d2.code, DS3008);
             assert_eq!(d2.message, "cannot read one of the query's sources");
