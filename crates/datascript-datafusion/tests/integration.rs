@@ -495,7 +495,7 @@ fn sandboxed_and_plain_runs_share_one_engine() {
         ..ctx(inside.path())
     };
     let b = outside.path().join("b.csv");
-    let escape = format!("from '{}'", b.display());
+    let escape = format!("from '{}'", ds_path(&b));
     assert_eq!(run_ok(&session, "from 'a.csv'", &sandboxed).len(), 1);
     assert_fails_with(&run(&session, &escape, &sandboxed), DS3007);
     assert_eq!(run_ok(&session, &escape, &ctx(inside.path())).len(), 1);
