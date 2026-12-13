@@ -1,6 +1,6 @@
 //! The REPL end to end, in piped mode: standard input is not a terminal, so `ds` reads inputs
-//! from it with the same submit rule and exits 1 if any input had an error (M1-12). The line
-//! editor itself (Ctrl-C, Ctrl-D, highlighting) needs a terminal and is checked by hand.
+//! from it with the same submit rule and exits 1 if any input had an error (M1-12). Interactive
+//! TTY line-editor behaviour (Ctrl-C, Ctrl-D, multiline prompts) is tested in `tests/pty.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -631,21 +631,36 @@ fn non_utf8_stdin_exits_2_with_error() {
 #[test]
 fn piped_broken_pipe_exits_0_with_clean_stderr() {
     use std::io::{BufRead, BufReader, Write};
-    use std::process::Stdio;
+    use std::process::{Child, Stdio};
+
+    struct ChildGuard(Option<Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
 
     let dir = tempfile::tempdir().unwrap();
-    // 60,000 rows (~1.14 MB) exceeds any OS pipe buffer so closing stdout triggers BrokenPipe.
+    // 60,000 rows (~1.14 MB) exceeds any OS pipe buffer, and the final sentinel row (`10000`)
+    // overflows `x * 1000000000000000` (DS4003), proving `ds` hit BrokenPipe and stopped early.
     let mut text = String::from("x\n");
-    text.push_str(&"1\n".repeat(60_000));
+    text.push_str(&"1\n".repeat(59_999));
+    text.push_str("10000\n");
     std::fs::write(dir.path().join("big.csv"), text).unwrap();
 
-    let mut child = ds_process()
-        .current_dir(dir.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut guard = ChildGuard(Some(
+        ds_process()
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
+    let child = guard.0.as_mut().unwrap();
 
     let mut stdin = child.stdin.take().unwrap();
     stdin
@@ -660,6 +675,7 @@ fn piped_broken_pipe_exits_0_with_clean_stderr() {
     // Close the read end like `| head -1`.
     drop(stdout);
 
+    let child = guard.0.take().unwrap();
     let output = child.wait_with_output().unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(0), "{stderr}");

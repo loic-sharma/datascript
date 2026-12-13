@@ -43,6 +43,28 @@ fn ds() -> Command {
     Command::from_std(ds_process())
 }
 
+/// Kills and reaps a spawned child process on drop so an early assertion failure cannot leak it.
+struct ChildGuard(Option<std::process::Child>);
+
+impl ChildGuard {
+    fn new(child: std::process::Child) -> Self {
+        ChildGuard(Some(child))
+    }
+
+    fn as_mut(&mut self) -> &mut std::process::Child {
+        self.0.as_mut().expect("child still running")
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 const TWO_ROWS: &str = "from 'orders.csv' | take 2 | project order_id, amount";
 
 const TWO_QUERIES: &str = "let o = 'orders.csv';
@@ -88,18 +110,10 @@ fn ui_missing_or_file_dir_exits_2_with_helpful_message() {
 fn ui_prints_launch_url_and_serves_requests() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpStream;
-    use std::process::{Child, Stdio};
+    use std::process::Stdio;
     use std::time::Duration;
 
-    struct ChildGuard(Child);
-    impl Drop for ChildGuard {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    let mut child = ChildGuard(
+    let mut child = ChildGuard::new(
         ds_process()
             .args(["ui", ".", "--no-open"])
             .stdout(Stdio::piped())
@@ -108,7 +122,7 @@ fn ui_prints_launch_url_and_serves_requests() {
             .unwrap(),
     );
 
-    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut stdout = BufReader::new(child.as_mut().stdout.take().unwrap());
     let mut line = String::new();
     stdout.read_line(&mut line).unwrap();
 
@@ -2210,15 +2224,7 @@ fn ui_port_collision_bad_table_and_nested_file_parent_tip() {
 #[test]
 fn ui_default_dir_table_wiring_and_config_cache_env_forwarding() {
     use std::io::{BufRead, BufReader};
-    use std::process::{Child, Stdio};
-
-    struct ChildGuard(Child);
-    impl Drop for ChildGuard {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
+    use std::process::Stdio;
 
     let workspace = tempfile::tempdir().unwrap();
     let config_dir = tempfile::tempdir().unwrap();
@@ -2228,7 +2234,7 @@ fn ui_default_dir_table_wiring_and_config_cache_env_forwarding() {
 
     // Omit positional `DIR` so `ds ui` defaults to `.` (`workspace`), pass `--table`, and
     // forward `DATASCRIPT_CONFIG_DIR` and `DATASCRIPT_CACHE_DIR`.
-    let mut child = ChildGuard(
+    let mut child = ChildGuard::new(
         ds_process()
             .current_dir(workspace.path())
             .env("DATASCRIPT_CONFIG_DIR", config_dir.path())
@@ -2240,7 +2246,7 @@ fn ui_default_dir_table_wiring_and_config_cache_env_forwarding() {
             .unwrap(),
     );
 
-    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut stdout = BufReader::new(child.as_mut().stdout.take().unwrap());
     let mut url_line = String::new();
     stdout.read_line(&mut url_line).unwrap();
     let mut root_line = String::new();
@@ -2359,34 +2365,28 @@ fn ui_default_dir_table_wiring_and_config_cache_env_forwarding() {
 #[test]
 fn ui_sigint_shuts_down_gracefully_with_exit_0() {
     use std::io::{BufRead, BufReader};
-    use std::process::{Child, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    struct ChildGuard(Option<Child>);
-    impl Drop for ChildGuard {
-        fn drop(&mut self) {
-            if let Some(mut child) = self.0.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
-
     let workspace = tempfile::tempdir().unwrap();
-    let mut guard = ChildGuard(Some(
+    let mut stderr_file = tempfile::tempfile().unwrap();
+    let mut guard = ChildGuard::new(
         ds_process()
             .current_dir(workspace.path())
             .args(["ui", ".", "--no-open"])
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::from(stderr_file.try_clone().unwrap()))
             .spawn()
             .unwrap(),
-    ));
+    );
 
-    let child = guard.0.as_mut().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut stdout = BufReader::new(guard.as_mut().stdout.take().unwrap());
     let mut url_line = String::new();
-    assert!(stdout.read_line(&mut url_line).unwrap() > 0);
+    assert!(
+        stdout.read_line(&mut url_line).unwrap() > 0,
+        "empty stdout; stderr: {}",
+        read_temp_file(&mut stderr_file)
+    );
     for _ in 0..2 {
         let mut line = String::new();
         assert!(stdout.read_line(&mut line).unwrap() > 0);
@@ -2405,7 +2405,7 @@ fn ui_sigint_shuts_down_gracefully_with_exit_0() {
     let (status, _, _) = http_request(port, "GET", "/api/info", &[], &[]);
     assert_eq!(status, 401);
 
-    let pid = child.id().to_string();
+    let pid = guard.as_mut().id().to_string();
     let sent = Instant::now();
     let kill = std::process::Command::new("kill")
         .args(["-INT", &pid])
@@ -2413,9 +2413,18 @@ fn ui_sigint_shuts_down_gracefully_with_exit_0() {
         .unwrap();
     assert!(kill.success());
 
-    let child = guard.0.take().unwrap();
-    let output = child.wait_with_output().unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(sent.elapsed() < Duration::from_secs(5));
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    let deadline = sent + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = guard.as_mut().try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "`ds ui` did not shut down within 5s of SIGINT; stderr: {}",
+            read_temp_file(&mut stderr_file)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let stderr = read_temp_file(&mut stderr_file);
+    assert_eq!(status.code(), Some(0), "stderr: {stderr}");
 }

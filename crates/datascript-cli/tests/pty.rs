@@ -203,9 +203,31 @@ impl PtyProcess {
         }
     }
 
-    /// Waits for the child process to exit and drains all remaining PTY output.
-    fn wait_and_drain(mut self) -> (u32, String) {
-        let status = self.child.wait().expect("wait for PTY child");
+    /// Waits for the child process to exit (bounded by [`TIMEOUT`]) and drains all remaining PTY
+    /// output.
+    fn wait_and_drain(self) -> (u32, String) {
+        self.wait_and_drain_with(|| {})
+    }
+
+    /// Like [`wait_and_drain`](Self::wait_and_drain), invoking `on_poll` on each poll tick while
+    /// waiting for the child to exit (used to unblock any late FIFO opens before shutdown).
+    fn wait_and_drain_with(mut self, mut on_poll: impl FnMut()) -> (u32, String) {
+        let deadline = Instant::now() + TIMEOUT;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("poll PTY child") {
+                break status;
+            }
+            on_poll();
+            if Instant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                let clean = self.clean_output();
+                panic!(
+                    "timed out after {TIMEOUT:?} waiting for PTY child to exit; output so far:\n{clean}"
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         // Drop writer & master before joining reader thread so macOS PTY master EOFs promptly.
         self.writer.take();
         self.master.take();
@@ -261,7 +283,7 @@ fn interactive_tty_repl_multiline_ctrl_c_cancel_hints_and_ctrl_d_exit() {
     // 3. Ctrl-C on a non-empty prompt clears the buffer WITHOUT printing the exit hint.
     let before_nonempty_ctrl_c = cursor;
     pty.send(b"from 'orders.csv'");
-    cursor = pty.wait_for_since(cursor, "orders.csv");
+    cursor = pty.wait_for_since(cursor, "'orders.csv'");
     pty.send(b"\x03");
     // Wait for the fresh prompt after Ctrl-C before sending the next command.
     cursor = pty.wait_for_since(cursor, "ds> ");
@@ -293,15 +315,24 @@ fn interactive_tty_repl_multiline_ctrl_c_cancel_hints_and_ctrl_d_exit() {
     cursor = pty.wait_for_since(cursor, "10\n");
     cursor = pty.wait_for_since(cursor, "ds> ");
 
-    // Build a tiny chain of saved lets whose join produces trillions of rows (instant to check,
-    // runs indefinitely until cancelled).
-    for def in [
-        "let j1 = from 'orders.csv' | project customer_id;",
-        "let j2 = from j1 | join kind = inner j1 on customer_id | project customer_id;",
-        "let j3 = from j2 | join kind = inner j2 on customer_id | project customer_id;",
-        "let j4 = from j3 | join kind = inner j3 on customer_id | project customer_id;",
-        "let j5 = from j4 | join kind = inner j4 on customer_id | project customer_id;",
-    ] {
+    // Build a low-memory slow query over a multi-file glob so DataFusion yields at an async
+    // `FileStream` open between files (~100ms per file, ~15s+ total if uncancelled) and keeps
+    // every hash-join build side tiny (`j2` = 216 rows, < 10 KB). That way Ctrl-C aborts cleanly
+    // within one file and `tokio::Runtime` shuts down immediately on Ctrl-D.
+    let slow_dir = tempfile::tempdir().unwrap();
+    let chunk_csv = format!("customer_id\n{}", "c-042\n".repeat(1_000));
+    for i in 0..100 {
+        std::fs::write(slow_dir.path().join(format!("p_{i:03}.csv")), &chunk_csv).unwrap();
+    }
+    let slow_glob = format!("{}/*.csv", slow_dir.path().display());
+    let slow_defs = [
+        "let j1 = from 'orders.csv' | project customer_id;".to_string(),
+        "let j2 = from j1 | join kind = inner j1 on customer_id | project customer_id;".to_string(),
+        format!(
+            "let slow = from j2 | join kind = inner (from j2 | join kind = inner (from '{slow_glob}') on customer_id | project customer_id) on customer_id | project customer_id;"
+        ),
+    ];
+    for def in &slow_defs {
         pty.send(format!("{def}\r").as_bytes());
         cursor = pty.wait_for_since(cursor, "customer_id;\n");
         cursor = pty.wait_for_since(cursor, "ds> ");
@@ -309,7 +340,7 @@ fn interactive_tty_repl_multiline_ctrl_c_cancel_hints_and_ctrl_d_exit() {
 
     // 5. Ctrl-C cancels a slow query and preserves saved `let big`.
     // Query 1 flushes immediately so we know `ds` has left reedline and entered execution.
-    pty.send(b"from big | take 1 | project order_id; from j5 | count;\r");
+    pty.send(b"from big | take 1 | project order_id; from slow | count;\r");
     cursor = pty.wait_for_since(cursor, "== query 1");
     cursor = pty.wait_for_since(cursor, "o-");
     pty.send(b"\x03");
@@ -321,9 +352,10 @@ fn interactive_tty_repl_multiline_ctrl_c_cancel_hints_and_ctrl_d_exit() {
     cursor = pty.wait_for_since(cursor, "ds> ");
 
     // 6. Ctrl-C cancels a slow `.describe` and preserves saved `let big`.
-    pty.send(b".describe j5\r");
-    // Wait for `.describe j5` echo followed by a newline indicating submission left reedline.
-    cursor = pty.wait_for_since(cursor, ".describe j5\n");
+    pty.send(b".describe slow\r");
+    // Wait for `.describe slow` echo followed by a newline, then give reedline one moment to run
+    // `tcsetattr` (restoring cooked mode + ISIG) before sending Ctrl-C.
+    cursor = pty.wait_for_since(cursor, ".describe slow\n");
     std::thread::sleep(Duration::from_millis(150));
     pty.send(b"\x03");
     cursor = pty.wait_for_since(cursor, "query cancelled");
@@ -340,18 +372,25 @@ fn interactive_tty_repl_multiline_ctrl_c_cancel_hints_and_ctrl_d_exit() {
     // point in `repl.meta`). Opening and immediately closing the FIFO write end once lets the
     // synchronous check pass while guaranteeing the second `open(O_RDONLY)` inside `spawn_blocking`
     // blocks indefinitely until Ctrl-C cancels `repl.meta`.
+    use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     let (opened_tx, opened_rx) = mpsc::channel::<()>();
     let opened_flag = Arc::new(AtomicBool::new(false));
     struct FifoGuard {
+        path: PathBuf,
         opened: Arc<AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
     impl Drop for FifoGuard {
         fn drop(&mut self) {
-            if self.opened.load(Ordering::SeqCst)
-                && let Some(t) = self.thread.take()
-            {
+            if !self.opened.load(Ordering::SeqCst) {
+                // Unblock the writer thread if the test panicked before `.schema` opened the FIFO.
+                let _ = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&self.path);
+            }
+            if let Some(t) = self.thread.take() {
                 let _ = t.join();
             }
         }
@@ -359,6 +398,7 @@ fn interactive_tty_repl_multiline_ctrl_c_cancel_hints_and_ctrl_d_exit() {
     let fifo_writer_path = fifo_path.clone();
     let opened_in_thread = opened_flag.clone();
     let fifo_guard = FifoGuard {
+        path: fifo_path.clone(),
         opened: opened_flag,
         thread: Some(std::thread::spawn(move || {
             // Blocks on POSIX until `sources::single_file` opens the FIFO for reading, then closes
@@ -369,6 +409,13 @@ fn interactive_tty_repl_multiline_ctrl_c_cancel_hints_and_ctrl_d_exit() {
                 let _ = opened_tx.send(());
             }
         })),
+    };
+
+    let unblock_fifo_readers = || {
+        let _ = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo_path);
     };
 
     let schema_cmd = format!(".schema '{}'\r", fifo_path.display());
@@ -383,24 +430,18 @@ fn interactive_tty_repl_multiline_ctrl_c_cancel_hints_and_ctrl_d_exit() {
     cursor = pty.wait_for_since(cursor, "ds> ");
     drop(fifo_guard);
 
-    // Unblock any `spawn_blocking` `File::open` still waiting on the FIFO so `tokio::Runtime`
-    // shuts down immediately on Ctrl-D (O_NONBLOCK never blocks if no reader is waiting).
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let _ = OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&fifo_path);
-    }
+    // Unblock any `spawn_blocking` `File::open` already waiting on the FIFO.
+    unblock_fifo_readers();
 
     pty.send(b"from big | count;\r");
     cursor = pty.wait_for_since(cursor, "10\n");
     cursor = pty.wait_for_since(cursor, "ds> ");
     let _ = cursor;
 
-    // 8. Ctrl-D on an empty prompt exits cleanly with code 0.
+    // 8. Ctrl-D on an empty prompt exits cleanly with code 0. Poll-unblock the FIFO during exit in
+    // case a queued `spawn_blocking` task entered `File::open` after the first unblock above.
     pty.send(b"\x04");
-    let (code, clean) = pty.wait_and_drain();
+    let (code, clean) = pty.wait_and_drain_with(unblock_fifo_readers);
     assert_eq!(code, 0, "expected clean exit on Ctrl-D; output:\n{clean}");
 }
 

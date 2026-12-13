@@ -523,7 +523,7 @@ fn uppercase_dsnb_extension_supports_table_and_max_rows_flags() {
 # Uppercase notebook
 
 ```ds
-let top = from o | project order_id;
+let top = from o | sort by order_id asc | project order_id;
 ```
 
 ```ds

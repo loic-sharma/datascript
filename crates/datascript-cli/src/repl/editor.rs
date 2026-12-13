@@ -214,7 +214,7 @@ fn history() -> Box<FileBackedHistory> {
 fn open_history(path: Option<PathBuf>) -> (Box<FileBackedHistory>, Option<String>) {
     let file = path.ok_or_else(|| "there is no data directory".to_string());
     let opened = file.and_then(|path| {
-        if let Some(dir) = path.parent() {
+        if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         FileBackedHistory::with_file(HISTORY_SIZE, path.clone())

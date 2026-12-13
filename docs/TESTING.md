@@ -16,7 +16,7 @@ are behaviour, and they are reviewed in diffs like any other output.
 | Lexer and parser proptests | `crates/datascript-syntax/tests/lexer_props.rs`, `parser_props.rs` | Property tests checking no panics, lossless round-tripping, valid diagnostic spans on char boundaries, and typed AST walking on arbitrary input |
 | Diagnostic snapshots | `crates/datascript-diagnostics/tests/render.rs`, `tests/snapshots/` | `insta` snapshots of plain, terminal (color and no-color), and JSON diagnostic rendering |
 | CLI tests | `crates/datascript-cli/tests/cli.rs` | `ds check`, `ds run` and `ds explain` end to end: exit codes, output formats, stdin, `--table`, colors and help |
-| REPL tests | `crates/datascript-cli/tests/repl.rs` | `ds` in piped mode: submit rules, persistent `let`s, dot commands and exit status |
+| REPL tests | `crates/datascript-cli/tests/repl.rs`, `tests/pty.rs` | `ds` in piped mode (submit rules, persistent `let`s, dot commands, `BrokenPipe`, exit status) and Unix interactive PTY mode (multiline prompts, Ctrl-C cancellation, Ctrl-D exit, TTY Arrow refusal) |
 | LSP tests (in-process) | `crates/datascript-lsp/tests/lsp.rs` | Request/response scripts against an in-process server |
 | LSP tests (stdio) | `crates/datascript-cli/tests/lsp_run.rs` | `ds lsp` binary over stdio JSON-RPC (Windows included), checking `datascript/run` output parity with `ds run`, an empty standard error, and a clean exit on `shutdown` + `exit` |
 | Grammar tests | `editors/vscode/test/grammar` (`npm run test:grammar`) | The TextMate grammar against the lexer's tokens for the fixture files, in `tokens.json` (written by `datascript-syntax/tests/textmate_tokens.rs`, `DS_BLESS=1` to update), plus operator-name, escape and contextual-word cases (D-053) |
