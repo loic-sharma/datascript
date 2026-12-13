@@ -1,15 +1,10 @@
 import {
   formatDataScriptIdentifier,
   quoteDataScriptString,
-  RESERVED_IDENTIFIERS,
 } from "../components/results/identifiers.ts";
 import type { Cell } from "../runtime/types.ts";
 
-export {
-  formatDataScriptIdentifier,
-  quoteDataScriptString,
-  RESERVED_IDENTIFIERS,
-};
+export { formatDataScriptIdentifier, quoteDataScriptString };
 
 /**
  * Sentinel value used in Radix Select for the workspace root folder, because

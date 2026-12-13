@@ -153,11 +153,6 @@ export class ResultsPanelManager implements vscode.Disposable {
     return this.panel !== undefined;
   }
 
-  /** The latest DOM render summary reported by the webview. */
-  lastRendered(): WebviewRenderSummary | undefined {
-    return this.latestRendered;
-  }
-
   /** Enables or disables webview DOM render-summary reporting (used by E2E tests). */
   setReportRender(enabled: boolean): void {
     this.reportRender = enabled;

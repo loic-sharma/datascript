@@ -359,7 +359,6 @@ export interface OpenTabsState {
     tabId: string,
     element: HTMLElement,
   ) => void;
-  readonly scrollTabToTop: (tabId: string) => void;
   readonly handleSelectTab: (tabId: string) => void;
   readonly handleOpenFile: (entry: FileEntry, options?: OpenFileOptions) => void;
   readonly handleNewScratchpad: () => void;
@@ -2676,7 +2675,6 @@ export function useOpenTabs({
     markReadOnlyTabRemoved,
     requestEditorFocus,
     noteDocumentFocusElement,
-    scrollTabToTop,
     handleSelectTab,
     handleOpenFile,
     handleNewScratchpad,

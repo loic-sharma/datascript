@@ -38,13 +38,9 @@ export interface HistogramBin {
 
 export interface ShareSegment {
   readonly label: string;
-  /** Full uncollapsed value for tooltips. */
-  readonly fullLabel: string;
   readonly count: number;
   /** Share of non-null rows in `[0, 1]`. */
   readonly shareOfNonNull: number;
-  /** Share of all rows in `[0, 1]`. */
-  readonly shareOfTotal: number;
   readonly isOthers: boolean;
 }
 
@@ -93,11 +89,6 @@ export interface NumericProfileStats {
 }
 
 export interface TemporalProfileStats {
-  readonly minMicros: bigint;
-  readonly maxMicros: bigint;
-  readonly p50Micros: bigint;
-  readonly meanMicros?: bigint;
-  readonly spanMicros?: bigint;
   readonly minDisplay: string;
   readonly maxDisplay: string;
   readonly p50Display: string;
@@ -116,8 +107,6 @@ export interface TopValueItem {
   readonly count: number;
   /** Percentage of total rows (`0..100`). */
   readonly pctOfTotal: number;
-  /** Percentage of non-null rows (`0..100`). */
-  readonly pctOfNonNull: number;
 }
 
 export interface TopValuesSummary {
@@ -422,7 +411,6 @@ function buildTopValuesAndShares(
       fullValue,
       count,
       pctOfTotal: totalCount > 0 ? (count / totalCount) * 100 : 0,
-      pctOfNonNull: nonNullCount > 0 ? (count / nonNullCount) * 100 : 0,
     }));
 
   const othersEntries = entries.slice(showCount);
@@ -447,10 +435,8 @@ function buildTopValuesAndShares(
     .slice(0, barShowCount)
     .map(([fullLabel, count]) => ({
       label: displayByKey?.get(fullLabel) ?? fullLabel,
-      fullLabel,
       count,
       shareOfNonNull: nonNullCount > 0 ? count / nonNullCount : 0,
-      shareOfTotal: totalCount > 0 ? count / totalCount : 0,
       isOthers: false,
     }));
 
@@ -463,10 +449,8 @@ function buildTopValuesAndShares(
     const othersLabel = `${barOthers.length.toLocaleString("en-US")} others`;
     segments.push({
       label: othersLabel,
-      fullLabel: othersLabel,
       count: barOthersCount,
       shareOfNonNull: nonNullCount > 0 ? barOthersCount / nonNullCount : 0,
-      shareOfTotal: totalCount > 0 ? barOthersCount / totalCount : 0,
       isOthers: true,
     });
   }
@@ -828,10 +812,6 @@ function profileTemporalColumn(
     if (kind === "datetime") {
       const spanMicros = maxMicros - minMicros;
       temporalStats = {
-        minMicros,
-        maxMicros,
-        p50Micros,
-        spanMicros,
         minDisplay: formatCompactDatetime(minMicros, allMidnightUtc),
         maxDisplay: formatCompactDatetime(maxMicros, allMidnightUtc),
         p50Display: formatCompactDatetime(p50Micros, allMidnightUtc),
@@ -849,10 +829,6 @@ function profileTemporalColumn(
       }
       const meanMicros = sumMicros / BigInt(microsValues.length);
       temporalStats = {
-        minMicros,
-        maxMicros,
-        p50Micros,
-        meanMicros,
         minDisplay: formatTimespanMicros(minMicros),
         maxDisplay: formatTimespanMicros(maxMicros),
         p50Display: formatTimespanMicros(p50Micros),

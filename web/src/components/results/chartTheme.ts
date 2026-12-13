@@ -10,7 +10,6 @@
 export type ChartResolvedTheme = "dark" | "light";
 
 export interface ChartThemePalette {
-  readonly theme: ChartResolvedTheme;
   readonly vizColors: readonly string[];
   readonly surfaceBase: string;
   readonly surfaceRaised: string;
@@ -34,7 +33,6 @@ const DEFAULT_FONT_MONO =
   '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace';
 
 export const DARK_CHART_PALETTE: ChartThemePalette = {
-  theme: "dark",
   vizColors: [
     "#5b8ff0",
     "#e3a640",
@@ -62,7 +60,6 @@ export const DARK_CHART_PALETTE: ChartThemePalette = {
 };
 
 export const LIGHT_CHART_PALETTE: ChartThemePalette = {
-  theme: "light",
   vizColors: [
     "#2c62c9",
     "#b87500",
@@ -125,7 +122,6 @@ export function readChartThemePalette(
   };
 
   return {
-    theme: resolvedTheme,
     vizColors: [
       readVar("--viz-1", fallback.vizColors[0]!),
       readVar("--viz-2", fallback.vizColors[1]!),

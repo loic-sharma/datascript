@@ -34,7 +34,6 @@ export interface TextInputProps
   loading?: boolean;
   /** Dev-gallery helper to lock hover/focus styling statically. */
   previewState?: TextInputPreviewState;
-  wrapperClassName?: string;
 }
 
 function hasNonEmptyValue(val: unknown): boolean {
@@ -65,7 +64,6 @@ export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(
       defaultValue,
       onChange,
       className,
-      wrapperClassName,
       "aria-describedby": ariaDescribedBy,
       ...rest
     },
@@ -127,7 +125,7 @@ export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(
     };
 
     return (
-      <div className={cn("flex flex-col gap-1 min-w-0", wrapperClassName)}>
+      <div className="flex flex-col gap-1 min-w-0">
         <div
           data-preview={previewState}
           data-error={hasError || undefined}

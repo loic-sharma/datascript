@@ -73,9 +73,7 @@ export const CANCEL_RUN_COMMAND = 'datascript.cancelRun';
 /** A terminal that shows run output and turns Ctrl+C into a cancellation. */
 class RunTerminal implements vscode.Pseudoterminal {
   private readonly writer = new vscode.EventEmitter<string>();
-  private readonly closer = new vscode.EventEmitter<void>();
   readonly onDidWrite = this.writer.event;
-  readonly onDidClose = this.closer.event;
   /** Text written before VS Code opened the terminal. */
   private pending: string[] | undefined = [];
   readonly terminal: vscode.Terminal;
@@ -118,7 +116,6 @@ class RunTerminal implements vscode.Pseudoterminal {
   dispose(): void {
     this.terminal.dispose();
     this.writer.dispose();
-    this.closer.dispose();
   }
 }
 
@@ -162,11 +159,6 @@ export class Runner implements vscode.Disposable {
   /** Whether the results webview panel is currently open. */
   isPanelOpen(): boolean {
     return this.panel.isOpen();
-  }
-
-  /** Latest rendered DOM summary reported by the results panel. */
-  lastPanelRender(): WebviewRenderSummary | undefined {
-    return this.panel.lastRendered();
   }
 
   /** Waits for the results panel to render `runId` matching optional `predicate`. */

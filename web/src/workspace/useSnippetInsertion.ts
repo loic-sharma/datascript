@@ -48,13 +48,6 @@ export interface UseSnippetInsertionOptions {
 }
 
 export interface SnippetInsertionActions {
-  readonly insertSnippetIntoActiveEditor: (
-    buildSnippet: (
-      activeDocPath: string | null,
-      docText: string,
-      cursorOffset: number,
-    ) => string,
-  ) => void;
   readonly handleInsertDataFile: (entry: FileEntry) => void;
   readonly handleInsertHostTable: (tableName: string) => void;
   readonly handleInsertSelectedSource: (source: SelectedSource) => void;
@@ -335,7 +328,6 @@ export function useSnippetInsertion({
   );
 
   return {
-    insertSnippetIntoActiveEditor,
     handleInsertDataFile,
     handleInsertHostTable,
     handleInsertSelectedSource,

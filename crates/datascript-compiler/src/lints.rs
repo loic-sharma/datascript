@@ -93,7 +93,7 @@ fn visit_pipeline(cx: &LintCx<'_>, pipeline: &Pipeline, out: &mut Vec<Diagnostic
 
 fn visit_source(cx: &LintCx<'_>, source: &Source, out: &mut Vec<Diagnostic>) {
     match source {
-        Source::Subquery { pipeline, .. } => visit_pipeline(cx, pipeline, out),
+        Source::Subquery { pipeline } => visit_pipeline(cx, pipeline, out),
         // A tabular `let` is linted once, where it is defined.
         Source::Let { .. } | Source::Scan { .. } | Source::Error { .. } => {}
     }

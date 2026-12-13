@@ -5,8 +5,6 @@ import type {
 import type { SaveQueueState } from "../runtime/saveQueue.ts";
 import type { LargeFileGate, TabReadOnlyReason } from "./largeFileGuard.ts";
 
-export type { LargeFileGate, TabReadOnlyReason };
-
 export type TabKind =
   | "notebook"
   | "script"

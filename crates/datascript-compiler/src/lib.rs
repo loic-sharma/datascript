@@ -42,14 +42,14 @@ pub use binder::{LetRef, StageSchema};
 pub use capabilities::Capabilities;
 pub use catalog::{FunctionCatalog, FunctionDef, FunctionKind};
 pub use ir::Program;
-pub use notebook::{Cell, CellKind};
+pub use notebook::Cell;
 pub use source::{
     FileType, NoSchemas, OptionValue, ReadProblem, ReaderCall, SchemaLookup, SchemaProvider,
     SourceError, SourceRef,
 };
 pub use stitch::{
-    CellDiagnostic, CellHelp, CellLabel, CellMode, CellRunPlan, CellSuggestion, CellTextEdit,
-    CellUtf16Span, LetColumn, LetSummary, LetSummaryKind, StitchError, StitchedProgram,
+    CellDiagnostic, CellMode, CellRunPlan, CellUtf16Span, LetColumn, LetSummary, LetSummaryKind,
+    StitchedProgram,
 };
 pub use types::Type;
 

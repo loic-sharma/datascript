@@ -26,6 +26,7 @@ import {
   type ColumnProfile,
   type DistributionSummary,
   type ProfilerSortOrder,
+  type ShareSegment,
 } from "./arrowProfiler.ts";
 
 export interface FocusedProfilerColumn {
@@ -116,13 +117,7 @@ function StackedShareSparkbar({
   segments,
   selected,
 }: {
-  segments: readonly {
-    readonly label: string;
-    readonly fullLabel: string;
-    readonly count: number;
-    readonly shareOfNonNull: number;
-    readonly isOthers: boolean;
-  }[];
+  segments: readonly ShareSegment[];
   selected: boolean;
 }) {
   const totalWidth = 64;
@@ -147,7 +142,7 @@ function StackedShareSparkbar({
     const opacity = seg.isOthers
       ? opacities[opacities.length - 1]!
       : (opacities[Math.min(idx, opacities.length - 1)] ?? 0.2);
-    return { seg, x, width, opacity };
+    return { x, width, opacity };
   });
 
   return (

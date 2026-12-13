@@ -11,9 +11,6 @@ export {
   extractSnippetLines,
   formatPlainDiagnostic,
   parseBacktickSegments,
-  type SnippetLine,
-  type SuggestionDiffPreview,
-  type TextSegment,
 } from "../components/diagnostics/diagnosticHelpers.ts";
 
 export const EXPECTED_DIAGNOSTICS_JSON_VERSION = 1;

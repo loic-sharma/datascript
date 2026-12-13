@@ -69,7 +69,7 @@ impl Binder<'_> {
                 Some(ast::Expr::Pipeline(inner)) => {
                     let pipeline = self.bind_pipeline(&inner);
                     let columns = pipeline.columns.clone();
-                    (Source::Subquery { span, pipeline }, columns)
+                    (Source::Subquery { pipeline }, columns)
                 }
                 Some(inner) => self.bind_source(&inner),
                 None => error,
@@ -83,7 +83,7 @@ impl Binder<'_> {
                     Some((def_span, LetEntry::Table(pipeline))) => {
                         self.let_refs.push(LetRef {
                             span,
-                            name: name.clone(),
+                            name,
                             def_span,
                         });
                         let columns = pipeline.columns.clone();
@@ -93,14 +93,7 @@ impl Binder<'_> {
                                 schema: schema_of(columns),
                             });
                         }
-                        (
-                            Source::Let {
-                                name,
-                                span,
-                                pipeline,
-                            },
-                            columns,
-                        )
+                        (Source::Let { pipeline }, columns)
                     }
                     Some((def_span, LetEntry::Error)) => {
                         self.let_refs.push(LetRef {

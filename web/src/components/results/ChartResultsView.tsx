@@ -30,9 +30,7 @@ import { KpiCardView } from "./KpiCardView.tsx";
 
 export interface ChartExportCapabilities {
   readonly canExportImage: boolean;
-  readonly supportsZoom: boolean;
   readonly isZoomed: boolean;
-  readonly isDegraded: boolean;
 }
 
 export interface ChartViewState {
@@ -343,17 +341,15 @@ export const ChartResultsView = forwardRef<
   const isECharts = plan?.kind === "echarts";
   const supportsZoom = plan?.kind === "echarts" && plan.supportsZoom;
 
-  // Report toolbar capabilities (PNG/SVG export, zoom state, degraded state) to parent.
+  // Report toolbar capabilities (PNG/SVG export, zoom state) to parent.
   const onCapabilitiesChangeRef = useRef(onCapabilitiesChange);
   onCapabilitiesChangeRef.current = onCapabilitiesChange;
   useEffect(() => {
     onCapabilitiesChangeRef.current?.({
       canExportImage: isECharts,
-      supportsZoom,
       isZoomed: supportsZoom && isZoomed,
-      isDegraded: plan?.kind === "degraded",
     });
-  }, [isECharts, supportsZoom, isZoomed, plan?.kind]);
+  }, [isECharts, supportsZoom, isZoomed]);
 
   // Mount & update the Canvas ECharts instance.
   useEffect(() => {

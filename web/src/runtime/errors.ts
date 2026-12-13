@@ -20,8 +20,7 @@ export type RuntimeErrorKind =
   | "network"
   | "timeout"
   | "aborted"
-  | "disposed"
-  | "not_implemented";
+  | "disposed";
 
 export interface RuntimeErrorOptions {
   status?: number;
@@ -32,8 +31,7 @@ export interface RuntimeErrorOptions {
 }
 
 /**
- * Typed error thrown by `Runtime` methods for HTTP errors, network/timeout failures, and
- * unimplemented capabilities.
+ * Typed error thrown by `Runtime` methods for HTTP errors and network/timeout failures.
  */
 export class RuntimeError extends Error {
   readonly kind: RuntimeErrorKind;

@@ -68,7 +68,7 @@ const INDEX_FILE_NAME: &str = "index.json";
 const LOCK_FILE_NAME: &str = ".lock";
 const ENTRIES_DIR_NAME: &str = "entries";
 
-/// Size and entry-count bounds for [`OutputCacheStore`].
+/// Size and entry-count bounds for `OutputCacheStore`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputCacheConfig {
     /// Maximum total bytes across all `.dsout` files in the cache directory.
@@ -723,7 +723,8 @@ impl OutputCacheStore {
     }
 
     /// Returns the resolved cache directory path, if any.
-    pub fn cache_dir(&self) -> Option<&Path> {
+    #[cfg(test)]
+    fn cache_dir(&self) -> Option<&Path> {
         self.cache_dir.as_deref()
     }
 
