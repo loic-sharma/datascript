@@ -55,10 +55,10 @@ pub use ide::{
     SignatureHelpResponse, SignatureInfo, SignatureParameter,
 };
 pub use output_cache::{
-    CachedCellMeta, CachedResultMeta, OUTPUT_CACHE_SCHEMA_VERSION, OutputCacheClearResponse,
-    OutputCacheConfig, OutputCacheError, OutputCacheLookupCell, OutputCacheLookupRequest,
-    OutputCachePutResponse, decode_cached_cell_frame, decode_lookup_batch_frame,
-    encode_cached_cell_frame,
+    CachedCellMeta, CachedResultMeta, MAX_CACHE_REQUEST_BODY_BYTES, OUTPUT_CACHE_SCHEMA_VERSION,
+    OutputCacheClearResponse, OutputCacheConfig, OutputCacheError, OutputCacheLookupCell,
+    OutputCacheLookupRequest, OutputCachePutResponse, decode_cached_cell_frame,
+    decode_lookup_batch_frame, encode_cached_cell_frame,
 };
 pub use path_guard::{FileEntryKind, ReadOnlyReason, WorkspaceFileKind};
 pub use prefs::{DEFAULT_ROW_LIMIT, Theme, WorkspacePrefs};

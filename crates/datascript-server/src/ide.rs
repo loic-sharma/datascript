@@ -602,4 +602,108 @@ mod tests {
         assert!(resolve_completion_dir(&root, &root, "C:/Windows/").is_none());
         assert!(resolve_completion_dir(&root, &root, "nonexistent/").is_none());
     }
+
+    #[test]
+    fn list_sandboxed_files_truncates_at_max_files_and_formats_unquoted_inserts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
+        let data = root.join("data");
+        std::fs::create_dir_all(data.join("sub")).unwrap();
+        std::fs::write(data.join("orders.csv"), "id\n1\n").unwrap();
+
+        // 1. `quote: None` wraps files in single quotes and opens a quote for folders (retrigger=true).
+        let unquoted = list_sandboxed_files(
+            &root,
+            &root,
+            &FileCompletion {
+                dir: "data/".into(),
+                quote: None,
+            },
+        );
+        assert_eq!(unquoted.len(), 2);
+        assert_eq!(unquoted[0].label, "sub/");
+        assert_eq!(unquoted[0].kind, CompletionItemKind::Folder);
+        assert_eq!(unquoted[0].insert_text.as_deref(), Some("'data/sub/"));
+        assert!(unquoted[0].retrigger);
+        assert_eq!(unquoted[1].label, "orders.csv");
+        assert_eq!(unquoted[1].kind, CompletionItemKind::File);
+        assert_eq!(
+            unquoted[1].insert_text.as_deref(),
+            Some("'data/orders.csv'")
+        );
+        assert!(!unquoted[1].retrigger);
+
+        // `quote: Some('\'')` omits `insert_text` (editor replaces inside existing quotes).
+        let quoted = list_sandboxed_files(
+            &root,
+            &root,
+            &FileCompletion {
+                dir: "data/".into(),
+                quote: Some('\''),
+            },
+        );
+        assert_eq!(quoted.len(), 2);
+        assert_eq!(quoted[0].insert_text, None);
+        assert_eq!(quoted[1].insert_text, None);
+
+        // 2. More than `MAX_FILES` (500) supported data files are deterministically truncated to 500.
+        let many = root.join("many");
+        std::fs::create_dir(&many).unwrap();
+        for i in 0..(MAX_FILES + 12) {
+            std::fs::write(many.join(format!("f_{i:04}.csv")), "a\n1\n").unwrap();
+        }
+        let items = list_sandboxed_files(
+            &root,
+            &root,
+            &FileCompletion {
+                dir: "many/".into(),
+                quote: Some('\''),
+            },
+        );
+        assert_eq!(items.len(), MAX_FILES);
+        assert_eq!(items.first().unwrap().label, "f_0000.csv");
+        assert_eq!(
+            items.last().unwrap().label,
+            format!("f_{:04}.csv", MAX_FILES - 1)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_resolve_completion_dir_rejects_ads_and_ntfs_junction() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(&workspace).unwrap());
+        std::fs::write(outside.join("secret.csv"), "a\n1\n").unwrap();
+
+        let junc = root.join("junc_dir");
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(crate::strip_verbatim(&junc))
+            .arg(crate::strip_verbatim(&outside))
+            .output()
+            .expect("invoke cmd /C mklink /J");
+        assert!(output.status.success());
+
+        // ADS `:` inside typed directory is rejected.
+        assert!(resolve_completion_dir(&root, &root, "dir:stream/").is_none());
+        assert!(resolve_completion_dir(&root, &root, "data/orders.csv:stream/").is_none());
+        // NTFS junction directory is rejected.
+        assert!(resolve_completion_dir(&root, &root, "junc_dir/").is_none());
+        // Root listing skips junctions.
+        let listed = list_sandboxed_files(
+            &root,
+            &root,
+            &FileCompletion {
+                dir: String::new(),
+                quote: Some('\''),
+            },
+        );
+        assert!(!listed.iter().any(|i| i.label == "junc_dir/"));
+
+        let _ = std::fs::remove_dir(&junc);
+    }
 }

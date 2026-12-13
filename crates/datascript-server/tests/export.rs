@@ -11,14 +11,15 @@ use std::time::Duration;
 use arrow_array::{Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use datascript_compiler::ir::QueryPlan;
-use datascript_compiler::{Capabilities, Cell, SourceError, SourceRef};
+use datascript_compiler::{Capabilities, Cell, SourceError, SourceRef, StitchedProgram};
 use datascript_datafusion::DataFusionEngine;
-use datascript_diagnostics::codes::DS4003;
-use datascript_diagnostics::{Diagnostic, Severity};
+use datascript_diagnostics::codes::{DS4002, DS4003};
+use datascript_diagnostics::{Diagnostic, Severity, Span};
 use datascript_engine::{Engine, ExecContext, ResultStream, Session, SystemClock};
 use datascript_server::{
-    BoundServer, DEFAULT_ROW_LIMIT, EXPORT_FORMATS, ExportDiagnosticsResponse,
-    ExportTicketResponse, ServerConfig, WorkspaceInfo, WsServerMessage,
+    ApiError, BoundServer, DEFAULT_ROW_LIMIT, EXPORT_FORMATS, ExportDiagnosticsResponse,
+    ExportTicketResponse, MAX_DOCUMENT_JSON_BODY_BYTES, ServerConfig, WorkspaceInfo,
+    WsServerMessage,
 };
 use futures::Stream;
 use futures::StreamExt;
@@ -28,6 +29,7 @@ use reqwest::header::{
 use reqwest::redirect::Policy;
 use reqwest::{Client, StatusCode};
 use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -942,37 +944,706 @@ async fn export_mid_stream_error_aborts_connection_and_emits_ws_export_failed() 
         );
 
         // WS receives the matching `exportFailed` event carrying the `DS4003` diagnostic.
-        let ws_msg = tokio::time::timeout(Duration::from_secs(3), ws.next())
-            .await
-            .expect("timed out waiting for exportFailed WS event")
-            .expect("ws stream ended")
-            .expect("ws frame error");
-        let WsMsg::Text(text) = ws_msg else {
-            panic!("expected text WS frame, got {ws_msg:?}");
-        };
-        let parsed: WsServerMessage = serde_json::from_str(&text).unwrap();
-        match parsed {
-            WsServerMessage::ExportFailed(ev) => {
-                assert_eq!(ev.export_id, minted.export_id);
-                assert_eq!(ev.path.as_deref(), Some("notebooks/analysis.dsnb"));
-                assert_eq!(ev.cell_index, 1);
-                assert_eq!(ev.statement_index, 0);
-                assert_eq!(ev.format, format);
-                assert_eq!(ev.diagnostic.code, "DS4003");
-                assert_eq!(ev.diagnostic.severity, Severity::Error);
-                assert_eq!(ev.diagnostic.cell_index, Some(1));
-                assert!(ev.diagnostic.message.contains("division by zero"));
+        // Skip any asynchronous macOS FSEvents `workspaceChanged` replay from `setup_workspace()`.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let ev = loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "timed out waiting for exportFailed WS event"
+            );
+            let ws_msg = tokio::time::timeout(remaining, ws.next())
+                .await
+                .expect("timed out waiting for exportFailed WS event")
+                .expect("ws stream ended")
+                .expect("ws frame error");
+            match ws_msg {
+                WsMsg::Ping(_) | WsMsg::Pong(_) => continue,
+                WsMsg::Text(text) => {
+                    match serde_json::from_str::<WsServerMessage>(&text).unwrap() {
+                        WsServerMessage::WorkspaceChanged(_) => continue,
+                        WsServerMessage::ExportFailed(ev) => break ev,
+                        other => panic!("expected ExportFailed event, got {other:?}"),
+                    }
+                }
+                other => panic!("expected text WS frame, got {other:?}"),
             }
-            other => panic!("expected ExportFailed event, got {other:?}"),
-        }
+        };
+        assert_eq!(ev.export_id, minted.export_id);
+        assert_eq!(ev.path.as_deref(), Some("notebooks/analysis.dsnb"));
+        assert_eq!(ev.cell_index, 1);
+        assert_eq!(ev.statement_index, 0);
+        assert_eq!(ev.format, format);
+        assert_eq!(ev.diagnostic.code, "DS4003");
+        assert_eq!(ev.diagnostic.severity, Severity::Error);
+        assert_eq!(ev.diagnostic.cell_index, Some(1));
+        assert!(ev.diagnostic.message.contains("division by zero"));
 
         // Another session's WebSocket must NOT receive this session's `exportFailed` event.
-        let leaked = tokio::time::timeout(Duration::from_millis(100), ws_other.next()).await;
-        assert!(
-            leaked.is_err(),
-            "other session unexpectedly received WS frame: {leaked:?}"
-        );
+        // Drain any unrelated `workspaceChanged` watcher notifications during the quiet window.
+        let quiet_deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+        loop {
+            let remaining = quiet_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remaining, ws_other.next()).await {
+                Err(_) => break,
+                Ok(Some(Ok(WsMsg::Ping(_) | WsMsg::Pong(_)))) => continue,
+                Ok(Some(Ok(WsMsg::Text(text)))) => {
+                    match serde_json::from_str::<WsServerMessage>(&text).unwrap() {
+                        WsServerMessage::WorkspaceChanged(_) => continue,
+                        other => panic!(
+                            "other session unexpectedly received non-watcher WS frame: {other:?}"
+                        ),
+                    }
+                }
+                Ok(other) => {
+                    panic!("other session unexpectedly received WS frame: {other:?}");
+                }
+            }
+        }
     }
 
     server.stop().await;
+}
+
+#[tokio::test]
+async fn export_ticket_cap_returns_429_and_recovers_on_redeem_and_expiry() {
+    let (tmp, root) = setup_workspace();
+    let server = TestServer::start(&root, tmp.path().join("config")).await;
+    let cookie = server.sign_in_cookie().await;
+    let client = Client::new();
+
+    let payload = json!({
+        "cells": [Cell::datascript("from 'data/orders.csv' | take 1")],
+        "targetCellIndex": 0,
+        "statementIndex": 0,
+        "format": "csv",
+    });
+
+    // 1. Mint `MAX_PENDING_EXPORT_TICKETS` (32) pending tickets; 33rd returns 429 JSON ApiError.
+    let mut tickets = Vec::with_capacity(32);
+    for i in 0..32 {
+        let resp = client
+            .post(server.url("/api/export"))
+            .header(COOKIE, &cookie)
+            .header(ORIGIN, server.origin())
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "ticket #{i}");
+        let minted: ExportTicketResponse = resp.json().await.unwrap();
+        tickets.push(minted);
+    }
+
+    let overflow = client
+        .post(server.url("/api/export"))
+        .header(COOKIE, &cookie)
+        .header(ORIGIN, server.origin())
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(overflow.status(), StatusCode::TOO_MANY_REQUESTS);
+    let err: ApiError = overflow.json().await.unwrap();
+    assert!(
+        err.error.contains("too many pending export"),
+        "unexpected 429 message: {}",
+        err.error
+    );
+
+    // Redeem one ticket and confirm the next POST /api/export succeeds.
+    let dl = client
+        .get(server.url(&tickets[0].url))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl.status(), StatusCode::OK);
+    let _ = dl.text().await.unwrap();
+
+    let recovered = client
+        .post(server.url("/api/export"))
+        .header(COOKIE, &cookie)
+        .header(ORIGIN, server.origin())
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(recovered.status(), StatusCode::OK);
+    server.stop().await;
+
+    // 2. Expiring pending tickets frees capacity so the next POST /api/export succeeds.
+    //    Use `MockExportEngine` so minting 32 tickets avoids 32 DataFusion CSV scans and stays
+    //    well within the TTL even on loaded debug CI runners.
+    let dropped = Arc::new(AtomicBool::new(false));
+    let mock_engine = Arc::new(MockExportEngine::new(None, Arc::clone(&dropped)));
+    let mut short_cfg = ServerConfig::new(&root);
+    short_cfg.config_dir = Some(tmp.path().join("config-short"));
+    short_cfg.export_ticket_ttl = Some(Duration::from_millis(1500));
+    let short_server = TestServer::start_with_engine(mock_engine, short_cfg).await;
+    let short_cookie = short_server.sign_in_cookie().await;
+
+    for i in 0..32 {
+        let resp = client
+            .post(short_server.url("/api/export"))
+            .header(COOKIE, &short_cookie)
+            .header(ORIGIN, short_server.origin())
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "short ttl ticket #{i}");
+    }
+    let overflow2 = client
+        .post(short_server.url("/api/export"))
+        .header(COOKIE, &short_cookie)
+        .header(ORIGIN, short_server.origin())
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(overflow2.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let after_expiry = client
+            .post(short_server.url("/api/export"))
+            .header(COOKIE, &short_cookie)
+            .header(ORIGIN, short_server.origin())
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        if after_expiry.status() == StatusCode::OK {
+            break;
+        }
+        assert_eq!(
+            after_expiry.status(),
+            StatusCode::TOO_MANY_REQUESTS,
+            "unexpected status while waiting for ticket expiry recovery"
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected pending export tickets to expire and free capacity"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    short_server.stop().await;
+}
+
+#[tokio::test]
+async fn export_validation_errors_path_guard_and_body_cap() {
+    let (tmp, root) = setup_workspace();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(root.parent().unwrap(), root.join("escape_dir")).unwrap();
+        symlink(
+            root.join("data/orders.csv"),
+            root.join("notebooks/link.dsnb"),
+        )
+        .unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let outside_junc = tmp.path().join("outside_export_junc");
+        std::fs::create_dir_all(&outside_junc).unwrap();
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(root.join("escape_dir"))
+            .arg(&outside_junc)
+            .output()
+            .expect("invoke cmd /C mklink /J");
+        assert!(output.status.success());
+    }
+
+    let server = TestServer::start(&root, tmp.path().join("config")).await;
+    let cookie = server.sign_in_cookie().await;
+    let client = Client::new();
+
+    // 1. 400 validation errors: OOB targetCellIndex, Markdown target cell, OOB statementIndex,
+    //    and `let`-only cell ("0 query statements").
+    let bad_cases = [
+        (
+            "oob targetCellIndex",
+            json!({
+                "cells": [Cell::datascript("from 'data/orders.csv'")],
+                "targetCellIndex": 5,
+                "statementIndex": 0,
+                "format": "csv",
+            }),
+            "out of bounds",
+        ),
+        (
+            "markdown target cell",
+            json!({
+                "cells": [Cell::markdown("# Title")],
+                "targetCellIndex": 0,
+                "statementIndex": 0,
+                "format": "csv",
+            }),
+            "not a DataScript cell",
+        ),
+        (
+            "oob statementIndex",
+            json!({
+                "cells": [Cell::datascript("from 'data/orders.csv'")],
+                "targetCellIndex": 0,
+                "statementIndex": 2,
+                "format": "csv",
+            }),
+            "out of bounds",
+        ),
+        (
+            "let-only cell",
+            json!({
+                "cells": [Cell::datascript("let x = 1;")],
+                "targetCellIndex": 0,
+                "statementIndex": 0,
+                "format": "csv",
+            }),
+            "0 query statements",
+        ),
+    ];
+
+    for (label, body, expected_substr) in bad_cases {
+        let resp = client
+            .post(server.url("/api/export"))
+            .header(COOKIE, &cookie)
+            .header(ORIGIN, server.origin())
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{label}");
+        let err: ApiError = resp.json().await.unwrap();
+        assert!(
+            err.error.contains(expected_substr),
+            "{label}: expected `{expected_substr}` in `{}`",
+            err.error
+        );
+    }
+
+    // 2. 403 for traversal and symlink `path`.
+    let mut forbidden_paths = vec!["../../etc/passwd", "/tmp/x.dsnb"];
+    #[cfg(unix)]
+    {
+        forbidden_paths.push("escape_dir/nb.dsnb");
+        forbidden_paths.push("notebooks/link.dsnb");
+    }
+    #[cfg(windows)]
+    {
+        forbidden_paths.push("escape_dir/nb.dsnb");
+    }
+    for bad_path in forbidden_paths {
+        let resp = client
+            .post(server.url("/api/export"))
+            .header(COOKIE, &cookie)
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "path": bad_path,
+                "cells": [Cell::datascript("from 'data/orders.csv'")],
+                "targetCellIndex": 0,
+                "statementIndex": 0,
+                "format": "csv",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "path `{bad_path}`");
+        let err: ApiError = resp.json().await.unwrap();
+        assert!(!err.error.is_empty());
+    }
+
+    // 3. 413 above `MAX_DOCUMENT_JSON_BODY_BYTES` returns JSON `ApiError`.
+    let over_cap = MAX_DOCUMENT_JSON_BODY_BYTES + 1;
+    let stream = TcpStream::connect(("127.0.0.1", server.port))
+        .await
+        .unwrap();
+    let (mut reader, mut writer) = stream.into_split();
+    let head = format!(
+        "POST /api/export HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {over_cap}\r\nCookie: {cookie}\r\nOrigin: {}\r\nConnection: close\r\n\r\n",
+        server.port,
+        server.origin()
+    );
+    let write_task = tokio::spawn(async move {
+        if writer.write_all(head.as_bytes()).await.is_err() {
+            return writer;
+        }
+        let chunk = vec![b'x'; 64 * 1024];
+        let mut remaining = over_cap;
+        while remaining > 0 {
+            let n = remaining.min(chunk.len());
+            if writer.write_all(&chunk[..n]).await.is_err() {
+                break;
+            }
+            remaining -= n;
+        }
+        let _ = writer.flush().await;
+        writer
+    });
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        let n = reader
+            .read(&mut buf)
+            .await
+            .unwrap_or_else(|e| panic!("POST /api/export 413: failed reading headers: {e}"));
+        assert!(
+            n > 0,
+            "POST /api/export 413: unexpected EOF before headers: {:?}",
+            String::from_utf8_lossy(&raw)
+        );
+        raw.extend_from_slice(&buf[..n]);
+    };
+    let resp_head = std::str::from_utf8(&raw[..header_end])
+        .expect("UTF-8 HTTP response headers")
+        .to_owned();
+    let status: u16 = resp_head
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut content_type = "";
+    let mut content_length: Option<usize> = None;
+    for line in resp_head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("content-type") {
+                content_type = v.trim();
+            } else if k.eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse().ok();
+            }
+        }
+    }
+    assert!(
+        content_type.starts_with("application/json"),
+        "POST /api/export 413: expected application/json Content-Type, got `{content_type}`"
+    );
+    let body_start = header_end + 4;
+    if let Some(len) = content_length {
+        while raw.len() < body_start + len {
+            let n = reader
+                .read(&mut buf)
+                .await
+                .unwrap_or_else(|e| panic!("POST /api/export 413: failed reading body: {e}"));
+            assert!(
+                n > 0,
+                "POST /api/export 413: unexpected EOF reading {len}-byte body"
+            );
+            raw.extend_from_slice(&buf[..n]);
+        }
+    } else {
+        reader.read_to_end(&mut raw).await.unwrap();
+    }
+    write_task.abort();
+    let _ = write_task.await;
+
+    let body_end = body_start + content_length.unwrap_or(raw.len() - body_start);
+    let resp_body = std::str::from_utf8(&raw[body_start..body_end]).expect("UTF-8 JSON error body");
+    assert_eq!(status, 413, "expected 413, got:\n{resp_head}\n{resp_body}");
+    let err: ApiError = serde_json::from_str(resp_body).unwrap();
+    assert!(err.error.contains("limit"), "{}", err.error);
+
+    server.stop().await;
+    #[cfg(windows)]
+    let _ = std::fs::remove_dir(root.join("escape_dir"));
+}
+
+/// Engine whose `execute()` returns `Err(Diagnostic)` pointing at a caller-chosen span (including
+/// spans inside an inlined upstream `let`).
+struct FailingStartExportEngine {
+    caps: Capabilities,
+    schema: SchemaRef,
+    span_in_upstream: bool,
+}
+
+#[async_trait::async_trait]
+impl Engine for FailingStartExportEngine {
+    fn name(&self) -> &str {
+        "failing-start-export"
+    }
+
+    fn capabilities(&self) -> &Capabilities {
+        &self.caps
+    }
+
+    async fn schema_of(
+        &self,
+        _source: &SourceRef,
+        _ctx: &ExecContext,
+    ) -> Result<SchemaRef, SourceError> {
+        Ok(self.schema.clone())
+    }
+
+    async fn execute(
+        &self,
+        plan: &QueryPlan,
+        _ctx: &ExecContext,
+    ) -> Result<ResultStream, Diagnostic> {
+        let span = if self.span_in_upstream {
+            // Byte offset 0..3 of the stitched program lies inside cell 0's inlined upstream `let`.
+            Span::new(StitchedProgram::FILE_ID, 0, 3)
+        } else {
+            plan.span
+        };
+        Err(Diagnostic::error(DS4002, "simulated query start failure")
+            .primary(span, "failed to start"))
+    }
+}
+
+#[tokio::test]
+async fn export_query_start_error_and_mid_stream_upstream_let_error_preserve_real_diagnostics() {
+    let (tmp, root) = setup_workspace();
+
+    // 1. Query-start runtime error (`Engine::execute` returning `Err`) returns 422
+    //    `ExportDiagnosticsResponse` with the real diagnostic (NOT `DS1085`), even when its span
+    //    points into an inlined upstream `let`.
+    let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+    for span_in_upstream in [false, true] {
+        let engine = Arc::new(FailingStartExportEngine {
+            caps: Capabilities::full(),
+            schema: schema.clone(),
+            span_in_upstream,
+        });
+        let mut cfg = ServerConfig::new(&root);
+        cfg.config_dir = Some(tmp.path().join(format!("cfg-start-{span_in_upstream}")));
+        let server = TestServer::start_with_engine(engine, cfg).await;
+        let cookie = server.sign_in_cookie().await;
+        let client = Client::new();
+
+        let resp = client
+            .post(server.url("/api/export"))
+            .header(COOKIE, &cookie)
+            .header(ORIGIN, server.origin())
+            .json(&json!({
+                "cells": [
+                    Cell::datascript("let src = from 'data/orders.csv';"),
+                    Cell::datascript("from src"),
+                ],
+                "targetCellIndex": 1,
+                "statementIndex": 0,
+                "format": "csv",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let raw: serde_json::Value = resp.json().await.unwrap();
+        assert!(raw.get("url").is_none());
+        let report: ExportDiagnosticsResponse = serde_json::from_value(raw).unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "DS4002");
+        assert!(
+            report.diagnostics[0]
+                .message
+                .contains("simulated query start failure")
+        );
+        if span_in_upstream {
+            assert_eq!(report.diagnostics[0].cell_index, Some(0));
+        } else {
+            assert_eq!(report.diagnostics[0].cell_index, Some(1));
+        }
+        server.stop().await;
+    }
+
+    // 2. Mid-stream runtime error inside an inlined upstream `let` using real `DataFusionEngine`:
+    //    First batch (8,192 rows with `d = 1`) streams cleanly under `200 OK`; second batch hits
+    //    `d = 0` inside cell 0's `let`, aborting the HTTP stream and broadcasting `exportFailed`
+    //    with `DS4003` pointing at cell 0 (NOT `DS1085`).
+    let mut div_csv = String::with_capacity(8_300 * 4);
+    div_csv.push_str("d\n");
+    for _ in 0..8_192 {
+        div_csv.push_str("1\n");
+    }
+    div_csv.push_str("0\n");
+    std::fs::write(root.join("data/div.csv"), div_csv).unwrap();
+
+    let server = TestServer::start(&root, tmp.path().join("cfg-div")).await;
+    let cookie = server.sign_in_cookie().await;
+    let client = Client::new();
+    let mut ws = server.connect_ws(&cookie).await;
+
+    let minted: ExportTicketResponse = client
+        .post(server.url("/api/export"))
+        .header(COOKIE, &cookie)
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "cells": [
+                Cell::datascript("let ratios = from 'data/div.csv' | extend q = 100 / d;"),
+                Cell::datascript("from ratios"),
+            ],
+            "targetCellIndex": 1,
+            "statementIndex": 0,
+            "format": "csv",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let mut dl_resp = client
+        .get(server.url(&minted.url))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_resp.status(), StatusCode::OK);
+
+    let mut saw_err = false;
+    while let Some(res) = match dl_resp.chunk().await {
+        Ok(Some(bytes)) => Some(Ok(bytes)),
+        Ok(None) => None,
+        Err(e) => Some(Err(e)),
+    } {
+        if res.is_err() {
+            saw_err = true;
+            break;
+        }
+    }
+    assert!(saw_err, "expected aborted HTTP body on mid-stream DS4003");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let ev = loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for exportFailed WS event"
+        );
+        let ws_msg = tokio::time::timeout(remaining, ws.next())
+            .await
+            .expect("timed out waiting for exportFailed")
+            .expect("ws stream ended")
+            .expect("ws frame error");
+        match ws_msg {
+            WsMsg::Ping(_) | WsMsg::Pong(_) => continue,
+            WsMsg::Text(text) => match serde_json::from_str::<WsServerMessage>(&text).unwrap() {
+                WsServerMessage::WorkspaceChanged(_) => continue,
+                WsServerMessage::ExportFailed(ev) => break ev,
+                other => panic!("expected ExportFailed, got {other:?}"),
+            },
+            other => panic!("expected text WS frame, got {other:?}"),
+        }
+    };
+    assert_eq!(ev.export_id, minted.export_id);
+    assert_eq!(ev.diagnostic.code, "DS4003");
+    assert_ne!(ev.diagnostic.code, "DS1085");
+    assert_eq!(
+        ev.diagnostic.cell_index,
+        Some(0),
+        "mid-stream error inside upstream `let` should keep its cell 0 span"
+    );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn export_client_disconnect_and_server_shutdown_drop_query_streams() {
+    let (tmp, root) = setup_workspace();
+
+    // 1. Client disconnecting mid-download on `GET /api/export/{ticket}` drops `QueryStream`.
+    let dropped_abort = Arc::new(AtomicBool::new(false));
+    // Never notify `park_gate` so the stream waits on batch 2 until dropped by client disconnect.
+    let park_gate = Arc::new(tokio::sync::Notify::new());
+    let engine = Arc::new(MockExportEngine::new(
+        Some(park_gate),
+        Arc::clone(&dropped_abort),
+    ));
+    let mut cfg = ServerConfig::new(&root);
+    cfg.config_dir = Some(tmp.path().join("cfg-abort"));
+    let server = TestServer::start_with_engine(engine, cfg).await;
+    let cookie = server.sign_in_cookie().await;
+    let client = Client::builder().pool_max_idle_per_host(0).build().unwrap();
+
+    let minted: ExportTicketResponse = client
+        .post(server.url("/api/export"))
+        .header(COOKIE, &cookie)
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "cells": [Cell::datascript("from 'data/orders.csv'")],
+            "targetCellIndex": 0,
+            "statementIndex": 0,
+            "format": "csv",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let mut dl = client
+        .get(server.url(&minted.url))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl.status(), StatusCode::OK);
+    // Read the first chunk so the stream is actively parked waiting for batch 2.
+    let first = dl.chunk().await.unwrap().expect("initial CSV bytes");
+    assert!(!first.is_empty());
+    assert!(!dropped_abort.load(Ordering::SeqCst));
+
+    // Drop the HTTP response (closing the TCP connection mid-download).
+    drop(dl);
+    drop(client);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while !dropped_abort.load(Ordering::SeqCst) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected client disconnect mid-download to drop QueryStream"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    server.stop().await;
+
+    // 2. `ExportStore::drop` drops pending unconsumed streams immediately on server shutdown.
+    let dropped_shutdown = Arc::new(AtomicBool::new(false));
+    let engine2 = Arc::new(MockExportEngine::new(None, Arc::clone(&dropped_shutdown)));
+    let mut cfg2 = ServerConfig::new(&root);
+    cfg2.config_dir = Some(tmp.path().join("cfg-shutdown"));
+    // Long TTL so only `ExportStore::drop` on shutdown can drop the pending stream.
+    cfg2.export_ticket_ttl = Some(Duration::from_secs(60));
+    let server2 = TestServer::start_with_engine(engine2, cfg2).await;
+    let cookie2 = server2.sign_in_cookie().await;
+    let client2 = Client::new();
+
+    let resp = client2
+        .post(server2.url("/api/export"))
+        .header(COOKIE, &cookie2)
+        .header(ORIGIN, server2.origin())
+        .json(&json!({
+            "cells": [Cell::datascript("from 'data/orders.csv'")],
+            "targetCellIndex": 0,
+            "statementIndex": 0,
+            "format": "ndjson",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(!dropped_shutdown.load(Ordering::SeqCst));
+
+    server2.stop().await;
+    let deadline2 = tokio::time::Instant::now() + Duration::from_secs(3);
+    while !dropped_shutdown.load(Ordering::SeqCst) {
+        assert!(
+            tokio::time::Instant::now() < deadline2,
+            "expected ExportStore::drop on shutdown to drop pending QueryStream"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

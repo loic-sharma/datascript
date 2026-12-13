@@ -3806,3 +3806,207 @@ async fn m4_35_case_only_rename_explains_intermediate_name_on_case_insensitive_f
 
     server.stop().await;
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_ads_and_ntfs_junction_blocked_across_file_routes() {
+    let (tmp, root) = setup_workspace();
+    let outside = tmp.path().join("outside_junc");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.ds"), "let secret = 1;\n").unwrap();
+
+    let junc = root.join("junc_dir");
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junc)
+        .arg(&outside)
+        .output()
+        .expect("invoke cmd /C mklink /J");
+    assert!(
+        output.status.success(),
+        "mklink /J failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    std::fs::create_dir_all(root.join("holder")).unwrap();
+    std::fs::write(root.join("holder").join("ok.ds"), "let ok = 1;\n").unwrap();
+    let holder_junc = root.join("holder").join("nested_junc");
+    let output2 = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&holder_junc)
+        .arg(&outside)
+        .output()
+        .expect("invoke cmd /C mklink /J");
+    assert!(
+        output2.status.success(),
+        "mklink /J failed: {}",
+        String::from_utf8_lossy(&output2.stderr)
+    );
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let client = server.signed_in_client().await;
+    let origin = server.origin();
+
+    // 1. ADS (`:`) paths are rejected with 403 on `/api/file` and `/api/dir`.
+    let ads_path = "data/orders.csv:evil.ds";
+    assert_eq!(
+        client
+            .get(server.url("/api/file"))
+            .query(&[("path", ads_path)])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "path": ads_path, "text": "let x = 1;" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .put(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "path": ads_path, "expectedVersion": "v1:0:a", "text": "let x = 1;" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .patch(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "from": ads_path, "to": "renamed.ds" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .delete(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .query(&[("path", ads_path)])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(server.url("/api/dir"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "path": "dir:stream" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 2. NTFS junction is omitted from `GET /api/files` and blocked (403) across `/api/files`,
+    //    `/api/file`, and `/api/dir`.
+    let root_list: FileListResponse = client
+        .get(server.url("/api/files"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!root_list.entries.iter().any(|e| e.name == "junc_dir"));
+
+    assert_eq!(
+        client
+            .get(server.url("/api/files"))
+            .query(&[("dir", "junc_dir")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .get(server.url("/api/file"))
+            .query(&[("path", "junc_dir/secret.ds")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "path": "junc_dir/new.ds", "text": "let x = 1;" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(server.url("/api/dir"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "path": "junc_dir/sub" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .delete(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .query(&[("path", "junc_dir")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    // Deleting or renaming a folder containing a junction is refused (403) before deleting anything.
+    assert_eq!(
+        client
+            .delete(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .query(&[("path", "holder")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .patch(server.url("/api/file"))
+            .header(ORIGIN, &origin)
+            .json(&json!({ "from": "holder", "to": "holder_renamed" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert!(root.join("holder/ok.ds").exists());
+    assert!(outside.join("secret.ds").exists());
+
+    server.stop().await;
+    let _ = std::fs::remove_dir(&holder_junc);
+    let _ = std::fs::remove_dir(&junc);
+}

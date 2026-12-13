@@ -7,14 +7,18 @@ use datascript_compiler::ir::RenderSpec;
 use datascript_datafusion::DataFusionEngine;
 use datascript_engine::{Session, SystemClock};
 use datascript_server::{
-    ApiError, BoundServer, CachedCellMeta, CachedResultMeta, OUTPUT_CACHE_SCHEMA_VERSION,
-    OutputCacheClearResponse, OutputCacheConfig, OutputCacheLookupCell, OutputCacheLookupRequest,
-    OutputCachePutResponse, RunMode, SchemaColumn, ServerConfig, WorkspaceInfo,
-    decode_cached_cell_frame, decode_lookup_batch_frame, encode_cached_cell_frame,
+    ApiError, BoundServer, CachedCellMeta, CachedResultMeta, MAX_CACHE_REQUEST_BODY_BYTES,
+    OUTPUT_CACHE_SCHEMA_VERSION, OutputCacheClearResponse, OutputCacheConfig,
+    OutputCacheLookupCell, OutputCacheLookupRequest, OutputCachePutResponse, RunMode, SchemaColumn,
+    ServerConfig, WorkspaceInfo, decode_cached_cell_frame, decode_lookup_batch_frame,
+    encode_cached_cell_frame,
 };
-use reqwest::header::{CONTENT_TYPE, ORIGIN};
+use reqwest::header::{CONTENT_TYPE, ORIGIN, SET_COOKIE};
+use reqwest::redirect::Policy;
 use reqwest::{Client, StatusCode};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -415,4 +419,385 @@ async fn output_cache_rejects_bad_paths_hashes_and_oversized_entries() {
     assert!(err.error.contains("limit"));
 
     server.stop().await;
+}
+
+#[tokio::test]
+async fn output_cache_active_cell_indices_pruning_filtered_delete_and_lookup_validation() {
+    let (_tmp, root, config_dir, cache_dir) = setup_dirs();
+    let mut cfg = ServerConfig::new(&root);
+    cfg.config_dir = Some(config_dir);
+    cfg.cache_dir = Some(cache_dir.clone());
+    let server = TestServer::start(cfg).await;
+    let client = signed_in_client(&server).await;
+
+    // 1. `PUT /api/output-cache` with `activeCellIndices` prunes obsolete shifted-index entries.
+    let fp_dup = fp("shared-cell-body");
+    let frame_idx0 =
+        encode_cached_cell_frame(&sample_meta("sales.dsnb", &fp_dup, 0), &[b"v0"]).unwrap();
+    let frame_idx2 =
+        encode_cached_cell_frame(&sample_meta("sales.dsnb", &fp_dup, 2), &[b"v2"]).unwrap();
+
+    let r0: OutputCachePutResponse = client
+        .put(server.url("/api/output-cache"))
+        .header(ORIGIN, server.origin())
+        .body(frame_idx0)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let r2: OutputCachePutResponse = client
+        .put(server.url("/api/output-cache"))
+        .header(ORIGIN, server.origin())
+        .body(frame_idx2)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    // Now cell 0 shifted to cell 3 while cell 2 stayed live: activeCellIndices = [2, 3] prunes 0.
+    let mut meta_idx3 = sample_meta("sales.dsnb", &fp_dup, 3);
+    meta_idx3.active_cell_indices = Some(vec![2, 3]);
+    let frame_idx3 = encode_cached_cell_frame(&meta_idx3, &[b"v3"]).unwrap();
+    let r3: OutputCachePutResponse = client
+        .put(server.url("/api/output-cache"))
+        .header(ORIGIN, server.origin())
+        .body(frame_idx3)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let entries_dir = cache_dir
+        .join(format!("v{OUTPUT_CACHE_SCHEMA_VERSION}"))
+        .join("entries");
+    assert!(
+        !entries_dir.join(format!("{}.dsout", r0.entry_id)).exists(),
+        "obsolete shifted-index entry 0 should be unlinked"
+    );
+    assert!(entries_dir.join(format!("{}.dsout", r2.entry_id)).exists());
+    assert!(entries_dir.join(format!("{}.dsout", r3.entry_id)).exists());
+
+    // 2. Seed additional entries across two files/fingerprints/indices to test filtered DELETE.
+    let fp_other = fp("other-cell-body");
+    let frame_other_fp =
+        encode_cached_cell_frame(&sample_meta("sales.dsnb", &fp_other, 5), &[b"v5"]).unwrap();
+    let frame_second_file =
+        encode_cached_cell_frame(&sample_meta("other.dsnb", &fp_dup, 0), &[b"other-file"]).unwrap();
+    for frame in [frame_other_fp, frame_second_file] {
+        let resp = client
+            .put(server.url("/api/output-cache"))
+            .header(ORIGIN, server.origin())
+            .body(frame)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    // 2a. DELETE with `?path=&cellIndex=` removes only cellIndex=2 in sales.dsnb (keeps 3 and 5).
+    let del_idx: OutputCacheClearResponse = client
+        .delete(server.url("/api/output-cache"))
+        .header(ORIGIN, server.origin())
+        .query(&[("path", "sales.dsnb"), ("cellIndex", "2")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(del_idx.cleared_entries, 1);
+
+    // 2b. DELETE with `?path=&fingerprintHash=` removes only fp_dup (cellIndex 3) in sales.dsnb,
+    //     keeping fp_other (cellIndex 5) in sales.dsnb and fp_dup in other.dsnb.
+    let del_fp: OutputCacheClearResponse = client
+        .delete(server.url("/api/output-cache"))
+        .header(ORIGIN, server.origin())
+        .query(&[("path", "sales.dsnb"), ("fingerprintHash", fp_dup.as_str())])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(del_fp.cleared_entries, 1);
+
+    // 2c. DELETE with `?path=sales.dsnb` removes the remaining sales.dsnb entry (cellIndex 5),
+    //     leaving `other.dsnb` intact.
+    let del_path: OutputCacheClearResponse = client
+        .delete(server.url("/api/output-cache"))
+        .header(ORIGIN, server.origin())
+        .query(&[("path", "sales.dsnb")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(del_path.cleared_entries, 1);
+
+    // Confirm `other.dsnb` still hits.
+    let other_hit = client
+        .post(server.url("/api/output-cache/lookup"))
+        .header(ORIGIN, server.origin())
+        .json(&OutputCacheLookupRequest {
+            path: "other.dsnb".into(),
+            cells: vec![OutputCacheLookupCell {
+                cell_index: 0,
+                fingerprint_hash: fp_dup.clone(),
+            }],
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other_hit.status(), StatusCode::OK);
+    let other_entries = decode_lookup_batch_frame(&other_hit.bytes().await.unwrap()).unwrap();
+    assert_eq!(other_entries.len(), 1);
+
+    // 2d. DELETE validation errors:
+    //     - missing `path` with filter (`fingerprintHash` or `cellIndex`) -> 400 ApiError
+    //     - traversal `path` -> 403 ApiError
+    //     - non-numeric `cellIndex=abc` -> 400 ApiError
+    for (params, expected_status) in [
+        (
+            vec![("fingerprintHash", fp_dup.as_str())],
+            StatusCode::BAD_REQUEST,
+        ),
+        (vec![("cellIndex", "0")], StatusCode::BAD_REQUEST),
+        (vec![("path", "../escape.dsnb")], StatusCode::FORBIDDEN),
+        (
+            vec![("path", "sales.dsnb"), ("cellIndex", "abc")],
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let resp = client
+            .delete(server.url("/api/output-cache"))
+            .header(ORIGIN, server.origin())
+            .query(&params)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), expected_status, "{params:?}");
+        let err: ApiError = resp.json().await.unwrap();
+        assert!(!err.error.is_empty());
+    }
+
+    // 3. `POST /api/output-cache/lookup` validation:
+    //    - duplicate `cellIndex` -> 400 ApiError
+    //    - traversal `path` -> 403 ApiError
+    //    - empty `cells: []` -> 200 OK with empty `DSBATCH1` frame
+    let dup_resp = client
+        .post(server.url("/api/output-cache/lookup"))
+        .header(ORIGIN, server.origin())
+        .json(&OutputCacheLookupRequest {
+            path: "other.dsnb".into(),
+            cells: vec![
+                OutputCacheLookupCell {
+                    cell_index: 1,
+                    fingerprint_hash: fp_dup.clone(),
+                },
+                OutputCacheLookupCell {
+                    cell_index: 1,
+                    fingerprint_hash: fp_other.clone(),
+                },
+            ],
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup_resp.status(), StatusCode::BAD_REQUEST);
+    let dup_err: ApiError = dup_resp.json().await.unwrap();
+    assert!(dup_err.error.contains("duplicate"), "{}", dup_err.error);
+
+    let trav_resp = client
+        .post(server.url("/api/output-cache/lookup"))
+        .header(ORIGIN, server.origin())
+        .json(&OutputCacheLookupRequest {
+            path: "../escape.dsnb".into(),
+            cells: vec![OutputCacheLookupCell {
+                cell_index: 0,
+                fingerprint_hash: fp_dup,
+            }],
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(trav_resp.status(), StatusCode::FORBIDDEN);
+    let trav_err: ApiError = trav_resp.json().await.unwrap();
+    assert!(!trav_err.error.is_empty());
+
+    let empty_resp = client
+        .post(server.url("/api/output-cache/lookup"))
+        .header(ORIGIN, server.origin())
+        .json(&OutputCacheLookupRequest {
+            path: "other.dsnb".into(),
+            cells: vec![],
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty_resp.status(), StatusCode::OK);
+    let empty_bytes = empty_resp.bytes().await.unwrap();
+    assert_eq!(&empty_bytes[..8], b"DSBATCH1");
+    let decoded_empty = decode_lookup_batch_frame(&empty_bytes).unwrap();
+    assert!(decoded_empty.is_empty());
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn output_cache_body_cap_returns_413_and_unwritable_cache_dir_returns_503() {
+    let (_tmp, root, config_dir, cache_dir) = setup_dirs();
+
+    // 1. Raw HTTP PUT exceeding `MAX_CACHE_REQUEST_BODY_BYTES` -> 413 JSON `ApiError` via BytesRejection.
+    let mut cfg = ServerConfig::new(&root);
+    cfg.config_dir = Some(config_dir.clone());
+    cfg.cache_dir = Some(cache_dir);
+    let server = TestServer::start(cfg).await;
+
+    let no_redir = Client::builder().redirect(Policy::none()).build().unwrap();
+    let signin = no_redir.get(&server.launch_url).send().await.unwrap();
+    let cookie = signin
+        .headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    let total = MAX_CACHE_REQUEST_BODY_BYTES + 1;
+    let stream = TcpStream::connect(("127.0.0.1", server.port))
+        .await
+        .unwrap();
+    let (mut reader, mut writer) = stream.into_split();
+    let head = format!(
+        "PUT /api/output-cache HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/octet-stream\r\nContent-Length: {total}\r\nCookie: {cookie}\r\nOrigin: {}\r\nConnection: close\r\n\r\n",
+        server.port,
+        server.origin()
+    );
+    let write_task = tokio::spawn(async move {
+        if writer.write_all(head.as_bytes()).await.is_err() {
+            return writer;
+        }
+        let chunk = vec![0xABu8; 64 * 1024];
+        let mut remaining = total;
+        while remaining > 0 {
+            let n = remaining.min(chunk.len());
+            if writer.write_all(&chunk[..n]).await.is_err() {
+                break;
+            }
+            remaining -= n;
+        }
+        let _ = writer.flush().await;
+        writer
+    });
+
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        let n = reader
+            .read(&mut buf)
+            .await
+            .unwrap_or_else(|e| panic!("PUT /api/output-cache 413: failed reading headers: {e}"));
+        assert!(
+            n > 0,
+            "PUT /api/output-cache 413: unexpected EOF before headers: {:?}",
+            String::from_utf8_lossy(&raw)
+        );
+        raw.extend_from_slice(&buf[..n]);
+    };
+    let resp_head = std::str::from_utf8(&raw[..header_end])
+        .expect("UTF-8 HTTP response headers")
+        .to_owned();
+    let status: u16 = resp_head
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut content_type = "";
+    let mut content_length: Option<usize> = None;
+    for line in resp_head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("content-type") {
+                content_type = v.trim();
+            } else if k.eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse().ok();
+            }
+        }
+    }
+    assert!(
+        content_type.starts_with("application/json"),
+        "PUT /api/output-cache 413: expected application/json Content-Type, got `{content_type}`"
+    );
+    let body_start = header_end + 4;
+    if let Some(len) = content_length {
+        while raw.len() < body_start + len {
+            let n = reader
+                .read(&mut buf)
+                .await
+                .unwrap_or_else(|e| panic!("PUT /api/output-cache 413: failed reading body: {e}"));
+            assert!(
+                n > 0,
+                "PUT /api/output-cache 413: unexpected EOF reading {len}-byte body"
+            );
+            raw.extend_from_slice(&buf[..n]);
+        }
+    } else {
+        reader.read_to_end(&mut raw).await.unwrap();
+    }
+    write_task.abort();
+    let _ = write_task.await;
+
+    let body_end = body_start + content_length.unwrap_or(raw.len() - body_start);
+    let resp_body = std::str::from_utf8(&raw[body_start..body_end]).expect("UTF-8 JSON error body");
+    assert_eq!(
+        status, 413,
+        "expected 413, got head:\n{resp_head}\nbody:\n{resp_body}"
+    );
+    let err: ApiError = serde_json::from_str(resp_body)
+        .unwrap_or_else(|e| panic!("expected JSON ApiError, got {resp_body:?}: {e}"));
+    assert!(err.error.contains("limit"), "{}", err.error);
+    server.stop().await;
+
+    // 2. Unwritable cache_dir (regular file blocking directory creation) -> 503 Service Unavailable.
+    let blocker = _tmp.path().join("cache-is-a-file");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let mut cfg_unwritable = ServerConfig::new(&root);
+    cfg_unwritable.config_dir = Some(config_dir);
+    cfg_unwritable.cache_dir = Some(blocker);
+    let server2 = TestServer::start(cfg_unwritable).await;
+    let client2 = signed_in_client(&server2).await;
+
+    let frame =
+        encode_cached_cell_frame(&sample_meta("sales.dsnb", &fp("q"), 0), &[b"ipc"]).unwrap();
+    let resp = client2
+        .put(server2.url("/api/output-cache"))
+        .header(ORIGIN, server2.origin())
+        .body(frame)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let err: ApiError = resp.json().await.unwrap();
+    assert!(
+        err.error.contains("output cache unavailable"),
+        "{}",
+        err.error
+    );
+    server2.stop().await;
 }
