@@ -80,10 +80,15 @@ pub fn run(
 /// notices Ctrl-C even while a query computes. Ctrl-C drops the work, which cancels any running
 /// query, and returns to the prompt; saved lets are kept (D-048).
 async fn submit(repl: &mut ReplSession, printer: &Printer, text: &str) -> Step {
+    // Register one Ctrl-C listener for the entire submission so a SIGINT arriving during
+    // synchronous meta-command setup or between `check_task` and `run_task` is buffered instead
+    // of dropped.
+    let mut cancel = crate::install_shutdown_signal();
     let prepared = if input::is_meta(text) {
         let action = tokio::select! {
+            biased;
+            _ = &mut cancel => return cancelled(),
             action = repl.meta(text) => action,
-            _ = tokio::signal::ctrl_c() => return cancelled(),
         };
         match action {
             MetaAction::Run(prepared) => prepared,
@@ -92,7 +97,7 @@ async fn submit(repl: &mut ReplSession, printer: &Printer, text: &str) -> Step {
     } else {
         repl.prepare(text)
     };
-    let Some(analysis) = interruptible(repl.check_task(&prepared)).await else {
+    let Some(analysis) = interruptible(repl.check_task(&prepared), &mut cancel).await else {
         return cancelled();
     };
     let checked = repl.commit(prepared, analysis);
@@ -102,7 +107,7 @@ async fn submit(repl: &mut ReplSession, printer: &Printer, text: &str) -> Step {
     let Some(task) = repl.run_task(&checked, Box::new(std::io::stdout())) else {
         return Step::Continue { failed: false };
     };
-    let Some(report) = interruptible(task).await else {
+    let Some(report) = interruptible(task, &mut cancel).await else {
         return cancelled();
     };
     let ran = repl.finish_run(&checked, report);
@@ -110,22 +115,24 @@ async fn submit(repl: &mut ReplSession, printer: &Printer, text: &str) -> Step {
     Step::Continue { failed: false }
 }
 
-/// Runs `work` on a worker thread until it finishes (`Some`) or Ctrl-C is pressed (`None`, and
+/// Runs `work` on a worker thread until it finishes (`Some`) or `cancel` resolves (`None`, and
 /// the work is aborted, which drops and so cancels it).
 async fn interruptible<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
+    cancel: impl Future<Output = ()>,
 ) -> Option<T> {
     let mut handle = tokio::spawn(work);
     tokio::select! {
+        biased;
+        _ = cancel => {
+            handle.abort();
+            None
+        }
         joined = &mut handle => match joined {
             Ok(value) => Some(value),
             Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
             Err(_) => None,
         },
-        _ = tokio::signal::ctrl_c() => {
-            handle.abort();
-            None
-        }
     }
 }
 
@@ -177,32 +184,47 @@ fn completion_menu() -> ColumnarMenu {
 /// Whether to highlight: the same rule as diagnostics, for standard output.
 fn color_on(color: ColorChoice) -> bool {
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+    color_on_with(color, no_color, std::io::stdout().is_terminal())
+}
+
+/// Pure decision helper for [`color_on`].
+fn color_on_with(color: ColorChoice, no_color: bool, is_terminal: bool) -> bool {
     match color {
         ColorChoice::Always => true,
         ColorChoice::Never => false,
-        ColorChoice::Auto => !no_color && std::io::stdout().is_terminal(),
+        ColorChoice::Auto => !no_color && is_terminal,
     }
 }
 
 /// History in `<data dir>/datascript/history`, or in memory if that file cannot be used.
 fn history() -> Box<FileBackedHistory> {
-    let file = history_path().ok_or_else(|| "there is no data directory".to_string());
+    let (history, warning) = open_history(history_path());
+    if let Some(reason) = warning {
+        eprintln!("warning: history will not be saved ({reason})");
+    }
+    history
+}
+
+/// Opens a file-backed history at `path`, falling back to an in-memory history and returning a
+/// warning reason if the directory or file cannot be opened.
+fn open_history(path: Option<PathBuf>) -> (Box<FileBackedHistory>, Option<String>) {
+    let file = path.ok_or_else(|| "there is no data directory".to_string());
     let opened = file.and_then(|path| {
-        if let Some(dir) = path.parent() {
+        if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         FileBackedHistory::with_file(HISTORY_SIZE, path.clone())
             .map_err(|e| format!("{}: {e}", path.display()))
     });
     match opened {
-        Ok(history) => Box::new(history),
-        Err(reason) => {
-            eprintln!("warning: history will not be saved ({reason})");
+        Ok(history) => (Box::new(history), None),
+        Err(reason) => (
             Box::new(
                 FileBackedHistory::new(HISTORY_SIZE)
                     .expect("an in-memory history with a nonzero size"),
-            )
-        }
+            ),
+            Some(reason),
+        ),
     }
 }
 
@@ -935,5 +957,213 @@ mod tests {
         let text: String = styled.buffer.iter().map(|(_, t)| t.as_str()).collect();
         assert_eq!(text, "from t | take 5 // n");
         assert_eq!(styled.buffer[0].0, Color::Blue.bold());
+    }
+
+    #[test]
+    fn interruptible_returns_value_cancels_work_and_propagates_panics() {
+        use tokio::sync::oneshot;
+
+        let rt = runtime();
+
+        // Normal completion.
+        let value = rt.block_on(interruptible(
+            async { 42usize },
+            std::future::pending::<()>(),
+        ));
+        assert_eq!(value, Some(42));
+
+        // Cancellation aborts and drops the spawned future (signalled via oneshot so the check
+        // does not depend on single-threaded `yield_now` scheduling).
+        struct DropSignal(Option<oneshot::Sender<()>>);
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        let (started_tx, started_rx) = oneshot::channel::<()>();
+        let (dropped_tx, dropped_rx) = oneshot::channel::<()>();
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        let outcome = rt.block_on(async {
+            let work = async move {
+                let _guard = DropSignal(Some(dropped_tx));
+                let _ = started_tx.send(());
+                std::future::pending::<usize>().await
+            };
+            let cancel = async move {
+                let _ = started_rx.await;
+                let _ = cancel_rx.await;
+            };
+            let trigger = tokio::spawn(async move {
+                let _ = cancel_tx.send(());
+            });
+            let res = interruptible(work, cancel).await;
+            let _ = trigger.await;
+            dropped_rx
+                .await
+                .expect("cancelled work must drop its guard");
+            res
+        });
+        assert_eq!(outcome, None);
+
+        // Panics in the spawned future propagate via `resume_unwind`.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rt.block_on(interruptible(
+                async {
+                    panic!("boom from worker");
+                },
+                std::future::pending::<()>(),
+            ))
+        }));
+        let err = panicked.expect_err("worker panic should unwind to caller");
+        let msg = err
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| err.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("");
+        assert!(msg.contains("boom from worker"), "unexpected panic: {msg}");
+    }
+
+    #[test]
+    fn submit_rule_validator_matches_submit_semantics() {
+        let rule = SubmitRule;
+        assert!(matches!(
+            rule.validate("from t | take 5;"),
+            ValidationResult::Complete
+        ));
+        assert!(matches!(rule.validate(".help"), ValidationResult::Complete));
+        assert!(matches!(rule.validate(""), ValidationResult::Complete));
+        assert!(matches!(
+            rule.validate("from t | where x in (1,\n"),
+            ValidationResult::Complete
+        ));
+        assert!(matches!(
+            rule.validate("from t | take 5"),
+            ValidationResult::Incomplete
+        ));
+        assert!(matches!(
+            rule.validate("from t | where x in (1;"),
+            ValidationResult::Incomplete
+        ));
+    }
+
+    #[test]
+    fn color_on_respects_choice_no_color_and_terminal() {
+        assert!(color_on_with(ColorChoice::Always, true, false));
+        assert!(color_on_with(ColorChoice::Always, false, true));
+        assert!(!color_on_with(ColorChoice::Never, false, true));
+        assert!(!color_on_with(ColorChoice::Never, true, false));
+        assert!(color_on_with(ColorChoice::Auto, false, true));
+        assert!(!color_on_with(ColorChoice::Auto, true, true));
+        assert!(!color_on_with(ColorChoice::Auto, false, false));
+        assert!(!color_on_with(ColorChoice::Auto, true, false));
+    }
+
+    #[test]
+    fn open_history_falls_back_to_memory_with_warning_on_unavailable_or_unwritable_path() {
+        // Missing data dir.
+        let (_hist, warn) = open_history(None);
+        assert_eq!(warn.as_deref(), Some("there is no data directory"));
+
+        // Writable temp directory succeeds with no warning and creates the file.
+        let dir = tempfile::tempdir().unwrap();
+        let ok_path = dir.path().join("datascript").join("history");
+        let (_hist, warn) = open_history(Some(ok_path.clone()));
+        assert_eq!(warn, None);
+        assert!(ok_path.exists());
+
+        // Parent path is an existing regular file -> `create_dir_all` fails.
+        let blocker = dir.path().join("not-a-dir");
+        std::fs::write(&blocker, "blocker").unwrap();
+        let blocked_path = blocker.join("history");
+        let (_hist, warn) = open_history(Some(blocked_path));
+        let reason = warn.expect("expected fallback warning when parent is a file");
+        assert!(
+            reason.contains(&blocker.display().to_string()),
+            "warning should name failing path: {reason}"
+        );
+
+        // History path itself is an existing directory -> `FileBackedHistory::with_file` fails.
+        let as_dir = dir.path().join("dir-as-history");
+        std::fs::create_dir(&as_dir).unwrap();
+        let (_hist, warn) = open_history(Some(as_dir.clone()));
+        let reason = warn.expect("expected fallback warning when path is a directory");
+        assert!(
+            reason.contains(&as_dir.display().to_string()),
+            "warning should name failing path: {reason}"
+        );
+    }
+
+    #[test]
+    fn file_suggestions_excludes_dotfiles_handles_missing_dir_and_truncates_at_max_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".hidden.csv"), "x\n1\n").unwrap();
+        std::fs::write(dir.path().join("visible.csv"), "x\n1\n").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "not a data file").unwrap();
+        std::fs::create_dir(dir.path().join(".hidden_dir")).unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+
+        let fc = FileCompletion {
+            dir: String::new(),
+            quote: Some('\''),
+        };
+        let items = file_suggestions(&fc, dir.path(), "", 0, 0, false);
+        let values: Vec<&str> = items.iter().map(|s| s.value.as_str()).collect();
+        assert_eq!(values, ["sub/", "visible.csv"]);
+
+        // Missing directory returns empty without panicking.
+        let missing = dir.path().join("does-not-exist");
+        assert!(file_suggestions(&fc, &missing, "", 0, 0, false).is_empty());
+
+        // More than MAX_FILES (500) entries are truncated deterministically after sorting.
+        let big = tempfile::tempdir().unwrap();
+        for i in 0..(MAX_FILES + 5) {
+            std::fs::write(big.path().join(format!("f_{i:04}.csv")), "x\n1\n").unwrap();
+        }
+        let items = file_suggestions(&fc, big.path(), "", 0, 0, false);
+        assert_eq!(items.len(), MAX_FILES);
+        assert_eq!(items.first().unwrap().value, "f_0000.csv");
+        assert_eq!(
+            items.last().unwrap().value,
+            format!("f_{:04}.csv", MAX_FILES - 1)
+        );
+    }
+
+    #[test]
+    fn complete_meta_ignores_extra_format_arguments() {
+        let rt = runtime();
+        let repl = repl_with_tables(&[]);
+        assert!(values(&repl, &rt, ".format csv extra").is_empty());
+        assert!(values(&repl, &rt, ".format csv ").is_empty());
+    }
+
+    #[test]
+    fn style_of_covers_every_token_category() {
+        use SyntaxKind::*;
+
+        for kw in [LET_KW, TRUE_KW, FALSE_KW, NULL_KW, AND_KW, OR_KW, NOT_KW] {
+            assert_eq!(style_of(kw, ""), Color::Magenta.bold(), "{kw:?}");
+        }
+        assert_eq!(style_of(IDENT, "from"), Color::Blue.bold());
+        assert_eq!(style_of(IDENT, "where"), Color::Blue.bold());
+        assert_eq!(style_of(IDENT, "summarize"), Color::Blue.bold());
+        assert_eq!(style_of(IDENT, "amount"), Style::new());
+        for op in [PIPE, NEGATED_OP, IN_TILDE] {
+            assert_eq!(style_of(op, ""), Color::Blue.bold(), "{op:?}");
+        }
+        assert_eq!(style_of(STRING, "'hi'"), Color::Green.normal());
+        for num in [LONG, REAL, TIMESPAN, DATETIME] {
+            assert_eq!(style_of(num, ""), Color::Cyan.normal(), "{num:?}");
+        }
+        for comment in [LINE_COMMENT, BLOCK_COMMENT] {
+            assert_eq!(
+                style_of(comment, ""),
+                Color::DarkGray.italic(),
+                "{comment:?}"
+            );
+        }
+        assert_eq!(style_of(ERROR, "@"), Color::Red.underline());
+        assert_eq!(style_of(SEMICOLON, ";"), Style::new());
     }
 }

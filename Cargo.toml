@@ -27,8 +27,9 @@ arrow-ipc = { version = "59", default-features = false }
 parquet = { version = "59", default-features = false, features = ["arrow"] }
 libtest-mimic = "0.8"
 similar = "3"
-# CLI integration tests (M1-11).
+# CLI integration tests (M1-11, M2-69).
 assert_cmd = "2"
+portable-pty = "0.9"
 predicates = "3"
 tempfile = "3"
 # The REPL's line editor and history location (M1-12). Only `datascript-cli` uses them.

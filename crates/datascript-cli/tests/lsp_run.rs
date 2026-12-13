@@ -25,7 +25,7 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Server {
     child: Child,
-    input: ChildStdin,
+    input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     /// Drains standard error continuously so a noisy server cannot fill the pipe and block.
     stderr: Option<std::thread::JoinHandle<String>>,
@@ -52,7 +52,7 @@ impl Server {
         });
         let mut server = Server {
             child,
-            input,
+            input: Some(input),
             output,
             stderr: Some(stderr),
             next_id: 0,
@@ -73,8 +73,9 @@ impl Server {
 
     fn send(&mut self, message: Value) {
         let body = message.to_string();
-        write!(self.input, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-        self.input.flush().unwrap();
+        let input = self.input.as_mut().expect("stdin still open");
+        write!(input, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        input.flush().unwrap();
     }
 
     fn notify(&mut self, method: &str, params: Value) {
@@ -121,6 +122,17 @@ impl Server {
     fn shut_down(mut self) -> (ExitStatus, String) {
         assert_eq!(self.request("shutdown", Value::Null), Value::Null);
         self.notify("exit", Value::Null);
+        self.wait_exit("`exit`")
+    }
+
+    /// Closes standard input abruptly without sending `shutdown` or `exit` and waits for the
+    /// server to exit cleanly on EOF.
+    fn close_stdin_abruptly(mut self) -> (ExitStatus, String) {
+        self.input.take();
+        self.wait_exit("abrupt stdin EOF")
+    }
+
+    fn wait_exit(mut self, reason: &str) -> (ExitStatus, String) {
         let deadline = Instant::now() + EXIT_TIMEOUT;
         let status = loop {
             if let Some(status) = self.child.try_wait().unwrap() {
@@ -128,7 +140,7 @@ impl Server {
             }
             assert!(
                 Instant::now() < deadline,
-                "`ds lsp` did not exit within {EXIT_TIMEOUT:?} of `exit`"
+                "`ds lsp` did not exit within {EXIT_TIMEOUT:?} of {reason}"
             );
             std::thread::sleep(Duration::from_millis(20));
         };
@@ -232,6 +244,15 @@ fn run_output_equals_ds_run() {
     // The server wrote nothing outside the protocol, and exits cleanly on `exit` after
     // `shutdown` without waiting for its input to close.
     let (status, stderr) = server.shut_down();
+    assert!(status.success(), "`ds lsp` exited with {status}");
+    assert_eq!(stderr, "", "`ds lsp` wrote to standard error");
+}
+
+#[test]
+fn abrupt_stdin_eof_exits_cleanly_with_empty_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let (status, stderr) = server.close_stdin_abruptly();
     assert!(status.success(), "`ds lsp` exited with {status}");
     assert_eq!(stderr, "", "`ds lsp` wrote to standard error");
 }

@@ -1424,4 +1424,43 @@ mod tests {
             ["from", "let"]
         );
     }
+
+    #[test]
+    fn run_checked_reports_io_write_errors_and_ignores_broken_pipe() {
+        struct ErrorWriter(std::io::ErrorKind);
+        impl Write for ErrorWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(self.0, "simulated write failure"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::new(self.0, "simulated flush failure"))
+            }
+        }
+
+        let mut repl = repl();
+        let rt = runtime();
+        let checked = rt.block_on(repl.check_input(&format!("from {} | take 1;", orders())));
+        assert!(!checked.failed(), "{:?}", checked.diagnostics);
+
+        // Non-BrokenPipe I/O errors populate `write_error` naming standard output.
+        let ran = rt.block_on(repl.run_checked(
+            &checked,
+            Box::new(ErrorWriter(std::io::ErrorKind::PermissionDenied)),
+        ));
+        let msg = ran
+            .write_error
+            .as_deref()
+            .expect("expected write_error for I/O failure");
+        assert!(msg.contains("standard output"), "{msg}");
+        assert!(msg.contains("simulated"), "{msg}");
+        assert!(ran.diagnostics.is_empty(), "{:?}", ran.diagnostics);
+
+        // BrokenPipe is treated as a clean early stop, not a write error.
+        let ran = rt.block_on(repl.run_checked(
+            &checked,
+            Box::new(ErrorWriter(std::io::ErrorKind::BrokenPipe)),
+        ));
+        assert_eq!(ran.write_error, None);
+        assert!(!ran.failed(), "{:?}", ran.diagnostics);
+    }
 }
