@@ -143,6 +143,10 @@ Two shared files are touched by many tasks:
 | [M2-63](M2-63-nested-types-scan-access.md) | Nested types, part 2: native scan, field access and indexing (D-091) | M2-59 | todo |
 | [M2-64](M2-64-nested-types-comparisons-json.md) | Nested types, part 3: comparisons, write-back and JSON inference (D-091) | M2-63 | todo |
 | [M2-65](M2-65-numeric-widths.md) | Integer and float columns keep their width (Q-012) | M1-13, M2-13, M2-54 | blocked |
+| [M2-66](M2-66-frontend-bug-fixes-and-test-gaps.md) | Frontend, diagnostics, and harness bug fixes and test gaps | M2-32 | todo |
+| [M2-67](M2-67-datafusion-udf-udaf-and-runtime-fixes.md) | DataFusion UDF/UDAF bug fixes and runtime execution test gaps | M2-29 | todo |
+| [M2-68](M2-68-engine-sources-sandbox-and-printer-tests.md) | Engine, DataFusion sources, sandbox, and printer test gaps | M2-29, M4-19 | todo |
+| [M2-69](M2-69-cli-repl-pty-and-edge-tests.md) | CLI and interactive TTY REPL test gaps | M2-31 | todo |
 
 ## M3 — Editor experience
 
@@ -160,6 +164,8 @@ Two shared files are touched by many tasks:
 | [M3-10](M3-10-lsp-vscode-test-improvements.md) | LSP and VS Code test improvements | M3-08, M3-09 | done |
 | [M3-11](M3-11-shared-arrow-column-helper.md) | Shared Arrow schema column-mapping helper across LSP and server | M3-06, M4-10 | todo |
 | [M3-12](M3-12-vscode-panel-sort-export.md) | VS Code results panel: Sort in query and Export full result (D-066) | M3-06, M4-14 | todo |
+| [M3-13](M3-13-lsp-protocol-and-concurrency-tests.md) | LSP Arrow runner, concurrency, and handler resilience test gaps | M3-10 | todo |
+| [M3-14](M3-14-vscode-webview-trust-and-grammar-tests.md) | VS Code extension security, webview bridge, unit suite, and grammar tests | M3-06, M3-10 | todo |
 
 ## M4 — Local web UI
 
@@ -202,6 +208,9 @@ Two shared files are touched by many tasks:
 | [M4-35](M4-35-web-file-management-followups.md) | Web UI & server: file management follow-ups | M4-16 | done |
 | [M4-36](M4-36-web-file-tree-keyboard.md) | Web UI: keyboard navigation in the File Explorer | M4-16, M4-05 | done |
 | [M4-37](M4-37-web-multi-window-rename-sync.md) | Web UI & server: multi-window rename tab remapping & file-identity case check | M4-35 | done |
+| [M4-38](M4-38-server-security-dos-and-wire-tests.md) | Local server security, Windows FFI, DoS guards, and wire-contract tests | M4-37 | todo |
+| [M4-39](M4-39-web-ui-e2e-and-accessibility-tests.md) | Web UI Playwright E2E, accessibility, and CI test gaps | M4-36, M4-37 | todo |
+| [M4-40](M4-40-web-ui-unit-and-component-tests.md) | Web UI Vitest unit and component test gaps | M4-36, M4-37 | todo |
 
 ## M5 — In-browser runtime (WASM)
 
@@ -211,6 +220,7 @@ Two shared files are touched by many tasks:
 | [M5-02](M5-02-wasm-js-api.md) | JS/TS API (`@datascript/wasm`) | M5-01, M3-02, M4-08, M4-13, M2-13 | todo |
 | [M5-03](M5-03-wasm-playground.md) | WASM runtime adapter and playground | M5-02, M4-02, M4-09, M4-14, M4-03, M4-04, M4-33, M2-13 | todo |
 | [M5-04](M5-04-parity-tests.md) | CLI ↔ WASM parity tests | M5-02 | todo |
+| [M5-05](M5-05-wasm-module-test-gaps.md) | WASM compiler/engine JS-boundary, parity, and release-bundle test gaps | M5-01 | todo |
 
 ## M6 — Release readiness
 
@@ -418,3 +428,24 @@ modules vs. `datascript-compiler`, `datascript-cli`, `datascript-server`, `web/s
 `web/src/editor/`), with only minor shared wiring in `WorkspaceShell.tsx` and `NotebookCanvas.tsx`
 if both run at once. M4-17 needs only M4-04 (not M4-33); M4-05 and M5-03 depend on both M4-04 and
 M4-33.
+
+M2-66…M2-69, M3-13, M3-14, M4-38…M4-40 and M5-05 came out of the December 2026 test-gap audit.
+They are scoped along crate and directory boundaries so most can run in parallel:
+- M2-66 (frontend crates + golden cases), M2-67 (`datascript-datafusion` UDF/UDAF/runtime + golden
+  cases), M2-68 (`datascript-engine` + `datascript-datafusion` storage/sandbox/sources/json), and
+  M2-69 (`datascript-cli`) have disjoint code ownership except that M2-67 and M2-68 both append to
+  `crates/datascript-datafusion/tests/integration.rs`, and M2-69 and M3-13 both append to
+  `crates/datascript-cli/tests/lsp_run.rs` (rebase cleanly or run those pairs one at a time).
+- M3-13 (`datascript-lsp`), M3-14 (`editors/vscode` + `web/src/vscode/`), M4-38
+  (`datascript-server`), M4-39 (`web/e2e/` + CI), M4-40 (`web/src/**/__tests__/` outside
+  `web/src/vscode/`), and M5-05 (`datascript-wasm-*` + CI) are disjoint except that M4-39 and
+  M5-05 both touch `.github/workflows/ci.yml`.
+- Cross-task overlaps with earlier `todo` tasks: avoid running M2-67 alongside M2-12/M2-34 (all
+  edit `crates/datascript-datafusion/src/errors.rs`; if M2-67 lands first, M2-12 will update its
+  multi-source `DS3008` test); avoid running M3-14 alongside M3-12 (both edit
+  `editors/vscode/test/e2e/suite/trusted.test.ts` and `web/src/vscode/__tests__/ResultsWebviewApp.test.tsx`);
+  and avoid running M4-38 alongside M8-02/M8-15 (M4-38 adds `#[cfg(test)]` tests inside
+  `crates/datascript-server/src/*.rs`).
+- M2-66 and M2-67 (and M2-68 if optional fixture/`.dstest` cases are used for compressed formats)
+  add `.dstest` golden cases and edit frontend/runtime code, so avoid running them alongside the
+  repo-wide M2-42/M2-43/M2-54 rename tasks (prefer landing them first).
