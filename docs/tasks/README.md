@@ -147,6 +147,7 @@ Two shared files are touched by many tasks:
 | [M2-67](M2-67-datafusion-udf-udaf-and-runtime-fixes.md) | DataFusion UDF/UDAF bug fixes and runtime execution test gaps | M2-29 | todo |
 | [M2-68](M2-68-engine-sources-sandbox-and-printer-tests.md) | Engine, DataFusion sources, sandbox, and printer test gaps | M2-29, M4-19 | todo |
 | [M2-69](M2-69-cli-repl-pty-and-edge-tests.md) | CLI and interactive TTY REPL test gaps | M2-31 | todo |
+| [M2-70](M2-70-datafusion-alignment.md) | Follow DataFusion where it already does what we need: built-ins, row limit in the plan, one-table Parquet globs, long-lived session (D-094) | M1-09, M2-33 | done |
 
 ## M3 — Editor experience
 

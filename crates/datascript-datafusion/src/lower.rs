@@ -2,10 +2,12 @@
 //!
 //! Plan nodes map onto `LogicalPlanBuilder` calls one to one. Expressions use DataFusion's own
 //! operators only where its semantics are exactly LANGUAGE.md's (comparisons, `and`/`or`/`not`,
-//! `in`, `between`, real arithmetic, `CASE`, `coalesce`, casts that widen); everything else is a
-//! UDF from [`crate::udf`] or [`crate::udaf`] that carries the span of its expression.
-//! [`SUPPORTED`] lists the catalog functions this backend lowers, and the engine's
-//! `Capabilities` are built from it, so a function missing here is `DS4001` at check time.
+//! `in`, `between`, real arithmetic, `CASE`, `coalesce`, casts that widen), and DataFusion's
+//! built-in functions only for functions that cannot fail and whose results match (D-094,
+//! [`BUILTINS`]); everything else is a UDF from [`crate::udf`] or [`crate::udaf`] that carries
+//! the span of its expression. [`SUPPORTED`] lists the catalog functions this backend lowers,
+//! and the engine's `Capabilities` are built from it, so a function missing here is `DS4001` at
+//! check time.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -15,7 +17,10 @@ use datafusion::common::{Column, DFSchema, JoinType, ScalarValue};
 use datafusion::datasource::listing::{ListingTable, ListingTableConfig};
 use datafusion::datasource::provider_as_source;
 use datafusion::error::DataFusionError;
-use datafusion::functions::expr_fn::{coalesce, nullif};
+use datafusion::functions::expr_fn::{
+    ceil, character_length, coalesce, contains, ends_with, exp, floor, ln, log10, lower, nullif,
+    starts_with, upper,
+};
 use datafusion::functions_aggregate::expr_fn as agg;
 use datafusion::logical_expr::{
     EmptyRelation, LogicalPlan, LogicalPlanBuilder, Operator, binary_expr, cast, when,
@@ -106,6 +111,25 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "log",
     "log10",
     "exp",
+];
+
+/// The scalar functions of [`SUPPORTED`] that lower to DataFusion built-ins instead of our own
+/// UDFs (D-094): each cannot fail on any value, and its results match LANGUAGE.md exactly. The
+/// string operators `contains`, `startswith` and `endswith` (with `_cs` and `!`), `=~`, `!~`,
+/// `in~` and `!in~` lower to built-ins too. `tests/cases/functions/builtins/` pins their edge
+/// cases, so a DataFusion upgrade that changes one fails there. Every other scalar function is a
+/// UDF; a test checks both directions.
+///
+/// Not here on purpose: `sqrt` and `pow` (DataFusion fails on `sqrt(-1)` and `0 ^ -1`, we give
+/// `NaN` and `inf`), `replace_string` (an empty lookup), `matches regex`, `trim` and `extract`
+/// (a pattern can fail to compile), `round` (integer rounding is checked), and every
+/// conversion, datetime and arithmetic function (they can fail, D-045).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the record of D-094; the lowering test reads it")
+)]
+pub(crate) const BUILTINS: &[&str] = &[
+    "tolower", "toupper", "strlen", "floor", "ceiling", "log", "log10", "exp",
 ];
 
 /// Lowers one query plan. Scans are resolved before lowering starts (resolving reads files,
@@ -714,10 +738,11 @@ impl Lowering {
 
     /// Scans a source and casts each column to the type of `plan.schema`.
     ///
-    /// Files with the same schema are read by one table. Otherwise each file is read with its
-    /// own schema, projected to the merged columns (null where a file lacks one), and the files
-    /// are combined with `UNION ALL`, in path order. That keeps CSV columns aligned by name when
-    /// headers differ: DataFusion applies a table schema to CSV files by position.
+    /// Most sources are read by one table ([`Resolved::one_table_schema`]): files with the same
+    /// schema, and Parquet files whose schemas differ (D-094). Otherwise each file is read with
+    /// its own schema, projected to the merged columns (null where a file lacks one), and the
+    /// files are combined with `UNION ALL`, in path order. That keeps CSV columns aligned by name
+    /// when headers differ: DataFusion applies a table schema to CSV files by position.
     fn scan(&mut self, source: &SourceRef, plan: &Plan) -> Result<LogicalPlanBuilder, Diagnostic> {
         let span = plan.span;
         let resolved = self
@@ -737,15 +762,18 @@ impl Lowering {
                 .collect(),
         });
         let fail = |e: DataFusionError| self.errors.diagnostic(span, &e);
-        let groups: Vec<Vec<&SourceFile>> = if resolved.uniform() {
-            vec![resolved.files.iter().collect()]
-        } else {
-            resolved.files.iter().map(|f| vec![f]).collect()
+        let one_table = resolved.one_table_schema();
+        let groups: Vec<(SchemaRef, Vec<&SourceFile>)> = match &one_table {
+            Some(schema) => vec![(schema.clone(), resolved.files.iter().collect())],
+            None => resolved
+                .files
+                .iter()
+                .map(|f| (f.raw.clone(), vec![f]))
+                .collect(),
         };
         let mut combined: Option<LogicalPlanBuilder> = None;
         let null_value = resolved.reader.null_value();
-        for (i, files) in groups.into_iter().enumerate() {
-            let raw = files[0].raw.clone();
+        for (i, (raw, files)) in groups.into_iter().enumerate() {
             // With `null_value`, read text and turn the value into null here (see `CsvReader`).
             let read_as = match null_value {
                 Some(_) => as_text(&raw),
@@ -899,8 +927,8 @@ impl Exprs {
         udf::udf(name, kernel, to_arrow_type(e.ty), e.span, what, e.ty.name()).call(args)
     }
 
-    /// A helper UDF whose result is an intermediate value of type `ty` (such as the lowercased
-    /// operands of `=~`); its errors are reported at `e`.
+    /// A helper UDF whose result is an intermediate value of type `ty` (such as the text form of
+    /// a `dynamic` argument of `strcat`); its errors are reported at `e`.
     fn helper(
         &self,
         name: &'static str,
@@ -920,8 +948,9 @@ impl Exprs {
         .call(args)
     }
 
-    fn lower_text(&self, e: &Expr, arg: DfExpr) -> DfExpr {
-        self.helper("tolower", udf::k_lower, Type::String, e, vec![arg])
+    /// Lowercases one side of a case-insensitive comparison (D-094: a built-in).
+    fn lower_text(arg: DfExpr) -> DfExpr {
+        lower(arg)
     }
 
     pub(crate) fn expr(&self, e: &Expr) -> Result<DfExpr, Diagnostic> {
@@ -973,8 +1002,8 @@ impl Exprs {
                         .map(|i| self.expr(i))
                         .collect::<Result<Vec<_>, _>>()?;
                     if *case_insensitive {
-                        lhs = self.lower_text(e, lhs);
-                        list = list.into_iter().map(|i| self.lower_text(e, i)).collect();
+                        lhs = Self::lower_text(lhs);
+                        list = list.into_iter().map(Self::lower_text).collect();
                     }
                     lhs.in_list(list, *negated)
                 }
@@ -1090,7 +1119,7 @@ impl Exprs {
             BinaryOp::Div => Ok(self.kernel("ds_div", udf::k_div, e, vec![l, r])),
             BinaryOp::Mod => Ok(self.kernel("ds_mod", udf::k_mod, e, vec![l, r])),
             BinaryOp::EqCi | BinaryOp::NotEqCi => {
-                let (l, r) = (self.lower_text(e, l), self.lower_text(e, r));
+                let (l, r) = (Self::lower_text(l), Self::lower_text(r));
                 let op = if op == BinaryOp::EqCi {
                     Operator::Eq
                 } else {
@@ -1099,17 +1128,28 @@ impl Exprs {
                 Ok(binary_expr(l, op, r))
             }
             BinaryOp::String { op, negated } => {
-                let (name, kernel): (&'static str, Kernel) = match op {
-                    StringOp::Has => ("has", udf::k_has),
-                    StringOp::HasCs => ("has_cs", udf::k_has_cs),
-                    StringOp::Contains => ("contains", udf::k_contains),
-                    StringOp::ContainsCs => ("contains_cs", udf::k_contains_cs),
-                    StringOp::StartsWith => ("startswith", udf::k_startswith),
-                    StringOp::StartsWithCs => ("startswith_cs", udf::k_startswith_cs),
-                    StringOp::EndsWith => ("endswith", udf::k_endswith),
-                    StringOp::EndsWithCs => ("endswith_cs", udf::k_endswith_cs),
+                // `has` is ours (whole terms); the others are built-ins (D-094). The
+                // case-insensitive forms compare the lowercased operands, as the kernels did.
+                let folded = || (Self::lower_text(l.clone()), Self::lower_text(r.clone()));
+                let test = match op {
+                    StringOp::Has => self.kernel("has", udf::k_has, e, vec![l, r]),
+                    StringOp::HasCs => self.kernel("has_cs", udf::k_has_cs, e, vec![l, r]),
+                    StringOp::Contains => {
+                        let (l, r) = folded();
+                        contains(l, r)
+                    }
+                    StringOp::ContainsCs => contains(l, r),
+                    StringOp::StartsWith => {
+                        let (l, r) = folded();
+                        starts_with(l, r)
+                    }
+                    StringOp::StartsWithCs => starts_with(l, r),
+                    StringOp::EndsWith => {
+                        let (l, r) = folded();
+                        ends_with(l, r)
+                    }
+                    StringOp::EndsWithCs => ends_with(l, r),
                 };
-                let test = self.kernel(name, kernel, e, vec![l, r]);
                 Ok(if negated {
                     DfExpr::Not(Box::new(test))
                 } else {
@@ -1196,9 +1236,10 @@ impl Exprs {
                 k("ds_dyn_totimespan", dynamic::k_totimespan, lowered)
             }
             "totimespan" => k("totimespan", udf::k_totimespan, lowered),
-            "strlen" => k("strlen", udf::k_strlen, lowered),
-            "tolower" => k("tolower", udf::k_lower, lowered),
-            "toupper" => k("toupper", udf::k_upper, lowered),
+            // `character_length` counts Unicode scalar values as `Int32` for `Utf8`.
+            "strlen" => cast(character_length(arg(0)), DataType::Int64),
+            "tolower" => lower(arg(0)),
+            "toupper" => upper(arg(0)),
             "trim" => k("trim", udf::k_trim, lowered),
             "substring" => k("substring", udf::k_substring, lowered),
             "strcat" => {
@@ -1243,12 +1284,12 @@ impl Exprs {
             "abs" => k("abs", udf::k_abs, lowered),
             "round" => k("round", udf::k_round, lowered),
             "floor" | "ceiling" if e.ty != Type::Real => cast(arg(0), DataType::Int64),
-            "floor" => k("floor", udf::k_floor, lowered),
-            "ceiling" => k("ceiling", udf::k_ceiling, lowered),
+            "floor" => floor(arg(0)),
+            "ceiling" => ceil(arg(0)),
             "sqrt" => k("sqrt", udf::k_sqrt, vec![real(0)]),
-            "log" => k("log", udf::k_ln, vec![real(0)]),
-            "log10" => k("log10", udf::k_log10, vec![real(0)]),
-            "exp" => k("exp", udf::k_exp, vec![real(0)]),
+            "log" => ln(real(0)),
+            "log10" => log10(real(0)),
+            "exp" => exp(real(0)),
             "pow" => k("pow", udf::k_pow, vec![real(0), real(1)]),
             other if SUPPORTED.contains(&other) => {
                 return Err(internal(
@@ -1360,6 +1401,36 @@ mod tests {
         }
     }
 
+    /// Scalar functions that lower to plain DataFusion expressions (`CASE`, `IS NULL`,
+    /// `coalesce`), which D-045 already allowed; neither UDFs nor [`BUILTINS`]. `now()` with no
+    /// argument, a literal, is the other exception.
+    const NATIVE_EXPRESSIONS: &[&str] = &[
+        "iff",
+        "case",
+        "coalesce",
+        "isnull",
+        "isnotnull",
+        "isempty",
+        "isnotempty",
+    ];
+
+    /// Whether `e` calls one of this crate's span-carrying UDFs anywhere.
+    fn uses_our_udf(e: &DfExpr) -> bool {
+        use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+        let mut found = false;
+        e.apply(|node| {
+            if let DfExpr::ScalarFunction(f) = node
+                && udf::is_ours(&f.func)
+            {
+                found = true;
+                return Ok(TreeNodeRecursion::Stop);
+            }
+            Ok(TreeNodeRecursion::Continue)
+        })
+        .unwrap();
+        found
+    }
+
     /// Every form of every catalog function lowers, so a call the binder accepts never reaches
     /// the "not supported" arm at run time.
     #[test]
@@ -1403,6 +1474,17 @@ mod tests {
                         FunctionKind::Aggregate => exprs.aggregate(&call),
                     };
                     assert!(lowered.is_ok(), "{name}/{n}: {lowered:?}");
+                    if def.kind == FunctionKind::Scalar {
+                        let ours = uses_our_udf(&lowered.unwrap());
+                        if BUILTINS.contains(&name) {
+                            assert!(!ours, "{name}/{n} is in BUILTINS but lowers to our UDF");
+                        } else if !NATIVE_EXPRESSIONS.contains(&name) && (name, n) != ("now", 0) {
+                            assert!(
+                                ours,
+                                "{name}/{n} lowers without our UDF: add it to BUILTINS"
+                            );
+                        }
+                    }
                     if sig.max_args().is_none_or(|max| n >= max) {
                         break;
                     }

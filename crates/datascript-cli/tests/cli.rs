@@ -1224,6 +1224,26 @@ fn explain_prints_the_plan() {
 }
 
 #[test]
+fn explain_engine_adds_the_datafusion_plans_of_each_query() {
+    ds().args([
+        "explain",
+        "--engine",
+        "-e",
+        "from 'orders.csv' | sort by amount desc | take 3",
+    ])
+    .assert()
+    .success()
+    .stdout(
+        contains("Limit: 3")
+            .and(contains("-- query 1 on datafusion --"))
+            .and(contains("DataFusion logical plan:"))
+            .and(contains("DataFusion physical plan:"))
+            .and(contains("TopK(fetch=3)")),
+    )
+    .stderr("");
+}
+
+#[test]
 fn explain_a_script_file_and_stdin() {
     ds().current_dir(std::env::temp_dir())
         .arg("explain")

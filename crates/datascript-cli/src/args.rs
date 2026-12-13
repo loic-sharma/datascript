@@ -45,7 +45,8 @@ const EXPLAIN_EXAMPLES: &str = "\
 Examples:
   ds explain report.ds
   ds explain analysis.dsnb
-  ds explain -e \"from 'orders.csv' | where amount > 100 | take 5\"";
+  ds explain -e \"from 'orders.csv' | where amount > 100 | take 5\"
+  ds explain --engine report.ds";
 
 const UI_EXAMPLES: &str = "\
 Examples:
@@ -227,6 +228,12 @@ pub struct ExplainArgs {
 
     #[command(flatten)]
     pub tables: TableArgs,
+
+    /// Also print, for each query, the plans the engine runs: DataFusion's optimized logical
+    /// and physical plans. Reads source schemas but runs nothing. The engine's plans are for
+    /// debugging and change between DataFusion versions.
+    #[arg(long)]
+    pub engine: bool,
 }
 
 /// Where the program comes from: a file, `-` for standard input, or `-e`.

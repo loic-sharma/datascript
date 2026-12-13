@@ -11,8 +11,9 @@ use std::sync::Arc;
 use arrow_array::types::Int32Type;
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, Decimal128Array, DictionaryArray,
-    DurationMicrosecondArray, Float32Array, Float64Array, Int16Array, Int64Array, RecordBatch,
-    StringArray, TimestampMicrosecondArray, TimestampNanosecondArray, UInt32Array, UInt64Array,
+    DurationMicrosecondArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
+    RecordBatch, StringArray, TimestampMicrosecondArray, TimestampNanosecondArray, UInt32Array,
+    UInt64Array,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
@@ -61,6 +62,7 @@ pub fn generate() -> Vec<Fixture> {
     files.push(fixture("all_types.parquet", all_types_parquet()));
     files.extend(source_files(&orders_csv(&orders)));
     files.extend(dynamic_files());
+    files.extend(parquet_widen_files());
     files
 }
 
@@ -490,6 +492,32 @@ fn gzip(bytes: &[u8]) -> Vec<u8> {
 
 fn zstd(bytes: &[u8]) -> Vec<u8> {
     zstd::encode_all(bytes, 3).expect("compress in memory")
+}
+
+/// Three Parquet files whose schemas differ: columns in another order, a column missing from
+/// some files, and integer and float columns of different widths. `'parquet_widen/*.parquet'`
+/// reads as one table whose columns DataFusion maps by name (D-094).
+fn parquet_widen_files() -> Vec<Fixture> {
+    let a: Vec<(&str, ArrayRef)> = vec![
+        ("id", Arc::new(Int64Array::from(vec![1, 2]))),
+        ("score", Arc::new(Int32Array::from(vec![10, 20]))),
+        ("name", Arc::new(StringArray::from(vec!["a", "b"]))),
+    ];
+    let b: Vec<(&str, ArrayRef)> = vec![
+        ("name", Arc::new(StringArray::from(vec![Some("c"), None]))),
+        ("extra", Arc::new(StringArray::from(vec!["x", "y"]))),
+        ("score", Arc::new(Float64Array::from(vec![30.5, 35.0]))),
+        ("id", Arc::new(Int64Array::from(vec![3, 4]))),
+    ];
+    let c: Vec<(&str, ArrayRef)> = vec![
+        ("score", Arc::new(Float32Array::from(vec![40.25]))),
+        ("id", Arc::new(Int32Array::from(vec![5]))),
+    ];
+    vec![
+        fixture("parquet_widen/a.parquet", parquet_bytes(a)),
+        fixture("parquet_widen/b.parquet", parquet_bytes(b)),
+        fixture("parquet_widen/c.parquet", parquet_bytes(c)),
+    ]
 }
 
 fn uint64_parquet() -> Vec<u8> {

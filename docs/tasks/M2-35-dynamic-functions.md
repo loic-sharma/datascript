@@ -63,5 +63,8 @@ help pick it up.
       Record the choice in DECISIONS.md.
 - [ ] (from D-089) For invalid JSON, D-083 and D-089 favour a runtime error plus `try_parse_json`
       (null) over KQL's behaviour; weigh this when deciding what `parse_json` returns.
+- [ ] (from M2-70) For functions over native `list`/`map` values (`split`, `make_list`,
+      `array_length`, …), lower to DataFusion's `nested_expressions` functions where D-094's rule
+      allows, and enable the feature if M2-63 has not (D-094 gives the size cost).
 
 ## Follow-ups

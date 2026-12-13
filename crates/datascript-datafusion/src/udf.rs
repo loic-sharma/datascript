@@ -71,6 +71,13 @@ impl Hash for Udf {
     }
 }
 
+/// Whether `f` is one of this crate's span-carrying [`Udf`]s rather than a DataFusion built-in.
+#[cfg(test)]
+pub(crate) fn is_ours(f: &ScalarUDF) -> bool {
+    let inner: &dyn std::any::Any = f.inner().as_ref();
+    inner.is::<Udf>()
+}
+
 /// Builds a UDF. `what` names the computation in messages (`` `+` ``, `` `percentile` ``) and
 /// `ty` is the DataScript name of the result type.
 pub(crate) fn udf(
@@ -504,28 +511,8 @@ fn real_fn(arrays: &[ArrayRef], f: impl Fn(f64) -> f64) -> Result<ArrayRef> {
     ))
 }
 
-pub(crate) fn k_floor(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
-    real_fn(arrays, f64::floor)
-}
-
-pub(crate) fn k_ceiling(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
-    real_fn(arrays, f64::ceil)
-}
-
 pub(crate) fn k_sqrt(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
     real_fn(arrays, f64::sqrt)
-}
-
-pub(crate) fn k_ln(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
-    real_fn(arrays, f64::ln)
-}
-
-pub(crate) fn k_log10(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
-    real_fn(arrays, f64::log10)
-}
-
-pub(crate) fn k_exp(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
-    real_fn(arrays, f64::exp)
 }
 
 pub(crate) fn k_pow(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
@@ -544,25 +531,6 @@ fn str_fn<T>(
 ) -> Result<Vec<Option<T>>> {
     let args = cols(arrays)?;
     (0..rows(arrays)).map(|i| f(&args, i)).collect()
-}
-
-pub(crate) fn k_lower(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
-    Ok(out_str(str_fn(arrays, |a, i| {
-        Ok(a[0].str(i).map(str::to_lowercase))
-    })?))
-}
-
-pub(crate) fn k_upper(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
-    Ok(out_str(str_fn(arrays, |a, i| {
-        Ok(a[0].str(i).map(str::to_uppercase))
-    })?))
-}
-
-pub(crate) fn k_strlen(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
-    let out = str_fn(arrays, |a, i| {
-        Ok(a[0].str(i).map(|s| s.chars().count() as i64))
-    })?;
-    out_int(out, ret)
 }
 
 /// Whether `needle` occurs in `hay` as whole terms: where the needle starts (ends) with a
@@ -617,24 +585,6 @@ pub(crate) fn k_has(a: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
 }
 pub(crate) fn k_has_cs(a: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
     string_test(a, false, has_term)
-}
-pub(crate) fn k_contains(a: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
-    string_test(a, true, |x, y| x.contains(y))
-}
-pub(crate) fn k_contains_cs(a: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
-    string_test(a, false, |x, y| x.contains(y))
-}
-pub(crate) fn k_startswith(a: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
-    string_test(a, true, |x, y| x.starts_with(y))
-}
-pub(crate) fn k_startswith_cs(a: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
-    string_test(a, false, |x, y| x.starts_with(y))
-}
-pub(crate) fn k_endswith(a: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
-    string_test(a, true, |x, y| x.ends_with(y))
-}
-pub(crate) fn k_endswith_cs(a: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
-    string_test(a, false, |x, y| x.ends_with(y))
 }
 
 /// Compiled regexes for one kernel call; most patterns are constants.

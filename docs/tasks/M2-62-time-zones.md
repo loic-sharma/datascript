@@ -42,5 +42,11 @@ from orders
       `cargo test --workspace`, and the wasm32 check for the core crates pass.
 
 ## Carried over
+- [ ] (from M2-70) Lower each new function by D-094: a DataFusion built-in when it cannot fail on
+      any value and its results match LANGUAGE.md exactly (add it to `lower.rs::BUILTINS`, add edge
+      cases to `tests/cases/functions/builtins/` on values DataFusion cannot fold, and a property in
+      `builtin_props.rs`); otherwise a span-carrying UDF. Check DataFusion's source for
+      Postgres-style errors first (`sqrt` and `power` fail where we return `NaN`/`inf`).
+      DataFusion's timestamp functions already handle time zones through `chrono-tz` (D-087).
 
 ## Follow-ups

@@ -82,6 +82,17 @@ pub trait Engine: MaybeSendSync {
         plan: &datascript_compiler::ir::QueryPlan,
         ctx: &ExecContext,
     ) -> Result<ResultStream, Diagnostic>;
+
+    /// The plans this engine would run for one query, as text for `ds explain --engine`, or
+    /// `None` if the engine has nothing to show beyond the IR. Reads source schemas like
+    /// [`execute`](Engine::execute) but runs nothing.
+    async fn explain(
+        &self,
+        _plan: &datascript_compiler::ir::QueryPlan,
+        _ctx: &ExecContext,
+    ) -> Result<Option<String>, Diagnostic> {
+        Ok(None)
+    }
 }
 
 /// The batches of one query, as they are produced. Dropping it (or its `batches`) cancels the

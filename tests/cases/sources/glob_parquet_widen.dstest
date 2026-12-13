@@ -1,0 +1,32 @@
+# A Parquet glob whose files differ: columns in another order, missing from some files, and of
+# different widths. Columns merge by name; a missing one is null; `Int32` reads as `long` and
+# `Float32` / `Int32` + `Float64` as `real` (LANGUAGE.md §3.1, §5.1). Read as one table (D-094).
+mode: run
+---- query
+from '../../data/parquet_widen/*.parquet'
+| sort by id asc;
+from '../../data/parquet_widen/*.parquet'
+| where score > 15 and isnull(extra)
+| project id, name;
+from '../../data/parquet_widen/*.parquet'
+| summarize n = count(), total = sum(score), names = dcount(name)
+---- expected
+id   | score | name   | extra
+long | real  | string | string
+-----+-------+--------+-------
+   1 | 10.0  | a      | null
+   2 | 20.0  | b      | null
+   3 | 30.5  | c      | x
+   4 | 35.0  | null   | y
+   5 | 40.25 | null   | null
+
+id   | name
+long | string
+-----+-------
+   2 | b
+   5 | null
+
+n    | total  | names
+long | real   | long
+-----+--------+------
+   5 | 135.75 |     3

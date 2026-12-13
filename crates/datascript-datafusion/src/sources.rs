@@ -29,10 +29,14 @@ use datascript_compiler::capabilities::SourceFormat;
 use datascript_compiler::source::{COMPRESSION_SUFFIXES, format_of_path};
 use datascript_compiler::{FileType, OptionValue, ReadProblem, SourceError, SourceRef, Type};
 use datascript_engine::ExecContext;
+use futures::{StreamExt, TryStreamExt};
 
 use crate::json::{DataScriptJsonFormat, JsonLayout, JsonReadError, SampledSchema, sample_object};
 use crate::memory_store::{self, InMemoryFiles};
 use crate::sandbox_store::OutsideSandboxError;
+
+/// How many files of a glob have their schemas read at once.
+const INFER_CONCURRENCY: usize = 16;
 
 /// The default of `infer_rows` for `read_csv` and `read_json` (LANGUAGE.md §3.1).
 const DEFAULT_INFER_ROWS: usize = 1000;
@@ -52,6 +56,54 @@ impl Resolved {
     /// Whether every file has the same schema, so one DataFusion table can read them all.
     pub fn uniform(&self) -> bool {
         self.files.windows(2).all(|w| w[0].raw == w[1].raw)
+    }
+
+    /// The schema of the one DataFusion table that reads every file of this source, or `None`
+    /// when each file needs its own table.
+    ///
+    /// Files with the same schema are read with it. Parquet files whose schemas differ are read
+    /// with the merged schema (D-094): DataFusion maps each file's columns to it by name, fills
+    /// a column a file lacks with nulls, and casts the rest. CSV cannot be: DataFusion applies a
+    /// table schema to CSV files by position. Neither can Parquet columns that the scan converts
+    /// itself: `UInt64`, whose check names the column (`DS4003`), and nested columns, which
+    /// become `dynamic`.
+    pub fn one_table_schema(&self) -> Option<SchemaRef> {
+        if self.uniform() {
+            return Some(self.files[0].raw.clone());
+        }
+        let adaptable = |field: &arrow_schema::FieldRef| {
+            !matches!(
+                field.data_type(),
+                DataType::UInt64
+                    | DataType::Struct(_)
+                    | DataType::List(_)
+                    | DataType::LargeList(_)
+                    | DataType::FixedSizeList(_, _)
+                    | DataType::ListView(_)
+                    | DataType::LargeListView(_)
+                    | DataType::Map(_, _)
+            )
+        };
+        let parquet = matches!(self.reader, Reader::Parquet);
+        if !parquet
+            || !self
+                .files
+                .iter()
+                .all(|f| f.raw.fields().iter().all(adaptable))
+        {
+            return None;
+        }
+        // Nullable, since a file may lack the column.
+        let fields: Vec<Field> = self
+            .widened
+            .fields()
+            .iter()
+            .map(|f| f.as_ref().clone().with_nullable(true))
+            .collect();
+        Some(Arc::new(Schema::new_with_metadata(
+            fields,
+            self.widened.metadata().clone(),
+        )))
     }
 }
 
@@ -359,21 +411,27 @@ async fn read(
         });
     }
 
-    let options = reader.listing_options();
-    let mut files = Vec::with_capacity(paths.len());
-    for (path, shown) in paths {
-        let url = url_for(&path, &shown)?;
-        let raw = options
-            .infer_schema(&state, &url)
-            .await
-            .map_err(|e| infer_error(&shown, &e))?;
-        files.push(SourceFile {
-            url,
-            path,
-            shown,
-            raw,
-        });
-    }
+    // Several files at once (D-094); `buffered` keeps path order, so the first file that fails
+    // in that order is the one reported.
+    let options = &reader.listing_options();
+    let (state, url_for) = (&state, &url_for);
+    let files: Vec<SourceFile> = futures::stream::iter(paths)
+        .map(|(path, shown)| async move {
+            let url = url_for(&path, &shown)?;
+            let raw = options
+                .infer_schema(state, &url)
+                .await
+                .map_err(|e| infer_error(&shown, &e))?;
+            Ok::<_, SourceError>(SourceFile {
+                url,
+                path,
+                shown,
+                raw,
+            })
+        })
+        .buffered(INFER_CONCURRENCY)
+        .try_collect()
+        .await?;
     let widened = merge(&files)?;
     Ok(Resolved {
         reader,

@@ -57,5 +57,10 @@ Implement it or add it to M2-06's unsupported table with a reason, and tick it o
       `countof` → `count_of`), set the method flag by its rule, and add each
       KQL name that differs to the old-name table (`FOREIGN_NAMES`, functions only). Write calls in
       method form where the flag is set.
+- [ ] (from M2-70) Lower each new function by D-094: a DataFusion built-in when it cannot fail on
+      any value and its results match LANGUAGE.md exactly (add it to `lower.rs::BUILTINS`, add edge
+      cases to `tests/cases/functions/builtins/` on values DataFusion cannot fold, and a property in
+      `builtin_props.rs`); otherwise a span-carrying UDF. Check DataFusion's source for
+      Postgres-style errors first (`sqrt` and `power` fail where we return `NaN`/`inf`).
 
 ## Follow-ups
