@@ -137,7 +137,8 @@ DataFusion returns rows in no fixed order without a `sort`, and parallel float a
 change the last digits. The test driver runs with `target_partitions = 1`, and `order` defaults to
 `any` unless every query's output order is defined (its last `sort` or `top` is followed only by
 order-preserving operators, LANGUAGE.md §3.4). See
-[TESTING.md](TESTING.md#header-keys). *(Design review, 2026-11-20.)*
+[TESTING.md](TESTING.md#header-keys). *(Design review, 2026-11-20; amended by D-094: one partition
+is for golden tests and the in-memory engine only; native engines use every core.)*
 
 ### D-018 — Diagnostic codes are reserved per task before use
 Parallel tasks used to pick the "next free" code and collide. Each task file lists the code block it
@@ -1086,7 +1087,9 @@ with its own streaming JSON/NDJSON `FileFormat` and `FileSource` (`json.rs`):
 - **Files read whole.** `DataScriptJsonSource::supports_repartitioning` returns `false` so
   DataFusion never splits large uncompressed files into byte ranges: JSON arrays cannot start
   mid-file, and NDJSON needs 1-based line numbers from byte 0 for structured `JsonReadError`
-  diagnostics (M2-34, M2-12). Parallelism across the files of a glob is unaffected.
+  diagnostics (M2-34, M2-12). Parallelism across the files of a glob is unaffected. *(Amended by
+  D-094: uncompressed NDJSON files are split into byte ranges, with exact line numbers computed on
+  error. Glob parallelism was in fact off, because the CLI ran with one partition.)*
 *(M2-33, 2026-11-28.)*
 
 ### D-062 — `describe` operator and snake_case summary columns (M2-23)
@@ -2255,6 +2258,50 @@ its edge cases before anyone builds it.)*
 - **Kept** although redundant: `rightouter`, `rightsemi` and `rightanti` (already implemented),
   `order` and `limit` (completion and docs offer only `sort` and `take`), and `union withsource`
   (M2-53).
+
+### D-094 — Queries use every core and keep file order; NDJSON files split (JSON performance review)
+**Accepted.** A benchmark against DuckDB 2.0.1 on 10M-row JSON files
+([spikes/json-bench](../spikes/json-bench/README.md)) found DataScript 5–9× slower on NDJSON and
+2–3× slower on JSON arrays. Most of that came from running every query on one core.
+*(Maintainer, 2026-12-13.)*
+
+- **Every core by default.** `DataFusionConfig::default()` set `target_partitions = 1`, and every
+  CLI command (`ds run`, `ds ui`, the REPL, `ds lsp`) used that default. D-017 meant one partition for golden
+  tests only. Native engines now default to the number of available cores, with a `--threads <N>`
+  option to change it. Golden tests and the in-memory (WASM) engine keep one partition. D-017 is
+  narrowed to tests. D-061's claim that "parallelism across the files of a glob is unaffected"
+  was not true under the old default.
+- **Source order is file order.** The rows of a source come in file order, and a glob's files in
+  sorted path order. Operators that LANGUAGE.md §3.4 says preserve order (`where`, `project*`,
+  `extend`, `take`, `render`) and `output` keep it, also when the source is read in parallel. So
+  `from f | take 5` shows the first five rows of `f`, and `from f | extend … | output 'g.csv'`
+  writes rows in the order they were read. `summarize`, `distinct`, `join` and `union` still give
+  no order.
+  - This departs from KQL, where `take` promises no particular rows. DuckDB does the same through
+    `preserve_insertion_order`, which is on by default. Without it, a parallel glob preview
+    returned rows from the third file in 1 of 3 runs.
+  - DataFusion has no equivalent switch. Each scan partition carries its position (file index,
+    then byte offset), and partitions are merged back in that order, while parsing and filtering
+    stay parallel.
+  - No option turns this off until a measurement shows the merge costs more than about 10%.
+- **Float aggregates may differ in the last digits between runs**, because partial sums merge in
+  a different order. Golden tests stay deterministic (D-017).
+- **Uncompressed NDJSON files are split into byte ranges** (amends D-061 "Files read whole"). A
+  range that starts mid-file skips to the first newline after its start, then reads every record
+  that begins before its end. Error line numbers stay exact: on an error, the reader adds the
+  newlines before the range's start, counted only then. DuckDB also does this.
+  JSON arrays and compressed files are still read whole: DuckDB does not split arrays either.
+- **Every column is still type-checked whatever the query reads** (D-061 kept). DuckDB checks only
+  the columns a query reads. Both engines must parse every record to find syntax errors, so
+  skipping checks would save little time. It would also let a query fail on an unchanged file once
+  someone adds a column to it. If type errors past the inference sample become a common
+  complaint, raise the default `infer_rows` rather than skip checks.
+- **Per-core work** (M2-72, M2-73): DuckDB is 1.8× faster per core on NDJSON group-by. JSON arrays
+  spend half their read time finding element boundaries. These are reader optimisations with no
+  language change.
+
+Tasks: M2-70 (every core, file order), M2-71 (split NDJSON), M2-72 (one-pass array scanner) and
+M2-73 (faster record parser).
 
 ## Proposed (open questions)
 

@@ -147,6 +147,10 @@ Two shared files are touched by many tasks:
 | [M2-67](M2-67-datafusion-udf-udaf-and-runtime-fixes.md) | DataFusion UDF/UDAF bug fixes and runtime execution test gaps | M2-29 | todo |
 | [M2-68](M2-68-engine-sources-sandbox-and-printer-tests.md) | Engine, DataFusion sources, sandbox, and printer test gaps | M2-29, M4-19 | todo |
 | [M2-69](M2-69-cli-repl-pty-and-edge-tests.md) | CLI and interactive TTY REPL test gaps | M2-31 | todo |
+| [M2-70](M2-70-parallel-by-default-file-order.md) | Use every core by default and keep file order (D-094) | M2-33 | todo |
+| [M2-71](M2-71-split-ndjson-files.md) | Read one large NDJSON file on several cores (D-094) | M2-70, M2-34 | todo |
+| [M2-72](M2-72-json-array-one-pass-scanner.md) | Find JSON array elements in one pass, without copying (D-094) | M2-33 | todo |
+| [M2-73](M2-73-faster-json-record-parser.md) | Faster JSON record parser (D-094) | M2-72 | todo |
 
 ## M3 — Editor experience
 
@@ -303,6 +307,10 @@ run in parallel with M2-01, M2-02, M2-03, M2-04, M2-05, M2-06, M2-07, M2-09, M2-
 M2-49, M2-52, M2-53, M2-54 or each other. M2-09 (the `name: type` list) also edits the parser, so
 do not run it alongside those tasks either. M7-03 and M7-04 both
 need M7-05 (in-memory host tables) first; once M7-04 is unblocked, the two can run in parallel.
+
+M2-70…M2-73 come from the JSON performance review (D-094). M2-34, M2-71, M2-72 and M2-73 all
+edit `crates/datascript-datafusion/src/json.rs`, so run them one at a time. M2-70 edits the engine
+config, the CLI and the scan plan, not the JSON reader, so it can run alongside M2-72.
 
 Within M2, M2-19 edits `list()` in `datascript-syntax` (`grammar.rs`) and should not run in parallel
 with M2-01, M2-03, M2-04 or M2-05 (prefer landing M2-19 first).
