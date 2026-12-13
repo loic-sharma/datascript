@@ -50,10 +50,16 @@ impl Parse {
 /// assert!(matches!(ops[..], [Operator::Where(_), Operator::Take(_)]));
 /// ```
 pub fn parse(text: &str, file: FileId) -> Parse {
+    parse_with_step_count(text, file).0
+}
+
+/// Parses `text` and returns the parse result alongside a deterministic parser step count.
+#[doc(hidden)]
+pub fn parse_with_step_count(text: &str, file: FileId) -> (Parse, usize) {
     let lexed = lex(text, file);
-    let (green, parse_errors) = parser::parse_tokens(text, &lexed.tokens, file);
+    let (green, parse_errors, steps) = parser::parse_tokens_with_steps(text, &lexed.tokens, file);
     let mut errors = lexed.diagnostics;
     errors.extend(parse_errors);
     errors.sort_by_key(|d| d.primary.as_ref().map(|l| (l.span.start, l.span.end)));
-    Parse { green, errors }
+    (Parse { green, errors }, steps)
 }

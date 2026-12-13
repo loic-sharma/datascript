@@ -1,0 +1,14 @@
+# Zero-column tables (`project-away *`) running `count` and `getschema` (M2-66).
+mode: run
+---- query
+from '../../../data/orders.csv' | project-away * | count;
+from '../../../data/orders.csv' | project-away * | getschema
+---- expected
+count
+long
+-----
+   50
+
+column_name | column_ordinal | data_type
+string      | long           | string
+------------+----------------+----------

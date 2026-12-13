@@ -1,0 +1,88 @@
+# Malformed multi-dot, dot-only, and trailing-dot `timespan(...)` literals are DS0003 (M2-66).
+mode: syntax
+---- query
+from t | extend a = timespan(1.2.3s), b = timespan(..s), c = timespan(1.s), d = timespan(-1.2.3m)
+---- expected
+PROGRAM@0..98
+  PIPELINE@0..97
+    IDENT@0..4 "from"
+    WHITESPACE@4..5 " "
+    NAME_REF@5..6
+      IDENT@5..6 "t"
+    WHITESPACE@6..7 " "
+    PIPE@7..8 "|"
+    WHITESPACE@8..9 " "
+    EXTEND_OP@9..97
+      IDENT@9..15 "extend"
+      WHITESPACE@15..16 " "
+      NAMED_EXPR@16..36
+        NAME@16..17
+          IDENT@16..17 "a"
+        WHITESPACE@17..18 " "
+        EQ@18..19 "="
+        WHITESPACE@19..20 " "
+        LITERAL@20..36
+          TIMESPAN@20..36 "timespan(1.2.3s)"
+      COMMA@36..37 ","
+      WHITESPACE@37..38 " "
+      NAMED_EXPR@38..55
+        NAME@38..39
+          IDENT@38..39 "b"
+        WHITESPACE@39..40 " "
+        EQ@40..41 "="
+        WHITESPACE@41..42 " "
+        LITERAL@42..55
+          TIMESPAN@42..55 "timespan(..s)"
+      COMMA@55..56 ","
+      WHITESPACE@56..57 " "
+      NAMED_EXPR@57..74
+        NAME@57..58
+          IDENT@57..58 "c"
+        WHITESPACE@58..59 " "
+        EQ@59..60 "="
+        WHITESPACE@60..61 " "
+        LITERAL@61..74
+          TIMESPAN@61..74 "timespan(1.s)"
+      COMMA@74..75 ","
+      WHITESPACE@75..76 " "
+      NAMED_EXPR@76..97
+        NAME@76..77
+          IDENT@76..77 "d"
+        WHITESPACE@77..78 " "
+        EQ@78..79 "="
+        WHITESPACE@79..80 " "
+        LITERAL@80..97
+          TIMESPAN@80..97 "timespan(-1.2.3m)"
+  WHITESPACE@97..98 "\n"
+
+error[DS0003]: invalid timespan `1.2.3s`
+  --> query:1:30
+  |
+1 | from t | extend a = timespan(1.2.3s), b = timespan(..s), c = timespan(1.s), d = timespan(-1.2.3m)
+  |                              ^^^^^ a timespan number has at most one decimal point
+  |
+  = help: write a timespan like `timespan(1.02:03:04)` (days.hours:minutes:seconds) or `90m`
+
+error[DS0003]: invalid timespan `..s`
+  --> query:1:52
+  |
+1 | from t | extend a = timespan(1.2.3s), b = timespan(..s), c = timespan(1.s), d = timespan(-1.2.3m)
+  |                                                    ^^^ not a timespan
+  |
+  = help: write a timespan like `timespan(1.02:03:04)` (days.hours:minutes:seconds) or `90m`
+
+error[DS0003]: invalid timespan `1.s`
+  --> query:1:72
+  |
+1 | from t | extend a = timespan(1.2.3s), b = timespan(..s), c = timespan(1.s), d = timespan(-1.2.3m)
+  |                                                                        ^ expected digits after `.`
+  |
+  = help: add a fractional digit or remove the `.`: e.g. `1.5s` or `1s`
+
+error[DS0003]: invalid timespan `1.2.3m`
+  --> query:1:91
+  |
+1 | from t | extend a = timespan(1.2.3s), b = timespan(..s), c = timespan(1.s), d = timespan(-1.2.3m)
+  |                                                                                           ^^^^^ a timespan number has at most one decimal point
+  |
+  = help: write a timespan like `timespan(1.02:03:04)` (days.hours:minutes:seconds) or `90m`

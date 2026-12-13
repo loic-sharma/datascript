@@ -39,7 +39,7 @@ pub fn bless_with_renders(
     let shared = case.expected.iter().find(|s| s.engine.is_none());
 
     // The shared section: keep it if it matches the first engine, else replace it.
-    let (_, first_output) = outputs.first()?;
+    let (first_engine, first_output) = outputs.first()?;
     let new_shared: Option<&str> = match shared {
         Some(s) if same(&s.body, first_output) => None,
         _ => Some(first_output.as_str()),
@@ -57,6 +57,15 @@ pub fn bless_with_renders(
         Write(&'a str),
     }
     let mut engine_actions: Vec<(&str, Action<'_>)> = Vec::new();
+    // The shared `---- expected` section always carries the first engine's output, so any
+    // explicit `---- expected[<first>]` section is redundant and would otherwise stay stale.
+    if case
+        .expected
+        .iter()
+        .any(|s| s.engine.as_deref() == Some(first_engine.as_str()))
+    {
+        engine_actions.push((first_engine.as_str(), Action::Remove));
+    }
     for (engine, output) in &outputs[1..] {
         let existing = case
             .expected

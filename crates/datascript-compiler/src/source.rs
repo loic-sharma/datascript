@@ -267,7 +267,8 @@ pub enum SourceError {
     /// A glob that matched no file (`DS3004`).
     NoMatches,
     /// A glob that is not a valid pattern, such as an unclosed `[` (`DS3009`). `reason` is
-    /// the pattern parser's message; `position` is the byte offset in the pattern it points at.
+    /// the pattern parser's message; `position` is the 0-based character index in the pattern it
+    /// points at (matching `glob::PatternError::pos`).
     BadPattern { reason: String, position: usize },
     /// Two files of a glob have a column whose types cannot be widened to one (`DS3005`,
     /// LANGUAGE.md §3.1).

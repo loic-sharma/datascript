@@ -1,0 +1,15 @@
+# Post-aggregate expressions in `summarize` extract aggregate calls through `DynamicField`,
+# `Between`, and `Unary` (M2-66).
+mode: explain
+schema: t(g: long, x: long, d: dynamic)
+---- query
+from t
+| summarize
+    k = take_any(d).k,
+    in_range = sum(x) between (1 .. 10),
+    neg = -sum(x)
+  by g
+---- expected
+Project: g, k = k_1.k, in_range = in_range_1 between (1 .. 10), neg = -neg_1
+  Aggregate: k_1 = take_any(d), in_range_1 = sum(x), neg_1 = sum(x) by g
+    Scan: table `t` (g: long, x: long, d: dynamic)

@@ -1,0 +1,13 @@
+---
+source: crates/datascript-diagnostics/tests/render.rs
+expression: "terminal(&secondary_only, &sources)"
+---
+error[DS2003]: mismatched definitions
+  ┌─ a.ds:1:9
+  │
+1 │ let x = 1;
+  │         - number here
+  ┌─ b.ds:1:9
+  │
+1 │ let y = 'hi';
+  │         ---- string here

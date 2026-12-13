@@ -1,0 +1,11 @@
+---
+source: crates/datascript-diagnostics/tests/render.rs
+expression: "info_color.replace('\\x1b', \"<ESC>\")"
+---
+<ESC>[1;36minfo[DS1007]<ESC>[0m<ESC>[1m: `join` renamed column `z` to `z1`<ESC>[0m
+  <ESC>[1;34m┌─<ESC>[0m overlap.ds:1:17
+  <ESC>[1;34m│<ESC>[0m
+<ESC>[1;34m1 │<ESC>[0m from t | extend z = a + b
+  <ESC>[1;34m│<ESC>[0m                 <ESC>[1;36m^<ESC>[0m <ESC>[1;36mrenamed here<ESC>[0m
+  <ESC>[1;34m│<ESC>[0m
+  <ESC>[1;34m= <ESC>[0m<ESC>[1mnote<ESC>[0m: columns named in `on` are not renamed

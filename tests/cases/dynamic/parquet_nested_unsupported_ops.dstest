@@ -1,0 +1,65 @@
+# Unsupported Arrow columns (`arrow_only`) emit DS2008 in `join`, `union`, and `distinct *` (M2-66).
+mode: check
+---- query
+from '../../data/parquet_nested_unsupported.parquet'
+| join '../../data/parquet_nested_unsupported.parquet' on fixed;
+from '../../data/parquet_nested_unsupported.parquet'
+| union (from '../../data/orders.csv' | project id = 1, fixed = 1, with_bin = 1);
+from '../../data/parquet_nested_unsupported.parquet'
+| union (from '../../data/orders.csv' | project id = 1);
+from '../../data/parquet_nested_unsupported.parquet'
+| distinct *
+---- expected
+error[DS2008]: column `fixed` has a type DataScript cannot use yet
+  --> query:2:59
+  |
+2 | | join '../../data/parquet_nested_unsupported.parquet' on fixed;
+  |                                                           ^^^^^ this column is `FixedSizeList(2 x Int64)` in Arrow
+  |
+  = help: it can only be projected as it is: `project fixed`, `project-away fixed`
+  = note: column `fixed` was read from ../../data/parquet_nested_unsupported.parquet
+
+error[DS2008]: column `fixed` has a type DataScript cannot use yet
+  --> query:4:9
+  |
+4 | | union (from '../../data/orders.csv' | project id = 1, fixed = 1, with_bin = 1);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot combine `FixedSizeList(2 x Int64)` and `long` in `union`
+  |
+  = help: remove `fixed` before the `union` with `project-away fixed`
+  = note: column `fixed` was read from ../../data/parquet_nested_unsupported.parquet
+
+error[DS2008]: column `with_bin` has a type DataScript cannot use yet
+  --> query:4:9
+  |
+4 | | union (from '../../data/orders.csv' | project id = 1, fixed = 1, with_bin = 1);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ cannot combine `Struct("raw": Binary)` and `long` in `union`
+  |
+  = help: remove `with_bin` before the `union` with `project-away with_bin`
+  = note: column `with_bin` was read from ../../data/parquet_nested_unsupported.parquet
+
+error[DS2008]: column `fixed` has a type DataScript cannot use yet
+  --> query:6:9
+  |
+6 | | union (from '../../data/orders.csv' | project id = 1);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `union` cannot fill missing values of `FixedSizeList(2 x Int64)`
+  |
+  = help: remove `fixed` before the `union` with `project-away fixed`
+  = note: column `fixed` was read from ../../data/parquet_nested_unsupported.parquet
+
+error[DS2008]: column `with_bin` has a type DataScript cannot use yet
+  --> query:6:9
+  |
+6 | | union (from '../../data/orders.csv' | project id = 1);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `union` cannot fill missing values of `Struct("raw": Binary)`
+  |
+  = help: remove `with_bin` before the `union` with `project-away with_bin`
+  = note: column `with_bin` was read from ../../data/parquet_nested_unsupported.parquet
+
+error[DS2008]: cannot use `distinct *` when the table has columns DataScript cannot use yet
+  --> query:8:12
+  |
+8 | | distinct *
+  |            ^ includes columns with unsupported Arrow types
+  |
+  = help: remove them first with `project-away fixed, with_bin`, or list the columns to deduplicate after `distinct`
+  = note: unsupported columns: `fixed` (`FixedSizeList(2 x Int64)`), `with_bin` (`Struct("raw": Binary)`)

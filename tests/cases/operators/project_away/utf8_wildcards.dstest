@@ -1,0 +1,24 @@
+# `project-away` wildcard matching on multi-byte UTF-8 column names (M2-66).
+mode: check
+show: schema
+schema: 'utf8.csv'(['café']: string, ['価格']: long, ['a日本語']: string, ok: long)
+---- query
+from 'utf8.csv' | project-away *x;
+from 'utf8.csv' | project-away a*z;
+from 'utf8.csv' | project-away caf*, a*
+---- expected
+query 1 columns:
+  café: string
+  価格: long
+  a日本語: string
+  ok: long
+
+query 2 columns:
+  café: string
+  価格: long
+  a日本語: string
+  ok: long
+
+query 3 columns:
+  価格: long
+  ok: long

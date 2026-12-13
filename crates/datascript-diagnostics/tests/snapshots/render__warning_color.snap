@@ -1,0 +1,11 @@
+---
+source: crates/datascript-diagnostics/tests/render.rs
+expression: "warn_color.replace('\\x1b', \"<ESC>\")"
+---
+<ESC>[1;33mwarning[DS2103]<ESC>[0m<ESC>[1m: `sort` key without `asc` or `desc`<ESC>[0m
+  <ESC>[1;34m┌─<ESC>[0m overlap.ds:1:17
+  <ESC>[1;34m│<ESC>[0m
+<ESC>[1;34m1 │<ESC>[0m from t | extend z = a + b
+  <ESC>[1;34m│<ESC>[0m                 <ESC>[1;33m^<ESC>[0m <ESC>[1;33msorted ascending<ESC>[0m
+  <ESC>[1;34m│<ESC>[0m
+  <ESC>[1;34m= <ESC>[0m<ESC>[1mhelp<ESC>[0m: write `z asc`

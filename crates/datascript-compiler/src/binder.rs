@@ -743,29 +743,8 @@ impl<'a> Binder<'a> {
         if let Cols::Known(columns) = cx.cols
             && let Some(column) = columns.iter().find(|c| c.name == name)
         {
-            if let Some(arrow) = &column.arrow_only {
-                let label = match &arrow.extension {
-                    Some(ext) => format!(
-                        "this column is `{}` (extension type `{ext}`) in Arrow",
-                        arrow.data_type
-                    ),
-                    None => format!("this column is `{}` in Arrow", arrow.data_type),
-                };
-                let mut d = Diagnostic::error(
-                    DS2008,
-                    format!("column `{name}` has a type DataScript cannot use yet"),
-                )
-                .primary(span, label)
-                .help(format!(
-                    "it can only be projected as it is: `project {name}`, `project-away {name}`"
-                ));
-                if let Some(source) = &column.read_from {
-                    d = d.note(format!("column `{name}` was read from {source}"));
-                }
-                if arrow.extension.as_deref() == Some("arrow.uuid") {
-                    d = d.note("GUID columns become `guid` values in M2");
-                }
-                self.diagnostics.push(d);
+            if column.arrow_only.is_some() {
+                self.unsupported_arrow_column(span, column);
                 return Expr::error(span);
             }
             if column.ty.is_error() {
@@ -871,6 +850,37 @@ impl<'a> Binder<'a> {
             );
         }
         Expr::error(span)
+    }
+
+    /// `DS2008`: column has an Arrow type with no DataScript equivalent.
+    pub(super) fn unsupported_arrow_column(&mut self, span: Span, column: &Column) {
+        let Some(arrow) = &column.arrow_only else {
+            return;
+        };
+        let name = &column.name;
+        let label = match &arrow.extension {
+            Some(ext) => format!(
+                "this column is `{}` (extension type `{ext}`) in Arrow",
+                arrow.data_type
+            ),
+            None => format!("this column is `{}` in Arrow", arrow.data_type),
+        };
+        let shown = display_name(name);
+        let mut d = Diagnostic::error(
+            DS2008,
+            format!("column `{name}` has a type DataScript cannot use yet"),
+        )
+        .primary(span, label)
+        .help(format!(
+            "it can only be projected as it is: `project {shown}`, `project-away {shown}`"
+        ));
+        if let Some(source) = &column.read_from {
+            d = d.note(format!("column `{name}` was read from {source}"));
+        }
+        if arrow.extension.as_deref() == Some("arrow.uuid") {
+            d = d.note("GUID columns become `guid` values in M2");
+        }
+        self.diagnostics.push(d);
     }
 
     /// `DS2231`: `dynamic` value used in `sort by`, `top`, `summarize by`, `distinct`, or `join on`.
@@ -1572,6 +1582,7 @@ impl<'a> Binder<'a> {
             BinaryOp::Eq
         };
         let mut ty = expr.ty;
+        let mut first_typed: Option<&Expr> = (!expr.ty.is_null()).then_some(&expr);
         for item in &items {
             if let Err(error) = operators::binary(op, expr.ty, item.ty) {
                 let mut d = error.diagnostic(self.operand(expr.span), self.operand(item.span));
@@ -1579,7 +1590,30 @@ impl<'a> Binder<'a> {
                 self.diagnostics.push(d);
                 return Expr::error(span);
             }
-            ty = ty.common(item.ty).unwrap_or(Type::Error);
+            match ty.common(item.ty) {
+                Some(common) => {
+                    if !item.ty.is_null()
+                        && !item.ty.is_error()
+                        && (first_typed.is_none() || common != ty)
+                    {
+                        first_typed = Some(item);
+                    }
+                    ty = common;
+                }
+                None => {
+                    let prev = first_typed.unwrap_or(item);
+                    let mut d = Diagnostic::error(
+                        datascript_diagnostics::codes::DS2003,
+                        format!("cannot mix `{ty}` and `{}` in an `in` list", item.ty),
+                    )
+                    .primary(item.span, format!("this is `{}`", item.ty))
+                    .secondary(prev.span, format!("earlier item is `{ty}`"));
+                    self.annotate(&mut d, prev, cx);
+                    self.annotate(&mut d, item, cx);
+                    self.diagnostics.push(d);
+                    return Expr::error(span);
+                }
+            }
         }
         if ty.is_error() || expr.ty.is_error() || items.iter().any(|i| i.ty.is_error()) {
             return Expr {
@@ -1620,11 +1654,21 @@ impl<'a> Binder<'a> {
                 return Expr::error(span);
             }
         }
-        let ty = expr
-            .ty
-            .common(low.ty)
-            .and_then(|t| t.common(high.ty))
-            .unwrap_or(Type::Error);
+        let Some(ty) = expr.ty.common(low.ty).and_then(|t| t.common(high.ty)) else {
+            let mut d = Diagnostic::error(
+                datascript_diagnostics::codes::DS2003,
+                format!(
+                    "`between` bounds must have compatible types, found `{}` and `{}`",
+                    low.ty, high.ty
+                ),
+            )
+            .primary(high.span, format!("this is `{}`", high.ty))
+            .secondary(low.span, format!("lower bound is `{}`", low.ty));
+            self.annotate(&mut d, &low, cx);
+            self.annotate(&mut d, &high, cx);
+            self.diagnostics.push(d);
+            return Expr::error(span);
+        };
         if ty.is_error() {
             return Expr {
                 kind: ExprKind::Error,

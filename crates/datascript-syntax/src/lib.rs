@@ -18,7 +18,7 @@ mod syntax_kind;
 mod syntax_tree;
 
 pub use lexer::{Lexed, Token, lex};
-pub use parse::{Parse, parse};
+pub use parse::{Parse, parse, parse_with_step_count};
 pub use syntax_kind::SyntaxKind;
 pub use syntax_tree::{DataScriptLanguage, SyntaxNode, SyntaxToken, debug_tree};
 

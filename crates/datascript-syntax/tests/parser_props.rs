@@ -1,10 +1,69 @@
 //! Property tests: the parser never panics, its tree reproduces the input exactly, and the typed
 //! AST can be walked on any tree.
 
-use datascript_diagnostics::FileId;
+use datascript_diagnostics::{Applicability, Diagnostic, FileId, Span, TextEdit};
 use datascript_syntax::ast::{Arg, AstNode, Expr, Operator, Pipeline, Program, Stmt};
-use datascript_syntax::{SyntaxKind, parse};
+use datascript_syntax::{SyntaxKind, parse, parse_with_step_count};
 use proptest::prelude::*;
+
+fn assert_valid_span(span: Span, text: &str) -> Result<(), TestCaseError> {
+    prop_assert!(span.start <= span.end, "reversed span {span:?} in {text:?}");
+    prop_assert!(
+        span.end as usize <= text.len(),
+        "span {span:?} past EOF ({}) in {text:?}",
+        text.len()
+    );
+    prop_assert!(
+        text.is_char_boundary(span.start as usize),
+        "span start {} not on char boundary in {text:?}",
+        span.start
+    );
+    prop_assert!(
+        text.is_char_boundary(span.end as usize),
+        "span end {} not on char boundary in {text:?}",
+        span.end
+    );
+    Ok(())
+}
+
+/// Applies non-overlapping machine-applicable suggestions in one pass (mirroring
+/// `datascript_tests::apply_suggestions`) to verify no fuzzed fix ever panics.
+fn apply_suggestions_local(text: &str, diagnostics: &[Diagnostic]) -> String {
+    let mut chosen: Vec<&TextEdit> = Vec::new();
+    for d in diagnostics {
+        for help in &d.help {
+            let Some(s) = &help.suggestion else {
+                continue;
+            };
+            if s.applicability != Applicability::MachineApplicable || s.edits.is_empty() {
+                continue;
+            }
+            let overlaps = s.edits.iter().any(|edit| {
+                chosen.iter().any(|kept| {
+                    if edit.span.is_empty() && kept.span.is_empty() {
+                        edit.span.start == kept.span.start
+                    } else {
+                        edit.span.start < kept.span.end && kept.span.start < edit.span.end
+                    }
+                })
+            });
+            if !overlaps {
+                chosen.extend(s.edits.iter());
+            }
+        }
+    }
+    chosen.sort_by(|a, b| {
+        b.span
+            .start
+            .cmp(&a.span.start)
+            .then_with(|| a.span.is_empty().cmp(&b.span.is_empty()))
+    });
+    let mut out = text.to_string();
+    for edit in chosen {
+        out.replace_range(edit.span.range(), &edit.replacement);
+    }
+    out
+}
 
 fn check(text: &str) -> Result<(), TestCaseError> {
     let parse = parse(text, FileId(0));
@@ -21,11 +80,19 @@ fn check(text: &str) -> Result<(), TestCaseError> {
     }
     for d in &parse.errors {
         let primary = d.primary.as_ref().expect("parse errors have a span");
-        prop_assert!(primary.span.start <= primary.span.end);
-        prop_assert!(primary.span.end as usize <= text.len());
-        prop_assert!(text.is_char_boundary(primary.span.start as usize));
-        prop_assert!(text.is_char_boundary(primary.span.end as usize));
+        assert_valid_span(primary.span, text)?;
+        for secondary in &d.secondary {
+            assert_valid_span(secondary.span, text)?;
+        }
+        for help in &d.help {
+            if let Some(suggestion) = &help.suggestion {
+                for edit in &suggestion.edits {
+                    assert_valid_span(edit.span, text)?;
+                }
+            }
+        }
     }
+    let _ = apply_suggestions_local(text, &parse.errors);
     walk_program(&parse.program());
     let _ = parse.debug_tree();
     Ok(())
@@ -236,6 +303,7 @@ fn fragment() -> impl Strategy<Value = String> {
         Just("..".to_string()),
         Just("\n".to_string()),
         Just(" ".to_string()),
+        Just("from".to_string()),
         Just("let".to_string()),
         Just("not".to_string()),
         Just("and".to_string()),
@@ -475,6 +543,38 @@ fn dynamic_nesting_limit_gives_ds0100() {
         "{:?}",
         p.errors
     );
+}
+
+/// Deterministic linear-time guard using the parser's step counter so superlinear regressions
+/// fail in normal `cargo test` runs regardless of CPU speed or debug build noise.
+#[test]
+fn long_input_parses_in_linear_steps() {
+    type Make = Box<dyn Fn(usize) -> String>;
+    let cases: Vec<(&str, Make)> = vec![
+        (
+            "a+a+…",
+            Box::new(|n| format!("from t | where a{}", "+a".repeat(n - 1))),
+        ),
+        (
+            "a + a + …",
+            Box::new(|n| format!("from t | where a{}", " + a".repeat(n - 1))),
+        ),
+        (
+            "a.b.b…",
+            Box::new(|n| format!("from t | where a{}", ".b".repeat(n - 1))),
+        ),
+        ("&& lines", Box::new(|n| foreign_operator_lines(n * 2 / 5))),
+    ];
+    for (name, make) in cases {
+        let (_, small_steps) = parse_with_step_count(&make(2_000), FileId(0));
+        let (_, large_steps) = parse_with_step_count(&make(8_000), FileId(0));
+        let ratio = large_steps as f64 / small_steps.max(1) as f64;
+        // 4x input should take ~4x steps (quadratic would be ~16x).
+        assert!(
+            ratio < 5.0,
+            "{name} looks superlinear: 2k={small_steps}, 8k={large_steps}, ratio={ratio:.2}"
+        );
+    }
 }
 
 /// Parsing time grows linearly with the input. Timing is noisy in debug builds and under load,

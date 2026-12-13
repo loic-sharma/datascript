@@ -1,0 +1,40 @@
+# Untyped `null` on LHS of `in` / `between` with mixed-type RHS emits DS2003 (never DS9001) (M2-66).
+mode: check
+schema: t(x: long)
+---- query
+from t | where null in (1, 'a');
+from t | where null !in (1, 'a');
+from t | where null between (1 .. 'a');
+from t | where null !between (1 .. 'a')
+---- expected
+error[DS2003]: cannot mix `long` and `string` in an `in` list
+  --> query:1:28
+  |
+1 | from t | where null in (1, 'a');
+  |                         -  ^^^ this is `string`
+  |                         |
+  |                         earlier item is `long`
+
+error[DS2003]: cannot mix `long` and `string` in an `in` list
+  --> query:2:29
+  |
+2 | from t | where null !in (1, 'a');
+  |                          -  ^^^ this is `string`
+  |                          |
+  |                          earlier item is `long`
+
+error[DS2003]: `between` bounds must have compatible types, found `long` and `string`
+  --> query:3:35
+  |
+3 | from t | where null between (1 .. 'a');
+  |                              -    ^^^ this is `string`
+  |                              |
+  |                              lower bound is `long`
+
+error[DS2003]: `between` bounds must have compatible types, found `long` and `string`
+  --> query:4:36
+  |
+4 | from t | where null !between (1 .. 'a')
+  |                               -    ^^^ this is `string`
+  |                               |
+  |                               lower bound is `long`

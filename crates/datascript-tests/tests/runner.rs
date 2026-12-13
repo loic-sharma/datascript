@@ -265,3 +265,110 @@ fn bless_rewrites_expected_and_is_idempotent() {
     assert_eq!(fs::read_to_string(&case).unwrap(), blessed);
     run(&case, &root, false).unwrap();
 }
+
+#[test]
+fn multi_engine_shared_per_engine_failure_labels_and_bless_splitting() {
+    struct StaticDriver {
+        name: &'static str,
+        prefix: &'static str,
+    }
+    impl Driver for StaticDriver {
+        fn engine(&self) -> &str {
+            self.name
+        }
+        fn supports(&self, mode: Mode) -> bool {
+            mode == Mode::Check
+        }
+        fn check(&self, input: &CaseInput<'_>) -> DriverResult {
+            Ok(format!("{}{}", self.prefix, input.query))
+        }
+    }
+
+    let same_drivers = Drivers::new(DriverConfig::default())
+        .with(StaticDriver {
+            name: "alpha",
+            prefix: "ok: ",
+        })
+        .with(StaticDriver {
+            name: "beta",
+            prefix: "ok: ",
+        });
+    let diff_drivers = Drivers::new(DriverConfig::default())
+        .with(StaticDriver {
+            name: "alpha",
+            prefix: "alpha: ",
+        })
+        .with(StaticDriver {
+            name: "beta",
+            prefix: "beta: ",
+        });
+
+    let root = scratch("multi_engine");
+
+    // 1. Shared `---- expected` passes when both engines agree.
+    let shared = root.join("shared.dstest");
+    fs::write(
+        &shared,
+        "mode: check\nengine: alpha, beta\n---- query\nq\n---- expected\nok: q\n",
+    )
+    .unwrap();
+    let prepared = prepare(shared.clone(), &root, &same_drivers, false);
+    assert!(!prepared.ignored);
+    (prepared.run)().unwrap();
+
+    // 2. Per-engine `---- expected[<engine>]` passes when engines legitimately differ.
+    let per_engine = root.join("per_engine.dstest");
+    fs::write(
+        &per_engine,
+        "mode: check\nengine: alpha, beta\n---- query\nq\n---- expected[alpha]\nalpha: q\n---- expected[beta]\nbeta: q\n",
+    )
+    .unwrap();
+    let prepared = prepare(per_engine.clone(), &root, &diff_drivers, false);
+    (prepared.run)().unwrap();
+
+    // 3. Mismatches include `[engine]` failure labels for each failing engine.
+    let mismatch = root.join("mismatch.dstest");
+    fs::write(
+        &mismatch,
+        "mode: check\nengine: alpha, beta\n---- query\nq\n---- expected\nalpha: q\n",
+    )
+    .unwrap();
+    let err = (prepare(mismatch.clone(), &root, &diff_drivers, false).run)().unwrap_err();
+    assert!(
+        err.contains("mismatch.dstest:5 [beta]: output does not match"),
+        "expected `[beta]` failure label, got:\n{err}"
+    );
+    assert!(
+        !err.contains("[alpha]"),
+        "passing engine should not be reported as failed:\n{err}"
+    );
+
+    // 4. Multi-engine bless keeps the first engine as default `---- expected` and splits out
+    //    `---- expected[beta]` when outputs differ, and collapses back to a single `---- expected`
+    //    when they match.
+    let bless_diff = root.join("bless_diff.dstest");
+    fs::write(
+        &bless_diff,
+        "mode: check\nengine: alpha, beta\n---- query\nq\n",
+    )
+    .unwrap();
+    (prepare(bless_diff.clone(), &root, &diff_drivers, true).run)().unwrap();
+    assert_eq!(
+        fs::read_to_string(&bless_diff).unwrap(),
+        "mode: check\nengine: alpha, beta\n---- query\nq\n---- expected\nalpha: q\n---- expected[beta]\nbeta: q\n"
+    );
+    (prepare(bless_diff.clone(), &root, &diff_drivers, false).run)().unwrap();
+
+    let bless_same = root.join("bless_same.dstest");
+    fs::write(
+        &bless_same,
+        "mode: check\nengine: alpha, beta\n---- query\nq\n---- expected[alpha]\nold1\n---- expected[beta]\nold2\n",
+    )
+    .unwrap();
+    (prepare(bless_same.clone(), &root, &same_drivers, true).run)().unwrap();
+    assert_eq!(
+        fs::read_to_string(&bless_same).unwrap(),
+        "mode: check\nengine: alpha, beta\n---- query\nq\n---- expected\nok: q\n"
+    );
+    (prepare(bless_same, &root, &same_drivers, false).run)().unwrap();
+}

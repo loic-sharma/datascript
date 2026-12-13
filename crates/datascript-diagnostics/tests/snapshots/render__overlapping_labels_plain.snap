@@ -1,0 +1,11 @@
+---
+source: crates/datascript-diagnostics/tests/render.rs
+expression: "plain(&overlap_d, &sources)"
+---
+error[DS2003]: cannot add these values
+  --> overlap.ds:1:21
+  |
+1 | from t | extend z = a + b
+  |                     ^^^^^ whole sum
+  |                     |
+  |                     left operand

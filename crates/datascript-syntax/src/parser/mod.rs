@@ -13,6 +13,8 @@ mod grammar;
 mod sink;
 mod targeted;
 
+use std::cell::Cell;
+
 use datascript_diagnostics::{Diagnostic, FileId, Span, codes};
 use rowan::GreenNode;
 
@@ -22,12 +24,12 @@ use crate::Token;
 pub(crate) use grammar::OPERATORS;
 
 /// Parses `tokens` (the lexer's output for `text`, trivia included) into a green tree, and
-/// returns it with the parse errors.
-pub(crate) fn parse_tokens(
+/// returns it with the parse errors and the number of parser steps taken.
+pub(crate) fn parse_tokens_with_steps(
     text: &str,
     tokens: &[Token],
     file: FileId,
-) -> (GreenNode, Vec<Diagnostic>) {
+) -> (GreenNode, Vec<Diagnostic>, usize) {
     let significant: Vec<Token> = tokens
         .iter()
         .copied()
@@ -49,6 +51,7 @@ pub(crate) fn parse_tokens(
         line_start,
         joined,
         pos: 0,
+        steps: Cell::new(0),
         events: Vec::new(),
         errors: Vec::new(),
         last_error_at: None,
@@ -63,8 +66,9 @@ pub(crate) fn parse_tokens(
         paren_pipeline: None,
     };
     grammar::program(&mut parser);
+    let steps = parser.steps.get();
     let green = sink::build_tree(text, tokens, parser.events);
-    (green, parser.errors)
+    (green, parser.errors, steps)
 }
 
 /// One step of the parse. See [`sink::build_tree`].
@@ -120,6 +124,8 @@ struct Parser<'t> {
     /// Whether a token directly follows the previous significant token, with no trivia between.
     joined: Vec<bool>,
     pos: usize,
+    /// Deterministic count of lookaheads and token bumps (for linear-time tests).
+    steps: Cell<usize>,
     events: Vec<Event>,
     errors: Vec<Diagnostic>,
     /// The token index of the last error, so one bad token gives one error, not a cascade.
@@ -151,7 +157,12 @@ struct Parser<'t> {
 impl Parser<'_> {
     // --- Looking at tokens ---
 
+    fn step(&self) {
+        self.steps.set(self.steps.get().saturating_add(1));
+    }
+
     fn nth(&self, n: usize) -> SyntaxKind {
+        self.step();
         self.tokens.get(self.pos + n).map_or(EOF, |t| t.kind)
     }
 
@@ -235,6 +246,7 @@ impl Parser<'_> {
 
     /// Adds the current token to the tree. Does nothing at EOF.
     fn bump(&mut self) {
+        self.step();
         if self.pos < self.tokens.len() {
             self.events.push(Event::Token);
             self.pos += 1;
