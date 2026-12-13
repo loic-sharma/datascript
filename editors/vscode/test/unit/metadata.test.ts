@@ -121,6 +121,12 @@ describe('static JSON metadata', () => {
       const p = pair as Record<string, unknown>;
       assert.equal(typeof p.open, 'string');
       assert.equal(typeof p.close, 'string');
+      if (p.notIn !== undefined) {
+        assert.ok(
+          Array.isArray(p.notIn) && p.notIn.every((n) => typeof n === 'string'),
+          'notIn must be a string array',
+        );
+      }
     }
 
     assert.ok(Array.isArray(config.surroundingPairs) && config.surroundingPairs.length > 0);

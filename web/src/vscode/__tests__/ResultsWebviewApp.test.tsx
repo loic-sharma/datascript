@@ -677,10 +677,12 @@ describe("ResultsWebviewApp", () => {
     const truncatedBase64 = bytesToBase64(validIpc.slice(0, Math.max(1, Math.floor(validIpc.length / 2))));
     const garbageBase64 = bytesToBase64(Uint8Array.from([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02]));
 
-    for (const [label, arrowIpc] of [
-      ["invalid base64", "!!!not-base64!!!"],
-      ["corrupt bytes", garbageBase64],
-      ["truncated Arrow IPC", truncatedBase64],
+    for (const [label, arrowIpc, rows] of [
+      ["invalid base64", "!!!not-base64!!!", 3],
+      ["corrupt bytes", garbageBase64, 3],
+      ["truncated Arrow IPC", truncatedBase64, 3],
+      ["corrupt bytes on 0-row result", garbageBase64, 0],
+      ["empty Arrow IPC with rows > 0", "", 3],
     ] as const) {
       const converted = arrowRunResultToCellRunOutput(
         `err-${label}`,
@@ -699,7 +701,7 @@ describe("ResultsWebviewApp", () => {
               sourceCount: 1,
               columns: [{ name: "n", type: "long" }],
               arrowIpc,
-              rows: 3,
+              rows,
               truncated: false,
               durationMs: 4,
               diagnostics: [],
@@ -712,6 +714,46 @@ describe("ResultsWebviewApp", () => {
       expect(converted.ok, label).toBe(false);
       expect(converted.transportError, label).toMatch(/^Failed to decode Arrow IPC result:/);
     }
+
+    // Preserves the first decode error when multiple statements fail to decode.
+    const multiErr = arrowRunResultToCellRunOutput(
+      "err-multi",
+      undefined,
+      "from 'a.csv';\nfrom 'b.csv'\n",
+      {
+        output: "",
+        failed: false,
+        rowLimit: 10_000,
+        durationMs: 5,
+        diagnosticsVersion: 1,
+        diagnostics: [],
+        results: [
+          {
+            statementIndex: 0,
+            sourceCount: 1,
+            columns: [{ name: "a", type: "long" }],
+            arrowIpc: "",
+            rows: 2,
+            truncated: false,
+            durationMs: 2,
+            diagnostics: [],
+          },
+          {
+            statementIndex: 1,
+            sourceCount: 1,
+            columns: [{ name: "b", type: "long" }],
+            arrowIpc: garbageBase64,
+            rows: 1,
+            truncated: false,
+            durationMs: 2,
+            diagnostics: [],
+          },
+        ],
+      },
+      10_000,
+    );
+    expect(multiErr.status).toBe("error");
+    expect(multiErr.transportError).toContain("missing Arrow IPC stream");
 
     // End-to-end through the component: renders Failed header and error banner cleanly.
     const { api } = makeMockVsCodeApi();

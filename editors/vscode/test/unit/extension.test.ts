@@ -39,12 +39,25 @@ function makeExtensionContext(): {
 }
 
 describe('extension', () => {
+  let activeSubscriptions: MockDisposable[] = [];
+
+  function activateTracked() {
+    const { context, subscriptions } = makeExtensionContext();
+    activeSubscriptions = subscriptions;
+    return activate(context);
+  }
+
   beforeEach(() => {
     resetMock();
+    activeSubscriptions = [];
   });
 
   afterEach(async () => {
     await deactivate();
+    for (const sub of activeSubscriptions) {
+      sub.dispose();
+    }
+    activeSubscriptions = [];
   });
 
   describe('resolveServerPath', () => {
@@ -87,8 +100,7 @@ describe('extension', () => {
       mockState.workspaceFolders = [{ uri: MockUri.file('/untrusted-repo') }];
       mockState.configValues.set('datascript.server.path', './bin/ds');
 
-      const { context, subscriptions } = makeExtensionContext();
-      const api = activate(context);
+      const api = activateTracked();
       await api.ready();
 
       assert.equal(mockState.createdClients.length, 1);
@@ -110,6 +122,7 @@ describe('extension', () => {
       assert.equal(mockState.createdClients.length, 2);
       const secondClient = mockState.createdClients[1];
       assert.equal(secondClient.started, true);
+      assert.deepEqual(mockState.clientLifecycleEvents, ['start:0', 'dispose:0', 'start:1']);
       assert.deepEqual(secondClient.clientOptions.initializationOptions, { syntaxOnly: false });
       assert.deepEqual(api.initializationOptions(), { syntaxOnly: false });
       assert.equal(
@@ -117,11 +130,6 @@ describe('extension', () => {
         path.join(path.resolve('/untrusted-repo'), 'bin', 'ds'),
       );
       assert.equal(secondClient.serverOptions.options?.cwd, path.resolve('/untrusted-repo'));
-
-      await deactivate();
-      for (const sub of subscriptions) {
-        sub.dispose();
-      }
     });
   });
 
@@ -137,8 +145,7 @@ describe('extension', () => {
         });
       };
 
-      const { context, subscriptions } = makeExtensionContext();
-      const api = activate(context);
+      const api = activateTracked();
       await api.ready();
 
       const doc = makeDocument('file:///workspace/slow.ds', "from 'huge.csv'\n");
@@ -166,10 +173,6 @@ describe('extension', () => {
       assert.equal(record2.outcome, 'cancelled');
       assert.equal(cancelCount, 2);
       assert.equal(mockState.createdClients[1].disposed, true);
-
-      for (const sub of subscriptions) {
-        sub.dispose();
-      }
     });
   });
 
@@ -178,8 +181,7 @@ describe('extension', () => {
       mockState.nextClientStartError = new Error('EACCES: permission denied');
       mockState.notificationResponses.set('error', 'Open Settings');
 
-      const { context, subscriptions } = makeExtensionContext();
-      const api = activate(context);
+      const api = activateTracked();
       await api.ready();
       await flushMicrotasks();
 
@@ -204,11 +206,6 @@ describe('extension', () => {
       await flushMicrotasks();
 
       assert.equal(mockState.outputChannels[0].showCount, 1);
-
-      await deactivate();
-      for (const sub of subscriptions) {
-        sub.dispose();
-      }
     });
   });
 });

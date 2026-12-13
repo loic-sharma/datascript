@@ -151,7 +151,8 @@ describe('Runner', () => {
       assert.equal(editor.revealedRanges.length, 1);
       assert.equal(editor.revealedRanges[0].revealType, 2);
 
-      // Zero and negative 1-based coordinates clamp to 0.
+      // Zero and negative 1-based coordinates clamp to 0; when not already visible, falls back to ViewColumn.One (1).
+      mockState.visibleTextEditors = [];
       panel.webview.emitMessage({
         type: 'jumpToSpan',
         line: 0,
@@ -162,8 +163,10 @@ describe('Runner', () => {
       await flushMicrotasks();
 
       const clampedOpts = mockState.showTextDocumentCalls[1].options as {
+        viewColumn: number;
         selection: { start: { line: number; character: number }; end: { line: number; character: number } };
       };
+      assert.equal(clampedOpts.viewColumn, 1);
       assert.deepEqual(
         [
           clampedOpts.selection.start.line,

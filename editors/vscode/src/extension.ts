@@ -11,9 +11,10 @@
 // the user grants trust, the server restarts with the full check. Nothing runs in an untrusted
 // workspace: the CodeLenses are hidden, the commands refuse, and so does the server.
 //
-// The server starts in the first workspace folder, or else in the home directory: an untitled
-// document resolves relative paths against the workspace folder, or else against the server's
-// working directory (D-056).
+// In a trusted workspace the server starts in the first workspace folder, or else in the home
+// directory: an untitled document resolves relative paths against the workspace folder, or else
+// against the server's working directory (D-056). In Restricted Mode the server always starts
+// with `cwd: os.homedir()` and never resolves relative server paths into the untrusted workspace.
 
 import * as os from 'node:os';
 import * as path from 'node:path';

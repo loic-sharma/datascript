@@ -248,6 +248,7 @@ export interface MockVscodeState {
   createdTerminals: MockTerminal[];
   outputChannels: MockOutputChannel[];
   createdClients: MockLanguageClientInstance[];
+  clientLifecycleEvents: string[];
   nextClientStartError: Error | undefined;
   nextClientSendRequest:
     | ((method: string, params?: unknown, token?: { isCancellationRequested: boolean; onCancellationRequested: (cb: () => void) => MockDisposable }) => Promise<unknown>)
@@ -280,6 +281,7 @@ function createInitialState(): MockVscodeState {
     createdTerminals: [],
     outputChannels: [],
     createdClients: [],
+    clientLifecycleEvents: [],
     nextClientStartError: undefined,
     nextClientSendRequest: undefined,
     trustEmitter: new MockEventEmitter<void>(),
@@ -586,6 +588,7 @@ const mockVscode = {
 class MockLanguageClient implements MockLanguageClientInstance {
   started = false;
   disposed = false;
+  private readonly clientIndex: number;
 
   constructor(
     readonly id: string,
@@ -593,10 +596,12 @@ class MockLanguageClient implements MockLanguageClientInstance {
     readonly serverOptions: { command: string; args?: string[]; options?: { cwd?: string } },
     readonly clientOptions: MockLanguageClientInstance['clientOptions'],
   ) {
+    this.clientIndex = mockState.createdClients.length;
     mockState.createdClients.push(this);
   }
 
   async start(): Promise<void> {
+    mockState.clientLifecycleEvents.push(`start:${this.clientIndex}`);
     if (mockState.nextClientStartError) {
       const err = mockState.nextClientStartError;
       mockState.nextClientStartError = undefined;
@@ -606,6 +611,7 @@ class MockLanguageClient implements MockLanguageClientInstance {
   }
 
   async dispose(): Promise<void> {
+    mockState.clientLifecycleEvents.push(`dispose:${this.clientIndex}`);
     this.disposed = true;
   }
 
