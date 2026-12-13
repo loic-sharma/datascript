@@ -2389,18 +2389,21 @@ mod tests {
             "dir:alt/file.ds",
         ] {
             let err = parse_workspace_path(&root, bad, false).unwrap_err();
-            assert!(matches!(err, PathError::Forbidden(_)), "{bad}: {err:?}");
+            assert!(
+                matches!(err, PathError::Forbidden(ref msg) if msg.contains(':')),
+                "{bad}: {err:?}"
+            );
             assert_eq!(err.into_response().status(), StatusCode::FORBIDDEN);
 
             let acc_err = parse_accessible_file_path(&root, bad).unwrap_err();
             assert!(
-                matches!(acc_err, PathError::Forbidden(_)),
+                matches!(acc_err, PathError::Forbidden(ref msg) if msg.contains(':')),
                 "accessible {bad}: {acc_err:?}"
             );
 
             let cre_err = parse_creatable_file_path(&root, bad).unwrap_err();
             assert!(
-                matches!(cre_err, PathError::Forbidden(_)),
+                matches!(cre_err, PathError::Forbidden(ref msg) if msg.contains(':')),
                 "creatable {bad}: {cre_err:?}"
             );
         }
@@ -2466,6 +2469,12 @@ mod tests {
             &in_root_junction,
             "real_dir",
             "junc_inside",
+        ));
+        assert!(!is_case_only_same_entry(
+            &in_root_junction,
+            &root.join("JUNC_INSIDE"),
+            "junc_inside",
+            "JUNC_INSIDE",
         ));
         assert!(
             read_file_identities_nofollow(&root.join("real_dir"), &root.join("missing.ds"))

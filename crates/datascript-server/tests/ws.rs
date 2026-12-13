@@ -3499,11 +3499,11 @@ async fn ws_slow_subscriber_lagging_past_workspace_events_capacity_receives_resc
             tokio::time::Instant::now() < stall_deadline,
             "timed out waiting for writer_task backpressure (batches_emitted={last_count})"
         );
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
         let cur = batches_emitted.load(Ordering::SeqCst);
         if cur > 64 && cur == last_count {
             stable_ticks += 1;
-            if stable_ticks >= 3 {
+            if stable_ticks >= 5 {
                 break;
             }
         } else {
@@ -3514,7 +3514,7 @@ async fn ws_slow_subscriber_lagging_past_workspace_events_capacity_receives_resc
 
     // While `writer_task` is blocked in `ws_tx.send`, publish > WORKSPACE_EVENTS_CAPACITY (64)
     // workspace events via another client's `POST /api/dir` requests -> guaranteed `RecvError::Lagged`.
-    for i in 0..75 {
+    for i in 0..96 {
         let resp = client
             .post(server.url("/api/dir"))
             .header(ORIGIN, &origin)

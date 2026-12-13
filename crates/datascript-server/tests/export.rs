@@ -944,36 +944,65 @@ async fn export_mid_stream_error_aborts_connection_and_emits_ws_export_failed() 
         );
 
         // WS receives the matching `exportFailed` event carrying the `DS4003` diagnostic.
-        let ws_msg = tokio::time::timeout(Duration::from_secs(3), ws.next())
-            .await
-            .expect("timed out waiting for exportFailed WS event")
-            .expect("ws stream ended")
-            .expect("ws frame error");
-        let WsMsg::Text(text) = ws_msg else {
-            panic!("expected text WS frame, got {ws_msg:?}");
-        };
-        let parsed: WsServerMessage = serde_json::from_str(&text).unwrap();
-        match parsed {
-            WsServerMessage::ExportFailed(ev) => {
-                assert_eq!(ev.export_id, minted.export_id);
-                assert_eq!(ev.path.as_deref(), Some("notebooks/analysis.dsnb"));
-                assert_eq!(ev.cell_index, 1);
-                assert_eq!(ev.statement_index, 0);
-                assert_eq!(ev.format, format);
-                assert_eq!(ev.diagnostic.code, "DS4003");
-                assert_eq!(ev.diagnostic.severity, Severity::Error);
-                assert_eq!(ev.diagnostic.cell_index, Some(1));
-                assert!(ev.diagnostic.message.contains("division by zero"));
+        // Skip any asynchronous macOS FSEvents `workspaceChanged` replay from `setup_workspace()`.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let ev = loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "timed out waiting for exportFailed WS event"
+            );
+            let ws_msg = tokio::time::timeout(remaining, ws.next())
+                .await
+                .expect("timed out waiting for exportFailed WS event")
+                .expect("ws stream ended")
+                .expect("ws frame error");
+            match ws_msg {
+                WsMsg::Ping(_) | WsMsg::Pong(_) => continue,
+                WsMsg::Text(text) => {
+                    match serde_json::from_str::<WsServerMessage>(&text).unwrap() {
+                        WsServerMessage::WorkspaceChanged(_) => continue,
+                        WsServerMessage::ExportFailed(ev) => break ev,
+                        other => panic!("expected ExportFailed event, got {other:?}"),
+                    }
+                }
+                other => panic!("expected text WS frame, got {other:?}"),
             }
-            other => panic!("expected ExportFailed event, got {other:?}"),
-        }
+        };
+        assert_eq!(ev.export_id, minted.export_id);
+        assert_eq!(ev.path.as_deref(), Some("notebooks/analysis.dsnb"));
+        assert_eq!(ev.cell_index, 1);
+        assert_eq!(ev.statement_index, 0);
+        assert_eq!(ev.format, format);
+        assert_eq!(ev.diagnostic.code, "DS4003");
+        assert_eq!(ev.diagnostic.severity, Severity::Error);
+        assert_eq!(ev.diagnostic.cell_index, Some(1));
+        assert!(ev.diagnostic.message.contains("division by zero"));
 
         // Another session's WebSocket must NOT receive this session's `exportFailed` event.
-        let leaked = tokio::time::timeout(Duration::from_millis(100), ws_other.next()).await;
-        assert!(
-            leaked.is_err(),
-            "other session unexpectedly received WS frame: {leaked:?}"
-        );
+        // Drain any unrelated `workspaceChanged` watcher notifications during the quiet window.
+        let quiet_deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+        loop {
+            let remaining = quiet_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remaining, ws_other.next()).await {
+                Err(_) => break,
+                Ok(Some(Ok(WsMsg::Ping(_) | WsMsg::Pong(_)))) => continue,
+                Ok(Some(Ok(WsMsg::Text(text)))) => {
+                    match serde_json::from_str::<WsServerMessage>(&text).unwrap() {
+                        WsServerMessage::WorkspaceChanged(_) => continue,
+                        other => panic!(
+                            "other session unexpectedly received non-watcher WS frame: {other:?}"
+                        ),
+                    }
+                }
+                Ok(other) => {
+                    panic!("other session unexpectedly received WS frame: {other:?}");
+                }
+            }
+        }
     }
 
     server.stop().await;
@@ -1053,7 +1082,7 @@ async fn export_ticket_cap_returns_429_and_recovers_on_redeem_and_expiry() {
     let mock_engine = Arc::new(MockExportEngine::new(None, Arc::clone(&dropped)));
     let mut short_cfg = ServerConfig::new(&root);
     short_cfg.config_dir = Some(tmp.path().join("config-short"));
-    short_cfg.export_ticket_ttl = Some(Duration::from_millis(600));
+    short_cfg.export_ticket_ttl = Some(Duration::from_millis(1500));
     let short_server = TestServer::start_with_engine(mock_engine, short_cfg).await;
     let short_cookie = short_server.sign_in_cookie().await;
 

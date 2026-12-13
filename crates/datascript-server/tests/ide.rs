@@ -116,6 +116,15 @@ impl TestServer {
         assert_eq!(resp.status(), StatusCode::OK);
         resp.json().await.unwrap()
     }
+
+    async fn stop(mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
 }
 
 impl Drop for TestServer {
@@ -1284,6 +1293,8 @@ async fn ide_request_path_validates_sandbox_directories_symlinks_and_body_cap() 
             err.error
         );
     }
+
+    server.stop().await;
 }
 
 #[cfg(windows)]
@@ -1365,5 +1376,6 @@ async fn windows_ide_rejects_ads_and_ntfs_junction() {
         .await;
     assert!(!root_items.items.iter().any(|i| i.label == "junc_dir/"));
 
+    server.stop().await;
     let _ = std::fs::remove_dir(&junc_dir);
 }
