@@ -142,7 +142,8 @@ impl Engine for FakeEngine {
             panic!("execute exploded");
         }
         if self.fail_execute {
-            return Err(Diagnostic::error(DS4002, "the fake engine failed"));
+            return Err(Diagnostic::error(DS4002, "the fake engine failed")
+                .primary(plan.span, "failed here"));
         }
         let batch = Self::batch(&plan.output_schema, self.rows_per_batch);
         let polled = self.polled.clone();
@@ -922,4 +923,179 @@ fn start_cell_runs_past_unused_broken_lets_and_blocks_used_or_unsplit() {
     assert!(!run.has_errors());
     assert_eq!(codes(&run.diagnostics), [DS0004]);
     assert_eq!(run.diagnostics[0].file, Some(FileId(1)));
+}
+
+#[test]
+fn start_cell_panics_runtime_errors_warnings_and_cell_modes() {
+    use datascript_compiler::{Cell, CellMode, StitchedProgram};
+    use datascript_diagnostics::codes::{DS2102, DS2103};
+
+    let cells = vec![
+        Cell::datascript("let base = 10;"),
+        Cell::datascript("from 'orders.csv' | where amount > base | take 1"),
+    ];
+    let stitched = StitchedProgram::for_cell(&cells, 1, CellMode::Cell).unwrap();
+
+    // 1. Panic boundaries in `start_cell`: SchemaOf, Execute, and Stream.
+    for (panic_in, said) in [
+        (PanicIn::SchemaOf, "schema_of exploded"),
+        (PanicIn::Execute, "execute exploded"),
+        (PanicIn::Stream, "stream exploded"),
+    ] {
+        let mut engine = FakeEngine::new();
+        engine.panic_in = Some(panic_in);
+        engine.batches = 3;
+        let (session, _) = session_with(engine);
+        let ctx = ctx(&session);
+        let mut run = block_on(session.start_cell(&stitched, "<nb>", &ctx));
+        match panic_in {
+            PanicIn::SchemaOf => {
+                assert_eq!(codes(&run.diagnostics), [DS9001]);
+                assert_eq!(run.diagnostics[0].file, Some(stitched.default_file()));
+                assert!(
+                    run.diagnostics[0].notes.iter().any(|n| n.contains(said)),
+                    "{:?}",
+                    run.diagnostics[0].notes
+                );
+                assert!(run.queries().is_empty());
+            }
+            PanicIn::Execute => {
+                assert!(run.diagnostics.is_empty(), "{:?}", run.diagnostics);
+                let err = block_on(run.next_query()).unwrap().unwrap_err();
+                assert_eq!(err.code, DS9001);
+                assert_eq!(err.file, Some(StitchedProgram::FILE_ID));
+                assert!(
+                    err.notes.iter().any(|n| n.contains(said)),
+                    "{:?}",
+                    err.notes
+                );
+                assert!(block_on(run.next_query()).is_none());
+            }
+            PanicIn::Stream => {
+                assert!(run.diagnostics.is_empty(), "{:?}", run.diagnostics);
+                let mut query = block_on(run.next_query()).unwrap().unwrap();
+                assert!(block_on(query.batches.next()).unwrap().is_ok());
+                let err = block_on(query.batches.next()).unwrap().unwrap_err();
+                assert_eq!(err.code, DS9001);
+                assert_eq!(err.file, Some(StitchedProgram::FILE_ID));
+                assert!(
+                    err.notes.iter().any(|n| n.contains(said)),
+                    "{:?}",
+                    err.notes
+                );
+                assert!(block_on(query.batches.next()).is_none());
+            }
+        }
+    }
+
+    // 2. Runtime error in `start_cell` preserves `StitchedProgram::FILE_ID` for caller mapping.
+    let mut engine = FakeEngine::new();
+    engine.fail_execute = true;
+    let (fail_session, _) = session_with(engine);
+    let mut run = block_on(fail_session.start_cell(&stitched, "<nb>", &ctx(&fail_session)));
+    assert!(run.diagnostics.is_empty(), "{:?}", run.diagnostics);
+    let err = block_on(run.next_query()).unwrap().unwrap_err();
+    assert_eq!(err.code, DS4002);
+    assert_eq!(
+        err.primary.as_ref().map(|l| l.span.file),
+        Some(StitchedProgram::FILE_ID)
+    );
+    let mapped = stitched.map_diagnostics(vec![err]);
+    assert_eq!(
+        mapped[0].primary.as_ref().map(|l| l.span.file),
+        Some(FileId(1))
+    );
+
+    // 3. Target-cell warnings are kept (mapped to target cell), upstream warnings are dropped.
+    let (warn_session, _) = session();
+    let warning_cells = vec![
+        // Upstream `let` triggers DS2103 (`sort` without asc/desc).
+        Cell::datascript("let up = from 'orders.csv' | sort by amount;"),
+        // Target query triggers DS2102 (`where true`).
+        Cell::datascript("from up | where true | take 1"),
+    ];
+    let stitched_warn = StitchedProgram::for_cell(&warning_cells, 1, CellMode::Cell).unwrap();
+    let run = block_on(warn_session.start_cell(&stitched_warn, "<nb>", &ctx(&warn_session)));
+    assert!(!run.has_errors(), "{:?}", run.diagnostics);
+    assert_eq!(codes(&run.diagnostics), [DS2102]);
+    assert_eq!(
+        run.diagnostics[0].primary.as_ref().map(|l| l.span.file),
+        Some(FileId(1))
+    );
+    // Upstream DS2103 must not leak into target cell diagnostics.
+    assert!(!run.diagnostics.iter().any(|d| d.code == DS2103));
+
+    // 4. `CellMode::Statement` runs only the chosen query (with preceding `let`s).
+    let (mode_session, engine) = session();
+    let multi_cells = vec![
+        Cell::datascript("let k = 1.0;"),
+        Cell::datascript(
+            "let a = k + 1.0;\n\
+             from 'orders.csv' | project amount;\n\
+             let b = a + 1.0;\n\
+             from 'orders.csv' | where amount > b | project name;\n\
+             from 'orders.csv' | take 1",
+        ),
+    ];
+    let stitched_stmt =
+        StitchedProgram::for_cell(&multi_cells, 1, CellMode::Statement { statement_index: 1 })
+            .unwrap();
+    let mut run = block_on(mode_session.start_cell(&stitched_stmt, "<nb>", &ctx(&mode_session)));
+    assert!(run.diagnostics.is_empty(), "{:?}", run.diagnostics);
+    assert_eq!(run.queries().len(), 1);
+    let q = block_on(run.next_query()).unwrap().unwrap();
+    assert_eq!(q.schema.field(0).name(), "name");
+    assert!(block_on(q.collect(None)).is_ok());
+    assert!(block_on(run.next_query()).is_none());
+    assert_eq!(engine.executions.load(Ordering::SeqCst), 1);
+
+    // 5. `CellMode::Bindings` checks only the target cell's `let`s and emits DS0004 (no queries).
+    let stitched_bindings = StitchedProgram::for_cell(&multi_cells, 1, CellMode::Bindings).unwrap();
+    let mut run =
+        block_on(mode_session.start_cell(&stitched_bindings, "<nb>", &ctx(&mode_session)));
+    assert!(!run.has_errors(), "{:?}", run.diagnostics);
+    assert_eq!(codes(&run.diagnostics), [DS0004]);
+    assert_eq!(run.diagnostics[0].file, Some(FileId(1)));
+    assert!(run.queries().is_empty());
+    assert!(block_on(run.next_query()).is_none());
+    assert_eq!(engine.executions.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn invalidate_source_clears_across_contexts_without_evicting_other_sources() {
+    let (session, engine) = session();
+    let src = source("from 'orders.csv' | join kind=inner 'customers.csv' on name");
+
+    let ctx_a = session.exec_context(Path::new("dir_a"));
+    let ctx_b = session.exec_context(Path::new("dir_b"));
+    let ctx_a_sandbox = ExecContext {
+        sandbox: Some("dir_a".into()),
+        ..ctx_a.clone()
+    };
+
+    for c in [&ctx_a, &ctx_b, &ctx_a_sandbox] {
+        block_on(session.check(&src, FileId(0), c));
+    }
+    assert_eq!(engine.lookups_of("orders.csv"), 3);
+    assert_eq!(engine.lookups_of("customers.csv"), 3);
+
+    // Invalidating `orders.csv` evicts it for every `(base_dir, sandbox)` key while leaving
+    // `customers.csv` cached in all three contexts.
+    session.invalidate_source(&SourceRef::Path("orders.csv".into()));
+    for c in [&ctx_a, &ctx_b, &ctx_a_sandbox] {
+        block_on(session.check(&src, FileId(0), c));
+    }
+    assert_eq!(engine.lookups_of("orders.csv"), 6);
+    assert_eq!(engine.lookups_of("customers.csv"), 3);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn system_clock_now_micros_returns_plausible_non_decreasing_timestamp() {
+    // 2020-01-01T00:00:00Z in microseconds.
+    const YEAR_2020_MICROS: i64 = 1_577_836_800_000_000;
+    let t1 = SystemClock.now_micros();
+    let t2 = SystemClock.now_micros();
+    assert!(t1 > YEAR_2020_MICROS, "unexpected SystemClock value: {t1}");
+    assert!(t2 >= t1, "SystemClock moved backwards: {t1} -> {t2}");
 }

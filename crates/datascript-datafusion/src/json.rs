@@ -2827,6 +2827,111 @@ mod tests {
     }
 
     #[test]
+    fn array_scanner_in_string_and_non_object_elements_one_byte_at_a_time() {
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, true)]));
+
+        // Non-object string element (`ArraySubState::InString`), including an escaped quote.
+        for input in [
+            b"[\"not an object\"]".as_slice(),
+            b"[\"escaped \\\" quote\"]".as_slice(),
+        ] {
+            let err =
+                decode_all(input, JsonLayout::Array, schema.clone(), &[0], 16, 1).unwrap_err();
+            let je = json_err(&err);
+            assert_eq!(je.line, 1, "input={:?}", String::from_utf8_lossy(input));
+            assert_eq!(je.record, Some(1));
+            assert_eq!(
+                je.kind,
+                JsonReadErrorKind::NonObject {
+                    found: JsonValueKind::String
+                }
+            );
+        }
+
+        // Unterminated string element inside a JSON array hits `ArraySubState::InString` EOF.
+        let err = decode_all(
+            b"[\"unterminated",
+            JsonLayout::Array,
+            schema.clone(),
+            &[0],
+            16,
+            1,
+        )
+        .unwrap_err();
+        let je = json_err(&err);
+        assert_eq!(je.line, 1);
+        assert_eq!(je.record, Some(1));
+        assert!(
+            matches!(&je.kind, JsonReadErrorKind::Syntax { detail } if detail.contains("unterminated string")),
+            "{je:?}"
+        );
+
+        // Nested array element (`[[1]]`) scanned 1 byte at a time reports `NonObject::Array`.
+        let err = decode_all(b"[[1]]", JsonLayout::Array, schema, &[0], 16, 1).unwrap_err();
+        let je = json_err(&err);
+        assert_eq!(je.line, 1);
+        assert_eq!(je.record, Some(1));
+        assert_eq!(
+            je.kind,
+            JsonReadErrorKind::NonObject {
+                found: JsonValueKind::Array
+            }
+        );
+    }
+
+    #[test]
+    fn scanner_compacts_buffer_across_64kib_chunks_for_ndjson_and_json_array() {
+        // Build ~150 KiB NDJSON and JSON-array inputs where records straddle 64 KiB chunk
+        // boundaries, triggering `RecordScanner::feed`'s `self.pos >= READ_CHUNK_SIZE` drain.
+        let n_rows = 2_400usize;
+        let payload = "abcdefghijklmnopqrstuvwxyz0123456789abcdefgh";
+        let mut ndjson = Vec::with_capacity(160 * 1024);
+        let mut json_arr = Vec::with_capacity(160 * 1024);
+        json_arr.push(b'[');
+        for i in 0..n_rows {
+            let line = format!("{{\"id\":{i},\"pad\":\"{payload}\"}}");
+            ndjson.extend_from_slice(line.as_bytes());
+            ndjson.push(b'\n');
+            if i > 0 {
+                json_arr.push(b',');
+            }
+            json_arr.extend_from_slice(line.as_bytes());
+        }
+        json_arr.push(b']');
+        assert!(ndjson.len() > 2 * READ_CHUNK_SIZE, "len={}", ndjson.len());
+        assert!(
+            json_arr.len() > 2 * READ_CHUNK_SIZE,
+            "len={}",
+            json_arr.len()
+        );
+
+        for (layout, input) in [
+            (JsonLayout::Ndjson, ndjson.as_slice()),
+            (JsonLayout::Array, json_arr.as_slice()),
+        ] {
+            let schema = infer_str(input, layout, 100).unwrap();
+            let batches = decode_all(input, layout, schema, &[0, 1], 512, READ_CHUNK_SIZE).unwrap();
+            let mut ids = Vec::with_capacity(n_rows);
+            for batch in &batches {
+                let id_col = batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                let pad_col = batch.column(1).as_string::<i32>();
+                for row in 0..batch.num_rows() {
+                    ids.push(id_col.value(row));
+                    assert_eq!(pad_col.value(row), payload);
+                }
+            }
+            assert_eq!(ids.len(), n_rows, "layout={layout:?}");
+            assert_eq!(ids[0], 0);
+            assert_eq!(ids[n_rows / 2], (n_rows / 2) as i64);
+            assert_eq!(ids[n_rows - 1], (n_rows - 1) as i64);
+        }
+    }
+
+    #[test]
     fn projection_pushdown_handles_reordered_and_repeated_columns() {
         block_on(async {
             let dir = tempfile::TempDir::new().unwrap();

@@ -747,7 +747,6 @@ mod fs_paths {
         let mut segments = Vec::with_capacity(rest.len());
         for component in rest {
             match component {
-                Component::CurDir => segments.push(GlobSegment::CurDir),
                 Component::ParentDir => segments.push(GlobSegment::ParentDir),
                 Component::Normal(s) if s == "**" => segments.push(GlobSegment::Recursive),
                 Component::Normal(s) if is_glob_component(s) => {
@@ -763,7 +762,7 @@ mod fs_paths {
                     });
                 }
                 Component::Normal(s) => segments.push(GlobSegment::Literal(s.to_os_string())),
-                Component::Prefix(_) | Component::RootDir => {}
+                Component::CurDir | Component::Prefix(_) | Component::RootDir => {}
             }
         }
 
@@ -786,7 +785,6 @@ mod fs_paths {
     }
 
     enum GlobSegment {
-        CurDir,
         ParentDir,
         Recursive,
         Literal(OsString),
@@ -843,7 +841,6 @@ mod fs_paths {
             }
             let is_last = idx + 1 == self.segments.len();
             match &self.segments[idx] {
-                GlobSegment::CurDir => self.walk(dir, idx + 1),
                 GlobSegment::ParentDir => {
                     let next = dir.join("..");
                     self.check_path(&next)?;

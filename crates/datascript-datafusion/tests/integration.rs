@@ -680,6 +680,138 @@ fn a_gzipped_ndjson_file_needs_the_compression_feature() {
 }
 
 #[test]
+fn read_csv_escape_option_handles_escaped_quotes() {
+    let dir = TempDir::new().unwrap();
+    write(
+        &dir,
+        "escaped.csv",
+        "id,text\n1,\"hello \\\"world\\\"\"\n2,\"a\\\\b\"\n",
+    );
+    let session = session();
+    assert_eq!(
+        run_ok(
+            &session,
+            r#"from read_csv('escaped.csv', escape = '\\') | sort by id asc"#,
+            &ctx(dir.path()),
+        ),
+        [concat!(
+            "id   | text\n",
+            "long | string\n",
+            "-----+--------------\n",
+            "   1 | hello \"world\"\n",
+            "   2 | a\\b\n",
+        )]
+    );
+}
+
+#[cfg(feature = "compression")]
+#[test]
+fn compression_codecs_bzip2_xz_zstd_gzip_and_compressed_json_arrays() {
+    use bzip2::Compression as BzCompression;
+    use bzip2::write::BzEncoder;
+    use flate2::Compression as GzCompression;
+    use flate2::write::GzEncoder;
+    use liblzma::write::XzEncoder;
+    use std::io::Write;
+
+    let dir = TempDir::new().unwrap();
+    let csv_bytes = b"id,name\n1,ant\n2,bee\n";
+    let json_array_bytes = b"[{\"id\": 1, \"name\": \"ant\"}, {\"id\": 2, \"name\": \"bee\"}]\n";
+
+    let gzip = |data: &[u8]| {
+        let mut enc = GzEncoder::new(Vec::new(), GzCompression::default());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    };
+    let bzip2 = |data: &[u8]| {
+        let mut enc = BzEncoder::new(Vec::new(), BzCompression::default());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    };
+    let xz = |data: &[u8]| {
+        let mut enc = XzEncoder::new(Vec::new(), 1);
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    };
+    let zstd = |data: &[u8]| zstd::encode_all(data, 1).unwrap();
+
+    // Auto-detected compressed CSV codecs (.bz2, .xz) and explicit compression on opaque `.dat`.
+    std::fs::write(dir.path().join("data.csv.bz2"), bzip2(csv_bytes)).unwrap();
+    std::fs::write(dir.path().join("data.csv.xz"), xz(csv_bytes)).unwrap();
+    std::fs::write(dir.path().join("csv_bz2.dat"), bzip2(csv_bytes)).unwrap();
+    std::fs::write(dir.path().join("csv_xz.dat"), xz(csv_bytes)).unwrap();
+    std::fs::write(dir.path().join("csv_zst.dat"), zstd(csv_bytes)).unwrap();
+    std::fs::write(
+        dir.path().join("csv_zst_esc.dat"),
+        zstd(b"id,name\n1,\"ant \\\"one\\\"\"\n2,\"bee\"\n"),
+    )
+    .unwrap();
+
+    // Compressed JSON arrays (auto-detected `.json.gz`/`.json.zst` and explicit `read_json`).
+    std::fs::write(dir.path().join("arr.json.gz"), gzip(json_array_bytes)).unwrap();
+    std::fs::write(dir.path().join("arr.json.zst"), zstd(json_array_bytes)).unwrap();
+    std::fs::write(dir.path().join("json_gz.dat"), gzip(json_array_bytes)).unwrap();
+    std::fs::write(dir.path().join("json_zst.dat"), zstd(json_array_bytes)).unwrap();
+
+    let expected = ["id   | name\nlong | string\n-----+-------\n   1 | ant\n   2 | bee\n"];
+    let session = session();
+    let run_ctx = ctx(dir.path());
+
+    for query in [
+        "from 'data.csv.bz2' | sort by id asc",
+        "from 'data.csv.xz' | sort by id asc",
+        "from read_csv('csv_bz2.dat', compression = 'bzip2') | sort by id asc",
+        "from read_csv('csv_xz.dat', compression = 'xz') | sort by id asc",
+        "from read_csv('csv_zst.dat', compression = 'zstd') | sort by id asc",
+        "from 'arr.json.gz' | sort by id asc",
+        "from 'arr.json.zst' | sort by id asc",
+        "from read_json('json_gz.dat', compression = 'gzip', format = 'array') | sort by id asc",
+        "from read_json('json_zst.dat', compression = 'zstd', format = 'array') | sort by id asc",
+    ] {
+        assert_eq!(run_ok(&session, query, &run_ctx), expected, "{query}");
+    }
+    assert_eq!(
+        run_ok(
+            &session,
+            r#"from read_csv('csv_zst_esc.dat', compression = 'zstd', escape = '\\') | sort by id asc"#,
+            &run_ctx,
+        ),
+        [concat!(
+            "id   | name\n",
+            "long | string\n",
+            "-----+----------\n",
+            "   1 | ant \"one\"\n",
+            "   2 | bee\n",
+        )]
+    );
+}
+
+#[cfg(not(feature = "compression"))]
+#[test]
+fn bzip2_xz_and_zstd_json_array_require_compression_feature() {
+    let dir = TempDir::new().unwrap();
+    for name in ["a.csv.bz2", "a.csv.xz", "a.json.zst"] {
+        write(&dir, name, "placeholder");
+    }
+    let session = session();
+    let run_ctx = ctx(dir.path());
+    for query in [
+        "from 'a.csv.bz2'",
+        "from 'a.csv.xz'",
+        "from 'a.json.zst'",
+        "from read_json('a.json.zst', compression = 'zstd', format = 'array')",
+    ] {
+        let output = run(&session, query, &run_ctx);
+        assert_fails_with(&output, DS3008);
+        assert!(
+            said(&output.diagnostics[0]).contains("this build cannot read compressed files"),
+            "{query}: {:#?}",
+            output.diagnostics[0]
+        );
+    }
+}
+
+#[test]
 fn describe_approx_unique_is_deterministic_across_runs_and_partitions() {
     use arrow_array::Array;
     use arrow_array::cast::AsArray;
@@ -1462,6 +1594,137 @@ fn sandbox_repeated_double_star_does_not_blow_up() {
         ),
         ["n\nlong\n----\n   1\n   2\n"]
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn sandbox_glob_terminates_on_internal_directory_symlink_cycle() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    let sub = root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(root.join("top.csv"), "n\n1\n").unwrap();
+    std::fs::write(sub.join("inside.csv"), "n\n2\n").unwrap();
+    symlink(&sub, sub.join("loop")).unwrap();
+
+    let session = session();
+    let ctx = sandboxed(&root, &root);
+    assert_eq!(
+        run_ok(&session, "from '**/*.csv' | sort by n asc", &ctx),
+        ["n\nlong\n----\n   1\n   2\n"]
+    );
+}
+
+#[test]
+fn sandbox_glob_allows_valid_post_wildcard_segments() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(root.join("branch/sub")).unwrap();
+    std::fs::create_dir_all(root.join("sub/leaf")).unwrap();
+    std::fs::write(root.join("branch/sub/a.csv"), "n\n10\n").unwrap();
+    std::fs::write(root.join("sub/top.csv"), "n\n20\n").unwrap();
+    std::fs::write(root.join("sub/other.csv"), "n\n30\n").unwrap();
+
+    let session = session();
+    let ctx = sandboxed(&root, &root);
+
+    // Post-wildcard literal segments (`GlobSegment::Literal`).
+    assert_eq!(
+        run_ok(&session, "from '*/sub/a.csv'", &ctx),
+        ["n\nlong\n----\n  10\n"]
+    );
+    // Post-wildcard `..` staying inside the sandbox (`GlobSegment::ParentDir`).
+    assert_eq!(
+        run_ok(&session, "from 'sub/*/../*.csv' | sort by n asc", &ctx),
+        ["n\nlong\n----\n  20\n  30\n"]
+    );
+}
+
+#[test]
+fn sandbox_replacing_checked_file_with_directory_or_fifo_reports_ds3008() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let ctx = sandboxed(&root, &root);
+
+    // 1. Replace a checked CSV file with a directory under a sandbox -> DS3008 (not DS9001).
+    let target = root.join("dir_swap.csv");
+    std::fs::write(&target, "n\n1\n").unwrap();
+    let session = session();
+    let query = "from 'dir_swap.csv'";
+    let analysis = block_on(session.check(&src(query), FileId(0), &ctx));
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+
+    std::fs::remove_file(&target).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let output = run(&session, query, &ctx);
+    assert_fails_with(&output, DS3008);
+    assert_eq!(output.diagnostics[0].message, "cannot read `dir_swap.csv`");
+    assert!(
+        said(&output.diagnostics[0]).contains("a directory, not a file"),
+        "{:#?}",
+        output.diagnostics[0]
+    );
+
+    // 2. On Unix, replace a checked CSV file with a FIFO -> DS3008 immediately without blocking
+    //    (both between check and run, and after execute() before draining the stream).
+    #[cfg(unix)]
+    {
+        let fifo_path = root.join("fifo_swap.csv");
+        std::fs::write(&fifo_path, "n\n1\n").unwrap();
+        let session = session_with(DataFusionConfig::default());
+        let query = "from 'fifo_swap.csv'";
+        let analysis = block_on(session.check(&src(query), FileId(0), &ctx));
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+
+        std::fs::remove_file(&fifo_path).unwrap();
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .expect("invoke mkfifo");
+        assert!(status.success(), "mkfifo failed with {status}");
+
+        let output = run(&session, query, &ctx);
+        assert_fails_with(&output, DS3008);
+        assert_eq!(output.diagnostics[0].message, "cannot read `fifo_swap.csv`");
+        assert!(
+            said(&output.diagnostics[0]).contains("not a regular file"),
+            "{:#?}",
+            output.diagnostics[0]
+        );
+
+        // Also swap after `execute()` returns the lazy `ResultStream` so `SandboxedObjectStore::get`
+        // itself rejects the FIFO without blocking.
+        let late_path = root.join("fifo_late.csv");
+        std::fs::write(&late_path, "n\n1\n").unwrap();
+        let engine: Arc<dyn Engine> = Arc::new(DataFusionEngine::default());
+        let session = Session::new(Arc::clone(&engine), Arc::new(FixedClock(0)));
+        let program =
+            block_on(session.compile(&src("from 'fifo_late.csv'"), FileId(0), &ctx)).unwrap();
+        let stream = block_on(engine.execute(&program.queries[0], &ctx)).unwrap();
+
+        std::fs::remove_file(&late_path).unwrap();
+        let status = std::process::Command::new("mkfifo")
+            .arg(&late_path)
+            .status()
+            .expect("invoke mkfifo");
+        assert!(status.success(), "mkfifo failed with {status}");
+
+        let err = block_on(stream.collect(None)).expect_err("FIFO swap must fail with DS3008");
+        assert_eq!(err.code, DS3008, "{err:#?}");
+        assert_eq!(err.message, "cannot read `fifo_late.csv`");
+        assert!(said(&err).contains("not a regular file"), "{err:#?}");
+    }
 }
 
 // ---- handle-based sandboxed ObjectStore (M4-19) ----

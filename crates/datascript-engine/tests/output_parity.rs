@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use arrow_array::{
     ArrayRef, BinaryArray, DurationMicrosecondArray, Float64Array, Int64Array, RecordBatch,
-    StringArray, TimestampMicrosecondArray,
+    RecordBatchOptions, StringArray, TimestampMicrosecondArray,
 };
 use arrow_schema::extension::EXTENSION_TYPE_NAME_KEY;
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
@@ -80,7 +80,19 @@ impl Engine for FixedEngine {
         let mut items: Vec<Result<RecordBatch, Diagnostic>> = self
             .batches
             .iter()
-            .map(|b| Ok(RecordBatch::try_new(schema.clone(), b.columns().to_vec()).unwrap()))
+            .map(|b| {
+                let batch = if b.num_columns() == 0 {
+                    RecordBatch::try_new_with_options(
+                        schema.clone(),
+                        Vec::new(),
+                        &RecordBatchOptions::new().with_row_count(Some(b.num_rows())),
+                    )
+                    .unwrap()
+                } else {
+                    RecordBatch::try_new(schema.clone(), b.columns().to_vec()).unwrap()
+                };
+                Ok(batch)
+            })
             .collect();
         if self.fail_at_end {
             items.push(Err(Diagnostic::error(
@@ -633,6 +645,33 @@ fn a_table_of_exactly_max_rows_has_no_footer() {
 }
 
 #[test]
+fn a_result_with_no_columns_and_rows_prints_in_every_format() {
+    let schema = Arc::new(Schema::empty());
+    let two_rows = RecordBatch::try_new_with_options(
+        schema.clone(),
+        Vec::new(),
+        &RecordBatchOptions::new().with_row_count(Some(2)),
+    )
+    .unwrap();
+    let engine = || FixedEngine::new(schema.clone(), vec![two_rows.clone()]);
+
+    assert_eq!(text(print_ok(engine(), Format::Table)), "(no columns)\n");
+    assert_eq!(text(print_ok(engine(), Format::Csv)), "\n\n\n");
+    assert_eq!(text(print_ok(engine(), Format::Ndjson)), "{}\n{}\n");
+    assert_eq!(
+        text(print_ok(engine(), Format::Json)),
+        "[{\"statement\":1,\"columns\":[],\"rows\":[{},{}]}]\n"
+    );
+    let arrow = print_ok(engine(), Format::Arrow);
+    let reader = arrow_ipc::reader::FileReader::try_new(Cursor::new(arrow), None).unwrap();
+    assert!(reader.schema().fields().is_empty());
+    let batches: Vec<RecordBatch> = reader.map(Result::unwrap).collect();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].num_columns(), 0);
+    assert_eq!(batches[0].num_rows(), 2);
+}
+
+#[test]
 fn a_runtime_error_while_counting_comes_after_the_table() {
     let mut engine = counting(4);
     engine.fail_at_end = true;
@@ -641,4 +680,332 @@ fn a_runtime_error_while_counting_comes_after_the_table() {
     assert_eq!(text(out), "n\nlong\n----\n   1\n   2\n");
     assert_eq!(streamed.error.map(|d| d.code), Some(DS4002));
     assert_eq!(streamed.statements.len(), 1);
+}
+
+// ---- printer::stream_results & Sink::lazy ----
+
+fn print_program(
+    engine: FixedEngine,
+    query: &str,
+    layout: Layout,
+    line_of: &(dyn Fn(datascript_diagnostics::Span) -> Option<u32> + Sync),
+) -> (Vec<u8>, Streamed) {
+    let session = Session::new(Arc::new(engine), Arc::new(FixedClock(0)));
+    let ctx = session.exec_context(Path::new("."));
+    let mut run = block_on(session.start(&SourceFile::new("query", query), FileId(0), &ctx));
+    let out = Shared::default();
+    let mut sink = Sink::writer(Box::new(out.clone()));
+    let streamed = block_on(stream_results(&mut sink, layout, &mut run, line_of)).unwrap();
+    sink.finish().unwrap();
+    let bytes = out.0.lock().unwrap().clone();
+    (bytes, streamed)
+}
+
+#[test]
+fn sink_lazy_defers_open_on_error_or_empty_runs_and_propagates_open_errors() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. 0-query program (`let x = 1;`): sink opener is never called.
+    let opens = Arc::new(AtomicUsize::new(0));
+    let opens_clone = opens.clone();
+    let mut sink = Sink::lazy(move || {
+        opens_clone.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(Shared::default()))
+    });
+    let session = Session::new(Arc::new(counting(2)), Arc::new(FixedClock(0)));
+    let ctx = session.exec_context(Path::new("."));
+    let mut run = block_on(session.start(&SourceFile::new("query", "let x = 1;"), FileId(0), &ctx));
+    let streamed = block_on(stream_results(
+        &mut sink,
+        Layout {
+            format: Format::Table,
+            max_rows: 0,
+            frontend: Frontend::Run,
+        },
+        &mut run,
+        &|_| Some(1),
+    ))
+    .unwrap();
+    sink.finish().unwrap();
+    assert!(streamed.statements.is_empty() && streamed.error.is_none());
+    assert_eq!(opens.load(Ordering::SeqCst), 0);
+
+    // 1b. Check-time error run (`from 'missing.csv'`): sink opener is never called.
+    let mut run_err = block_on(session.start(
+        &SourceFile::new("query", "from 'missing.csv'"),
+        FileId(0),
+        &ctx,
+    ));
+    assert!(run_err.has_errors());
+    let streamed = block_on(stream_results(
+        &mut sink,
+        Layout {
+            format: Format::Table,
+            max_rows: 0,
+            frontend: Frontend::Run,
+        },
+        &mut run_err,
+        &|_| Some(1),
+    ))
+    .unwrap();
+    sink.finish().unwrap();
+    assert!(streamed.statements.is_empty() && streamed.error.is_none());
+    assert_eq!(opens.load(Ordering::SeqCst), 0);
+
+    // 2. Program failing before first batch (fail_at_end with 0 batches): opener is never called.
+    let mut empty_failing = counting(0);
+    empty_failing.fail_at_end = true;
+    let session = Session::new(Arc::new(empty_failing), Arc::new(FixedClock(0)));
+    let ctx = session.exec_context(Path::new("."));
+    for format in [
+        Format::Table,
+        Format::Csv,
+        Format::Json,
+        Format::Ndjson,
+        Format::Arrow,
+    ] {
+        let opens = Arc::new(AtomicUsize::new(0));
+        let opens_clone = opens.clone();
+        let mut sink = Sink::lazy(move || {
+            opens_clone.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(Shared::default()))
+        });
+        let mut run = block_on(session.start(
+            &SourceFile::new("query", "from 'data.csv'"),
+            FileId(0),
+            &ctx,
+        ));
+        let streamed = block_on(stream_results(
+            &mut sink,
+            Layout {
+                format,
+                max_rows: 0,
+                frontend: Frontend::Run,
+            },
+            &mut run,
+            &|_| Some(1),
+        ))
+        .unwrap();
+        sink.finish().unwrap();
+        assert_eq!(
+            streamed.error.map(|d| d.code),
+            Some(DS4002),
+            "format={format:?}"
+        );
+        assert_eq!(opens.load(Ordering::SeqCst), 0, "format={format:?}");
+    }
+
+    // 3. Opener error propagates out of `stream_results`.
+    let session = Session::new(Arc::new(counting(2)), Arc::new(FixedClock(0)));
+    let ctx = session.exec_context(Path::new("."));
+    let mut sink = Sink::lazy(|| {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "cannot open output file",
+        ))
+    });
+    let mut run = block_on(session.start(
+        &SourceFile::new("query", "from 'data.csv'"),
+        FileId(0),
+        &ctx,
+    ));
+    let err = block_on(stream_results(
+        &mut sink,
+        Layout {
+            format: Format::Table,
+            max_rows: 0,
+            frontend: Frontend::Run,
+        },
+        &mut run,
+        &|_| Some(1),
+    ))
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn multi_query_headers_and_frontend_differences_across_formats() {
+    let two_queries = "from 'data.csv';\nfrom 'data.csv'";
+    let line_by_start = |span: datascript_diagnostics::Span| {
+        if span.start == 0 { Some(1) } else { Some(2) }
+    };
+
+    // 1. Multi-query Table with line numbers.
+    let (bytes, streamed) = print_program(
+        counting(1),
+        two_queries,
+        Layout {
+            format: Format::Table,
+            max_rows: 0,
+            frontend: Frontend::Run,
+        },
+        &line_by_start,
+    );
+    assert!(streamed.error.is_none());
+    assert_eq!(streamed.statements.len(), 2);
+    assert_eq!(
+        text(bytes),
+        "== query 1 (line 1) ==\nn\nlong\n----\n   1\n\n== query 2 (line 2) ==\nn\nlong\n----\n   1\n"
+    );
+
+    // 2. Multi-query Table when `line_of` returns `None`.
+    let (bytes, _) = print_program(
+        counting(1),
+        two_queries,
+        Layout {
+            format: Format::Table,
+            max_rows: 0,
+            frontend: Frontend::Run,
+        },
+        &|_| None,
+    );
+    assert_eq!(
+        text(bytes),
+        "== query 1 ==\nn\nlong\n----\n   1\n\n== query 2 ==\nn\nlong\n----\n   1\n"
+    );
+
+    // 3. `Frontend::Repl` uses `.max-rows` in table footers and prints multi-query CSV headers.
+    let (bytes, streamed) = print_program(
+        counting(3),
+        "from 'data.csv'",
+        Layout {
+            format: Format::Table,
+            max_rows: 2,
+            frontend: Frontend::Repl,
+        },
+        &|_| Some(1),
+    );
+    assert!(streamed.error.is_none());
+    assert_eq!(
+        text(bytes),
+        "n\nlong\n----\n   1\n   2\n… 1 more row (show them with .max-rows 3)\n"
+    );
+
+    let (bytes, streamed) = print_program(
+        counting(1),
+        two_queries,
+        Layout {
+            format: Format::Csv,
+            max_rows: 0,
+            frontend: Frontend::Repl,
+        },
+        &line_by_start,
+    );
+    assert!(streamed.error.is_none());
+    assert_eq!(streamed.statements.len(), 2);
+    assert_eq!(
+        text(bytes),
+        "== query 1 (line 1) ==\nn\n1\n\n== query 2 (line 2) ==\nn\n1\n"
+    );
+
+    // 4. `Frontend::Run` stops after query 1 on single-result formats (`Csv`, `Ndjson`, `Arrow`).
+    for format in [Format::Csv, Format::Ndjson, Format::Arrow] {
+        let (bytes, streamed) = print_program(
+            counting(2),
+            two_queries,
+            Layout {
+                format,
+                max_rows: 0,
+                frontend: Frontend::Run,
+            },
+            &line_by_start,
+        );
+        assert!(streamed.error.is_none(), "format={format:?}");
+        assert_eq!(streamed.statements.len(), 1, "format={format:?}");
+        match format {
+            Format::Csv => assert_eq!(text(bytes), "n\n1\n2\n"),
+            Format::Ndjson => assert_eq!(text(bytes), "{\"n\":1}\n{\"n\":2}\n"),
+            Format::Arrow => {
+                let reader =
+                    arrow_ipc::reader::FileReader::try_new(Cursor::new(bytes), None).unwrap();
+                let total_rows: usize = reader.map(|b| b.unwrap().num_rows()).sum();
+                assert_eq!(total_rows, 2);
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn table_footer_at_least_budget_formats_for_run_and_repl() {
+    // Build > COUNT_BUDGET (10_000) extra rows in 500-row batches so `stream_results` hits
+    // `Rest::AtLeast` and formats the "… at least N more rows" footer.
+    let schema = Arc::new(Schema::new(vec![nullable("n", DataType::Int64)]));
+    let make_large = || {
+        let batches: Vec<RecordBatch> = (0..22)
+            .map(|chunk_idx| {
+                let start = chunk_idx * 500;
+                let vals: Vec<i64> = (start..start + 500).collect();
+                RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vals))])
+                    .unwrap()
+            })
+            .collect();
+        FixedEngine::new(schema.clone(), batches)
+    };
+
+    for (frontend, flag) in [
+        (Frontend::Run, "--max-rows 0"),
+        (Frontend::Repl, ".max-rows 0"),
+    ] {
+        let (bytes, streamed) = print_program(
+            make_large(),
+            "from 'data.csv'",
+            Layout {
+                format: Format::Table,
+                max_rows: 2,
+                frontend,
+            },
+            &|_| Some(1),
+        );
+        assert!(streamed.error.is_none());
+        let out = text(bytes);
+        // Batch 0 had 500 rows (2 shown + 498 extra); 20 more 500-row batches reach 10,498 >= 10,000.
+        let expected_footer = format!("… at least 10498 more rows (show them all with {flag})\n");
+        assert!(
+            out.ends_with(&expected_footer),
+            "frontend={frontend:?} output:\n{out}"
+        );
+    }
+}
+
+#[test]
+fn mid_stream_errors_stop_cleanly_in_every_streaming_format() {
+    let failing = || {
+        let mut engine = counting(2);
+        engine.fail_at_end = true;
+        engine
+    };
+
+    // CSV: header and batch 1 are written; error is returned.
+    let (bytes, streamed) = print(failing(), Format::Csv, 0);
+    assert_eq!(streamed.error.map(|d| d.code), Some(DS4002));
+    assert_eq!(text(bytes), "n\n1\n2\n");
+
+    // NDJSON: batch 1 rows are written; error is returned.
+    let (bytes, streamed) = print(failing(), Format::Ndjson, 0);
+    assert_eq!(streamed.error.map(|d| d.code), Some(DS4002));
+    assert_eq!(text(bytes), "{\"n\":1}\n{\"n\":2}\n");
+
+    // JSON: batch 1 rows are written and the closing `]\n` is omitted so the stream is not
+    // mistaken for a complete JSON document.
+    let (bytes, streamed) = print(failing(), Format::Json, 0);
+    assert_eq!(streamed.error.map(|d| d.code), Some(DS4002));
+    let json_text = text(bytes);
+    assert!(
+        json_text.contains("\"rows\":[{\"n\":1},{\"n\":2}"),
+        "{json_text}"
+    );
+    assert!(
+        !json_text.ends_with("]\n"),
+        "mid-stream JSON error must omit closing `]\\n`: {json_text}"
+    );
+
+    // Arrow: batch 1 is written, error is returned (file footer is not finalized).
+    let (bytes, streamed) = print(failing(), Format::Arrow, 0);
+    assert_eq!(streamed.error.map(|d| d.code), Some(DS4002));
+    assert!(!bytes.is_empty());
+    assert!(
+        arrow_ipc::reader::FileReader::try_new(Cursor::new(bytes), None).is_err(),
+        "unfinalized Arrow IPC file after mid-stream error should not look complete"
+    );
 }
