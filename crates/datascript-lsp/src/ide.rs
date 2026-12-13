@@ -522,4 +522,75 @@ mod tests {
         )])));
         assert!(!allows_quickfix(Some(&[CodeActionKind::REFACTOR])));
     }
+
+    #[test]
+    fn code_actions_skip_empty_suggestion_edits() {
+        use datascript_diagnostics::{FileId, Span, Suggestion, codes};
+
+        let src = SourceFile::new("q.ds", "from t");
+        let uri: Uri = "file:///w/q.ds".parse().unwrap();
+        let diag = Diagnostic::error(codes::DS0101, "empty edits test")
+            .primary(Span::new(FileId(0), 0, 4), "")
+            .help_with(
+                "no-op fix",
+                Suggestion::new(Vec::new(), Applicability::MachineApplicable),
+            );
+        assert!(code_actions(&src, &uri, &[diag], lsp::Range::default()).is_empty());
+    }
+
+    #[test]
+    fn split_lines_handles_crlf_and_lone_cr() {
+        let crlf = "ab\r\n\r\ncd\r\n";
+        let slices: Vec<&str> = split_lines(crlf, 0, crlf.len())
+            .into_iter()
+            .map(|(s, e)| &crlf[s..e])
+            .collect();
+        assert_eq!(slices, ["ab", "cd"]);
+
+        let lone_cr = "one\rtwo\r\rthree";
+        let slices: Vec<&str> = split_lines(lone_cr, 0, lone_cr.len())
+            .into_iter()
+            .map(|(s, e)| &lone_cr[s..e])
+            .collect();
+        assert_eq!(slices, ["one", "two", "three"]);
+
+        // Sub-range ending right on `\r` of `\r\n` stops at `end` without reading past it.
+        let sub = "xx\r\nyy";
+        assert_eq!(split_lines(sub, 0, 3), vec![(0, 2)]);
+        assert_eq!(split_lines(sub, 2, 4), Vec::<(usize, usize)>::new());
+    }
+
+    #[test]
+    fn semantic_tokens_split_multiline_block_comments_in_notebooks() {
+        let nb = "# Title\n\n```ds\n/* first 😀\n   second\n   third */\nlet x = 1;\n```\n";
+        let doc = PreparedDoc::whole("nb.dsnb".into(), nb.into(), true);
+        let (program_src, _) = doc.program_source();
+        let tokens = ide::semantic_tokens(program_src, None);
+        let encoded = semantic_tokens(&doc, tokens);
+
+        // Decode delta-encoded tokens back into `(line, start, length, token_type)`.
+        let mut decoded = Vec::new();
+        let mut line = 0u32;
+        let mut start = 0u32;
+        for t in encoded.data {
+            line += t.delta_line;
+            start = if t.delta_line == 0 {
+                start + t.delta_start
+            } else {
+                t.delta_start
+            };
+            decoded.push((line, start, t.length, t.token_type));
+        }
+
+        // The 3-line block comment occupies lines 3, 4, 5 (0-based) of the raw `.dsnb` buffer:
+        // - line 3: `/* first 😀` -> col 0, UTF-16 length 11 (`/* first ` = 9, `😀` = 2)
+        // - line 4: `   second`  -> col 0, UTF-16 length 9
+        // - line 5: `   third */` -> col 0, UTF-16 length 11
+        let comments: Vec<_> = decoded
+            .iter()
+            .copied()
+            .filter(|&(_, _, _, ty)| ty == 0)
+            .collect();
+        assert_eq!(comments, vec![(3, 0, 11, 0), (4, 0, 9, 0), (5, 0, 11, 0)]);
+    }
 }

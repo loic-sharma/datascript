@@ -1,6 +1,6 @@
 # M3-13 — LSP Arrow runner, concurrency, and handler resilience test gaps
 
-**Status:** todo
+**Status:** done — Added Arrow runner, concurrency race, handler resilience, UTF-16, file-completion, lifecycle, and stdio Arrow parity tests across `datascript-lsp` and `datascript-cli`.
 **Depends on:** M3-10
 **Crates:** `datascript-lsp`, `datascript-cli` (`tests/lsp_run.rs` only)
 **Diagnostic codes:** none.
@@ -14,7 +14,7 @@ file-completion edge cases.
 ## Scope
 
 ### High-priority LSP protocol and concurrency gaps
-- [ ] **LSP `datascript/run` (`format: "arrow"`) error, warning, empty-program, `arrowType`, and stdio paths.**
+- [x] **LSP `datascript/run` (`format: "arrow"`) error, warning, empty-program, `arrowType`, and stdio paths.**
       In `crates/datascript-lsp/tests/lsp.rs`, cover `run_arrow` (`crates/datascript-lsp/src/run.rs`)
       for:
       - query-start failure (`Engine::execute` returning `Err` -> top-level `diagnostics` + LSP
@@ -29,14 +29,14 @@ file-completion edge cases.
         `arrow_type: Some(...)` from `tests/data/types.parquet`).
       In `crates/datascript-cli/tests/lsp_run.rs`, add a `format: "arrow"` check over real stdio
       JSON-RPC verifying valid Arrow IPC payload and parity.
-- [ ] **Concurrency race guards for in-flight `datascript/run` and malformed JSON-RPC params.**
+- [x] **Concurrency race guards for in-flight `datascript/run` and malformed JSON-RPC params.**
       Using a gated `execute` engine in `crates/datascript-lsp/tests/lsp.rs`:
       - edit (`didChange` v2) or `didClose` a document while a failing `datascript/run` is in
         flight, asserting stale runtime diagnostics (`DS4003`) are suppressed (`doc.version == version`),
       - send two overlapping `datascript/run` requests and verify clean completion,
       - send malformed `datascript/run` params (invalid `format: "xml"`, missing `textDocument`)
         and assert `-32602` (`InvalidParams`) without crashing the server.
-- [ ] **Unopened/closed URI resilience, `rename` `NotRenamable`, and `registerCapability` failure.**
+- [x] **Unopened/closed URI resilience, `rename` `NotRenamable`, and `registerCapability` failure.**
       In `crates/datascript-lsp/tests/lsp.rs`:
       - invoke `completion`, `hover`, `signatureHelp`, `codeAction`, `definition`, `references`,
         `prepareRename`, `rename`, `documentSymbol`, and `semanticTokens/full` on an unopened/
@@ -48,19 +48,19 @@ file-completion edge cases.
         warning is emitted without aborting initialization.
 
 ### Medium and low LSP gaps
-- [ ] **UTF-16 surrogate pairs and CRLF/CR line splitting.**
+- [x] **UTF-16 surrogate pairs and CRLF/CR line splitting.**
       - Add unit tests in `crates/datascript-lsp/src/document.rs` for `apply_changes` incremental
         edits across/after surrogate pairs (`😀`) and inverted `range.start > range.end`, and in
         `ide.rs` for `split_lines` on `\r\n` / lone `\r` plus `ide::semantic_tokens` on `.dsnb`
         multiline block comments.
       - Add an `lsp.rs` test exercising `.ds` `didChange`, `completion`, `codeAction`, `rename`,
         and `codeLens` on a line containing `😀`.
-- [ ] **File-completion details (`ide.rs::file_items`).**
+- [x] **File-completion details (`ide.rs::file_items`).**
       In `crates/datascript-lsp/tests/lsp.rs`, assert `textEdit.newText` quoting (`'orders.csv'`
       vs `'data/`), `CompletionItemKind::FOLDER`/`FILE`, `editor.action.triggerSuggest` command
       on directories, dotfile exclusion (`.hidden.csv`), missing directory handling, and
       `MAX_FILES` (500) truncation (505 files).
-- [ ] **Lifecycle fallbacks and low-priority helpers.**
+- [x] **Lifecycle fallbacks and low-priority helpers.**
       - In `lsp.rs`: `initialize` with `workspaceFolders: null` and `rootUri: Some(...)`,
         `display_name` for a file outside the workspace root, and `didChangeWatchedFiles` with a
         non-`file:` URI.
@@ -72,9 +72,9 @@ file-completion edge cases.
   `datascript-server` ([M3-11](M3-11-shared-arrow-column-helper.md)).
 
 ## Acceptance criteria
-- [ ] All new tests pass under `cargo test -p datascript-lsp` and
+- [x] All new tests pass under `cargo test -p datascript-lsp` and
       `cargo test -p datascript-cli --test lsp_run` on all CI platforms.
-- [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and
+- [x] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and
       `cargo test --workspace` pass.
 
 ## Follow-ups

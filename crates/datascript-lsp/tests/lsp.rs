@@ -30,6 +30,14 @@ fn one_publish(debounce_ms: u64) -> Config {
     }
 }
 
+/// How `initialize` advertises the workspace root to the server.
+#[derive(Clone, Copy)]
+enum RootInit {
+    FolderAndRootUri,
+    RootUriOnly,
+    None,
+}
+
 /// A client speaking JSON-RPC to an in-process server.
 struct Client {
     writer: Arc<Mutex<WriteHalf<DuplexStream>>>,
@@ -66,6 +74,31 @@ impl Client {
         options: Value,
         folder: bool,
     ) -> Client {
+        Client::start_custom(
+            engine,
+            config,
+            watch,
+            options,
+            if folder {
+                RootInit::FolderAndRootUri
+            } else {
+                RootInit::None
+            },
+            false,
+        )
+        .await
+    }
+
+    /// Starts a server with explicit workspace-root shape and optional failure of
+    /// `client/registerCapability`.
+    async fn start_custom(
+        engine: Arc<dyn Engine>,
+        config: Config,
+        watch: bool,
+        options: Value,
+        root_init: RootInit,
+        fail_register: bool,
+    ) -> Client {
         let (client_end, server_end) = tokio::io::duplex(1 << 20);
         let (server_read, server_write) = tokio::io::split(server_end);
         let session = Arc::new(Session::new(engine, Arc::new(FixedClock(0))));
@@ -84,6 +117,7 @@ impl Client {
             sender,
             Arc::clone(&writer),
             Arc::clone(&server_requests),
+            fail_register,
         ));
         let mut client = Client {
             writer,
@@ -94,10 +128,10 @@ impl Client {
             dir: tempfile::tempdir().unwrap(),
         };
         let root = uri_of(client.dir.path());
-        let (root, folders) = if folder {
-            (json!(root), json!([{ "uri": root, "name": "w" }]))
-        } else {
-            (Value::Null, Value::Null)
+        let (root, folders) = match root_init {
+            RootInit::FolderAndRootUri => (json!(root), json!([{ "uri": root, "name": "w" }])),
+            RootInit::RootUriOnly => (json!(root), Value::Null),
+            RootInit::None => (Value::Null, Value::Null),
         };
         let result = client
             .request(
@@ -223,6 +257,20 @@ impl Client {
         }
     }
 
+    /// The next server-to-client notification with `method`.
+    async fn next_notification(&mut self, method: &str) -> Value {
+        if let Some(index) = self.queued.iter().position(|m| m["method"] == method) {
+            return self.queued.remove(index).unwrap();
+        }
+        loop {
+            let message = self.receive().await;
+            if message["method"] == method {
+                return message;
+            }
+            self.queued.push_back(message);
+        }
+    }
+
     /// Waits `quiet`, then takes every `publishDiagnostics` for `uri` received so far. For
     /// asserting that nothing was published: call it after whatever could have published has
     /// had its chance.
@@ -338,12 +386,14 @@ impl Client {
     }
 }
 
-/// Reads framed messages, answers the server's requests with `null`, and forwards the rest.
+/// Reads framed messages, answers the server's requests (optionally failing
+/// `client/registerCapability`), and forwards the rest.
 async fn read_messages(
     mut reader: BufReader<tokio::io::ReadHalf<DuplexStream>>,
     sender: mpsc::UnboundedSender<Value>,
     writer: Arc<Mutex<WriteHalf<DuplexStream>>>,
     server_requests: Arc<std::sync::Mutex<Vec<String>>>,
+    fail_register: bool,
 ) {
     loop {
         let mut length = None;
@@ -365,7 +415,16 @@ async fn read_messages(
         let message: Value = serde_json::from_slice(&body).unwrap();
         if let (Some(id), Some(method)) = (message.get("id"), message["method"].as_str()) {
             server_requests.lock().unwrap().push(method.to_owned());
-            let reply = json!({ "jsonrpc": "2.0", "id": id, "result": null }).to_string();
+            let reply = if fail_register && method == "client/registerCapability" {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": "dynamic registration unsupported" }
+                })
+            } else {
+                json!({ "jsonrpc": "2.0", "id": id, "result": null })
+            }
+            .to_string();
             let frame = format!("Content-Length: {}\r\n\r\n{reply}", reply.len());
             let mut writer = writer.lock().await;
             writer.write_all(frame.as_bytes()).await.unwrap();
@@ -4280,5 +4339,1001 @@ async fn cancelling_an_arrow_run_stops_the_query() {
         assert!(Instant::now() < deadline, "the arrow query kept running");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    client.shutdown().await;
+}
+
+// ── Arrow runner, concurrency, resilience & edge cases (M3-13) ───────────────────────────────
+
+/// Engine wrapper that counts how many statements reach `Engine::execute`.
+#[derive(Debug)]
+struct CountingExecute {
+    inner: DataFusionEngine,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl Engine for CountingExecute {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn capabilities(&self) -> &Capabilities {
+        self.inner.capabilities()
+    }
+
+    async fn schema_of(
+        &self,
+        source: &SourceRef,
+        ctx: &ExecContext,
+    ) -> Result<SchemaRef, SourceError> {
+        self.inner.schema_of(source, ctx).await
+    }
+
+    async fn execute(
+        &self,
+        plan: &QueryPlan,
+        ctx: &ExecContext,
+    ) -> Result<ResultStream, Diagnostic> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.execute(plan, ctx).await
+    }
+}
+
+/// Engine whose first `execute` call pauses on `gate` before delegating to `DataFusionEngine`.
+#[derive(Debug)]
+struct GatedExecute {
+    inner: DataFusionEngine,
+    gate: Gate,
+    first: std::sync::atomic::AtomicBool,
+}
+
+impl GatedExecute {
+    fn engine(gate: &Gate) -> Arc<dyn Engine> {
+        Arc::new(GatedExecute {
+            inner: DataFusionEngine::default(),
+            gate: gate.clone(),
+            first: std::sync::atomic::AtomicBool::new(true),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Engine for GatedExecute {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn capabilities(&self) -> &Capabilities {
+        self.inner.capabilities()
+    }
+
+    async fn schema_of(
+        &self,
+        source: &SourceRef,
+        ctx: &ExecContext,
+    ) -> Result<SchemaRef, SourceError> {
+        self.inner.schema_of(source, ctx).await
+    }
+
+    async fn execute(
+        &self,
+        plan: &QueryPlan,
+        ctx: &ExecContext,
+    ) -> Result<ResultStream, Diagnostic> {
+        if !self.first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return self.inner.execute(plan, ctx).await;
+        }
+        self.gate.entered.notify_one();
+        self.gate.release.notified().await;
+        let result = self.inner.execute(plan, ctx).await;
+        self.gate.left.notify_one();
+        result
+    }
+}
+
+/// Engine that synchronizes its first two `execute` calls at a barrier so overlapping runs are
+/// guaranteed to be in flight concurrently, then lets later calls through immediately.
+#[derive(Debug)]
+struct BarrierExecute {
+    inner: DataFusionEngine,
+    barrier: Arc<tokio::sync::Barrier>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Engine for BarrierExecute {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn capabilities(&self) -> &Capabilities {
+        self.inner.capabilities()
+    }
+
+    async fn schema_of(
+        &self,
+        source: &SourceRef,
+        ctx: &ExecContext,
+    ) -> Result<SchemaRef, SourceError> {
+        self.inner.schema_of(source, ctx).await
+    }
+
+    async fn execute(
+        &self,
+        plan: &QueryPlan,
+        ctx: &ExecContext,
+    ) -> Result<ResultStream, Diagnostic> {
+        if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+            tokio::time::timeout(TIMEOUT, self.barrier.wait())
+                .await
+                .expect("both overlapping runs entered execute");
+        }
+        self.inner.execute(plan, ctx).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_arrow_query_start_failure_publishes_and_populates_top_level_diagnostics() {
+    let mut client = Client::start(
+        Arc::new(LocationlessFailures(DataFusionEngine::default())),
+        one_publish(20),
+        false,
+    )
+    .await;
+    client.write("orders.csv", ORDERS);
+    let uri = client.uri("start_fail.ds");
+    client.open(&uri, "from 'orders.csv' | count\n").await;
+    assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
+
+    let res = client
+        .request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": uri }, "format": "arrow" }),
+        )
+        .await;
+    assert_eq!(res["failed"], true);
+    assert_eq!(res["rowLimit"], 10_000);
+    assert_eq!(res["diagnosticsVersion"], 1);
+    assert!(
+        res.get("results").is_none(),
+        "empty results omitted on wire: {res}"
+    );
+    let diags = res["diagnostics"].as_array().unwrap();
+    assert_eq!(diags.len(), 1, "{res}");
+    assert_eq!(diags[0]["code"], "DS4002");
+    assert_eq!(diags[0]["message"], "untraceable engine failure");
+
+    // Query-start failure is also published via textDocument/publishDiagnostics.
+    let published = client.diagnostics(&uri).await;
+    assert_eq!(published.version, Some(1));
+    assert_eq!(published.codes(), ["DS4002"]);
+    assert_eq!(published.ranges(), ["0:0-0:0"]);
+
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_arrow_multi_statement_partial_failure_stops_before_later_statements() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let engine = Arc::new(CountingExecute {
+        inner: DataFusionEngine::default(),
+        calls: Arc::clone(&calls),
+    });
+    let mut client = Client::start(engine, one_publish(20), false).await;
+    client.write("orders.csv", ORDERS);
+    client.write("big.csv", "x\n1\n10000\n");
+
+    let uri = client.uri("partial.ds");
+    client
+        .open(
+            &uri,
+            "from 'orders.csv' | sort by order_id asc;\n\
+             from 'big.csv' | extend y = x * 1000000000000000;\n\
+             from 'orders.csv' | count\n",
+        )
+        .await;
+    assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
+
+    let res = client
+        .request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": uri }, "format": "arrow" }),
+        )
+        .await;
+    assert_eq!(res["failed"], true);
+    let results = res["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2, "stmt 3 must be skipped: {res}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    // Statement 1 succeeded with 2 rows and no diagnostics.
+    assert_eq!(results[0]["statementIndex"], 0);
+    assert_eq!(results[0]["rows"], 2);
+    assert_eq!(results[0]["diagnostics"].as_array().unwrap().len(), 0);
+    let (_, batches0) = decode_ipc_batches(results[0]["arrowIpc"].as_str().unwrap());
+    assert_eq!(batches0.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+
+    // Statement 2 failed with DS4003 and stopped the loop before statement 3.
+    assert_eq!(results[1]["statementIndex"], 1);
+    assert_eq!(results[1]["diagnostics"][0]["code"], "DS4003");
+    assert_eq!(client.diagnostics(&uri).await.codes(), ["DS4003"]);
+
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_arrow_empty_let_only_warnings_and_projection_only_arrow_type() {
+    let mut client = Client::start(datafusion(), one_publish(20), false).await;
+    client.write("orders.csv", ORDERS);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/types.parquet");
+    std::fs::copy(&fixture, client.dir.path().join("types.parquet")).unwrap();
+
+    // 1. Empty and let-only programs emit DS0004, `failed: false`, and omit `"results"` on the
+    //    JSON-RPC wire (`skip_serializing_if = "Vec::is_empty"`).
+    for (name, text) in [("empty.ds", ""), ("lets_only.ds", "let a = 1;\n")] {
+        let uri = client.uri(name);
+        client.open(&uri, text).await;
+        assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
+        let res = client
+            .request(
+                "datascript/run",
+                json!({ "textDocument": { "uri": uri }, "format": "arrow" }),
+            )
+            .await;
+        assert_eq!(res["failed"], false, "{name}: {res}");
+        assert_eq!(res["rowLimit"], 10_000);
+        assert_eq!(res["diagnosticsVersion"], 1);
+        assert!(
+            res.get("results").is_none(),
+            "{name}: empty results should be omitted on the wire: {res}"
+        );
+        let diags = res["diagnostics"].as_array().unwrap();
+        assert_eq!(diags.len(), 1, "{name}: {res}");
+        assert_eq!(diags[0]["code"], "DS0004");
+        assert_eq!(diags[0]["severity"], "warning");
+    }
+
+    // 2. Check warnings (DS2103: sort key without direction) travel alongside Arrow results.
+    let warn_uri = client.uri("warn.ds");
+    client
+        .open(&warn_uri, "from 'orders.csv' | sort by order_id\n")
+        .await;
+    assert_eq!(client.diagnostics(&warn_uri).await.codes(), ["DS2103"]);
+    let warn = client
+        .request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": warn_uri }, "format": "arrow" }),
+        )
+        .await;
+    assert_eq!(warn["failed"], false);
+    let warn_diags = warn["diagnostics"].as_array().unwrap();
+    assert_eq!(warn_diags.len(), 1, "{warn}");
+    assert_eq!(warn_diags[0]["code"], "DS2103");
+    assert_eq!(warn_diags[0]["severity"], "warning");
+    let warn_results = warn["results"].as_array().unwrap();
+    assert_eq!(warn_results.len(), 1);
+    assert_eq!(warn_results[0]["rows"], 2);
+    let (_, warn_batches) = decode_ipc_batches(warn_results[0]["arrowIpc"].as_str().unwrap());
+    assert_eq!(warn_batches.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+
+    // 3. Projection-only Arrow columns (`Binary` in `tests/data/types.parquet`) expose non-null
+    //    JSON `"arrowType"`, while native DataScript columns omit `"arrowType"`.
+    let types_uri = client.uri("types.ds");
+    client
+        .open(
+            &types_uri,
+            "from 'types.parquet' | project id, bin | sort by id asc\n",
+        )
+        .await;
+    assert_eq!(
+        client.diagnostics(&types_uri).await.codes(),
+        Vec::<&str>::new()
+    );
+    let typed = client
+        .request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": types_uri }, "format": "arrow" }),
+        )
+        .await;
+    assert_eq!(typed["failed"], false, "{typed}");
+    let results = typed["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["rows"], 4);
+    let cols = results[0]["columns"].as_array().unwrap();
+    assert_eq!(cols.len(), 2);
+    assert_eq!(cols[0]["name"], "id");
+    assert_eq!(cols[0]["type"], "long");
+    assert!(cols[0].get("arrowType").is_none(), "{cols:?}");
+    assert_eq!(cols[1]["name"], "bin");
+    assert_eq!(cols[1]["type"], "Binary");
+    assert_eq!(cols[1]["arrowType"], "Binary");
+    let (schema, batches) = decode_ipc_batches(results[0]["arrowIpc"].as_str().unwrap());
+    assert_eq!(schema.field(1).name(), "bin");
+    assert_eq!(schema.field(1).data_type(), &arrow_schema::DataType::Binary);
+    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 4);
+
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_flight_run_suppresses_stale_runtime_diagnostics_after_edit_or_close() {
+    // 1. Editing the document (`didChange` v2) while a failing run is in flight suppresses its
+    //    stale DS4003 diagnostic because `doc.version != version`.
+    let gate = Gate::default();
+    let mut client = Client::start(GatedExecute::engine(&gate), one_publish(20), false).await;
+    client.write("orders.csv", ORDERS);
+    client.write("big.csv", "x\n1\n10000\n");
+    let uri = client.uri("edit_race.ds");
+    client
+        .open(&uri, "from 'big.csv' | extend y = x * 1000000000000000\n")
+        .await;
+    assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
+
+    let run_id = client
+        .send_request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": uri }, "format": "arrow" }),
+        )
+        .await;
+    wait_for(&gate.entered, "failing run enters execute").await;
+
+    // Update to version 2 and wait until v2's clean check has published.
+    client
+        .replace_all(&uri, 2, "from 'orders.csv' | count\n")
+        .await;
+    let v2 = client.diagnostics(&uri).await;
+    assert_eq!(v2.version, Some(2));
+    assert_eq!(v2.codes(), Vec::<&str>::new());
+
+    // Release the in-flight v1 run: the request still returns v1's DS4003 failure, but no stale
+    // diagnostic is published for the edited document.
+    gate.release.notify_one();
+    wait_for(&gate.left, "v1 run leaves execute").await;
+    let resp = client.response(run_id).await;
+    assert!(resp.get("error").is_none(), "{resp}");
+    assert_eq!(resp["result"]["failed"], true);
+    assert_eq!(
+        resp["result"]["results"][0]["diagnostics"][0]["code"],
+        "DS4003"
+    );
+    let late = client
+        .publishes_within(&uri, Duration::from_millis(250))
+        .await;
+    assert!(
+        late.is_empty(),
+        "stale DS4003 published after didChange v2: {late:?}"
+    );
+    client.shutdown().await;
+
+    // 2. Closing the document (`didClose`) while a failing run is in flight likewise suppresses
+    //    its stale DS4003 diagnostic.
+    let gate = Gate::default();
+    let mut client = Client::start(GatedExecute::engine(&gate), one_publish(20), false).await;
+    client.write("big.csv", "x\n1\n10000\n");
+    let uri = client.uri("close_race.ds");
+    client
+        .open(&uri, "from 'big.csv' | extend y = x * 1000000000000000\n")
+        .await;
+    assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
+
+    let run_id = client
+        .send_request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": uri }, "format": "text" }),
+        )
+        .await;
+    wait_for(&gate.entered, "failing text run enters execute").await;
+
+    client
+        .notify(
+            "textDocument/didClose",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+        .await;
+    let cleared = client.diagnostics(&uri).await;
+    assert_eq!(cleared.version, None);
+    assert!(cleared.diagnostics.is_empty());
+
+    gate.release.notify_one();
+    wait_for(&gate.left, "closed-doc run leaves execute").await;
+    let resp = client.response(run_id).await;
+    assert!(resp.get("error").is_none(), "{resp}");
+    assert_eq!(resp["result"]["failed"], true);
+    assert!(
+        resp["result"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("DS4003"),
+        "{resp}"
+    );
+    let late = client
+        .publishes_within(&uri, Duration::from_millis(250))
+        .await;
+    assert!(
+        late.is_empty(),
+        "stale DS4003 published after didClose: {late:?}"
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overlapping_runs_complete_cleanly_and_malformed_params_return_invalid_params() {
+    let engine = Arc::new(BarrierExecute {
+        inner: DataFusionEngine::default(),
+        barrier: Arc::new(tokio::sync::Barrier::new(2)),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let mut client = Client::start(engine, one_publish(20), false).await;
+    client.write("orders.csv", ORDERS);
+    let uri = client.uri("overlap.ds");
+    client
+        .open(
+            &uri,
+            "from 'orders.csv' | sort by order_id asc;\nfrom 'orders.csv' | count\n",
+        )
+        .await;
+    assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
+
+    // Two overlapping `datascript/run` requests synchronize inside `execute` and both succeed.
+    let id1 = client
+        .send_request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": uri }, "statement": 1, "format": "text" }),
+        )
+        .await;
+    let id2 = client
+        .send_request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": uri }, "statement": 2, "format": "arrow" }),
+        )
+        .await;
+    let resp1 = client.response(id1).await;
+    let resp2 = client.response(id2).await;
+    assert!(resp1.get("error").is_none(), "{resp1}");
+    assert_eq!(resp1["result"]["failed"], false);
+    assert!(resp1["result"]["output"].as_str().unwrap().contains("c-1"));
+    assert!(resp1["result"]["output"].as_str().unwrap().contains("c-2"));
+
+    assert!(resp2.get("error").is_none(), "{resp2}");
+    assert_eq!(resp2["result"]["failed"], false);
+    assert_eq!(resp2["result"]["results"][0]["statementIndex"], 1);
+    assert_eq!(resp2["result"]["results"][0]["rows"], 1);
+
+    // Malformed `datascript/run` params return `-32602` (`InvalidParams`) without crashing.
+    let bad_format = client
+        .request_response(
+            "datascript/run",
+            json!({ "textDocument": { "uri": uri }, "format": "xml" }),
+        )
+        .await;
+    assert_eq!(bad_format["error"]["code"], -32602, "{bad_format}");
+
+    let missing_doc = client
+        .request_response("datascript/run", json!({ "format": "arrow" }))
+        .await;
+    assert_eq!(missing_doc["error"]["code"], -32602, "{missing_doc}");
+
+    // Server remains healthy after malformed requests.
+    let after = client
+        .request(
+            "datascript/run",
+            json!({ "textDocument": { "uri": uri }, "statement": 2, "format": "arrow" }),
+        )
+        .await;
+    assert_eq!(after["failed"], false);
+    assert_eq!(after["results"][0]["rows"], 1);
+
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unopened_and_closed_uri_handlers_not_renamable_and_register_capability_failure() {
+    // 1. Failing `client/registerCapability` emits a `window/logMessage` warning without aborting
+    //    initialization.
+    let mut client = Client::start_custom(
+        datafusion(),
+        one_publish(20),
+        true,
+        Value::Null,
+        RootInit::FolderAndRootUri,
+        true,
+    )
+    .await;
+    client.write("orders.csv", ORDERS);
+
+    let log = client.next_notification("window/logMessage").await;
+    assert_eq!(log["params"]["type"], 2, "expected WARNING: {log}");
+    assert!(
+        log["params"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot watch data files"),
+        "{log}"
+    );
+
+    // Helper exercising all 10 IDE request handlers plus `didChange` and `didClose` on a URI
+    // that is not currently open.
+    async fn assert_absent_uri_is_handled_cleanly(client: &mut Client, uri: &str) {
+        let pos = json!({ "line": 0, "character": 0 });
+        let range = json!({ "start": pos, "end": pos });
+        let td = json!({ "uri": uri });
+
+        assert_eq!(
+            client
+                .request(
+                    "textDocument/completion",
+                    json!({ "textDocument": td, "position": pos }),
+                )
+                .await,
+            Value::Null
+        );
+        assert_eq!(
+            client
+                .request(
+                    "textDocument/hover",
+                    json!({ "textDocument": td, "position": pos }),
+                )
+                .await,
+            Value::Null
+        );
+        assert_eq!(
+            client
+                .request(
+                    "textDocument/signatureHelp",
+                    json!({ "textDocument": td, "position": pos }),
+                )
+                .await,
+            Value::Null
+        );
+        assert_eq!(
+            client
+                .request(
+                    "textDocument/codeAction",
+                    json!({
+                        "textDocument": td,
+                        "range": range,
+                        "context": { "diagnostics": [] }
+                    }),
+                )
+                .await,
+            Value::Null
+        );
+        assert_eq!(
+            client
+                .request(
+                    "textDocument/definition",
+                    json!({ "textDocument": td, "position": pos }),
+                )
+                .await,
+            Value::Null
+        );
+        assert_eq!(
+            client
+                .request(
+                    "textDocument/references",
+                    json!({
+                        "textDocument": td,
+                        "position": pos,
+                        "context": { "includeDeclaration": true }
+                    }),
+                )
+                .await,
+            Value::Null
+        );
+        assert_eq!(
+            client
+                .request(
+                    "textDocument/prepareRename",
+                    json!({ "textDocument": td, "position": pos }),
+                )
+                .await,
+            Value::Null
+        );
+        assert_eq!(
+            client
+                .request(
+                    "textDocument/rename",
+                    json!({ "textDocument": td, "position": pos, "newName": "renamed" }),
+                )
+                .await,
+            Value::Null
+        );
+        assert_eq!(
+            client
+                .request("textDocument/documentSymbol", json!({ "textDocument": td }))
+                .await,
+            Value::Null
+        );
+        assert_eq!(
+            client
+                .request(
+                    "textDocument/semanticTokens/full",
+                    json!({ "textDocument": td }),
+                )
+                .await,
+            Value::Null
+        );
+
+        // Notifications on an unopened/closed URI are ignored cleanly without publishing.
+        client.replace_all(uri, 2, "from 'orders.csv'\n").await;
+        client
+            .notify("textDocument/didClose", json!({ "textDocument": td }))
+            .await;
+        let publishes = client
+            .publishes_within(uri, Duration::from_millis(120))
+            .await;
+        assert!(
+            publishes.is_empty(),
+            "absent URI should not publish diagnostics: {publishes:?}"
+        );
+    }
+
+    // 2. Unopened URI resilience across every handler and notification.
+    let unopened = client.uri("never_opened.ds");
+    assert_absent_uri_is_handled_cleanly(&mut client, &unopened).await;
+
+    // 3. Closed URI resilience: open, check, close (drain clear), then call every handler again.
+    let closed = client.uri("closed.ds");
+    client.open(&closed, "from 'orders.csv' | count\n").await;
+    assert_eq!(
+        client.diagnostics(&closed).await.codes(),
+        Vec::<&str>::new()
+    );
+    client
+        .notify(
+            "textDocument/didClose",
+            json!({ "textDocument": { "uri": closed } }),
+        )
+        .await;
+    let cleared = client.diagnostics(&closed).await;
+    assert_eq!(cleared.version, None);
+    assert!(cleared.diagnostics.is_empty());
+    assert_absent_uri_is_handled_cleanly(&mut client, &closed).await;
+
+    // 4. `rename` on non-renamable symbols (column `amount`, keyword `where`) returns `Ok(None)`
+    //    (`null` on the wire, no JSON-RPC error) via `RenameError::NotRenamable`.
+    let uri = client.uri("not_renamable.ds");
+    client
+        .open(&uri, "from 'orders.csv' | where amount > 10\n")
+        .await;
+    assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
+
+    for (label, character) in [("column `amount`", 28u32), ("keyword `where`", 22u32)] {
+        let resp = client
+            .request_response(
+                "textDocument/rename",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": { "line": 0, "character": character },
+                    "newName": "other"
+                }),
+            )
+            .await;
+        assert!(resp.get("error").is_none(), "{label}: {resp}");
+        assert_eq!(resp["result"], Value::Null, "{label}: {resp}");
+    }
+
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn surrogate_pairs_in_did_change_completion_code_action_rename_and_code_lens() {
+    let mut client = Client::start(datafusion(), one_publish(20), false).await;
+    client.write("orders.csv", ORDERS);
+    let uri = client.uri("emoji_ide.ds");
+
+    // Prefix `"let x = 1; from 'orders.csv' | extend e = '"` is 43 ASCII chars, `"😀😀"` is 4 UTF-16
+    // units (8 bytes, 2 chars), and `"' | where "` is 10 ASCII chars -> token after `where ` starts
+    // at UTF-16 column 57 (bytes: 61, chars: 55).
+    client
+        .open(
+            &uri,
+            "let x = 1; from 'orders.csv' | extend e = '😀😀' | where amout > x\n",
+        )
+        .await;
+    let initial = client.diagnostics(&uri).await;
+    assert_eq!(initial.codes(), ["DS1001"]);
+    assert_eq!(initial.ranges(), ["0:57-0:62"]);
+
+    // 1. Incremental `didChange` after `😀😀` using UTF-16 character offsets fixes `amout` -> `amount`.
+    client.edit(&uri, 2, (0, 57), (0, 62), "amount").await;
+    let fixed = client.diagnostics(&uri).await;
+    assert_eq!(fixed.version, Some(2));
+    assert_eq!(fixed.codes(), Vec::<&str>::new());
+
+    // 2. `completion` after `😀😀` returns a UTF-16 `textEdit.range` for `amo` (57..60).
+    let items = client
+        .at_cursor(
+            "textDocument/completion",
+            &uri,
+            3,
+            "let x = 1; from 'orders.csv' | extend e = '😀😀' | where amo‸",
+        )
+        .await;
+    let amount = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["label"] == "amount")
+        .expect("column `amount` in completions");
+    assert_eq!(
+        amount["textEdit"]["range"],
+        json!({ "start": { "line": 0, "character": 57 }, "end": { "line": 0, "character": 60 } })
+    );
+    let _ = client.diagnostics(&uri).await;
+
+    // 3. `codeAction` on `=` (UTF-16 64..65) after `😀😀` produces a UTF-16 quick fix to `==`.
+    client
+        .replace_all(
+            &uri,
+            4,
+            "let x = 1; from 'orders.csv' | extend e = '😀😀' | where amount = x\n",
+        )
+        .await;
+    let eq_diag = client.diagnostics(&uri).await;
+    assert_eq!(eq_diag.codes(), ["DS0110"]);
+    assert_eq!(eq_diag.ranges(), ["0:64-0:65"]);
+    let actions = client
+        .request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": 0, "character": 64 },
+                    "end": { "line": 0, "character": 65 }
+                },
+                "context": { "diagnostics": eq_diag.diagnostics }
+            }),
+        )
+        .await;
+    let action = &actions.as_array().unwrap()[0];
+    let edits = action["edit"]["changes"][&uri].as_array().unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0]["newText"], "==");
+    assert_eq!(
+        edits[0]["range"],
+        json!({ "start": { "line": 0, "character": 64 }, "end": { "line": 0, "character": 65 } })
+    );
+
+    // 4. `rename` invoked on `x` (UTF-16 66..67) after `😀😀` returns UTF-16 edits for both `x`s.
+    client
+        .replace_all(
+            &uri,
+            5,
+            "let x = 1; from 'orders.csv' | extend e = '😀😀' | where amount > x\n",
+        )
+        .await;
+    assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
+    let rename = client
+        .request(
+            "textDocument/rename",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": 0, "character": 66 },
+                "newName": "limit"
+            }),
+        )
+        .await;
+    let rename_edits = rename["changes"][&uri].as_array().unwrap();
+    assert_eq!(rename_edits.len(), 2, "{rename}");
+    assert_eq!(
+        rename_edits[0],
+        json!({
+            "range": { "start": { "line": 0, "character": 4 }, "end": { "line": 0, "character": 5 } },
+            "newText": "limit"
+        })
+    );
+    assert_eq!(
+        rename_edits[1],
+        json!({
+            "range": { "start": { "line": 0, "character": 66 }, "end": { "line": 0, "character": 67 } },
+            "newText": "limit"
+        })
+    );
+
+    // 5. `codeLens` on a query starting after `"let e = '😀😀'; "` (UTF-16 column 16) reports
+    //    UTF-16 start and end columns (16..41).
+    client
+        .replace_all(&uri, 6, "let e = '😀😀'; from 'orders.csv' | count\n")
+        .await;
+    assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
+    let lenses = client
+        .request(
+            "textDocument/codeLens",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+        .await;
+    let lenses = lenses.as_array().unwrap();
+    assert_eq!(lenses.len(), 1, "{lenses:?}");
+    assert_eq!(
+        lenses[0]["range"],
+        json!({ "start": { "line": 0, "character": 16 }, "end": { "line": 0, "character": 41 } })
+    );
+
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn file_completion_details_quoting_kinds_trigger_suggest_dotfiles_missing_and_cap() {
+    let mut client = Client::start(datafusion(), one_publish(10_000), false).await;
+    client.write("orders.csv", ORDERS);
+    client.write(".hidden.csv", ORDERS);
+    std::fs::create_dir(client.dir.path().join(".hidden_dir")).unwrap();
+    std::fs::create_dir(client.dir.path().join("data")).unwrap();
+    client.write("data/more.parquet", "");
+    client.write("notes.txt", "");
+
+    // Create 505 data files in `many/` to exercise the `MAX_FILES` (500) cap.
+    let many_dir = client.dir.path().join("many");
+    std::fs::create_dir(&many_dir).unwrap();
+    for i in 0..505 {
+        std::fs::write(many_dir.join(format!("f{i:03}.csv")), "").unwrap();
+    }
+
+    let uri = client.uri("files.ds");
+    client.open(&uri, "").await;
+
+    // 1. Outside a string (`from ‸`): files get closing quotes (`'orders.csv'`), directories leave
+    //    the string open (`'data/`) with `FOLDER` kind and `editor.action.triggerSuggest`, and
+    //    dotfiles/dotdirs are excluded.
+    let outside = client
+        .at_cursor("textDocument/completion", &uri, 2, "from ‸")
+        .await;
+    let outside = outside.as_array().unwrap();
+    fn find_item<'a>(items: &'a [Value], label: &str) -> &'a Value {
+        items
+            .iter()
+            .find(|i| i["label"] == label)
+            .unwrap_or_else(|| panic!("missing item `{label}` in {items:?}"))
+    }
+
+    assert!(
+        outside
+            .iter()
+            .all(|i| !i["label"].as_str().unwrap().starts_with('.')),
+        "dotfiles and dotdirs must be excluded: {outside:?}"
+    );
+    assert!(
+        outside.iter().all(|i| i["label"] != "notes.txt"),
+        "non-data files must be excluded: {outside:?}"
+    );
+    let data_dir = find_item(outside, "data/");
+    assert_eq!(data_dir["kind"], 19, "CompletionItemKind::FOLDER");
+    assert_eq!(data_dir["textEdit"]["newText"], "'data/");
+    assert_eq!(
+        data_dir["command"]["command"],
+        "editor.action.triggerSuggest"
+    );
+
+    let orders = find_item(outside, "orders.csv");
+    assert_eq!(orders["kind"], 17, "CompletionItemKind::FILE");
+    assert_eq!(orders["textEdit"]["newText"], "'orders.csv'");
+    assert!(
+        orders.get("command").is_none(),
+        "files must not attach triggerSuggest: {orders}"
+    );
+
+    // 2. Inside a string (`from '‸`): neither directories nor files add extra opening/closing quotes,
+    //    and directories still attach `editor.action.triggerSuggest`.
+    let inside = client
+        .at_cursor("textDocument/completion", &uri, 3, "from '‸")
+        .await;
+    let inside = inside.as_array().unwrap();
+    let inside_dir = find_item(inside, "data/");
+    assert_eq!(inside_dir["kind"], 19);
+    assert_eq!(inside_dir["textEdit"]["newText"], "data/");
+    assert_eq!(
+        inside_dir["command"]["command"],
+        "editor.action.triggerSuggest"
+    );
+    let inside_file = find_item(inside, "orders.csv");
+    assert_eq!(inside_file["kind"], 17);
+    assert_eq!(inside_file["textEdit"]["newText"], "orders.csv");
+    assert!(inside_file.get("command").is_none());
+
+    // 3. Missing directory returns an empty completion list cleanly.
+    let missing = client
+        .at_cursor("textDocument/completion", &uri, 4, "from 'no_such_dir/‸'")
+        .await;
+    assert_eq!(missing.as_array().unwrap().len(), 0, "{missing}");
+
+    // 4. `MAX_FILES` (500) truncation on 505 files keeps the first 500 sorted entries.
+    let capped = client
+        .at_cursor("textDocument/completion", &uri, 5, "from 'many/‸'")
+        .await;
+    let capped = capped.as_array().unwrap();
+    assert_eq!(capped.len(), 500, "expected MAX_FILES=500 cap");
+    assert_eq!(capped.first().unwrap()["label"], "f000.csv");
+    assert_eq!(capped.last().unwrap()["label"], "f499.csv");
+
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_fallbacks_root_uri_display_name_outside_workspace_and_non_file_watched_uri() {
+    // 1. `initialize` with `workspaceFolders: null` and `rootUri: Some(...)` falls back to
+    //    `rootUri` as the workspace root.
+    let mut client = Client::start_custom(
+        datafusion(),
+        one_publish(20),
+        false,
+        Value::Null,
+        RootInit::RootUriOnly,
+        false,
+    )
+    .await;
+    client.write("orders.csv", ORDERS);
+
+    let untitled = "untitled:root_uri_fallback.ds";
+    client
+        .open(untitled, "from 'orders.csv' | project order_id\n")
+        .await;
+    assert_eq!(
+        client.diagnostics(untitled).await.codes(),
+        Vec::<&str>::new()
+    );
+    let output = client.run(untitled, None).await.unwrap();
+    assert!(output.starts_with("order_id\n"), "{output}");
+
+    // 2. `display_name` strips the workspace root for files inside it, and keeps the full path
+    //    for a file outside the workspace root.
+    let inside_uri = client.uri("inside.ds");
+    client
+        .open(&inside_uri, "from 'orders.csv' | project amout\n")
+        .await;
+    assert_eq!(client.diagnostics(&inside_uri).await.codes(), ["DS1001"]);
+    let inside_out = client.run(&inside_uri, None).await.unwrap();
+    let root_roundtrip = tower_lsp_server::ls_types::Uri::from_file_path(client.dir.path())
+        .unwrap()
+        .to_file_path()
+        .unwrap()
+        .into_owned();
+    assert!(
+        inside_out.contains("inside.ds:1:29"),
+        "expected relative display_name: {inside_out}"
+    );
+    assert!(
+        !inside_out.contains(&root_roundtrip.display().to_string()),
+        "workspace root should be stripped: {inside_out}"
+    );
+
+    let outside_dir = tempfile::tempdir().unwrap();
+    std::fs::write(outside_dir.path().join("orders.csv"), ORDERS).unwrap();
+    let outside_path = outside_dir.path().join("outside.ds");
+    let outside_parsed_uri =
+        tower_lsp_server::ls_types::Uri::from_file_path(&outside_path).unwrap();
+    let outside_roundtrip = outside_parsed_uri.to_file_path().unwrap().into_owned();
+    let outside_uri = outside_parsed_uri.as_str().to_owned();
+    client
+        .open(&outside_uri, "from 'orders.csv' | project amout\n")
+        .await;
+    assert_eq!(client.diagnostics(&outside_uri).await.codes(), ["DS1001"]);
+    let outside_out = client.run(&outside_uri, None).await.unwrap();
+    assert!(
+        outside_out.contains(&format!("{}:1:29", outside_roundtrip.display())),
+        "expected full path for file outside workspace root: {outside_out}"
+    );
+
+    // 3. `workspace/didChangeWatchedFiles` with a non-`file:` URI invalidates cached schemas and
+    //    re-checks open documents cleanly.
+    let watched = client.uri("watched.ds");
+    client
+        .open(&watched, "from 'orders.csv' | project order_id, region\n")
+        .await;
+    assert_eq!(client.diagnostics(&watched).await.codes(), ["DS1001"]);
+
+    client.write(
+        "orders.csv",
+        "order_id,customer_id,amount,region\n1,c-1,10.5,EU\n",
+    );
+    client
+        .notify(
+            "workspace/didChangeWatchedFiles",
+            json!({ "changes": [{ "uri": "untitled:virtual-data-change", "type": 2 }] }),
+        )
+        .await;
+    let rechecked = client.diagnostics(&watched).await;
+    assert_eq!(rechecked.version, Some(1));
+    assert_eq!(rechecked.codes(), Vec::<&str>::new());
+
     client.shutdown().await;
 }
