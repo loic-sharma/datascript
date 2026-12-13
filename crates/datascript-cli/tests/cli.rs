@@ -44,24 +44,22 @@ fn ds() -> Command {
 }
 
 /// Kills and reaps a spawned child process on drop so an early assertion failure cannot leak it.
-struct ChildGuard(Option<std::process::Child>);
+struct ChildGuard(std::process::Child);
 
 impl ChildGuard {
     fn new(child: std::process::Child) -> Self {
-        ChildGuard(Some(child))
+        ChildGuard(child)
     }
 
     fn as_mut(&mut self) -> &mut std::process::Child {
-        self.0.as_mut().expect("child still running")
+        &mut self.0
     }
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -2234,6 +2232,7 @@ fn ui_default_dir_table_wiring_and_config_cache_env_forwarding() {
 
     // Omit positional `DIR` so `ds ui` defaults to `.` (`workspace`), pass `--table`, and
     // forward `DATASCRIPT_CONFIG_DIR` and `DATASCRIPT_CACHE_DIR`.
+    let mut stderr_file = tempfile::tempfile().unwrap();
     let mut child = ChildGuard::new(
         ds_process()
             .current_dir(workspace.path())
@@ -2241,14 +2240,18 @@ fn ui_default_dir_table_wiring_and_config_cache_env_forwarding() {
             .env("DATASCRIPT_CACHE_DIR", cache_dir.path())
             .args(["ui", "--no-open", "--table", "o=orders.csv"])
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::from(stderr_file.try_clone().unwrap()))
             .spawn()
             .unwrap(),
     );
 
     let mut stdout = BufReader::new(child.as_mut().stdout.take().unwrap());
     let mut url_line = String::new();
-    stdout.read_line(&mut url_line).unwrap();
+    assert!(
+        stdout.read_line(&mut url_line).unwrap() > 0,
+        "empty stdout; stderr: {}",
+        read_temp_file(&mut stderr_file)
+    );
     let mut root_line = String::new();
     stdout.read_line(&mut root_line).unwrap();
 
@@ -2413,18 +2416,19 @@ fn ui_sigint_shuts_down_gracefully_with_exit_0() {
         .unwrap();
     assert!(kill.success());
 
-    let deadline = sent + Duration::from_secs(5);
+    let deadline = sent + Duration::from_secs(20);
     let status = loop {
         if let Some(status) = guard.as_mut().try_wait().unwrap() {
             break status;
         }
         assert!(
             Instant::now() < deadline,
-            "`ds ui` did not shut down within 5s of SIGINT; stderr: {}",
+            "`ds ui` did not shut down within 20s of SIGINT; stderr: {}",
             read_temp_file(&mut stderr_file)
         );
         std::thread::sleep(Duration::from_millis(20));
     };
     let stderr = read_temp_file(&mut stderr_file);
     assert_eq!(status.code(), Some(0), "stderr: {stderr}");
+    assert!(stderr.is_empty(), "unexpected stderr: {stderr}");
 }

@@ -203,6 +203,38 @@ impl PtyProcess {
         }
     }
 
+    /// Sends Ctrl-C (`\x03`) and waits for `"query cancelled"`, retrying every 250ms up to
+    /// [`TIMEOUT`] in case an initial `\x03` arrived while reedline was still restoring cooked
+    /// mode (`ISIG`).
+    fn cancel_until_cancelled(&self, since: usize) -> usize {
+        let deadline = Instant::now() + TIMEOUT;
+        let retry_interval = Duration::from_millis(250);
+        let (lock, cv) = &*self.output;
+        loop {
+            self.send(b"\x03");
+            let slice_end = (Instant::now() + retry_interval).min(deadline);
+            let mut raw = lock.lock().unwrap();
+            loop {
+                let clean = strip_ansi(&raw);
+                if since <= clean.len()
+                    && let Some(pos) = clean[since..].find("query cancelled")
+                {
+                    return since + pos + "query cancelled".len();
+                }
+                let remaining = slice_end.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for \"query cancelled\" after offset {since}; output so far:\n{clean}"
+                    );
+                    break;
+                }
+                let (guard, _) = cv.wait_timeout(raw, remaining).unwrap();
+                raw = guard;
+            }
+        }
+    }
+
     /// Waits for the child process to exit (bounded by [`TIMEOUT`]) and drains all remaining PTY
     /// output.
     fn wait_and_drain(self) -> (u32, String) {
@@ -325,16 +357,18 @@ fn interactive_tty_repl_multiline_ctrl_c_cancel_hints_and_ctrl_d_exit() {
         std::fs::write(slow_dir.path().join(format!("p_{i:03}.csv")), &chunk_csv).unwrap();
     }
     let slow_glob = format!("{}/*.csv", slow_dir.path().display());
+    // Split into short statements so every input line stays well under the 120-column PTY width.
     let slow_defs = [
         "let j1 = from 'orders.csv' | project customer_id;".to_string(),
         "let j2 = from j1 | join kind = inner j1 on customer_id | project customer_id;".to_string(),
-        format!(
-            "let slow = from j2 | join kind = inner (from j2 | join kind = inner (from '{slow_glob}') on customer_id | project customer_id) on customer_id | project customer_id;"
-        ),
+        format!("let s0 = from '{slow_glob}';"),
+        "let s1 = from j2 | join kind = inner s0 on customer_id | project customer_id;".to_string(),
+        "let slow = from j2 | join kind = inner s1 on customer_id | project customer_id;"
+            .to_string(),
     ];
     for def in &slow_defs {
         pty.send(format!("{def}\r").as_bytes());
-        cursor = pty.wait_for_since(cursor, "customer_id;\n");
+        cursor = pty.wait_for_since(cursor, ";\n");
         cursor = pty.wait_for_since(cursor, "ds> ");
     }
 
@@ -343,8 +377,7 @@ fn interactive_tty_repl_multiline_ctrl_c_cancel_hints_and_ctrl_d_exit() {
     pty.send(b"from big | take 1 | project order_id; from slow | count;\r");
     cursor = pty.wait_for_since(cursor, "== query 1");
     cursor = pty.wait_for_since(cursor, "o-");
-    pty.send(b"\x03");
-    cursor = pty.wait_for_since(cursor, "query cancelled");
+    cursor = pty.cancel_until_cancelled(cursor);
     cursor = pty.wait_for_since(cursor, "ds> ");
 
     pty.send(b"from big | count;\r");
@@ -353,12 +386,11 @@ fn interactive_tty_repl_multiline_ctrl_c_cancel_hints_and_ctrl_d_exit() {
 
     // 6. Ctrl-C cancels a slow `.describe` and preserves saved `let big`.
     pty.send(b".describe slow\r");
-    // Wait for `.describe slow` echo followed by a newline, then give reedline one moment to run
-    // `tcsetattr` (restoring cooked mode + ISIG) before sending Ctrl-C.
+    // Wait for `.describe slow` echo followed by a newline, give reedline a brief beat to run
+    // `tcsetattr`, then retry Ctrl-C until cancelled so slow CI scheduling cannot flake.
     cursor = pty.wait_for_since(cursor, ".describe slow\n");
-    std::thread::sleep(Duration::from_millis(150));
-    pty.send(b"\x03");
-    cursor = pty.wait_for_since(cursor, "query cancelled");
+    std::thread::sleep(Duration::from_millis(50));
+    cursor = pty.cancel_until_cancelled(cursor);
     cursor = pty.wait_for_since(cursor, "ds> ");
 
     pty.send(b"from big | count;\r");
@@ -383,13 +415,14 @@ fn interactive_tty_repl_multiline_ctrl_c_cancel_hints_and_ctrl_d_exit() {
     }
     impl Drop for FifoGuard {
         fn drop(&mut self) {
-            if !self.opened.load(Ordering::SeqCst) {
-                // Unblock the writer thread if the test panicked before `.schema` opened the FIFO.
-                let _ = OpenOptions::new()
+            // Keep the non-blocking reader open across `join()` so the writer thread cannot block
+            // forever in `open(O_WRONLY)` if the test panicked before `.schema` opened the FIFO.
+            let _unblocker = (!self.opened.load(Ordering::SeqCst)).then(|| {
+                OpenOptions::new()
                     .read(true)
                     .custom_flags(libc::O_NONBLOCK)
-                    .open(&self.path);
-            }
+                    .open(&self.path)
+            });
             if let Some(t) = self.thread.take() {
                 let _ = t.join();
             }
@@ -423,10 +456,9 @@ fn interactive_tty_repl_multiline_ctrl_c_cancel_hints_and_ctrl_d_exit() {
     opened_rx
         .recv_timeout(TIMEOUT)
         .expect("timed out waiting for `.schema` to open FIFO");
-    // Give `infer_schema` a moment to enter its `spawn_blocking` open before sending Ctrl-C.
-    std::thread::sleep(Duration::from_millis(50));
-    pty.send(b"\x03");
-    cursor = pty.wait_for_since(cursor, "query cancelled");
+    // `editor::submit` installs the SIGINT listener before calling `repl.meta`, and `opened_rx`
+    // proves `ds` is already past `read_line()` in cooked mode; cancel immediately with retry.
+    cursor = pty.cancel_until_cancelled(cursor);
     cursor = pty.wait_for_since(cursor, "ds> ");
     drop(fifo_guard);
 

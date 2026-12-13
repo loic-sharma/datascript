@@ -185,10 +185,12 @@ fn ui(args: UiArgs, color: ColorChoice) -> ExitCode {
     })
 }
 
-/// Installs the Ctrl-C shutdown listener eagerly so signals arriving right after startup are
-/// caught and buffered instead of terminating the process before `serve_with_shutdown` polls.
+/// Installs a Ctrl-C listener eagerly so signals arriving before the caller reaches its first
+/// `.await` (or between sequential phases) are caught and buffered instead of dropped or
+/// terminating the process.
 #[cfg(unix)]
-fn install_shutdown_signal() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+pub(crate) fn install_shutdown_signal()
+-> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
         Ok(mut sig) => Box::pin(async move {
             let _ = sig.recv().await;
@@ -200,7 +202,8 @@ fn install_shutdown_signal() -> std::pin::Pin<Box<dyn std::future::Future<Output
 }
 
 #[cfg(not(unix))]
-fn install_shutdown_signal() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+pub(crate) fn install_shutdown_signal()
+-> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async {
         let _ = tokio::signal::ctrl_c().await;
     })

@@ -80,10 +80,15 @@ pub fn run(
 /// notices Ctrl-C even while a query computes. Ctrl-C drops the work, which cancels any running
 /// query, and returns to the prompt; saved lets are kept (D-048).
 async fn submit(repl: &mut ReplSession, printer: &Printer, text: &str) -> Step {
+    // Register one Ctrl-C listener for the entire submission so a SIGINT arriving during
+    // synchronous meta-command setup or between `check_task` and `run_task` is buffered instead
+    // of dropped.
+    let mut cancel = crate::install_shutdown_signal();
     let prepared = if input::is_meta(text) {
         let action = tokio::select! {
+            biased;
+            _ = &mut cancel => return cancelled(),
             action = repl.meta(text) => action,
-            _ = tokio::signal::ctrl_c() => return cancelled(),
         };
         match action {
             MetaAction::Run(prepared) => prepared,
@@ -92,7 +97,7 @@ async fn submit(repl: &mut ReplSession, printer: &Printer, text: &str) -> Step {
     } else {
         repl.prepare(text)
     };
-    let Some(analysis) = interruptible(repl.check_task(&prepared)).await else {
+    let Some(analysis) = interruptible(repl.check_task(&prepared), &mut cancel).await else {
         return cancelled();
     };
     let checked = repl.commit(prepared, analysis);
@@ -102,7 +107,7 @@ async fn submit(repl: &mut ReplSession, printer: &Printer, text: &str) -> Step {
     let Some(task) = repl.run_task(&checked, Box::new(std::io::stdout())) else {
         return Step::Continue { failed: false };
     };
-    let Some(report) = interruptible(task).await else {
+    let Some(report) = interruptible(task, &mut cancel).await else {
         return cancelled();
     };
     let ran = repl.finish_run(&checked, report);
@@ -110,33 +115,24 @@ async fn submit(repl: &mut ReplSession, printer: &Printer, text: &str) -> Step {
     Step::Continue { failed: false }
 }
 
-/// Runs `work` on a worker thread until it finishes (`Some`) or Ctrl-C is pressed (`None`, and
+/// Runs `work` on a worker thread until it finishes (`Some`) or `cancel` resolves (`None`, and
 /// the work is aborted, which drops and so cancels it).
 async fn interruptible<T: Send + 'static>(
-    work: impl Future<Output = T> + Send + 'static,
-) -> Option<T> {
-    interruptible_with(work, async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
-    .await
-}
-
-/// Testable core of [`interruptible`]: races a spawned `work` future against `cancel`.
-async fn interruptible_with<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
     cancel: impl Future<Output = ()>,
 ) -> Option<T> {
     let mut handle = tokio::spawn(work);
     tokio::select! {
+        biased;
+        _ = cancel => {
+            handle.abort();
+            None
+        }
         joined = &mut handle => match joined {
             Ok(value) => Some(value),
             Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
             Err(_) => None,
         },
-        _ = cancel => {
-            handle.abort();
-            None
-        }
     }
 }
 
@@ -965,32 +961,33 @@ mod tests {
 
     #[test]
     fn interruptible_returns_value_cancels_work_and_propagates_panics() {
-        use std::sync::atomic::{AtomicBool, Ordering};
         use tokio::sync::oneshot;
 
         let rt = runtime();
 
         // Normal completion.
-        let value = rt.block_on(interruptible_with(
+        let value = rt.block_on(interruptible(
             async { 42usize },
             std::future::pending::<()>(),
         ));
         assert_eq!(value, Some(42));
 
-        // Cancellation aborts and drops the spawned future.
-        struct DropFlag(Arc<AtomicBool>);
-        impl Drop for DropFlag {
+        // Cancellation aborts and drops the spawned future (signalled via oneshot so the check
+        // does not depend on single-threaded `yield_now` scheduling).
+        struct DropSignal(Option<oneshot::Sender<()>>);
+        impl Drop for DropSignal {
             fn drop(&mut self) {
-                self.0.store(true, Ordering::SeqCst);
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
             }
         }
-        let dropped = Arc::new(AtomicBool::new(false));
         let (started_tx, started_rx) = oneshot::channel::<()>();
+        let (dropped_tx, dropped_rx) = oneshot::channel::<()>();
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-        let dropped_in_task = dropped.clone();
         let outcome = rt.block_on(async {
             let work = async move {
-                let _guard = DropFlag(dropped_in_task);
+                let _guard = DropSignal(Some(dropped_tx));
                 let _ = started_tx.send(());
                 std::future::pending::<usize>().await
             };
@@ -999,25 +996,20 @@ mod tests {
                 let _ = cancel_rx.await;
             };
             let trigger = tokio::spawn(async move {
-                // Yield once so `work` starts and sends on `started_tx`.
-                tokio::task::yield_now().await;
                 let _ = cancel_tx.send(());
             });
-            let res = interruptible_with(work, cancel).await;
+            let res = interruptible(work, cancel).await;
             let _ = trigger.await;
-            // Give the aborted task a tick to run its Drop impl.
-            tokio::task::yield_now().await;
+            dropped_rx
+                .await
+                .expect("cancelled work must drop its guard");
             res
         });
         assert_eq!(outcome, None);
-        assert!(
-            dropped.load(Ordering::SeqCst),
-            "cancelled work must be dropped"
-        );
 
         // Panics in the spawned future propagate via `resume_unwind`.
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            rt.block_on(interruptible_with(
+            rt.block_on(interruptible(
                 async {
                     panic!("boom from worker");
                 },
