@@ -69,7 +69,7 @@ session, and `.help` lists the commands (`.schema 'orders.csv'`, `.tables`, `.fo
 |---|---|
 | `ds run script.ds [--format table\|csv\|json\|ndjson\|arrow] [--max-rows N]` | Run each query and print its result |
 | `ds check script.ds [--deny-warnings]` | Report diagnostics without running |
-| `ds explain script.ds` | Print each query's logical plan (`--engine` adds DataFusion's optimized and physical plans) |
+| `ds explain script.ds` | Print each query's logical plan |
 | `ds --table orders=data/orders.parquet` | Start the REPL with `orders` as a table name |
 
 Paths in a script are relative to the script's file. The language is described in

@@ -269,36 +269,6 @@ impl Session {
             .unwrap_or_else(|diagnostic| Err(vec![diagnostic]))
     }
 
-    /// The `explain` printout of `src` followed by the plans the engine would run for each
-    /// query ([`Engine::explain`]), or its diagnostics. `ds explain --engine` prints it.
-    pub async fn explain_engine(
-        &self,
-        src: &SourceFile,
-        file: FileId,
-        ctx: &ExecContext,
-    ) -> Result<String, Vec<Diagnostic>> {
-        let explain = async {
-            let program = self.compile_inner(src, file, ctx).await?;
-            let mut out = program.explain();
-            for (i, query) in program.queries.iter().enumerate() {
-                let text = self.engine.explain(query, ctx).await.map_err(|d| vec![d])?;
-                out.push_str(&format!(
-                    "\n-- query {} on {} --\n",
-                    i + 1,
-                    self.engine.name()
-                ));
-                match text {
-                    Some(text) => out.push_str(&text),
-                    None => out.push_str("(this engine shows no plan of its own)\n"),
-                }
-            }
-            Ok(out)
-        };
-        catch_panic_async(Some(file), "explaining the program", explain)
-            .await
-            .unwrap_or_else(|diagnostic| Err(vec![diagnostic]))
-    }
-
     /// Checks and plans `src`, ready to run its queries one at a time as streams: the
     /// streaming form of [`run`](Session::run). The diagnostics are the ones `run` would give
     /// before running anything, `DS0004` included. A panic while checking becomes `DS9001`.

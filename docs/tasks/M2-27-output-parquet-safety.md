@@ -75,14 +75,11 @@ clears every cache after a run that writes (until then, see M2-25's known gap). 
       bound to the path. One test runs the program twice to show the second run is also refused.
 
 ## Carried over
-- [ ] (from M2-70) Write Parquet through DataFusion's Parquet sink (`DataFrame::write_parquet` /
-      `ParquetSink`, D-094) instead of a new writer in `datascript_engine::writers`: it encodes row
-      groups in parallel and its `TableParquetOptions` cover M2-26's options. Keep the
-      temporary-file-and-rename rule, snappy as the default, and the extension-type metadata (do not
-      skip the Arrow schema). The scope's "new streaming Parquet writer in
-      `datascript_engine::writers`" is replaced by this.
-      Apply `ExecContext::row_limit`'s `LIMIT row_limit + 1` (`DataFusionEngine::prepare`) only
-      to the query that is read back, never inside a plan that writes the file, or the file loses
-      rows.
+- [ ] (from PR #115) Consider writing Parquet through DataFusion's Parquet sink
+      (`DataFrame::write_parquet` / `ParquetSink`) instead of a new writer in
+      `datascript_engine::writers`: it encodes row groups in parallel and its `TableParquetOptions`
+      cover M2-26's options. Keep the temporary-file-and-rename rule, snappy as the default, and the
+      extension-type metadata (do not skip the Arrow schema). Record the choice in a decision.
+      If M2-76 has landed, its `LIMIT row_limit + 1` must never wrap a plan that writes the file.
 
 ## Follow-ups

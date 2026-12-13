@@ -39,16 +39,8 @@ nu-ansi-term = "0.50"
 proptest = "1"
 rowan = "0.16"
 # DataFusion 55's MSRV is Rust 1.94 (M0-05). Feature set per docs/spikes/datafusion-wasm.md;
-# M1-08 settles it. The string, unicode and math function sets hold the built-ins that D-094
-# lowers to (`datascript-datafusion/src/lower.rs`, `BUILTINS`). `datafusion` already builds
-# `datafusion-functions` with its default features, so naming them here costs nothing (+0.3 KB
-# of wasm); it only keeps the lowering from depending on that.
-datafusion = { version = "55.3", default-features = false, features = [
-    "parquet",
-    "string_expressions",
-    "unicode_expressions",
-    "math_expressions",
-] }
+# M1-08 settles it.
+datafusion = { version = "55.3", default-features = false, features = ["parquet"] }
 async-trait = "0.1"
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 tokio = { version = "1", default-features = false, features = ["rt"] }

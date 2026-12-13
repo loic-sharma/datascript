@@ -23,15 +23,6 @@ are behaviour, and they are reviewed in diffs like any other output.
 | Extension tests | `editors/vscode/test/e2e` (`npm run test:e2e`) | The extension in a real VS Code with `target/debug/ds`, once trusted and once in Restricted Mode |
 | Web/WASM tests | `web/` (Vitest + Playwright, M4/M5) | UI flows and runtime parity with the CLI |
 
-**DataFusion built-ins** (D-094). Functions in `crates/datascript-datafusion/src/lower.rs`'s
-`BUILTINS` run DataFusion's code, not ours, so a DataFusion upgrade can change them.
-`tests/cases/functions/builtins/` pins their edge cases on values computed from a column (a
-`case` over `id`), so DataFusion runs them on arrays instead of folding constants, and
-`src/builtin_props.rs` compares them with the Rust standard library on random input, against
-columns and literals. DataFusion also rewrites calls while planning (`simplify`, `preimage`,
-ordering rules), so `plan_rewrites.dstest` puts them in filters, comparisons with literals and
-sorted input too. A function added to `BUILTINS` adds cases to all of these.
-
 ## The `.dstest` format
 
 A single file with header lines, then sections introduced by `----` lines:

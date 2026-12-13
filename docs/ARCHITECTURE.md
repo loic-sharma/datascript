@@ -207,15 +207,7 @@ pub struct ResultStream { pub schema: SchemaRef, pub batches: BatchStream }  // 
 - Engine errors are mapped to `Diagnostic`s by the backend. When the backend can trace an error
   back to an IR node, it attaches that node's source span. The IR carries spans for this reason.
   The DataFusion backend lowers scalar functions and checked arithmetic to UDFs that carry their
-  expression's span, so their errors point at that expression (D-045). Functions that cannot fail,
-  also while DataFusion plans them, and whose results match LANGUAGE.md use DataFusion's built-ins
-  instead (`lower.rs::BUILTINS`,
-  D-094), pinned by `tests/cases/functions/builtins/`.
-- `Engine::explain` returns the engine's own plans of a query, if it has any to show;
-  `Session::explain_engine` and `ds explain --engine` print them after the IR (D-094). The
-  DataFusion engine keeps one `SessionContext` for its life and empties DataFusion's Parquet footer
-  cache at the start of each call; a sandboxed run derives a session with its own object store
-  (D-016, D-094).
+  expression's span, so their errors point at that expression (D-045).
 - A `Session` type in this crate wires everything together for frontends: it holds the engine, a
   schema cache, and the clock, and offers `check`, `explain`, and `run` over a `SourceFile`. It does
   not hold one document's text, so the LSP and the web server use one `Session` for many documents
@@ -228,9 +220,7 @@ pub struct ResultStream { pub schema: SchemaRef, pub batches: BatchStream }  // 
   `Session::exec_context(base_dir)` builds the `ExecContext` for one call, reading the clock once
   (D-015). The schema cache is keyed by base directory, sandbox and `SourceRef`, holds failed
   lookups too, and is cleared with `invalidate_schemas` / `invalidate_source` (D-043). The session
-  enforces `ExecContext::row_limit` and marks the result `truncated`. Engines may also use the
-  limit to stop early: the DataFusion engine ends the plan in `LIMIT row_limit + 1`, so a sort
-  becomes a TopK (D-094).
+  enforces `ExecContext::row_limit` and marks the result `truncated`.
 - `datascript_engine::table` and `datascript_engine::writers` turn results into the ASCII table,
   CSV, JSON and NDJSON, printing values the same way in all four. `datascript_engine::printer`
   streams a `RunStream` into a writer as `ds run` prints it; the CLI, the REPL and the language
@@ -338,7 +328,7 @@ The web UI renders JSON diagnostics in the editor and can show the same snippet 
 
 | Frontend | Crate | Notes |
 |---|---|---|
-| CLI | `datascript-cli` | `ds check`, `ds run`, `ds explain` (`--engine` adds DataFusion's plans), `ds fmt`; output as table, CSV, JSON, NDJSON or Arrow IPC; exit codes 0/1/2, 130 on Ctrl-C (D-046) |
+| CLI | `datascript-cli` | `ds check`, `ds run`, `ds explain`, `ds fmt`; output as table, CSV, JSON, NDJSON or Arrow IPC; exit codes 0/1/2, 130 on Ctrl-C (D-046) |
 | REPL | `datascript-cli` | `ds` with no args; reedline; Enter submits complete input ending in `;`, or on a blank line; lets kept as text across inputs, each input its own `<repl:N>` snippet (D-048); `.schema`, `.tables`, `.format`, `.help`, `.quit`; piped stdin runs the same loop without the editor |
 | LSP | `datascript-lsp` | `ds lsp`; tower-lsp-server, incremental sync, a debounced `Session::check` per document with syntax errors first when schemas are slow, schema cache cleared on watched file changes (D-052); completion, hover, signature help, quick-fix code actions, `let` definition/references/rename, document symbols and semantic tokens from `datascript_compiler::ide`, files listed by the server, working from the parse alone in syntax-only mode (M3-02, M3-03, D-057, D-060); Run CodeLens and a custom `datascript/run` request that runs the open document's current text and returns either the text `ds run` prints (`format: "text"`, M3-05, D-054, D-056) or per-result Arrow IPC streams, `RenderSpec`s and UTF-16 JSON diagnostics capped at 10,000 rows (`format: "arrow"`, M3-06, D-066, D-078), the query running on its own task so cancellation is immediate |
 | VS Code | `editors/vscode` | TS client, TextMate grammar, "▶ Run" CodeLens above each query statement; results open by default in a webview results panel reusing `web/src/components/results/` (virtualized Arrow grid, ECharts charts, compact multi-result sub-tabs, and diagnostic cards; M3-06, D-078), or in a CLI-style terminal when `datascript.run.output` is `"terminal"` (M3-05). Honors Workspace Trust: in an untrusted workspace the server runs syntax-only (no schema reads, no Run), started with `initializationOptions.syntaxOnly`, and the server path comes from user settings only (D-053) |

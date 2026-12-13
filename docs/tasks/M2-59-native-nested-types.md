@@ -53,9 +53,10 @@ places across 47 files. This task changes its shape so the next two tasks only a
       `cargo test --workspace`, and the wasm32 check for the core crates pass.
 
 ## Carried over
-- [ ] (from M2-70) Enable DataFusion's `nested_expressions` feature in the workspace `Cargo.toml`
-      when this task first lowers to one of its functions (D-094): it adds 1.06 MB raw / 0.21 MB
-      gzipped to the wasm engine (6.23 → 6.44 MB gzipped, 10 MB budget). Report the measured size in
-      the PR. If this task only adds the types and their Arrow mapping, leave it to M2-63.
+- [ ] (from PR #115) Enable DataFusion's `nested_expressions` feature in the workspace `Cargo.toml`
+      when this task first lowers to one of its functions. Measured in PR #115: it adds 1.06 MB raw /
+      0.21 MB gzipped to the wasm engine (6.23 → 6.44 MB gzipped on `wasm-release` before
+      `wasm-opt`, 10 MB budget). Report the measured size in the PR. If this task only adds the
+      types and their Arrow mapping, leave it to M2-63.
 
 ## Follow-ups

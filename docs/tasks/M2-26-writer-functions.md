@@ -88,8 +88,8 @@ and JSON `ARRAY` as planned in M2-47; M2-47 updates their rows.
 - [ ] The DuckDB option table in LANGUAGE.md.
 
 ## Carried over
-- [ ] (from M2-70) Map `write_parquet`'s `compression`, `compression_level` and `row_group_size`
-      onto DataFusion's `TableParquetOptions` (M2-27 writes Parquet through DataFusion's sink,
-      D-094).
+- [ ] (from PR #115) Map `write_parquet`'s `compression`, `compression_level` and
+      `row_group_size` onto DataFusion's `TableParquetOptions` if M2-27 writes Parquet through
+      DataFusion's sink.
 
 ## Follow-ups

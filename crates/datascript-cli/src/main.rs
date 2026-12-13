@@ -338,14 +338,7 @@ async fn explain(args: ExplainArgs, reporter: &Reporter) -> u8 {
     let ctx = session.exec_context(&script.base_dir);
     let prepared = Prepared::new(sources.file(&script), &script);
     let (explain_src, explain_file) = prepared.check_source();
-    let explained = if args.engine {
-        session
-            .explain_engine(explain_src, explain_file, &ctx)
-            .await
-    } else {
-        session.explain(explain_src, explain_file, &ctx).await
-    };
-    match explained {
+    match session.explain(explain_src, explain_file, &ctx).await {
         Ok(text) => match output::write_stdout(text.as_bytes()) {
             Ok(()) => 0,
             Err(e) => e.exit_code(),

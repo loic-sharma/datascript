@@ -101,17 +101,6 @@ Hand-written files for reader edge cases.
 | `edge/unicode.csv` | `id,name,città,unit price`, 7 rows. A non-ASCII column name and one with a space (`['unit price']`); Latin accents, CJK, Cyrillic, Arabic (right-to-left), decomposed accents (`e` + U+0301) and emoji (outside the BMP) |
 | `edge/quoted.csv` | `id,text,amount`, 6 rows. A quoted comma (`"a, b"`), a quoted newline (row 2 spans two lines), doubled quotes (`"she said ""hi"""`), an empty quoted field (`""`), and leading/trailing spaces inside quotes |
 
-## `parquet_widen/`
-
-Three Parquet files with different schemas, for a Parquet glob read as one table whose columns
-DataFusion maps by name (D-094). `'parquet_widen/*.parquet'` reads 5 rows with `id` 1–5.
-
-| File | Columns (Parquet types) | Rows |
-|---|---|---|
-| `parquet_widen/a.parquet` | `id` Int64, `score` Int32, `name` Utf8 | ids 1–2 |
-| `parquet_widen/b.parquet` | `name` Utf8 (null in id 4), `extra` Utf8, `score` Float64, `id` Int64 | ids 3–4 |
-| `parquet_widen/c.parquet` | `score` Float32, `id` Int32 | id 5 |
-
 ## `reordered/`
 
 Three CSV files with the same columns in different header orders, for name-based glob merging

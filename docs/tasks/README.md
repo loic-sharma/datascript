@@ -147,7 +147,11 @@ Two shared files are touched by many tasks:
 | [M2-67](M2-67-datafusion-udf-udaf-and-runtime-fixes.md) | DataFusion UDF/UDAF bug fixes and runtime execution test gaps | M2-29 | todo |
 | [M2-68](M2-68-engine-sources-sandbox-and-printer-tests.md) | Engine, DataFusion sources, sandbox, and printer test gaps | M2-29, M4-19 | todo |
 | [M2-69](M2-69-cli-repl-pty-and-edge-tests.md) | CLI and interactive TTY REPL test gaps | M2-31 | todo |
-| [M2-70](M2-70-datafusion-alignment.md) | Follow DataFusion where it already does what we need: built-ins, row limit in the plan, one-table Parquet globs, long-lived session (D-094) | M1-09, M2-33 | done |
+| [M2-74](M2-74-explain-engine-plans.md) | `ds explain --engine`: print DataFusion's logical and physical plans | M1-09 | todo |
+| [M2-75](M2-75-datafusion-builtin-functions.md) | Lower functions that cannot fail to DataFusion built-ins, pinned against upgrades | M2-74 | todo |
+| [M2-76](M2-76-row-limit-in-plan.md) | Put the UI row limit into the DataFusion plan (`TopK`) | M2-74 | todo |
+| [M2-77](M2-77-long-lived-session-context.md) | One long-lived DataFusion `SessionContext` per engine | M2-74 | todo |
+| [M2-78](M2-78-parquet-glob-one-table.md) | Read Parquet globs with different schemas as one `ListingTable` | M2-74 | todo |
 
 ## M3 — Editor experience
 
@@ -429,6 +433,13 @@ modules vs. `datascript-compiler`, `datascript-cli`, `datascript-server`, `web/s
 `web/src/editor/`), with only minor shared wiring in `WorkspaceShell.tsx` and `NotebookCanvas.tsx`
 if both run at once. M4-17 needs only M4-04 (not M4-33); M4-05 and M5-03 depend on both M4-04 and
 M4-33.
+
+M2-74…M2-78 came out of an architectural review of the DataFusion backend (closed PR #115, whose
+head commit `513fb8c` is their reference implementation). M2-74 goes first: the others use its
+`ds explain --engine` to check what DataFusion does. M2-75…M2-78 can then run in parallel, except
+that M2-76 and M2-77 both edit `DataFusionEngine`'s `prepare`/session code in
+`crates/datascript-datafusion/src/lib.rs`, and all four append to
+`crates/datascript-datafusion/tests/integration.rs`.
 
 M2-66…M2-69, M3-13, M3-14, M4-38…M4-40 and M5-05 came out of the December 2026 test-gap audit.
 They are scoped along crate and directory boundaries so most can run in parallel:

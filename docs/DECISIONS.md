@@ -529,8 +529,7 @@ otherwise (`NaN`, `inf`, datetimes, timespans). *(M1-07, 2026-11-21.)*
 
 ### D-044 — How the DataFusion engine reads sources (M1-08)
 **Globs are read file by file** *(amended by D-061: for CSV, TSV and Parquet; JSON globs infer one
-joined schema and are read by one `ListingTable`; amended by D-094: Parquet globs are one
-`ListingTable` too, except for `UInt64` and nested columns)*. The engine infers each file's schema on its own
+joined schema and are read by one `ListingTable`)*. The engine infers each file's schema on its own
 and merges them by name. When every file has the same schema, one `ListingTable` reads them all;
 otherwise each file is its own table, projected to the merged columns (typed nulls where a file
 lacks one) and combined with `UNION ALL` in path order, because DataFusion applies a table schema
@@ -556,8 +555,6 @@ decimals exact. **wasm**: the crate's `wasm` feature is empty and `compression` 
 native-only; `.cargo/config.toml` sets the getrandom backend for wasm32. *(M1-08, 2026-11-21.)*
 
 ### D-045 — How the DataFusion engine lowers and runs plans (M1-09)
-*(Amended by D-094: functions that cannot fail and whose results match lower to DataFusion
-built-ins, and DataFusion's function sets were always compiled in.)*
 **Scalar functions are our own UDFs.** The engine builds DataFusion without its string, math,
 regex and datetime function sets, and every catalog function is a kernel in
 `datascript-datafusion` (`udf.rs`), so semantics follow LANGUAGE.md and not a DataFusion builtin
@@ -2258,88 +2255,6 @@ its edge cases before anyone builds it.)*
 - **Kept** although redundant: `rightouter`, `rightsemi` and `rightanti` (already implemented),
   `order` and `limit` (completion and docs offer only `sort` and `take`), and `union withsource`
   (M2-53).
-
-### D-094 — Follow DataFusion where it already does what we need; amends D-044, D-045 (M2-70)
-**Accepted.** From an architectural review of the DataFusion backend: D-083 moved DataScript's
-semantics towards SQL, which is mostly what DataFusion already does, and the backend still
-reimplemented several things DataFusion provides. *(Maintainer, 2026-12-13.)*
-
-- **Built-in functions where they cannot fail and match.** A catalog function lowers to a
-  DataFusion built-in when the built-in cannot fail, neither on a value nor while DataFusion
-  plans it, and its results are exactly LANGUAGE.md's, also after DataFusion's plan rewrites
-  (`simplify`, `preimage`, its ordering rules). Everything else stays a span-carrying UDF
-  (D-045), so its runtime error points at the expression: checked integer and temporal
-  arithmetic, conversions, regexes, and functions whose arguments are only checked when
-  constant. Built-ins now: `tolower`, `toupper`, `strlen` (`character_length`, cast to `long`),
-  `floor` (its comparisons become range tests on the argument, which keep IEEE results),
-  `ceiling`, `exp`, the string operators `contains` and `endswith` (`_cs` and `!` forms; the
-  case-insensitive ones compare `lower()`ed operands, as the kernels did) and the lowercasing in
-  `=~`, `!~`, `in~`, `!in~`. **Not** built-ins, because DataFusion differs: `sqrt` (fails on a
-  negative number; we give `NaN`), `pow` (fails on `0 ^ negative`; we give `inf`), `log` and
-  `log10` (the ordering rules of `ln`/`log10` fail while planning a filter over input sorted by
-  them, "Input range of LN contains out-of-domain values"), `startswith` (against a literal it
-  becomes `LIKE`, whose pattern DataFusion compiles to a regex that can fail), `replace_string` (an empty lookup), `round` (half away from zero; checked on integers),
-  `strcat` (our value formatting), the datetime functions (Sunday weeks until D-084 lands, and
-  `date_trunc` fails outside chrono's range), and `has`, `substring`, `indexof`, `trim`,
-  `extract`, `matches regex`.
-- **The record is the code.** `lower.rs::BUILTINS` lists the built-in functions; a test checks
-  that each lowers without our UDFs and every other scalar function with one, so the list cannot
-  drift. Golden cases in `tests/cases/functions/builtins/` pin edge cases (Unicode case mapping,
-  Greek final sigma, `ß`, dotted `İ`, combining marks, emoji, empty and null strings, `NaN`,
-  `±inf`, `-0.0`) on values DataFusion cannot fold at plan time, and property tests
-  (`builtin_props.rs`) compare each built-in with the Rust standard library behaviour the
-  kernels had, bit for bit for reals, against columns and against literals.
-  `plan_rewrites.dstest` pins the plan-time cases: the `log` and `startswith` failures above and
-  `floor`'s range tests. A DataFusion upgrade that changes one fails there.
-  Functions added later (M2-50, M2-51, M2-62) follow the same rule and add their cases.
-- **Corrects D-045.** D-045 said the crate builds DataFusion without its string, math, regex and
-  datetime function sets. It never did: `datafusion` depends on `datafusion-functions` with its
-  default features, so every set was compiled in and registered. Naming `string_expressions`,
-  `unicode_expressions` and `math_expressions` in `Cargo.toml` cost 0.3 KB of wasm.
-- **Row limits are in the plan.** With `ExecContext::row_limit`, the DataFusion plan ends in
-  `LIMIT row_limit + 1`, so a sort keeps only the top rows (TopK) and scans stop early; the
-  session's `LimitedBatchStream` still cuts the result and sees the extra row that marks it
-  `truncated` (D-066). Before, the UI's 10,000-row cap sorted the whole input. Two effects
-  callers can see: rows that tie on the sort key may come out in a different order than a full
-  sort gives (D-083 never fixed the order of ties), and a runtime error in a row past the limit
-  no longer stops the query when the plan never computes that row. The limit must never wrap a
-  plan that writes a file (M2-27).
-- **Parquet globs with different schemas are one table** *(amends D-044)*. The scan reads them
-  with one `ListingTable` over the merged, widened schema, and DataFusion maps each file's
-  columns by name, fills missing ones with nulls and casts the rest. Per-file tables combined
-  with `UNION ALL` remain for CSV whose headers differ (DataFusion applies a table schema to CSV
-  by position, confirmed in DataFusion 55's `CsvSource`) and for Parquet files with `UInt64`
-  columns (the check names the column, `DS4003`) or nested columns (converted to `dynamic` until
-  M2-63). Per-file schema inference, still needed for `DS3005`, now reads 16 files at a time in
-  path order.
-- **One long-lived DataFusion session per engine.** `DataFusionEngine` builds its
-  `SessionContext` once, with its session state, function registry and memory pool. Its Parquet
-  footer (metadata) cache is emptied at the start of each call: it checks an entry only against
-  the file's size and modification time, which a quick rewrite can keep, and a fresh session per
-  call never kept it longer either. DataFusion's list-files cache is off: it never expires, and DataFusion falls back to a listing
-  when a file it was given is gone, so it could show a deleted file. The engine lists files
-  itself. A sandboxed run (D-016) gets a session derived from it with its own object-store
-  registry holding that run's `SandboxedObjectStore`, sharing the memory pool, disk manager and
-  cache manager; concurrent runs with different sandboxes never see each other's store.
-- **`ds explain --engine`** prints, after the IR, DataFusion's optimized logical and physical
-  plans of each query (`Engine::explain`, `Session::explain_engine`). They change between
-  DataFusion versions, so golden files never contain them; Rust tests check single facts
-  (`TopK(fetch=…)`, one scan).
-- **Not done: a `TableProvider` per source.** Wrapping a resolved source in a `TableProvider`
-  would move the per-file union into physical-plan code without removing any; the logical union
-  already lets the optimizer push filters and projections into each file's scan. Revisit if
-  M2-12 (per-file error attribution) needs it.
-- **Nested types use DataFusion's functions** (handed to M2-59, M2-63, M2-35, M2-36). Field access,
-  list indexing, map lookup, `unnest` and the array functions come from DataFusion's
-  `nested_expressions` set instead of new kernels. That set is not compiled in today; enabling it
-  adds 1.06 MB raw and 0.21 MB gzipped to the wasm engine (6.23 → 6.44 MB gzipped against a 10 MB
-  budget, measured on `wasm-release` before `wasm-opt`), so the first task that lowers to it
-  enables it.
-- **Parquet output uses DataFusion's writer** (handed to M2-27, M2-26). `output` to `.parquet`
-  runs through DataFusion's Parquet sink (`DataFrame::write_parquet` / `ParquetSink`), whose
-  `TableParquetOptions` already cover M2-26's `compression`, `compression_level` and
-  `row_group_size`, instead of a new writer in `datascript_engine::writers`. CSV and JSON output
-  stay on DataScript's writers, which `ds run --format csv|json` must match byte for byte.
 
 ## Proposed (open questions)
 

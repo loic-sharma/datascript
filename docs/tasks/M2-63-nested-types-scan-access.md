@@ -67,16 +67,13 @@ today keep working.
       `cargo test --workspace`, the wasm32 check for the core crates, and the web test suite pass.
 
 ## Carried over
-- [ ] (from M2-70) Enable DataFusion's `nested_expressions` feature in the workspace `Cargo.toml`
-      when this task first lowers to one of its functions (D-094): it adds 1.06 MB raw / 0.21 MB
-      gzipped to the wasm engine (6.23 → 6.44 MB gzipped, 10 MB budget). Report the measured size in
-      the PR.
-- [ ] (from M2-70) Lower field access, list indexing and map lookup to DataFusion's `get_field`,
-      `array_element` and map access from `nested_expressions` (D-094), not to new kernels; pin
-      their edge cases (out-of-range and negative indexes, missing keys, nulls) in
-      `tests/cases/functions/builtins/`.
-- [ ] (from M2-70) Once nested Parquet columns stay native, `sources.rs::Resolved::one_table_schema`
-      no longer needs to send Parquet globs with nested columns to per-file tables: drop the nested
-      types from its fallback list and check the `parquet_nested/*.parquet` golden case.
+- [ ] (from PR #115) Enable DataFusion's `nested_expressions` feature in the workspace `Cargo.toml`
+      when this task first lowers to one of its functions. Measured in PR #115: it adds 1.06 MB raw /
+      0.21 MB gzipped to the wasm engine (6.23 → 6.44 MB gzipped on `wasm-release` before
+      `wasm-opt`, 10 MB budget). Report the measured size in the PR.
+- [ ] (from PR #115) Lower field access, list indexing and map lookup to DataFusion's
+      `get_field`, `array_element` and map access from `nested_expressions`, not to new kernels,
+      where M2-75's rule allows; pin their edge cases (out-of-range and negative indexes, missing
+      keys, nulls) in `tests/cases/functions/builtins/`.
 
 ## Follow-ups

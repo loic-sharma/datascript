@@ -23,9 +23,6 @@ mod sources;
 mod udaf;
 mod udf;
 
-#[cfg(test)]
-mod builtin_props;
-
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -35,13 +32,8 @@ use bytes::Bytes;
 use datafusion::arrow::array::{ArrayRef, RecordBatch};
 use datafusion::arrow::compute::cast;
 use datafusion::datasource::object_store::ObjectStoreUrl;
-#[cfg(not(target_arch = "wasm32"))]
-use datafusion::execution::SessionStateBuilder;
-use datafusion::execution::cache::cache_manager::CacheManagerConfig;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
-#[cfg(not(target_arch = "wasm32"))]
-use datafusion::execution::object_store::{DefaultObjectStoreRegistry, ObjectStoreRegistry};
-use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
+use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::prelude::{SessionConfig, SessionContext};
 use datascript_compiler::capabilities::FunctionSupport;
 use datascript_compiler::ir::{PlanNode, QueryPlan};
@@ -51,10 +43,6 @@ use datascript_diagnostics::{Diagnostic, Span};
 use datascript_engine::{Engine, ExecContext, ResultStream};
 use futures::StreamExt;
 
-use datafusion::logical_expr::{LogicalPlan, LogicalPlanBuilder};
-use datafusion::physical_plan::displayable;
-
-use crate::errors::ErrorContext;
 use crate::lower::{Lowering, internal};
 pub use crate::memory_store::RegisterFileError;
 use crate::sources::Resolved;
@@ -120,30 +108,14 @@ impl ResolvedCache {
 /// scan reads exactly the files the program was checked against without inferring their schemas
 /// again. Each `schema_of` call reads the source afresh and replaces what it remembered, so a
 /// session that invalidates its schema cache also refreshes this one.
-///
-/// It keeps one DataFusion `SessionContext` for its whole life (D-094), so DataFusion's own
-/// caches, such as Parquet metadata, last across queries. A sandboxed run gets a session derived
-/// from it whose object store is that run's [`sandbox_store::SandboxedObjectStore`]; the
-/// derived session shares the memory pool and caches.
+#[derive(Debug)]
 pub struct DataFusionEngine {
     config: DataFusionConfig,
     capabilities: Capabilities,
     storage: Storage,
-    base: SessionContext,
     /// Host tables (`--table name=path`, web UI drag-drop): name to source.
     tables: Mutex<BTreeMap<String, SourceRef>>,
     resolved: Mutex<ResolvedCache>,
-}
-
-impl std::fmt::Debug for DataFusionEngine {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // `SessionContext` is not `Debug`.
-        f.debug_struct("DataFusionEngine")
-            .field("config", &self.config)
-            .field("storage", &self.storage)
-            .field("tables", &self.tables)
-            .finish_non_exhaustive()
-    }
 }
 
 /// What this backend supports: every join kind and format, the functions it has a mapping for
@@ -161,14 +133,10 @@ impl DataFusionEngine {
     pub fn new(config: DataFusionConfig) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let session_config = SessionConfig::new()
-                .with_target_partitions(config.target_partitions)
-                .with_batch_size(config.batch_size);
             DataFusionEngine {
                 config,
                 capabilities: capabilities(),
                 storage: Storage::Filesystem,
-                base: SessionContext::new_with_config_rt(session_config, runtime(None)),
                 tables: Mutex::new(BTreeMap::new()),
                 resolved: Mutex::new(ResolvedCache::default()),
             }
@@ -185,12 +153,10 @@ impl DataFusionEngine {
     /// Files are registered with [`register_file`](Self::register_file) and resolved against
     /// virtual POSIX paths. Available on both native targets and `wasm32`.
     pub fn new_in_memory(config: DataFusionConfig) -> Self {
-        let files = Arc::new(memory_store::InMemoryFiles::new());
         DataFusionEngine {
-            base: in_memory_context(&config, &files),
             config,
             capabilities: capabilities(),
-            storage: Storage::InMemory(files),
+            storage: Storage::InMemory(Arc::new(memory_store::InMemoryFiles::new())),
             tables: Mutex::new(BTreeMap::new()),
             resolved: Mutex::new(ResolvedCache::default()),
         }
@@ -286,10 +252,24 @@ impl DataFusionEngine {
         session
     }
 
-    /// The session for one call: the engine's own, or for a sandboxed filesystem run a session
-    /// derived from it that reads files through a [`sandbox_store::SandboxedObjectStore`] (D-016).
-    /// The derived session has its own object-store registry, so concurrent runs with other
-    /// sandboxes never see its store, and shares everything else with the engine's session.
+    fn in_memory_context(&self, files: &memory_store::InMemoryFiles) -> SessionContext {
+        // Keep single-partition execution in wasm32 / in-memory mode (no background task spawns)
+        // and disable spilling to a filesystem disk manager (docs/spikes/datafusion-wasm.md).
+        let config = SessionConfig::new()
+            .with_target_partitions(1)
+            .with_batch_size(self.config.batch_size);
+        let runtime = RuntimeEnvBuilder::new()
+            .with_disk_manager_builder(
+                DiskManagerBuilder::default().with_mode(DiskManagerMode::Disabled),
+            )
+            .build_arc()
+            .expect("in-memory RuntimeEnv with disabled disk manager always builds");
+        let session = SessionContext::new_with_config_rt(config, runtime);
+        let url = ObjectStoreUrl::parse("memory://").expect("valid memory:// URL");
+        session.register_object_store(url.as_ref(), files.object_store());
+        session
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn context_with_store(
         &self,
@@ -298,46 +278,30 @@ impl DataFusionEngine {
         SessionContext,
         Option<Arc<sandbox_store::SandboxedObjectStore>>,
     ) {
-        self.forget_file_metadata();
-        let (Storage::Filesystem, Some(root)) = (&self.storage, &ctx.sandbox) else {
-            return (self.base.clone(), None);
-        };
-        let store = Arc::new(sandbox_store::SandboxedObjectStore::new(root));
-        let registry = Arc::new(DefaultObjectStoreRegistry::new());
-        registry.register_store(
-            ObjectStoreUrl::local_filesystem().as_ref(),
-            Arc::clone(&store) as Arc<dyn datafusion::object_store::ObjectStore>,
-        );
-        let base = self.base.runtime_env();
-        let runtime = Arc::new(RuntimeEnv {
-            memory_pool: Arc::clone(&base.memory_pool),
-            disk_manager: Arc::clone(&base.disk_manager),
-            cache_manager: Arc::clone(&base.cache_manager),
-            object_store_registry: registry,
-        });
-        let state = SessionStateBuilder::new_from_existing(self.base.state())
-            .with_runtime_env(runtime)
-            .build();
-        (SessionContext::new_with_state(state), Some(store))
+        match &self.storage {
+            Storage::InMemory(files) => (self.in_memory_context(files), None),
+            Storage::Filesystem => {
+                let config = SessionConfig::new()
+                    .with_target_partitions(self.config.target_partitions)
+                    .with_batch_size(self.config.batch_size);
+                let session = SessionContext::new_with_config(config);
+                let store = ctx.sandbox.as_ref().map(|root| {
+                    let store = Arc::new(sandbox_store::SandboxedObjectStore::new(root));
+                    session.register_object_store(
+                        ObjectStoreUrl::local_filesystem().as_ref(),
+                        Arc::clone(&store) as Arc<dyn datafusion::object_store::ObjectStore>,
+                    );
+                    store
+                });
+                (session, store)
+            }
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
     fn context_with_store(&self, _ctx: &ExecContext) -> (SessionContext, Option<()>) {
-        self.forget_file_metadata();
-        (self.base.clone(), None)
-    }
-
-    /// Empties DataFusion's Parquet footer cache, so every call reads files as they are now.
-    /// The cache checks an entry only against the file's size and modification time, which a
-    /// rewrite within the same second (or a copy that keeps them) leaves unchanged; a fresh
-    /// session per call had a fresh cache, and this keeps that. A concurrent call only loses
-    /// its cache hits, as it reads the footers again.
-    fn forget_file_metadata(&self) {
-        self.base
-            .runtime_env()
-            .cache_manager
-            .get_file_metadata_cache()
-            .clear();
+        let Storage::InMemory(files) = &self.storage;
+        (self.in_memory_context(files), None)
     }
 
     /// Reads `source` and remembers what was found unless a concurrent mutation invalidated the
@@ -393,40 +357,6 @@ impl DataFusionEngine {
     }
 }
 
-/// The engine's DataFusion runtime, with the default disk manager unless `disk` says otherwise.
-///
-/// The list-files cache is off: it keeps directory listings forever, and DataFusion falls back to
-/// a listing when a file it was given has disappeared, so a long-lived session could see a file
-/// that is gone. The engine lists files itself (`sources.rs`), so nothing is lost. The Parquet
-/// footer (metadata) cache stays on for the length of one call: see `forget_file_metadata`.
-fn runtime(disk: Option<DiskManagerBuilder>) -> Arc<RuntimeEnv> {
-    let mut builder = RuntimeEnvBuilder::new()
-        .with_cache_manager(CacheManagerConfig::default().with_list_files_cache_limit(0));
-    if let Some(disk) = disk {
-        builder = builder.with_disk_manager_builder(disk);
-    }
-    builder
-        .build_arc()
-        .expect("the engine's RuntimeEnv always builds")
-}
-
-/// The session of an in-memory engine: single-partition execution (no background task spawns)
-/// and no spilling to a filesystem disk manager (docs/spikes/datafusion-wasm.md), with the
-/// engine's files registered at `memory://`.
-fn in_memory_context(
-    config: &DataFusionConfig,
-    files: &memory_store::InMemoryFiles,
-) -> SessionContext {
-    let session_config = SessionConfig::new()
-        .with_target_partitions(1)
-        .with_batch_size(config.batch_size);
-    let disk = DiskManagerBuilder::default().with_mode(DiskManagerMode::Disabled);
-    let session = SessionContext::new_with_config_rt(session_config, runtime(Some(disk)));
-    let url = ObjectStoreUrl::parse("memory://").expect("valid memory:// URL");
-    session.register_object_store(url.as_ref(), files.object_store());
-    session
-}
-
 impl Default for DataFusionEngine {
     fn default() -> Self {
         Self::new(DataFusionConfig::default())
@@ -458,72 +388,6 @@ impl Engine for DataFusionEngine {
         plan: &QueryPlan,
         ctx: &ExecContext,
     ) -> Result<ResultStream, Diagnostic> {
-        let Prepared {
-            session,
-            logical,
-            errors,
-        } = self.prepare(plan, ctx).await?;
-        let span = plan.root.span;
-        let frame = session
-            .execute_logical_plan(logical)
-            .await
-            .map_err(|e| errors.diagnostic(span, &e))?;
-        let stream = frame
-            .execute_stream()
-            .await
-            .map_err(|e| errors.diagnostic(span, &e))?;
-        let schema = plan.output_schema.clone();
-        let out = schema.clone();
-        let batches = stream.map(move |batch| {
-            let batch = batch.map_err(|e| errors.diagnostic(span, &e))?;
-            conform(&out, &batch).map_err(|message| internal(span, &message))
-        });
-        Ok(ResultStream {
-            schema,
-            batches: Box::pin(batches),
-        })
-    }
-
-    async fn explain(
-        &self,
-        plan: &QueryPlan,
-        ctx: &ExecContext,
-    ) -> Result<Option<String>, Diagnostic> {
-        let Prepared {
-            session,
-            logical,
-            errors,
-        } = self.prepare(plan, ctx).await?;
-        let span = plan.root.span;
-        let state = session.state();
-        let optimized = state
-            .optimize(&logical)
-            .map_err(|e| errors.diagnostic(span, &e))?;
-        let physical = state
-            .create_physical_plan(&optimized)
-            .await
-            .map_err(|e| errors.diagnostic(span, &e))?;
-        Ok(Some(format!(
-            "DataFusion logical plan:\n{}\nDataFusion physical plan:\n{}",
-            optimized.display_indent(),
-            displayable(physical.as_ref()).indent(true)
-        )))
-    }
-}
-
-/// A query lowered to DataFusion, ready to run or explain.
-struct Prepared {
-    session: SessionContext,
-    logical: LogicalPlan,
-    errors: ErrorContext,
-}
-
-impl DataFusionEngine {
-    /// Resolves the scans of `plan` and lowers it. With `ExecContext::row_limit`, the plan ends
-    /// in `LIMIT row_limit + 1` (D-094): DataFusion then keeps only the top rows when it sorts
-    /// (TopK) and stops reading early, and the session still sees the one row past the limit
-    /// that tells it the result was truncated.
-    async fn prepare(&self, plan: &QueryPlan, ctx: &ExecContext) -> Result<Prepared, Diagnostic> {
         let (session, sandbox_store) = self.context_with_store(ctx);
         // Resolve every scan first: that reads files, lowering does not.
         let mut resolved = Vec::new();
@@ -603,18 +467,26 @@ impl DataFusionEngine {
             resolved.push(r);
         }
         let mut lowering = Lowering::new(resolved, ctx.now_micros);
-        let mut logical = lowering.plan(&plan.root)?;
+        let logical = lowering.plan(&plan.root)?;
         let errors = lowering.errors;
-        if let Some(limit) = ctx.row_limit {
-            logical = LogicalPlanBuilder::from(logical)
-                .limit(0, Some(limit.saturating_add(1)))
-                .and_then(LogicalPlanBuilder::build)
-                .map_err(|e| errors.diagnostic(plan.root.span, &e))?;
-        }
-        Ok(Prepared {
-            session,
-            logical,
-            errors,
+        let span = plan.root.span;
+        let frame = session
+            .execute_logical_plan(logical)
+            .await
+            .map_err(|e| errors.diagnostic(span, &e))?;
+        let stream = frame
+            .execute_stream()
+            .await
+            .map_err(|e| errors.diagnostic(span, &e))?;
+        let schema = plan.output_schema.clone();
+        let out = schema.clone();
+        let batches = stream.map(move |batch| {
+            let batch = batch.map_err(|e| errors.diagnostic(span, &e))?;
+            conform(&out, &batch).map_err(|message| internal(span, &message))
+        });
+        Ok(ResultStream {
+            schema,
+            batches: Box::pin(batches),
         })
     }
 }
