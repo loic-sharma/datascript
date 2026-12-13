@@ -281,4 +281,84 @@ mod tests {
             assert!((2100..2150).contains(&lint.code.number()), "{}", lint.code);
         }
     }
+
+    #[test]
+    fn ds2102_overflow_does_not_fold_and_ds2103_long_and_multiline_key_help() {
+        use std::sync::Arc;
+
+        use arrow_schema::{DataType, Field, Schema};
+        use datascript_diagnostics::SourceFile;
+
+        use crate::{Capabilities, SchemaLookup, SchemaProvider, SourceRef, check};
+
+        struct T;
+        impl SchemaProvider for T {
+            fn schema_of(&self, _: &SourceRef) -> SchemaLookup {
+                SchemaLookup::Ready(Arc::new(Schema::new(vec![
+                    Field::new("x", DataType::Int64, true),
+                    Field::new(
+                        "a_very_long_column_name_exceeding_forty_chars",
+                        DataType::Int64,
+                        true,
+                    ),
+                ])))
+            }
+        }
+
+        // Integer overflow in constant folding returns `None` instead of panicking or warning DS2102.
+        for q in [
+            "from t | where 9223372036854775807 + 1 == 0",
+            "from t | where -(-9223372036854775808) == 0",
+            "from t | where 9223372036854775807 * 2 == 0",
+            "from t | where -9223372036854775808 - 1 == 0",
+        ] {
+            let analysis = check(
+                &SourceFile::new("q", q),
+                FileId(0),
+                &T,
+                &Capabilities::full(),
+            );
+            assert!(
+                !analysis.diagnostics.iter().any(|d| d.code == DS2102),
+                "unexpected DS2102 for `{q}`: {:?}",
+                analysis.diagnostics
+            );
+        }
+
+        // DS2103 with a >40-char first key uses generic help without quoting the key.
+        let long_q = "from t | sort by a_very_long_column_name_exceeding_forty_chars";
+        let analysis = check(
+            &SourceFile::new("q", long_q),
+            FileId(0),
+            &T,
+            &Capabilities::full(),
+        );
+        let d = analysis
+            .diagnostics
+            .iter()
+            .find(|d| d.code == DS2103)
+            .expect("DS2103");
+        assert_eq!(
+            d.help[0].message,
+            "write the direction: add `asc` after the key, or `desc` for largest first"
+        );
+
+        // DS2103 with a multiline first key uses the same generic help.
+        let multi_q = "from t | sort by x\n+ 1";
+        let analysis = check(
+            &SourceFile::new("q", multi_q),
+            FileId(0),
+            &T,
+            &Capabilities::full(),
+        );
+        let d = analysis
+            .diagnostics
+            .iter()
+            .find(|d| d.code == DS2103)
+            .expect("DS2103");
+        assert_eq!(
+            d.help[0].message,
+            "write the direction: add `asc` after the key, or `desc` for largest first"
+        );
+    }
 }

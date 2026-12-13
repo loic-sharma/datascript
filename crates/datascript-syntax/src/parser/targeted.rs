@@ -1787,11 +1787,19 @@ impl Parser<'_> {
             self.errors.push(d);
             return;
         };
-        let doubled = format!("{q}{q}");
+        let parts: Vec<&str> = strings
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let t = t.text(self.text);
+                let body = if i == 0 && verbatim { &t[1..] } else { t };
+                &body[1..body.len() - 1]
+            })
+            .collect();
         let other = if q == '\'' { '"' } else { '\'' };
         let (help, rewrite) = if verbatim {
             // No escapes in `@'...'`: use the other quote, if the text has none.
-            let body = &text[2..text.len() - 1].replace(&doubled, &q.to_string());
+            let body = parts.join(&q.to_string());
             if body.contains(other) {
                 (None, None)
             } else {
@@ -1804,7 +1812,8 @@ impl Parser<'_> {
                 )
             }
         } else {
-            let rewrite = text.replace(&doubled, &format!("\\{q}"));
+            let body = parts.join(&format!("\\{q}"));
+            let rewrite = format!("{q}{body}{q}");
             (
                 Some(format!("escape the quote with a backslash: `{rewrite}`")),
                 Some(rewrite),

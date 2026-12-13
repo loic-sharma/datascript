@@ -61,3 +61,26 @@ impl Span {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn span_new_swaps_reversed_offsets() {
+        let s = Span::new(FileId(1), 10, 4);
+        assert_eq!(s.start, 4);
+        assert_eq!(s.end, 10);
+        assert_eq!(s.range(), 4..10);
+        assert!(!s.is_empty());
+        assert!(Span::empty(FileId(1), 4).is_empty());
+    }
+
+    #[test]
+    fn span_to_covers_both_orders() {
+        let a = Span::new(FileId(0), 2, 5);
+        let b = Span::new(FileId(0), 8, 12);
+        assert_eq!(a.to(b), Span::new(FileId(0), 2, 12));
+        assert_eq!(b.to(a), Span::new(FileId(0), 2, 12));
+    }
+}

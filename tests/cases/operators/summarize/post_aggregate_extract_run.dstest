@@ -1,0 +1,19 @@
+# Post-aggregate expressions in `summarize`: `take_any(d).k`, `sum(x) between (1 .. 10)`, and
+# `-sum(x)` execute end-to-end (M2-66).
+mode: run
+---- query
+from '../../../data/json/dynamic_cases.ndjson'
+| where id <= 2
+| sort by id asc
+| summarize
+    user = take_any(doc).user.name,
+    in_range = sum(id) between (1 .. 10),
+    neg = -sum(id)
+  by bucket = id
+| sort by bucket asc
+---- expected
+bucket | user    | in_range | neg
+long   | dynamic | bool     | long
+-------+---------+----------+-----
+     1 | "Ana"   | true     |   -1
+     2 | "Ben"   | true     |   -2

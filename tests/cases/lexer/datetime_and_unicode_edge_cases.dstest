@@ -1,0 +1,142 @@
+# Literal edge cases: negative datetime offset, year 0000, trailing dot, and malformed `\u{...}` escapes (M2-66).
+mode: syntax
+---- query
+from t
+| extend
+    ok_neg = datetime(2024-01-31T12:00:00-05:00),
+    y0 = datetime(0000-01-01),
+    dot = datetime(2024-01-01T00:00:00.),
+    u_empty = '\u{}',
+    u_surr = '\u{D800}',
+    u_open = '\u{1F60',
+    u_long = '\u{0000001}'
+---- expected
+PROGRAM@0..237
+  PIPELINE@0..236
+    IDENT@0..4 "from"
+    WHITESPACE@4..5 " "
+    NAME_REF@5..6
+      IDENT@5..6 "t"
+    WHITESPACE@6..7 "\n"
+    PIPE@7..8 "|"
+    WHITESPACE@8..9 " "
+    EXTEND_OP@9..236
+      IDENT@9..15 "extend"
+      WHITESPACE@15..20 "\n    "
+      NAMED_EXPR@20..64
+        NAME@20..26
+          IDENT@20..26 "ok_neg"
+        WHITESPACE@26..27 " "
+        EQ@27..28 "="
+        WHITESPACE@28..29 " "
+        LITERAL@29..64
+          DATETIME@29..64 "datetime(2024-01-31T12:00:00-05:00)"
+      COMMA@64..65 ","
+      WHITESPACE@65..70 "\n    "
+      NAMED_EXPR@70..95
+        NAME@70..72
+          IDENT@70..72 "y0"
+        WHITESPACE@72..73 " "
+        EQ@73..74 "="
+        WHITESPACE@74..75 " "
+        LITERAL@75..95
+          DATETIME@75..95 "datetime(0000-01-01)"
+      COMMA@95..96 ","
+      WHITESPACE@96..101 "\n    "
+      NAMED_EXPR@101..137
+        NAME@101..104
+          IDENT@101..104 "dot"
+        WHITESPACE@104..105 " "
+        EQ@105..106 "="
+        WHITESPACE@106..107 " "
+        LITERAL@107..137
+          DATETIME@107..137 "datetime(2024-01-01T00:00:00.)"
+      COMMA@137..138 ","
+      WHITESPACE@138..143 "\n    "
+      NAMED_EXPR@143..159
+        NAME@143..150
+          IDENT@143..150 "u_empty"
+        WHITESPACE@150..151 " "
+        EQ@151..152 "="
+        WHITESPACE@152..153 " "
+        LITERAL@153..159
+          STRING@153..159 "'\\u{}'"
+      COMMA@159..160 ","
+      WHITESPACE@160..165 "\n    "
+      NAMED_EXPR@165..184
+        NAME@165..171
+          IDENT@165..171 "u_surr"
+        WHITESPACE@171..172 " "
+        EQ@172..173 "="
+        WHITESPACE@173..174 " "
+        LITERAL@174..184
+          STRING@174..184 "'\\u{D800}'"
+      COMMA@184..185 ","
+      WHITESPACE@185..190 "\n    "
+      NAMED_EXPR@190..208
+        NAME@190..196
+          IDENT@190..196 "u_open"
+        WHITESPACE@196..197 " "
+        EQ@197..198 "="
+        WHITESPACE@198..199 " "
+        LITERAL@199..208
+          STRING@199..208 "'\\u{1F60'"
+      COMMA@208..209 ","
+      WHITESPACE@209..214 "\n    "
+      NAMED_EXPR@214..236
+        NAME@214..220
+          IDENT@214..220 "u_long"
+        WHITESPACE@220..221 " "
+        EQ@221..222 "="
+        WHITESPACE@222..223 " "
+        LITERAL@223..236
+          STRING@223..236 "'\\u{0000001}'"
+  WHITESPACE@236..237 "\n"
+
+error[DS0003]: invalid datetime `0000-01-01`
+  --> query:4:19
+  |
+4 |     y0 = datetime(0000-01-01),
+  |                   ^^^^ years start at 0001
+  |
+  = help: write an ISO 8601 date: `datetime(2024-01-31)` or `datetime(2024-01-31T12:00:00Z)`
+
+error[DS0003]: invalid datetime `2024-01-01T00:00:00.`
+  --> query:5:39
+  |
+5 |     dot = datetime(2024-01-01T00:00:00.),
+  |                                       ^ expected digits after `.`
+  |
+  = help: write an ISO 8601 date: `datetime(2024-01-31)` or `datetime(2024-01-31T12:00:00Z)`
+
+error[DS0005]: invalid unicode escape `\u{}`
+  --> query:6:16
+  |
+6 |     u_empty = '\u{}',
+  |                ^^^^ not a valid unicode escape
+  |
+  = help: write `\u{` followed by 1 to 6 hex digits and `}`, e.g. `\u{1F600}`
+
+error[DS0005]: invalid unicode escape `\u{D800}`
+  --> query:7:15
+  |
+7 |     u_surr = '\u{D800}',
+  |               ^^^^^^^^ not a valid unicode escape
+  |
+  = help: write `\u{` followed by 1 to 6 hex digits and `}`, e.g. `\u{1F600}`
+
+error[DS0005]: invalid unicode escape `\u{1F60`
+  --> query:8:15
+  |
+8 |     u_open = '\u{1F60',
+  |               ^^^^^^^ not a valid unicode escape
+  |
+  = help: write `\u{` followed by 1 to 6 hex digits and `}`, e.g. `\u{1F600}`
+
+error[DS0005]: invalid unicode escape `\u{0000001}`
+  --> query:9:15
+  |
+9 |     u_long = '\u{0000001}'
+  |               ^^^^^^^^^^^ not a valid unicode escape
+  |
+  = help: write `\u{` followed by 1 to 6 hex digits and `}`, e.g. `\u{1F600}`

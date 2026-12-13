@@ -725,3 +725,356 @@ fn arrow_uuid_column_is_ds2008_and_preserves_extension_metadata() {
         bad.diagnostics[0]
     );
 }
+
+#[test]
+fn bad_pattern_utf8_char_index_and_verbatim_spans() {
+    struct BadGlob {
+        reason: &'static str,
+        position: usize,
+    }
+    impl SchemaProvider for BadGlob {
+        fn schema_of(&self, _source: &SourceRef) -> SchemaLookup {
+            SchemaLookup::Failed(SourceError::BadPattern {
+                reason: self.reason.to_string(),
+                position: self.position,
+            })
+        }
+    }
+
+    // `日` is 3 bytes, char index 1 is `[` (byte offset 3).
+    let cases = [
+        ("from '日[a.csv'", "invalid range pattern", 1, "["),
+        ("from 'café/日[a.csv'", "invalid range pattern", 6, "["),
+        ("from @'日[a.csv'", "invalid range pattern", 1, "["),
+        (
+            "from '日/foo**bar.csv'",
+            "recursive wildcards must form a single path component",
+            2,
+            "*",
+        ),
+        // Escaped literal falls back to the whole string span cleanly.
+        (
+            r"from 'a\t[b.csv'",
+            "invalid range pattern",
+            2,
+            r"'a\t[b.csv'",
+        ),
+        // Out-of-range position falls back to the whole string span cleanly.
+        ("from '日[a.csv'", "invalid range pattern", 99, "'日[a.csv'"),
+    ];
+    for (text, reason, position, expected_slice) in cases {
+        let provider = BadGlob { reason, position };
+        let analysis = check(
+            &SourceFile::new("q", text),
+            FileId(0),
+            &provider,
+            &Capabilities::full(),
+        );
+        assert_eq!(analysis.diagnostics.len(), 1, "{text}");
+        let d = &analysis.diagnostics[0];
+        assert_eq!(d.code, codes::DS3009, "{text}");
+        let span = d.primary.as_ref().unwrap().span;
+        assert_eq!(&text[span.range()], expected_slice, "{text}");
+    }
+}
+
+#[test]
+fn arrow_only_columns_rejected_in_join_union_and_distinct_star() {
+    struct TwoTables;
+    impl SchemaProvider for TwoTables {
+        fn schema_of(&self, source: &SourceRef) -> SchemaLookup {
+            let item = Arc::new(Field::new("item", DataType::Int64, true));
+            match source {
+                SourceRef::Path(p) if p == "a.parquet" => {
+                    SchemaLookup::Ready(Arc::new(Schema::new(vec![
+                        Field::new("id", DataType::Int64, true),
+                        Field::new("fixed", DataType::FixedSizeList(item, 2), true),
+                        Field::new("raw", DataType::Binary, true),
+                    ])))
+                }
+                SourceRef::Path(p) if p == "b.parquet" => {
+                    SchemaLookup::Ready(Arc::new(Schema::new(vec![
+                        Field::new("id", DataType::Int64, true),
+                        Field::new("fixed", DataType::Int64, true),
+                    ])))
+                }
+                SourceRef::Path(p) if p == "c.parquet" => SchemaLookup::Ready(Arc::new(
+                    Schema::new(vec![Field::new("id", DataType::Int64, true)]),
+                )),
+                _ => SchemaLookup::Failed(SourceError::NotFound { nearby: Vec::new() }),
+            }
+        }
+    }
+
+    for query in [
+        "from 'a.parquet' | join 'a.parquet' on fixed",
+        "from 'a.parquet' | join 'b.parquet' on fixed",
+        "from 'a.parquet' | join 'a.parquet' on $left.fixed == $right.fixed",
+        "from 'a.parquet' | join 'b.parquet' on $left.fixed == $right.id",
+        "from 'a.parquet' | union 'b.parquet'",
+        "from 'b.parquet' | union 'a.parquet'",
+        "from 'a.parquet' | union 'c.parquet'",
+        "from 'c.parquet' | union 'a.parquet'",
+        "from 'a.parquet' | distinct *",
+        "from 'a.parquet' | project id, fixed | distinct *",
+    ] {
+        let analysis = check(
+            &SourceFile::new("q", query),
+            FileId(0),
+            &TwoTables,
+            &Capabilities::full(),
+        );
+        assert!(
+            !analysis.diagnostics.is_empty(),
+            "expected DS2008 for `{query}`, got none"
+        );
+        assert!(
+            analysis.diagnostics.iter().all(|d| d.code == codes::DS2008),
+            "expected only DS2008 for `{query}`, got {:?}",
+            analysis.diagnostics
+        );
+    }
+
+    // Identical `arrow_only` columns across both sides of `union` still succeed.
+    let ok = check(
+        &SourceFile::new("q", "from 'a.parquet' | union 'a.parquet'"),
+        FileId(0),
+        &TwoTables,
+        &Capabilities::full(),
+    );
+    assert!(ok.diagnostics.is_empty(), "{:?}", ok.diagnostics);
+    crate::program_of(ok, FileId(0)).expect("identical arrow_only union plans cleanly");
+}
+
+#[test]
+fn union_arrow_only_does_not_cascade_or_leak_unknown_after_prior_error() {
+    struct Tables;
+    impl SchemaProvider for Tables {
+        fn schema_of(&self, source: &SourceRef) -> SchemaLookup {
+            let item = Arc::new(Field::new("item", DataType::Int64, true));
+            match source {
+                SourceRef::Path(p) if p == "a.parquet" => {
+                    SchemaLookup::Ready(Arc::new(Schema::new(vec![
+                        Field::new("id", DataType::Int64, true),
+                        Field::new("fixed", DataType::FixedSizeList(item, 2), true),
+                    ])))
+                }
+                SourceRef::Path(p) if p == "b.parquet" => {
+                    SchemaLookup::Ready(Arc::new(Schema::new(vec![
+                        Field::new("id", DataType::Int64, true),
+                        Field::new("fixed", DataType::Int64, true),
+                    ])))
+                }
+                _ => SchemaLookup::Failed(SourceError::NotFound { nearby: Vec::new() }),
+            }
+        }
+    }
+
+    let render_all = |query: &str| {
+        let mut sources = SourceMap::new();
+        let file = sources.add("q.ds", query);
+        let analysis = check(
+            &SourceFile::new("q.ds", query),
+            file,
+            &Tables,
+            &Capabilities::full(),
+        );
+        let rendered: Vec<String> = analysis
+            .diagnostics
+            .iter()
+            .map(|d| Renderer::terminal(false).render(d, &sources))
+            .collect();
+        (analysis.diagnostics, rendered)
+    };
+
+    // 3-table conflicting union: `a` (arrow_only) + `b` (long) + `a` (arrow_only) must report
+    // only the first DS2008 conflict and never cascade a second DS2008 mentioning `unknown`.
+    let (diags, rendered) = render_all("from 'a.parquet' | union 'b.parquet', 'a.parquet'");
+    assert_eq!(diags.len(), 1, "expected 1 diagnostic, got {diags:?}");
+    assert_eq!(diags[0].code, codes::DS2008);
+    assert!(
+        !rendered[0].contains("unknown"),
+        "rendered diagnostic leaked `unknown`:\n{}",
+        rendered[0]
+    );
+
+    // Prior error on left or right column unioned with an `arrow_only` column must stay silent
+    // in `union` (one root cause, one error) and never leak `unknown`.
+    for (query, expected_code) in [
+        (
+            "from 'a.parquet' | extend fixed = nope | union 'a.parquet'",
+            codes::DS1001,
+        ),
+        (
+            "from 'a.parquet' | union (from 'b.parquet' | extend fixed = nope)",
+            codes::DS1001,
+        ),
+        (
+            "from 'a.parquet' | extend fixed = 1 + 'x' | union 'a.parquet'",
+            codes::DS2003,
+        ),
+        (
+            "from 'a.parquet' | union (from 'b.parquet' | extend fixed = 1 + 'x')",
+            codes::DS2003,
+        ),
+    ] {
+        let (diags, rendered) = render_all(query);
+        assert_eq!(
+            diags.len(),
+            1,
+            "expected 1 diagnostic for `{query}`, got {diags:?}"
+        );
+        assert_eq!(diags[0].code, expected_code, "for `{query}`");
+        assert!(
+            !rendered[0].contains("`unknown`"),
+            "rendered diagnostic leaked `` `unknown` `` for `{query}`:\n{}",
+            rendered[0]
+        );
+        if expected_code != codes::DS1001 {
+            assert!(
+                !rendered[0].contains("unknown"),
+                "rendered diagnostic leaked `unknown` for `{query}`:\n{}",
+                rendered[0]
+            );
+        }
+    }
+}
+
+#[test]
+fn reader_source_checks_sandbox_before_unsupported_format() {
+    struct SandboxedProvider {
+        pending: bool,
+        outside: bool,
+    }
+    impl SchemaProvider for SandboxedProvider {
+        fn is_sandboxed(&self) -> bool {
+            true
+        }
+        fn schema_of(&self, _source: &SourceRef) -> SchemaLookup {
+            if self.pending {
+                SchemaLookup::Pending
+            } else if self.outside {
+                SchemaLookup::Failed(SourceError::OutsideSandbox {
+                    root: "/workspace".to_string(),
+                })
+            } else {
+                SchemaLookup::Failed(SourceError::NotFound { nearby: Vec::new() })
+            }
+        }
+    }
+
+    let mut caps = Capabilities::full();
+    caps.formats
+        .remove(&crate::capabilities::SourceFormat::Parquet);
+
+    // Pass 1: pending defers to the engine without leaking DS4001.
+    let pass1 = check(
+        &SourceFile::new("q", "from read_parquet('/etc/passwd')"),
+        FileId(0),
+        &SandboxedProvider {
+            pending: true,
+            outside: false,
+        },
+        &caps,
+    );
+    assert!(pass1.diagnostics.is_empty(), "{:?}", pass1.diagnostics);
+    assert_eq!(pass1.pending_sources.len(), 1);
+
+    // Pass 2 (outside sandbox): reports DS3007 instead of DS4001.
+    let outside = check(
+        &SourceFile::new("q", "from read_parquet('/etc/passwd')"),
+        FileId(0),
+        &SandboxedProvider {
+            pending: false,
+            outside: true,
+        },
+        &caps,
+    );
+    assert_eq!(outside.diagnostics.len(), 1);
+    assert_eq!(outside.diagnostics[0].code, codes::DS3007);
+
+    // Pass 2 (inside sandbox): falls through to DS4001.
+    let inside = check(
+        &SourceFile::new("q", "from read_parquet('local.parquet')"),
+        FileId(0),
+        &SandboxedProvider {
+            pending: false,
+            outside: false,
+        },
+        &caps,
+    );
+    assert_eq!(inside.diagnostics.len(), 1);
+    assert_eq!(inside.diagnostics[0].code, codes::DS4001);
+}
+
+#[test]
+fn empty_caps_formats_and_tilde_notes() {
+    struct Missing;
+    impl SchemaProvider for Missing {
+        fn schema_of(&self, source: &SourceRef) -> SchemaLookup {
+            match source {
+                SourceRef::Glob(_) => SchemaLookup::Failed(SourceError::NoMatches),
+                _ => SchemaLookup::Failed(SourceError::NotFound { nearby: Vec::new() }),
+            }
+        }
+    }
+
+    let mut caps = Capabilities::full();
+    caps.formats.clear();
+    let empty_caps = check(
+        &SourceFile::new("q", "from 'orders.csv'"),
+        FileId(0),
+        &Missing,
+        &caps,
+    );
+    assert_eq!(empty_caps.diagnostics.len(), 1);
+    assert_eq!(empty_caps.diagnostics[0].code, codes::DS4001);
+    assert!(
+        empty_caps.diagnostics[0]
+            .notes
+            .iter()
+            .any(|n| n == "this engine reads no files"),
+        "{:?}",
+        empty_caps.diagnostics[0].notes
+    );
+
+    let tilde_file = check(
+        &SourceFile::new("q", "from '~/orders.csv'"),
+        FileId(0),
+        &Missing,
+        &Capabilities::full(),
+    );
+    assert_eq!(tilde_file.diagnostics[0].code, codes::DS3001);
+    assert!(
+        tilde_file.diagnostics[0]
+            .notes
+            .iter()
+            .any(|n| n.contains("`~` is not expanded")),
+        "{:?}",
+        tilde_file.diagnostics[0].notes
+    );
+
+    let tilde_glob = check(
+        &SourceFile::new("q", "from '~/logs/**/*.csv'"),
+        FileId(0),
+        &Missing,
+        &Capabilities::full(),
+    );
+    assert_eq!(tilde_glob.diagnostics[0].code, codes::DS3004);
+    assert!(
+        tilde_glob.diagnostics[0]
+            .notes
+            .iter()
+            .any(|n| n.contains("`~` is not expanded")),
+        "{:?}",
+        tilde_glob.diagnostics[0].notes
+    );
+    assert!(
+        tilde_glob.diagnostics[0]
+            .notes
+            .iter()
+            .any(|n| n.contains("`**` matches any number of directories")),
+        "{:?}",
+        tilde_glob.diagnostics[0].notes
+    );
+}

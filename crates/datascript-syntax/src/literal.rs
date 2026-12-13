@@ -183,7 +183,7 @@ fn short_timespan(text: &str, offset: usize, span: Span) -> LiteralResult<i64> {
         .unwrap_or(text.len());
     let (number, unit) = text.split_at(number_end);
     let unit_range = offset + number_end..offset + text.len();
-    if number.is_empty() || number == "." {
+    if number.is_empty() || !number.bytes().any(|b| b.is_ascii_digit()) {
         return Err(vec![
             invalid(format!("invalid timespan `{text}`"))
                 .primary(sub(span, offset..offset + text.len()), "not a timespan")
@@ -191,6 +191,30 @@ fn short_timespan(text: &str, offset: usize, span: Span) -> LiteralResult<i64> {
                     "write a timespan like `timespan(1.02:03:04)` (days.hours:minutes:seconds) or `90m`",
                 ),
         ]);
+    }
+    if let Some((_, frac)) = number.split_once('.') {
+        if frac.contains('.') {
+            return Err(vec![
+                invalid(format!("invalid timespan `{text}`"))
+                    .primary(
+                        sub(span, offset..offset + number_end),
+                        "a timespan number has at most one decimal point",
+                    )
+                    .help(
+                        "write a timespan like `timespan(1.02:03:04)` (days.hours:minutes:seconds) or `90m`",
+                    ),
+            ]);
+        }
+        if frac.is_empty() {
+            return Err(vec![
+                invalid(format!("invalid timespan `{text}`"))
+                    .primary(
+                        sub(span, offset + number_end - 1..offset + number_end),
+                        "expected digits after `.`",
+                    )
+                    .help("add a fractional digit or remove the `.`: e.g. `1.5s` or `1s`"),
+            ]);
+        }
     }
     if let Some(error) = check_underscores(number, offset, span) {
         return Err(vec![error]);
@@ -1221,5 +1245,62 @@ mod tests {
         assert_eq!(primary(d), 0..4);
         assert_eq!(q(r#"[""]"#).unwrap_err()[0].code, codes::DS0007);
         assert_eq!(q("[' ']").unwrap(), " ");
+    }
+
+    #[test]
+    fn malformed_short_timespan_dots_are_rejected() {
+        for (text, expected_slice) in [
+            ("timespan(1.2.3s)", "1.2.3"),
+            ("timespan(..s)", "..s"),
+            ("timespan(1.s)", "."),
+            ("timespan(-1.2.3m)", "1.2.3"),
+            ("timespan(1.2.3)", "1.2.3"),
+            ("timespan(1.)", "."),
+            ("timespan(.s)", ".s"),
+        ] {
+            let d = ts_err(text);
+            assert_eq!(d.code, codes::DS0003, "{text}");
+            assert_eq!(&text[primary(&d)], expected_slice, "{text}");
+        }
+    }
+
+    #[test]
+    fn datetime_negative_offset_year_zero_and_trailing_dot() {
+        // `-05:00` adds 5 hours to convert to UTC.
+        assert_eq!(
+            dt("datetime(2024-01-31T12:00:00-05:00)"),
+            Some(1_706_659_200_000_000 + 17 * 3_600_000_000)
+        );
+        let text = "datetime(0000-01-01)";
+        let d = dt_err(text);
+        assert_eq!(d.code, codes::DS0003);
+        assert_eq!(&text[primary(&d)], "0000");
+        assert_eq!(d.primary.unwrap().message, "years start at 0001");
+
+        let text = "datetime(2024-01-01T00:00:00.)";
+        let d = dt_err(text);
+        assert_eq!(d.code, codes::DS0003);
+        assert_eq!(&text[primary(&d)], ".");
+        assert_eq!(d.primary.unwrap().message, "expected digits after `.`");
+    }
+
+    #[test]
+    fn malformed_unicode_escapes() {
+        for (text, expected_escape) in [
+            (r"'\u{}'", r"\u{}"),
+            (r"'\u{D800}'", r"\u{D800}"),
+            (r"'\u{1F60'", r"\u{1F60"),
+            (r"'\u{0000001}'", r"\u{0000001}"),
+        ] {
+            let errors = string(text, span(text)).unwrap_err();
+            assert_eq!(errors.len(), 1, "{text}: {errors:?}");
+            assert_eq!(errors[0].code, codes::DS0005, "{text}");
+            assert_eq!(&text[primary(&errors[0])], expected_escape, "{text}");
+            assert_eq!(
+                errors[0].message,
+                format!("invalid unicode escape `{expected_escape}`"),
+                "{text}"
+            );
+        }
     }
 }

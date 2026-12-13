@@ -1,0 +1,41 @@
+# Zero-column tables (`project-away *`): `count`, `getschema`, `distinct *`, unknown column
+# DS1001 ("there are no columns at this point"), and `render card` DS5002 (M2-66).
+mode: check
+show: schema
+schema: t(a: long, b: string)
+---- query
+from t | project-away * | count;
+from t | project-away * | getschema;
+from t | project-away * | distinct *;
+from t | project-away * | where a == 1;
+from t | project-away * | render card
+---- expected
+error[DS1001]: unknown column `a`
+  --> query:4:33
+  |
+4 | from t | project-away * | where a == 1;
+  |                                 ^ no column named `a` here
+  |
+  = note: there are no columns at this point
+
+error[DS5002]: `card` needs a column with a type, but the result has none
+  --> query:5:34
+  |
+5 | from t | project-away * | render card
+  |                                  ^^^^ nothing to show
+  |
+  = note: the result has no columns
+
+query 1 columns:
+  count: long
+
+query 2 columns:
+  column_name: string
+  column_ordinal: long
+  data_type: string
+
+query 3 columns:
+
+query 4 columns:
+
+query 5 columns:

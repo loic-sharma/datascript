@@ -1,0 +1,9 @@
+# Identical unsupported Arrow columns (`arrow_only`) pass through `union` cleanly (M2-66).
+mode: explain
+---- query
+from '../../data/parquet_nested_unsupported.parquet'
+| union '../../data/parquet_nested_unsupported.parquet'
+---- expected
+Union
+  Scan: '../../data/parquet_nested_unsupported.parquet' (id: long, fixed: arrow FixedSizeList(2 x Int64), with_bin: arrow Struct("raw": Binary))
+  Scan: '../../data/parquet_nested_unsupported.parquet' (id: long, fixed: arrow FixedSizeList(2 x Int64), with_bin: arrow Struct("raw": Binary))

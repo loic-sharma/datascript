@@ -1,0 +1,12 @@
+# Valid untyped `null` on LHS of `in` and `between` plans cleanly (M2-66).
+mode: explain
+schema: t(x: long)
+---- query
+from t | where null in (null) and null between (null .. null);
+from t | where null !in (1, 2.5) and null !between (1 .. 2.5)
+---- expected
+Filter: (bool(null) in (bool(null))) and (bool(null) between (bool(null) .. bool(null)))
+  Scan: table `t` (x: long)
+
+Filter: (real(null) !in (1.0, 2.5)) and (real(null) !between (1.0 .. 2.5))
+  Scan: table `t` (x: long)

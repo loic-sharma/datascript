@@ -316,11 +316,15 @@ impl Binder<'_> {
             options,
         };
         let format = call.format();
+        let source = SourceRef::Reader(call);
         if !self.caps.supports_format(format) {
+            if self.sandbox_rejects_or_pending(&source, span) {
+                return error;
+            }
             self.format_unsupported(span, format);
             return error;
         }
-        self.lookup(SourceRef::Reader(call), span)
+        self.lookup(source, span)
     }
 
     /// The path argument of a reader call: a constant string.
@@ -656,19 +660,42 @@ impl Binder<'_> {
     }
 
     /// `DS3009`: a glob that is not a valid pattern. Points at the character the pattern parser
-    /// names when the literal spells the pattern without escapes.
+    /// names when the literal spells the pattern without escapes. `position` is a 0-based
+    /// character index into the glob pattern.
     fn bad_pattern(&mut self, span: Span, source: &SourceRef, reason: &str, position: usize) {
         let glob = source.path().unwrap_or_default();
+        // Convert the 0-based character index to a UTF-8 byte offset in `glob`.
+        let byte_pos = glob.char_indices().nth(position).map(|(i, _)| i);
         // For a misplaced `**` the parser names the start of the path part; point at the `**`.
-        let position = match glob.get(position..).and_then(|rest| rest.find('*')) {
-            Some(offset) if reason.starts_with("recursive") => position + offset,
-            _ => position,
-        };
+        let byte_pos = byte_pos.map(|pos| {
+            if reason.starts_with("recursive")
+                && let Some(offset) = glob[pos..].find('*')
+            {
+                pos + offset
+            } else {
+                pos
+            }
+        });
         let text = &self.text[span.range()];
-        let at = match text.get(1..text.len().saturating_sub(1)) {
-            Some(inner) if inner == glob && position < glob.len() => {
-                let start = span.start + 1 + position as u32;
-                let len = glob[position..].chars().next().map_or(1, char::len_utf8) as u32;
+        let (open_len, inner) = if let Some(rest) = text.strip_prefix('@') {
+            match rest.as_bytes() {
+                [q @ (b'\'' | b'"'), .., end] if rest.len() >= 2 && end == q => {
+                    (2u32, Some(&rest[1..rest.len() - 1]))
+                }
+                _ => (0, None),
+            }
+        } else {
+            match text.as_bytes() {
+                [q @ (b'\'' | b'"'), .., end] if text.len() >= 2 && end == q => {
+                    (1u32, Some(&text[1..text.len() - 1]))
+                }
+                _ => (0, None),
+            }
+        };
+        let at = match (inner, byte_pos) {
+            (Some(inner), Some(pos)) if inner == glob => {
+                let start = span.start + open_len + pos as u32;
+                let len = glob[pos..].chars().next().map_or(1, char::len_utf8) as u32;
                 Span::new(self.file, start, start + len)
             }
             _ => span,

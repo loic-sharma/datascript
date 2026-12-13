@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use datascript_diagnostics::codes::{DS1001, DS1005, DS1032, DS2003, DS2030, DS2231};
+use datascript_diagnostics::codes::{DS1001, DS1005, DS1032, DS2003, DS2008, DS2030, DS2231};
 use datascript_diagnostics::{Diagnostic, Span, Suggestion, did_you_mean};
 use datascript_syntax::ast::{self, AstNode, SortDirection};
 use datascript_syntax::display_name;
@@ -519,14 +519,71 @@ impl Binder<'_> {
     ) -> (Op, Option<Vec<Column>>) {
         if let Some(star) = op.star_token() {
             if let Some(cols) = columns {
+                let range = star.text_range();
+                let star_span = Span::new(self.file, range.start().into(), range.end().into());
+                let mut rejected = false;
+                let arrow_cols: Vec<&Column> =
+                    cols.iter().filter(|c| c.arrow_only.is_some()).collect();
+                if !arrow_cols.is_empty() {
+                    rejected = true;
+                    let (message, label, help) = if let [only] = arrow_cols.as_slice() {
+                        let shown = display_name(&only.name);
+                        let arrow = only.arrow_only.as_ref().unwrap();
+                        (
+                            format!(
+                                "cannot use `distinct *`: column `{}` has a type DataScript \
+                                 cannot use yet",
+                                only.name
+                            ),
+                            format!("includes `{arrow}` in Arrow"),
+                            format!(
+                                "remove it first with `project-away {shown}`, or list the \
+                                 columns to deduplicate after `distinct`"
+                            ),
+                        )
+                    } else {
+                        let names: Vec<String> =
+                            arrow_cols.iter().map(|c| display_name(&c.name)).collect();
+                        (
+                            "cannot use `distinct *` when the table has columns DataScript \
+                             cannot use yet"
+                                .to_string(),
+                            "includes columns with unsupported Arrow types".to_string(),
+                            format!(
+                                "remove them first with `project-away {}`, or list the columns \
+                                 to deduplicate after `distinct`",
+                                names.join(", ")
+                            ),
+                        )
+                    };
+                    let mut d = Diagnostic::error(DS2008, message).primary(star_span, label);
+                    if arrow_cols.len() > 1 {
+                        let list: Vec<String> = arrow_cols
+                            .iter()
+                            .map(|c| {
+                                format!(
+                                    "`{}` (`{}`)",
+                                    display_name(&c.name),
+                                    c.arrow_only.as_ref().unwrap()
+                                )
+                            })
+                            .collect();
+                        d = d.note(format!("unsupported columns: {}", list.join(", ")));
+                    } else if let Some(source) = &arrow_cols[0].read_from {
+                        d = d.note(format!(
+                            "column `{}` was read from {source}",
+                            arrow_cols[0].name
+                        ));
+                    }
+                    self.diagnostics.push(d.help(help));
+                }
                 let dyn_cols: Vec<String> = cols
                     .iter()
                     .filter(|c| c.ty == Type::Dynamic)
                     .map(|c| format!("`{}`", display_name(&c.name)))
                     .collect();
                 if !dyn_cols.is_empty() {
-                    let range = star.text_range();
-                    let star_span = Span::new(self.file, range.start().into(), range.end().into());
+                    rejected = true;
                     self.diagnostics.push(
                         Diagnostic::error(
                             DS2231,
@@ -539,6 +596,8 @@ impl Binder<'_> {
                              columns after `distinct`",
                         ),
                     );
+                }
+                if rejected {
                     return (Op::Error, None);
                 }
             }
@@ -606,6 +665,7 @@ impl Binder<'_> {
     ) -> (Op, Option<Vec<Column>>) {
         let mut merged = columns.clone();
         let mut sources = Vec::new();
+        let mut right_tables: Vec<(Span, Vec<Column>)> = Vec::new();
         for table in op.tables() {
             let table_span = self.span(&table);
             let (source, table_columns) = self.bind_source(&table);
@@ -614,17 +674,34 @@ impl Binder<'_> {
                 merged = None;
                 continue;
             };
+            right_tables.push((table_span, table_columns.clone()));
             for column in table_columns {
                 let Some(existing) = out.iter_mut().find(|c| c.name == column.name) else {
                     out.push(column);
                     continue;
                 };
-                match existing.ty.common(column.ty) {
-                    Some(ty) => existing.ty = ty,
-                    None => {
-                        let d = self.union_conflict(table_span, existing, &column);
+                if existing.arrow_only.is_some() || column.arrow_only.is_some() {
+                    if (existing.arrow_only.is_none() && existing.ty.is_error())
+                        || (column.arrow_only.is_none() && column.ty.is_error())
+                    {
+                        // One side already has a reported error (Type::Error without arrow_only):
+                        // poison the merged column silently so one root cause produces one error.
+                        existing.ty = Type::Error;
+                        existing.arrow_only = None;
+                    } else if existing.arrow_only != column.arrow_only {
+                        let d = self.union_arrow_only_conflict(table_span, existing, &column);
                         self.diagnostics.push(d);
                         existing.ty = Type::Error;
+                        existing.arrow_only = None;
+                    }
+                } else {
+                    match existing.ty.common(column.ty) {
+                        Some(ty) => existing.ty = ty,
+                        None => {
+                            let d = self.union_conflict(table_span, existing, &column);
+                            self.diagnostics.push(d);
+                            existing.ty = Type::Error;
+                        }
                     }
                 }
                 if existing.read_from != column.read_from {
@@ -632,10 +709,82 @@ impl Binder<'_> {
                 }
             }
         }
+        if let (Some(left_cols), Some(out)) = (columns, &mut merged) {
+            for col in out.iter_mut() {
+                let Some(arrow) = &col.arrow_only else {
+                    continue;
+                };
+                let missing_span = if !left_cols.iter().any(|c| c.name == col.name) {
+                    right_tables
+                        .iter()
+                        .find(|(_, cols)| cols.iter().any(|c| c.name == col.name))
+                        .map(|(span, _)| *span)
+                } else {
+                    right_tables
+                        .iter()
+                        .find(|(_, cols)| !cols.iter().any(|c| c.name == col.name))
+                        .map(|(span, _)| *span)
+                };
+                if let Some(span) = missing_span {
+                    let name = &col.name;
+                    let shown = display_name(name);
+                    let mut d = Diagnostic::error(
+                        DS2008,
+                        format!("column `{name}` has a type DataScript cannot use yet"),
+                    )
+                    .primary(
+                        span,
+                        format!("`union` cannot fill missing values of `{arrow}`"),
+                    )
+                    .help(format!(
+                        "remove `{shown}` before the `union` with `project-away {shown}`"
+                    ));
+                    if let Some(source) = &col.read_from {
+                        d = d.note(format!("column `{name}` was read from {source}"));
+                    }
+                    self.diagnostics.push(d);
+                    col.ty = Type::Error;
+                    col.arrow_only = None;
+                }
+            }
+        }
         if sources.iter().any(|s| matches!(s, Source::Error { .. })) {
             return (Op::Error, None);
         }
         (Op::Union(sources), merged)
+    }
+
+    fn union_arrow_only_conflict(
+        &self,
+        span: Span,
+        before: &Column,
+        column: &Column,
+    ) -> Diagnostic {
+        let name = &column.name;
+        let shown = display_name(name);
+        let before_ty = match &before.arrow_only {
+            Some(arrow) => arrow.to_string(),
+            None => before.ty.to_string(),
+        };
+        let col_ty = match &column.arrow_only {
+            Some(arrow) => arrow.to_string(),
+            None => column.ty.to_string(),
+        };
+        let mut d = Diagnostic::error(
+            DS2008,
+            format!("column `{name}` has a type DataScript cannot use yet"),
+        )
+        .primary(
+            span,
+            format!("cannot combine `{before_ty}` and `{col_ty}` in `union`"),
+        )
+        .help(format!(
+            "remove `{shown}` before the `union` with `project-away {shown}`"
+        ));
+        if let Some(source) = before.read_from.as_ref().or(column.read_from.as_ref()) {
+            d = d.note(format!("column `{name}` was read from {source}"));
+        }
+        d
     }
 
     fn union_conflict(&self, span: Span, before: &Column, column: &Column) -> Diagnostic {
@@ -781,13 +930,10 @@ fn wildcard_match(pattern: &str, name: &str) -> bool {
         return pattern == name;
     }
     let (first, last) = (parts[0], parts[parts.len() - 1]);
-    if !name.starts_with(first) || name.len() < first.len() + last.len() {
+    if !name.starts_with(first) || !name.ends_with(last) || name.len() < first.len() + last.len() {
         return false;
     }
     let mut rest = &name[first.len()..name.len() - last.len()];
-    if !name.ends_with(last) {
-        return false;
-    }
     for part in &parts[1..parts.len() - 1] {
         match rest.find(part) {
             Some(i) => rest = &rest[i + part.len()..],
@@ -811,6 +957,17 @@ mod tests {
         assert!(!wildcard_match("ab*ba", "aba"));
         assert!(wildcard_match("abc", "abc"));
         assert!(!wildcard_match("abc", "abcd"));
+    }
+
+    #[test]
+    fn wildcards_multibyte_utf8() {
+        assert!(!wildcard_match("*x", "café"));
+        assert!(!wildcard_match("*x", "価格"));
+        assert!(!wildcard_match("a*z", "a日本語"));
+        assert!(wildcard_match("*é", "café"));
+        assert!(wildcard_match("ca*é", "café"));
+        assert!(wildcard_match("*本*", "a日本語"));
+        assert!(!wildcard_match("日本語*x", "日本語"));
     }
 
     #[test]

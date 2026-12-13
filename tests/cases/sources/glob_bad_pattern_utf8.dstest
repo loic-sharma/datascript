@@ -1,0 +1,30 @@
+# DS3009 on non-ASCII glob paths: character index maps cleanly to UTF-8 span without panicking (M2-66).
+mode: check
+---- query
+from '日[a.csv' | take 1;
+from 'café/日[a.csv' | take 1;
+from @'日[a.csv' | take 1
+---- expected
+error[DS3009]: `日[a.csv` is not a valid glob pattern
+  --> query:1:8
+  |
+1 | from '日[a.csv' | take 1;
+  |         ^ this `[` has no matching `]`
+  |
+  = note: in a glob, `*` and `?` match characters within a directory, `**` any number of directories, and `[abc]` one of the characters listed; to match `[` itself, write `[[]`
+
+error[DS3009]: `café/日[a.csv` is not a valid glob pattern
+  --> query:2:13
+  |
+2 | from 'café/日[a.csv' | take 1;
+  |              ^ this `[` has no matching `]`
+  |
+  = note: in a glob, `*` and `?` match characters within a directory, `**` any number of directories, and `[abc]` one of the characters listed; to match `[` itself, write `[[]`
+
+error[DS3009]: `日[a.csv` is not a valid glob pattern
+  --> query:3:9
+  |
+3 | from @'日[a.csv' | take 1
+  |          ^ this `[` has no matching `]`
+  |
+  = note: in a glob, `*` and `?` match characters within a directory, `**` any number of directories, and `[abc]` one of the characters listed; to match `[` itself, write `[[]`

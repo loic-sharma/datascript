@@ -1,0 +1,15 @@
+---
+source: crates/datascript-diagnostics/tests/render.rs
+expression: "plain(&multiline_d, &sources)"
+---
+error[DS1001]: unknown column `x`
+  --> overlap.ds:1:21
+  |
+1 | from t | extend z = a + b
+  |                     ^ not found
+  |
+  = help: try one of:
+            1. rename the column
+            2. add it with `extend`
+  = note: available columns:
+            id, amount

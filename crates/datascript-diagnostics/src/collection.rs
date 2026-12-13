@@ -227,4 +227,20 @@ mod tests {
             ["1 more error in this file was not shown"]
         );
     }
+
+    #[test]
+    fn cap_errors_without_file_omits_in_this_file_phrase() {
+        let items: Vec<Diagnostic> = (0..MAX_ERRORS_PER_FILE + 2)
+            .map(|i| Diagnostic::error(Code::new(9001), format!("e{i}")))
+            .collect();
+        let out = Diagnostics::cap_errors(items);
+        assert_eq!(out.len(), MAX_ERRORS_PER_FILE);
+        assert_eq!(out.last().unwrap().notes, ["2 more errors were not shown"]);
+
+        let one_extra: Vec<Diagnostic> = (0..=MAX_ERRORS_PER_FILE)
+            .map(|i| Diagnostic::error(Code::new(9001), format!("e{i}")))
+            .collect();
+        let out = Diagnostics::cap_errors(one_extra);
+        assert_eq!(out.last().unwrap().notes, ["1 more error was not shown"]);
+    }
 }

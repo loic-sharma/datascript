@@ -348,22 +348,165 @@ fn json_rejects_bad_input() {
     let (d, sources) = cannot_add();
     let mut report = JsonReport::new(&[d], &sources);
     report.version = 2;
-    assert_eq!(
-        report.to_diagnostics(&sources),
-        Err(JsonError::UnsupportedVersion(2))
-    );
+    let err = report.to_diagnostics(&sources).unwrap_err();
+    assert_eq!(err, JsonError::UnsupportedVersion(2));
+    assert!(err.to_string().contains("version 2"), "{err}");
+
     report.version = 1;
     report.diagnostics[0].code = "E0001".into();
-    assert!(matches!(
-        report.to_diagnostics(&sources),
-        Err(JsonError::InvalidCode(_))
-    ));
+    let err = report.to_diagnostics(&sources).unwrap_err();
+    assert!(matches!(err, JsonError::InvalidCode(_)));
+    assert!(err.to_string().contains("E0001"), "{err}");
+
     report.diagnostics[0].code = "DS2003".into();
     report.diagnostics[0].primary.as_mut().unwrap().span.file = "nope.ds".into();
-    assert!(matches!(
-        report.to_diagnostics(&sources),
-        Err(JsonError::UnknownFile(_))
+    let err = report.to_diagnostics(&sources).unwrap_err();
+    assert!(matches!(err, JsonError::UnknownFile(_)));
+    assert!(err.to_string().contains("nope.ds"), "{err}");
+
+    // Locationless diagnostic whose `file` is not in the source map.
+    let mut locless = JsonReport::new(
+        &[Diagnostic::warning(codes::DS0004, "no query").in_file(FileId(0))],
+        &sources,
+    );
+    locless.diagnostics[0].file = Some("missing.ds".into());
+    let err = locless.to_diagnostics(&sources).unwrap_err();
+    assert_eq!(err, JsonError::UnknownFile("missing.ds".into()));
+
+    // `InvalidOffset`: past EOF and splitting a UTF-16 surrogate pair (`😀` = 2 UTF-16 units).
+    let mut utf16_sources = SourceMap::new();
+    let f = utf16_sources.add("emoji.ds", "a😀b");
+    let mut utf16_report = JsonReport::new(
+        &[Diagnostic::error(codes::DS1001, "bad").primary(Span::new(f, 0, 1), "")],
+        &utf16_sources,
+    );
+    utf16_report.diagnostics[0]
+        .primary
+        .as_mut()
+        .unwrap()
+        .span
+        .end = 99;
+    let err = utf16_report.to_diagnostics(&utf16_sources).unwrap_err();
+    assert_eq!(
+        err,
+        JsonError::InvalidOffset {
+            file: "emoji.ds".into(),
+            offset: 99,
+        }
+    );
+    assert!(
+        err.to_string()
+            .contains("UTF-16 offset 99 is not a valid position in `emoji.ds`"),
+        "{err}"
+    );
+    // Offset 2 falls in the middle of the surrogate pair for `😀` (UTF-16 units 1..3).
+    utf16_report.diagnostics[0]
+        .primary
+        .as_mut()
+        .unwrap()
+        .span
+        .end = 2;
+    let err = utf16_report.to_diagnostics(&utf16_sources).unwrap_err();
+    assert_eq!(
+        err,
+        JsonError::InvalidOffset {
+            file: "emoji.ds".into(),
+            offset: 2,
+        }
+    );
+
+    // `OverlappingEdits` inside a suggestion.
+    let (mut overlap_d, overlap_sources) = assignment_not_comparison();
+    overlap_d.help[0].suggestion = Some(Suggestion::new(
+        vec![
+            TextEdit::new(Span::new(FileId(0), 0, 2), "a"),
+            TextEdit::new(Span::new(FileId(0), 5, 7), "b"),
+        ],
+        Applicability::MachineApplicable,
     ));
+    let mut overlap_report = JsonReport::new(&[overlap_d], &overlap_sources);
+    let edits = &mut overlap_report.diagnostics[0].help[0]
+        .suggestion
+        .as_mut()
+        .unwrap()
+        .edits;
+    edits[1].span.start = 1;
+    edits[1].span.end = 3;
+    let err = overlap_report.to_diagnostics(&overlap_sources).unwrap_err();
+    assert!(matches!(err, JsonError::OverlappingEdits(_)));
+    assert!(err.to_string().contains("overlap"), "{err}");
+
+    // Unknown `FileId` missing from `SourceMap` falls back to `<unknown file>`.
+    let empty_sources = SourceMap::new();
+    let d_unknown = Diagnostic::error(codes::DS1001, "missing file")
+        .primary(Span::new(FileId(99), 0, 1), "here");
+    let unknown_report = JsonReport::new(&[d_unknown], &empty_sources);
+    assert_eq!(
+        unknown_report.diagnostics[0].file.as_deref(),
+        Some("<unknown file>")
+    );
+    assert_eq!(
+        unknown_report.diagnostics[0]
+            .primary
+            .as_ref()
+            .unwrap()
+            .span
+            .file,
+        "<unknown file>"
+    );
+    assert_eq!(
+        unknown_report.diagnostics[0]
+            .primary
+            .as_ref()
+            .unwrap()
+            .span
+            .line,
+        1
+    );
+}
+
+#[test]
+fn secondary_only_two_files_overlapping_multiline_and_colored_severities() {
+    let mut sources = SourceMap::new();
+    let a = sources.add("a.ds", "let x = 1;\n");
+    let b = sources.add("b.ds", "let y = 'hi';\n");
+    let secondary_only = Diagnostic::error(codes::DS2003, "mismatched definitions")
+        .secondary(find(&sources, a, "1", 0), "number here")
+        .secondary(find(&sources, b, "'hi'", 0), "string here");
+    insta::assert_snapshot!(
+        "secondary_only_two_files_plain",
+        plain(&secondary_only, &sources)
+    );
+    insta::assert_snapshot!(
+        "secondary_only_two_files_terminal",
+        terminal(&secondary_only, &sources)
+    );
+
+    let overlap_file = sources.add("overlap.ds", "from t | extend z = a + b\n");
+    let overlap_d = Diagnostic::error(codes::DS2003, "cannot add these values")
+        .primary(find(&sources, overlap_file, "a + b", 0), "whole sum")
+        .secondary(find(&sources, overlap_file, "a", 0), "left operand");
+    insta::assert_snapshot!("overlapping_labels_plain", plain(&overlap_d, &sources));
+
+    let multiline_d = Diagnostic::error(codes::DS1001, "unknown column `x`")
+        .primary(find(&sources, overlap_file, "a", 0), "not found")
+        .help("try one of:\n  1. rename the column\n  2. add it with `extend`")
+        .note("available columns:\n  id, amount");
+    insta::assert_snapshot!("multiline_help_note_plain", plain(&multiline_d, &sources));
+
+    let warn_d = Diagnostic::warning(codes::DS2103, "`sort` key without `asc` or `desc`")
+        .primary(find(&sources, overlap_file, "z", 0), "sorted ascending")
+        .help("write `z asc`");
+    let warn_color = Renderer::terminal(true).render(&warn_d, &sources);
+    assert_eq!(strip_ansi(&warn_color), terminal(&warn_d, &sources));
+    insta::assert_snapshot!("warning_color", warn_color.replace('\x1b', "<ESC>"));
+
+    let info_d = Diagnostic::info(codes::DS1007, "`join` renamed column `z` to `z1`")
+        .primary(find(&sources, overlap_file, "z", 0), "renamed here")
+        .note("columns named in `on` are not renamed");
+    let info_color = Renderer::terminal(true).render(&info_d, &sources);
+    assert_eq!(strip_ansi(&info_color), terminal(&info_d, &sources));
+    insta::assert_snapshot!("info_color", info_color.replace('\x1b', "<ESC>"));
 }
 
 #[test]
