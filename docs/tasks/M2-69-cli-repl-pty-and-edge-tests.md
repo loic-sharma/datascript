@@ -32,7 +32,7 @@ error paths.
 ### High-priority CLI gaps
 - [ ] **`ds ui` CLI flags, environment overrides, bind errors, and graceful shutdown.**
       Extend `crates/datascript-cli/tests/cli.rs` to test `--port <N>` collision (`AddrInUse` ->
-      exit 2), `--table name=path` valid wiring and invalid format (`DS3002` -> exit 2),
+      exit 2), `--table name=path` valid wiring and unknown file format (`DS3002` -> exit 2),
       `DATASCRIPT_CONFIG_DIR` / `DATASCRIPT_CACHE_DIR` forwarding, default `.` directory when
       omitted, `PermissionDenied` / nested-file parent tip in `report_ui_bind_error`, and Unix
       SIGINT graceful shutdown exiting 0.
