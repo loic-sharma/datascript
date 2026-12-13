@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
-use datafusion::arrow::array::{ArrayRef, RecordBatch};
+use datafusion::arrow::array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use datafusion::arrow::compute::cast;
 use datafusion::datasource::object_store::ObjectStoreUrl;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
@@ -568,6 +568,14 @@ fn conform(schema: &SchemaRef, batch: &RecordBatch) -> Result<RecordBatch, Strin
             }
         })
         .collect::<Result<Vec<ArrayRef>, String>>()?;
+    if columns.is_empty() {
+        return RecordBatch::try_new_with_options(
+            schema.clone(),
+            columns,
+            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+        )
+        .map_err(|e| e.to_string());
+    }
     RecordBatch::try_new(schema.clone(), columns).map_err(|e| e.to_string())
 }
 
@@ -964,5 +972,17 @@ mod tests {
         let non_null_schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
         let err = conform(&non_null_schema, &src_batch).unwrap_err();
         assert!(err.contains("non-nullable"), "{err}");
+
+        // 0-column batch preserves its row count via `RecordBatch::try_new_with_options`.
+        let empty_schema = Arc::new(Schema::empty());
+        let zero_col = RecordBatch::try_new_with_options(
+            empty_schema.clone(),
+            vec![],
+            &RecordBatchOptions::new().with_row_count(Some(3)),
+        )
+        .unwrap();
+        let conformed_zero = conform(&empty_schema, &zero_col).unwrap();
+        assert_eq!(conformed_zero.num_columns(), 0);
+        assert_eq!(conformed_zero.num_rows(), 3);
     }
 }

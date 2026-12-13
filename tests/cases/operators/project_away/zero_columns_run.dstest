@@ -1,8 +1,11 @@
-# Zero-column tables (`project-away *`) running `count` and `getschema` (M2-66).
+# Zero-column tables (`project-away *`) running `count`, `getschema`, and `distinct *` (M2-66, M2-67).
 mode: run
 ---- query
 from '../../../data/orders.csv' | project-away * | count;
-from '../../../data/orders.csv' | project-away * | getschema
+from '../../../data/orders.csv' | project-away * | getschema;
+from '../../../data/orders.csv' | project-away * | distinct *;
+from '../../../data/orders.csv' | project-away * | distinct * | count;
+from '../../../data/orders.csv' | where amount < 0 | project-away * | distinct * | count
 ---- expected
 count
 long
@@ -12,3 +15,15 @@ long
 column_name | column_ordinal | data_type
 string      | long           | string
 ------------+----------------+----------
+
+(no columns)
+
+count
+long
+-----
+    1
+
+count
+long
+-----
+    0

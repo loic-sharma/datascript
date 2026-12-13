@@ -96,6 +96,6 @@ and close the runtime execution, `describe`, calendar, conversion, and error-map
       `cargo test --workspace` pass on all CI platforms.
 
 ## Carried over
-- [ ] (from M2-66) Lower `PlanNode::Distinct` over a 0-column input (`from t | project-away * | distinct *`) cleanly in `crates/datascript-datafusion/src/lower.rs` instead of failing with `DS9001` (`Invalid argument error: must either specify a row count or at least one column`), and add a `run` case to `tests/cases/operators/project_away/zero_columns_run.dstest`.
+- [x] (from M2-66) Lower `PlanNode::Distinct` over a 0-column input (`from t | project-away * | distinct *`) cleanly in `crates/datascript-datafusion/src/lower.rs` instead of failing with `DS9001` (`Invalid argument error: must either specify a row count or at least one column`), and add a `run` case to `tests/cases/operators/project_away/zero_columns_run.dstest`.
 
 ## Follow-ups

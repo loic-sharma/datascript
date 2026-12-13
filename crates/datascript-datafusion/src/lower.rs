@@ -257,7 +257,15 @@ impl Lowering {
                 .sort(x.sort_keys(keys)?)
                 .and_then(|b| b.limit(0, Some(to_usize(*count))))
                 .map_err(fail)?,
-            PlanNode::Distinct { .. } => input.distinct().map_err(fail)?,
+            PlanNode::Distinct { .. } => {
+                if node.schema.fields().is_empty() {
+                    // Every 0-column row is identical: keep at most one row (0 if input is empty,
+                    // 1 if non-empty). DataFusion's `Distinct` fails on 0-column schemas.
+                    input.limit(0, Some(1)).map_err(fail)?
+                } else {
+                    input.distinct().map_err(fail)?
+                }
+            }
             PlanNode::Describe { input: input_plan } => {
                 return self.describe(node, input_plan, input);
             }
