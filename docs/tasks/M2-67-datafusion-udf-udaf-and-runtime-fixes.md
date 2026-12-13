@@ -1,6 +1,6 @@
 # M2-67 — DataFusion UDF/UDAF bug fixes and runtime execution test gaps
 
-**Status:** todo
+**Status:** done — Fixed `k_indexof` saturating length, `k_round` `i64::MIN`/`±inf`, `format_datetime` negative-year `y`, and `ArrowError::ParquetError -> DS3008` mapping; removed unreachable `real % real` lowering; and closed UDAF, `describe`, error-mapping, conversion, calendar, and `dynamic` test gaps.
 **Depends on:** M2-29
 **Crates:** `datascript-datafusion`, `datascript-tests`
 **Diagnostic codes:** none (fixes and tests for existing codes only; D-018).
@@ -14,7 +14,7 @@ and close the runtime execution, `describe`, calendar, conversion, and error-map
 ## Scope
 
 ### Critical bug fixes and zero-coverage UDAF paths
-- [ ] **Fix release-mode OOB slice panic and debug overflow in `k_indexof`.**
+- [x] **Fix release-mode OOB slice panic and debug overflow in `k_indexof`.**
       In `crates/datascript-datafusion/src/udf.rs` (`k_indexof`), `(start + length).min(n)`
       overflows `i64` in debug builds and wraps negative in release builds when `0 < start <= n`
       and `length = i64::MAX`, turning `end` into a huge `usize` and panicking in
@@ -22,14 +22,14 @@ and close the runtime execution, `describe`, calendar, conversion, and error-map
       Add unit and `.dstest` cases for `indexof('abc', 'x', 1, 9223372036854775807)`,
       `indexof('abc', 'a', -9223372036854775808, 10)`, `indexof('abc', 'a', 99)`,
       `indexof('abc', 'a', 0, -2)` (null), and `indexof('abc', '', 1, 2)`.
-- [ ] **Fix panic on `round(int, i64::MIN)` and silent wrong result on `round(inf, -400)`.**
+- [x] **Fix panic on `round(int, i64::MIN)` and silent wrong result on `round(inf, -400)`.**
       In `crates/datascript-datafusion/src/udf.rs` (`k_round`), guard `-digits` against
       `i64::MIN` overflow (`digits.unsigned_abs()` / `checked_neg()`), and guard the
       `factor == 0.0` branch with `x.is_finite()` so `round(±inf, -400)` returns `±inf` instead
       of `0.0`. Add unit and `.dstest` cases for `round(42, -9223372036854775808)`,
       `round(±inf, -400)`, `round(NaN, -400)` (regression check; already returns `NaN`),
       `round(9223372036854775807, -1)` (`DS4003`), `round(123, -20)`, and `round(7, 2)`.
-- [ ] **Multi-partition UDAF `state()` / `merge_batch()` coverage (`CheckedSum` and `Percentile`).**
+- [x] **Multi-partition UDAF `state()` / `merge_batch()` coverage (`CheckedSum` and `Percentile`).**
       In `crates/datascript-datafusion/src/udaf.rs`, add direct unit tests exercising `state()`
       and `merge_batch()` for `CheckedSum` (integer and `DurationMicrosecond` `sum`/`sumif`,
       including cross-partition overflow) and `Percentile` (`int`/`long`/`real`/`datetime`/
@@ -40,7 +40,7 @@ and close the runtime execution, `describe`, calendar, conversion, and error-map
       `take_any(...)`.
 
 ### High-priority runtime test gaps
-- [ ] **`describe` on 0-column inputs and `NaN`/`±inf` floats.**
+- [x] **`describe` on 0-column inputs and `NaN`/`±inf` floats.**
       - `integration.rs::describe_handles_negative_zero_and_zero_column_and_single_column_inputs`
         currently only tests a single-column CSV. Add 0-column `from 'empty.csv' | describe` (and
         empty JSON `[]`) exercising `lower.rs`'s `fields.is_empty()` branch.
@@ -49,7 +49,7 @@ and close the runtime execution, `describe`, calendar, conversion, and error-map
         `describe` on `Float64` columns containing `NaN` (multiple NaN bit patterns), `+inf`,
         `-inf`, and `f64::MAX`/`f64::MIN` in both exact (`<= 2048`) and spilled t-digest
         (`> 2048`) modes.
-- [ ] **Runtime error mapping coverage (`errors.rs`, `lib.rs`, and corrupt Parquet data pages).**
+- [x] **Runtime error mapping coverage (`errors.rs`, `lib.rs`, and corrupt Parquet data pages).**
       - Add unit tests in `crates/datascript-datafusion/src/errors.rs` for `ErrorContext::diagnostic`
         covering multi-scan `DS3008` (`"cannot read one of the query's sources"`), multi-scan
         `ValueOutOfRange` (`DS4003`), runtime `DataFusionError::ParquetError` (`DS3008`), and
@@ -62,7 +62,7 @@ and close the runtime execution, `describe`, calendar, conversion, and error-map
         in [M2-34](M2-34-json-read-diagnostics.md).)
 
 ### Medium runtime edge-case gaps
-- [ ] **`bin` and scalar conversion boundary/NaN/Inf cases, plus unreachable `real % real` cleanup.**
+- [x] **`bin` and scalar conversion boundary/NaN/Inf cases, plus unreachable `real % real` cleanup.**
       Add `.dstest` cases for `bin(-9223372036854775808, 10)` (`DS4003`), negative bin size
       (`null`), `bin` on `NaN`/`inf`,
       `tobool(0.0/0.0)` / `tobool(1.0/0.0)` / `tobool(-0.0)` / `tobool(datetime(...))`,
@@ -70,13 +70,13 @@ and close the runtime execution, `describe`, calendar, conversion, and error-map
       `toreal('NaN')`/`toreal('inf')`. Remove the unreachable `BinaryOp::Mod if reals` arm in
       `crates/datascript-datafusion/src/lower.rs` (`%` is integer-only per `docs/LANGUAGE.md` §4.1
       and fails compilation with `DS2003`).
-- [ ] **`datetime_diff` and `format_datetime` specifier coverage and negative-year consistency.**
+- [x] **`datetime_diff` and `format_datetime` specifier coverage and negative-year consistency.**
       Expand `crates/datascript-datafusion/src/calendar.rs` unit tests and `.dstest` cases to
       cover `minute`, `dayofyear`, `microsecond` (happy + `DS4003` overflow), and `nanosecond`
       happy path in `datetime_diff`; and `y`, `H`, `hh`, `m`, `f`/`fffffff`, midnight/noon
       `12 AM`/`12 PM`, and negative years in `format_datetime` (reconciling `y` vs `yy` negative
       remainder handling in `calendar.rs`).
-- [ ] **`dynamic.rs` deep equality and Arrow nested child type coverage.**
+- [x] **`dynamic.rs` deep equality and Arrow nested child type coverage.**
       Add unit tests in `crates/datascript-datafusion/src/dynamic.rs` covering `write_arrow_value`
       and `arrow_map_key_to_string` across `Date32`, `Date64`, `Float16`, `Float32`,
       `Decimal32`/`64`/`256`, `Timestamp`/`Duration` (`Second`/`Millisecond`/`Nanosecond`),
@@ -91,11 +91,11 @@ and close the runtime execution, `describe`, calendar, conversion, and error-map
 - Storage, sandbox, compression, and printer tests ([M2-68](M2-68-engine-sources-sandbox-and-printer-tests.md)).
 
 ## Acceptance criteria
-- [ ] Every bug fix above has a regression test that fails before the fix and passes after.
-- [ ] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and
+- [x] Every bug fix above has a regression test that fails before the fix and passes after.
+- [x] `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and
       `cargo test --workspace` pass on all CI platforms.
 
 ## Carried over
-- [ ] (from M2-66) Lower `PlanNode::Distinct` over a 0-column input (`from t | project-away * | distinct *`) cleanly in `crates/datascript-datafusion/src/lower.rs` instead of failing with `DS9001` (`Invalid argument error: must either specify a row count or at least one column`), and add a `run` case to `tests/cases/operators/project_away/zero_columns_run.dstest`.
+- [x] (from M2-66) Lower `PlanNode::Distinct` over a 0-column input (`from t | project-away * | distinct *`) cleanly in `crates/datascript-datafusion/src/lower.rs` instead of failing with `DS9001` (`Invalid argument error: must either specify a row count or at least one column`), and add a `run` case to `tests/cases/operators/project_away/zero_columns_run.dstest`.
 
 ## Follow-ups

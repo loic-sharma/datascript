@@ -1,0 +1,20 @@
+# `bin` edge cases: negative bin sizes give null; `NaN` and `inf` follow IEEE 754.
+mode: run
+---- query
+from '../../../data/orders.csv'
+| where order_id == 'o-0001'
+| project
+    neg_long = bin(5, -2),
+    neg_real = bin(5.0, -2.0),
+    neg_dt = bin(datetime(2024-02-29), -1h),
+    neg_ts = bin(10m, -1m),
+    nan_val = bin(0.0 / 0.0, 1.0),
+    pos_inf = bin(1.0 / 0.0, 1.0),
+    neg_inf = bin(-1.0 / 0.0, 1.0),
+    nan_size = bin(5.0, 0.0 / 0.0),
+    inf_size = bin(5.0, 1.0 / 0.0)
+---- expected
+neg_long | neg_real | neg_dt   | neg_ts   | nan_val | pos_inf | neg_inf | nan_size | inf_size
+long     | real     | datetime | timespan | real    | real    | real    | real     | real
+---------+----------+----------+----------+---------+---------+---------+----------+---------
+    null |     null | null     | null     |     NaN |     inf |    -inf |     null |      NaN

@@ -1,0 +1,14 @@
+# `round` overflowing `long` is DS4003.
+mode: run
+---- query
+from '../../../data/orders.csv'
+| take 1
+| project r = round(9223372036854775807, -1)
+---- expected
+error[DS4003]: the result of `round` does not fit in a `long`
+  --> query:3:15
+  |
+3 | | project r = round(9223372036854775807, -1)
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this overflowed
+  |
+  = note: a `long` holds whole numbers from -9223372036854775808 to 9223372036854775807

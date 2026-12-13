@@ -1,0 +1,16 @@
+# `indexof` boundary cases: saturating start+length, i64::MIN start, start past end, invalid length, empty needle.
+mode: run
+---- query
+from '../../../data/orders.csv'
+| where order_id == 'o-0001'
+| project
+    max_len = indexof('abc', 'x', 1, 9223372036854775807),
+    min_start = indexof('abc', 'a', -9223372036854775808, 10),
+    past_end = indexof('abc', 'a', 99),
+    bad_len = indexof('abc', 'a', 0, -2),
+    empty_needle = indexof('abc', '', 1, 2)
+---- expected
+max_len | min_start | past_end | bad_len | empty_needle
+long    | long      | long     | long    | long
+--------+-----------+----------+---------+-------------
+     -1 |         0 |       -1 |    null |            1

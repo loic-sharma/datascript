@@ -1,0 +1,22 @@
+# `format_datetime` additional specifiers: `y`, `H`, `hh`, `m`, `f`/`fffffff`, midnight/noon `12 AM`/`12 PM`, and negative years.
+mode: run
+---- query
+from '../../../data/orders.csv'
+| where order_id == 'o-0001'
+| extend
+    midnight = datetime(2005-01-02T00:05:09.123456Z),
+    noon = datetime(2024-06-15T12:00:00Z),
+    one_am = datetime(2024-06-15T01:03:04Z),
+    neg5 = startofyear(datetime(2000-01-01), -2005),
+    neg95 = startofyear(datetime(2000-01-01), -2095)
+| project
+    mid = format_datetime(midnight, 'y yy H HH h hh m f fffffff tt'),
+    nn = format_datetime(noon, 'H hh m f fffffff tt'),
+    am1 = format_datetime(one_am, 'H h hh m s tt'),
+    n5 = format_datetime(neg5, 'y yy yyyy'),
+    n95 = format_datetime(neg95, 'y yy yyyy')
+---- expected
+mid                            | nn                   | am1           | n5         | n95
+string                         | string               | string        | string     | string
+-------------------------------+----------------------+---------------+------------+----------
+5 05 0 00 12 12 5 1 1234560 AM | 12 12 0 0 0000000 PM | 1 1 01 3 4 AM | 95 95 -005 | 5 05 -095

@@ -2295,4 +2295,221 @@ mod tests {
         write_arrow_value(&mut out, &map, &map_field, 0).unwrap();
         assert_eq!(out, r#"{"a":30,"b":20}"#);
     }
+
+    #[test]
+    fn write_arrow_value_and_map_keys_cover_numeric_temporal_and_dictionary_types() {
+        use datafusion::arrow::array::{
+            Date32Array, Date64Array, Decimal32Array, Decimal64Array, Decimal256Array,
+            DictionaryArray, DurationMillisecondArray, DurationNanosecondArray,
+            DurationSecondArray, Float16Array, Float32Array, Int8Array, Int16Array,
+            LargeStringArray, StringViewArray, TimestampMillisecondArray, TimestampNanosecondArray,
+            TimestampSecondArray, UInt8Array, UInt16Array, UInt32Array,
+        };
+        use datafusion::arrow::datatypes::{ArrowPrimitiveType, i256};
+        type F16 = <Float16Type as ArrowPrimitiveType>::Native;
+
+        let check_both = |arr: &dyn Array, dt: DataType, expected_val: &str, expected_key: &str| {
+            let field = Field::new("f", dt, true);
+            let mut out = String::new();
+            write_arrow_value(&mut out, arr, &field, 0).unwrap();
+            assert_eq!(out, expected_val, "write_arrow_value for {field:?}");
+            let key = arrow_map_key_to_string(arr, &field, 0).unwrap();
+            assert_eq!(
+                key.as_deref(),
+                Some(expected_key),
+                "arrow_map_key_to_string for {field:?}"
+            );
+        };
+
+        // Signed and unsigned integer widths.
+        check_both(&Int8Array::from(vec![-8i8]), DataType::Int8, "-8", "-8");
+        check_both(
+            &Int16Array::from(vec![-16i16]),
+            DataType::Int16,
+            "-16",
+            "-16",
+        );
+        check_both(
+            &Int32Array::from(vec![-32i32]),
+            DataType::Int32,
+            "-32",
+            "-32",
+        );
+        check_both(&UInt8Array::from(vec![8u8]), DataType::UInt8, "8", "8");
+        check_both(
+            &UInt16Array::from(vec![16u16]),
+            DataType::UInt16,
+            "16",
+            "16",
+        );
+        check_both(
+            &UInt32Array::from(vec![32u32]),
+            DataType::UInt32,
+            "32",
+            "32",
+        );
+
+        // Float16 and Float32 (finite values + non-finite values serialize as `null` in JSON).
+        check_both(
+            &Float16Array::from(vec![F16::from_f32(1.5)]),
+            DataType::Float16,
+            "1.5",
+            "1.5",
+        );
+        let f16_non_finite = Float16Array::from(vec![F16::NAN, F16::INFINITY]);
+        let f16_field = Field::new("f", DataType::Float16, true);
+        let mut out = String::new();
+        write_arrow_value(&mut out, &f16_non_finite, &f16_field, 0).unwrap();
+        assert_eq!(out, "null");
+        out.clear();
+        write_arrow_value(&mut out, &f16_non_finite, &f16_field, 1).unwrap();
+        assert_eq!(out, "null");
+
+        check_both(
+            &Float32Array::from(vec![2.25f32]),
+            DataType::Float32,
+            "2.25",
+            "2.25",
+        );
+        let f32_non_finite = Float32Array::from(vec![f32::NEG_INFINITY]);
+        let f32_field = Field::new("f", DataType::Float32, true);
+        out.clear();
+        write_arrow_value(&mut out, &f32_non_finite, &f32_field, 0).unwrap();
+        assert_eq!(out, "null");
+
+        // Decimal32, Decimal64, Decimal256 (positive and negative scale).
+        let dec32 = Decimal32Array::from(vec![125i32])
+            .with_precision_and_scale(6, 2)
+            .unwrap();
+        check_both(&dec32, DataType::Decimal32(6, 2), "1.25", "1.25");
+        let dec32_neg = Decimal32Array::from(vec![3i32])
+            .with_precision_and_scale(6, -2)
+            .unwrap();
+        check_both(&dec32_neg, DataType::Decimal32(6, -2), "300", "300");
+
+        let dec64 = Decimal64Array::from(vec![-450i64])
+            .with_precision_and_scale(10, 2)
+            .unwrap();
+        check_both(&dec64, DataType::Decimal64(10, 2), "-4.5", "-4.5");
+
+        let dec256 = Decimal256Array::from(vec![i256::from_i128(12345)])
+            .with_precision_and_scale(40, 2)
+            .unwrap();
+        check_both(&dec256, DataType::Decimal256(40, 2), "123.45", "123.45");
+
+        // Date32 and Date64.
+        check_both(
+            &Date32Array::from(vec![1i32]),
+            DataType::Date32,
+            r#""1970-01-02T00:00:00Z""#,
+            "1970-01-02T00:00:00Z",
+        );
+        check_both(
+            &Date64Array::from(vec![86_400_000i64 + 500]),
+            DataType::Date64,
+            r#""1970-01-02T00:00:00.5Z""#,
+            "1970-01-02T00:00:00.5Z",
+        );
+
+        // Timestamp: Second, Millisecond, Nanosecond.
+        check_both(
+            &TimestampSecondArray::from(vec![65i64]).with_timezone("UTC"),
+            DataType::Timestamp(TimeUnit::Second, Some("UTC".into())),
+            r#""1970-01-01T00:01:05Z""#,
+            "1970-01-01T00:01:05Z",
+        );
+        check_both(
+            &TimestampMillisecondArray::from(vec![1_250i64]),
+            DataType::Timestamp(TimeUnit::Millisecond, None),
+            r#""1970-01-01T00:00:01.25Z""#,
+            "1970-01-01T00:00:01.25Z",
+        );
+        check_both(
+            &TimestampNanosecondArray::from(vec![1_000_500_000i64]).with_timezone("UTC"),
+            DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into())),
+            r#""1970-01-01T00:00:01.0005Z""#,
+            "1970-01-01T00:00:01.0005Z",
+        );
+
+        // Duration: Second, Millisecond, Nanosecond.
+        check_both(
+            &DurationSecondArray::from(vec![90i64]),
+            DataType::Duration(TimeUnit::Second),
+            r#""00:01:30""#,
+            "00:01:30",
+        );
+        check_both(
+            &DurationMillisecondArray::from(vec![1_500i64]),
+            DataType::Duration(TimeUnit::Millisecond),
+            r#""00:00:01.5""#,
+            "00:00:01.5",
+        );
+        check_both(
+            &DurationNanosecondArray::from(vec![2_000_250_000i64]),
+            DataType::Duration(TimeUnit::Nanosecond),
+            r#""00:00:02.00025""#,
+            "00:00:02.00025",
+        );
+
+        // Untested dictionary variants: Int8 -> LargeUtf8 and UInt16 -> Utf8View (valid + logical null).
+        let dict_i8_large = DictionaryArray::try_new(
+            Int8Array::from(vec![0i8, 1]),
+            Arc::new(LargeStringArray::from(vec![Some("large"), None])) as ArrayRef,
+        )
+        .unwrap();
+        let dict_i8_dt =
+            DataType::Dictionary(Box::new(DataType::Int8), Box::new(DataType::LargeUtf8));
+        check_both(&dict_i8_large, dict_i8_dt.clone(), r#""large""#, "large");
+        let dict_i8_field = Field::new("d", dict_i8_dt, true);
+        out.clear();
+        write_arrow_value(&mut out, &dict_i8_large, &dict_i8_field, 1).unwrap();
+        assert_eq!(out, "null");
+        assert_eq!(
+            arrow_map_key_to_string(&dict_i8_large, &dict_i8_field, 1).unwrap(),
+            None
+        );
+
+        let dict_u16_view = DictionaryArray::try_new(
+            UInt16Array::from(vec![0u16, 1]),
+            Arc::new(StringViewArray::from(vec![Some("view"), None])) as ArrayRef,
+        )
+        .unwrap();
+        let dict_u16_dt =
+            DataType::Dictionary(Box::new(DataType::UInt16), Box::new(DataType::Utf8View));
+        check_both(&dict_u16_view, dict_u16_dt.clone(), r#""view""#, "view");
+        let dict_u16_field = Field::new("d", dict_u16_dt, true);
+        out.clear();
+        write_arrow_value(&mut out, &dict_u16_view, &dict_u16_field, 1).unwrap();
+        assert_eq!(out, "null");
+        assert_eq!(
+            arrow_map_key_to_string(&dict_u16_view, &dict_u16_field, 1).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn dyn_dyn_cmp_at_and_above_max_json_depth() {
+        let nested = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+        let at_limit = nested(MAX_JSON_DEPTH);
+        let over_limit = nested(MAX_JSON_DEPTH + 1);
+
+        let run_cmp = |lhs: &str, rhs: &str, negate: bool| -> Option<bool> {
+            let a = Arc::new(StringArray::from(vec![Some(lhs)])) as ArrayRef;
+            let b = Arc::new(StringArray::from(vec![Some(rhs)])) as ArrayRef;
+            let out = dyn_dyn_cmp(&[a, b], negate).unwrap();
+            let bools = out.as_boolean();
+            bools.is_valid(0).then(|| bools.value(0))
+        };
+
+        // Depth == MAX_JSON_DEPTH (256) parses and compares normally.
+        assert_eq!(run_cmp(&at_limit, &at_limit, false), Some(true));
+        assert_eq!(run_cmp(&at_limit, &at_limit, true), Some(false));
+        assert_eq!(run_cmp(&at_limit, "1", false), Some(false));
+
+        // Depth > MAX_JSON_DEPTH (257+) exceeds `parse_json`'s limit and yields null for both `==` and `!=`.
+        assert_eq!(run_cmp(&over_limit, &over_limit, false), None);
+        assert_eq!(run_cmp(&over_limit, &over_limit, true), None);
+        assert_eq!(run_cmp(&over_limit, "1", false), None);
+        assert_eq!(run_cmp("1", &over_limit, true), None);
+    }
 }

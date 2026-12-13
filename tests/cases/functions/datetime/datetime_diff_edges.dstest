@@ -1,0 +1,19 @@
+# `datetime_diff` additional parts: `minute`, `dayofyear`, `microsecond`, and `nanosecond`.
+mode: run
+---- query
+from '../../../data/orders.csv'
+| where order_id == 'o-0001'
+| extend
+    a = datetime(2024-03-01T00:05:01.000005Z),
+    b = datetime(2024-02-28T23:59:00Z),
+    c = datetime(2024-03-01T00:05:00Z)
+| project
+    min_diff = datetime_diff('minute', a, b),
+    doy_diff = datetime_diff('dayofyear', a, b),
+    us_diff = datetime_diff('microsecond', a, c),
+    ns_diff = datetime_diff('nanosecond', a, c)
+---- expected
+min_diff | doy_diff | us_diff | ns_diff
+long     | long     | long    | long
+---------+----------+---------+-----------
+    1446 |        2 | 1000005 | 1000005000

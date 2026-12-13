@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
-use datafusion::arrow::array::{ArrayRef, RecordBatch};
+use datafusion::arrow::array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use datafusion::arrow::compute::cast;
 use datafusion::datasource::object_store::ObjectStoreUrl;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
@@ -568,6 +568,14 @@ fn conform(schema: &SchemaRef, batch: &RecordBatch) -> Result<RecordBatch, Strin
             }
         })
         .collect::<Result<Vec<ArrayRef>, String>>()?;
+    if columns.is_empty() {
+        return RecordBatch::try_new_with_options(
+            schema.clone(),
+            columns,
+            &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+        )
+        .map_err(|e| e.to_string());
+    }
     RecordBatch::try_new(schema.clone(), columns).map_err(|e| e.to_string())
 }
 
@@ -902,5 +910,79 @@ mod tests {
                 .starts_with("SandboxedObjectStore("),
             "got {sandbox_store}"
         );
+    }
+
+    #[test]
+    fn conform_casts_matching_columns_and_reports_structural_or_cast_errors() {
+        use arrow_schema::{Field, Schema};
+        use datafusion::arrow::array::{Array, Int32Array, Int64Array, ListArray};
+        use datafusion::arrow::buffer::OffsetBuffer;
+
+        // Happy path: compatible column cast (`Int32` -> `Int64`) preserves target field metadata.
+        let src_schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int32, true)]));
+        let src_batch = RecordBatch::try_new(
+            src_schema,
+            vec![Arc::new(Int32Array::from(vec![Some(1), None, Some(3)]))],
+        )
+        .unwrap();
+        let target_field = Field::new("n", DataType::Int64, true)
+            .with_metadata(HashMap::from([("k".to_string(), "v".to_string())]));
+        let target_schema = Arc::new(Schema::new(vec![target_field]));
+        let conformed = conform(&target_schema, &src_batch).unwrap();
+        assert_eq!(conformed.schema(), target_schema);
+        let col = conformed
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(col.values(), &[1, 0, 3]);
+        assert!(col.is_null(1));
+
+        // Column count mismatch.
+        let two_col_schema = Arc::new(Schema::new(vec![
+            Field::new("a", DataType::Int64, true),
+            Field::new("b", DataType::Int64, true),
+        ]));
+        let err = conform(&two_col_schema, &src_batch).unwrap_err();
+        assert_eq!(err, "the engine returned 1 columns for 2 in the plan");
+
+        // Unsupported cast (`List<Int32>` -> `Int64`).
+        let item_field = Arc::new(Field::new_list_field(DataType::Int32, true));
+        let list = ListArray::try_new(
+            item_field.clone(),
+            OffsetBuffer::new(vec![0i32, 1].into()),
+            Arc::new(Int32Array::from(vec![1])),
+            None,
+        )
+        .unwrap();
+        let list_schema = Arc::new(Schema::new(vec![Field::new(
+            "x",
+            DataType::List(item_field),
+            true,
+        )]));
+        let list_batch = RecordBatch::try_new(list_schema, vec![Arc::new(list)]).unwrap();
+        let int_schema = Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, true)]));
+        let err = conform(&int_schema, &list_batch).unwrap_err();
+        assert!(
+            err.contains("column `x` came back as List(") && err.contains(", not Int64:"),
+            "{err}"
+        );
+
+        // Non-nullable schema rejection (`RecordBatch::try_new` fails on a null in a non-null field).
+        let non_null_schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
+        let err = conform(&non_null_schema, &src_batch).unwrap_err();
+        assert!(err.contains("non-nullable"), "{err}");
+
+        // 0-column batch preserves its row count via `RecordBatch::try_new_with_options`.
+        let empty_schema = Arc::new(Schema::empty());
+        let zero_col = RecordBatch::try_new_with_options(
+            empty_schema.clone(),
+            vec![],
+            &RecordBatchOptions::new().with_row_count(Some(3)),
+        )
+        .unwrap();
+        let conformed_zero = conform(&empty_schema, &zero_col).unwrap();
+        assert_eq!(conformed_zero.num_columns(), 0);
+        assert_eq!(conformed_zero.num_rows(), 3);
     }
 }

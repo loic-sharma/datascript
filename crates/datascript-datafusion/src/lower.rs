@@ -257,7 +257,15 @@ impl Lowering {
                 .sort(x.sort_keys(keys)?)
                 .and_then(|b| b.limit(0, Some(to_usize(*count))))
                 .map_err(fail)?,
-            PlanNode::Distinct { .. } => input.distinct().map_err(fail)?,
+            PlanNode::Distinct { .. } => {
+                if node.schema.fields().is_empty() {
+                    // Every 0-column row is identical: keep at most one row (0 if input is empty,
+                    // 1 if non-empty). DataFusion's `Distinct` fails on 0-column schemas.
+                    input.limit(0, Some(1)).map_err(fail)?
+                } else {
+                    input.distinct().map_err(fail)?
+                }
+            }
             PlanNode::Describe { input: input_plan } => {
                 return self.describe(node, input_plan, input);
             }
@@ -1080,7 +1088,6 @@ impl Exprs {
             BinaryOp::Sub if reals => df(Operator::Minus),
             BinaryOp::Mul if reals => df(Operator::Multiply),
             BinaryOp::Div if reals => df(Operator::Divide),
-            BinaryOp::Mod if reals => df(Operator::Modulo),
             BinaryOp::Add => Ok(self.kernel("ds_add", udf::k_add, e, vec![l, r])),
             BinaryOp::Sub => Ok(self.kernel("ds_sub", udf::k_sub, e, vec![l, r])),
             BinaryOp::Mul => Ok(self.kernel("ds_mul", udf::k_mul, e, vec![l, r])),

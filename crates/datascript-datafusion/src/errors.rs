@@ -164,8 +164,9 @@ impl ErrorContext {
     ///
     /// A [`RuntimeError`] points at its expression, a sandbox escape from
     /// [`crate::sandbox_store::SandboxedObjectStore`] becomes `DS3007` at the offending scan, and
-    /// a `UInt64` out of range points at the scan. A malformed row is `DS3008` at the scan when
-    /// the query reads one source; otherwise, and for every other error, `DS4002` at `fallback`.
+    /// a `UInt64` out of range points at the scan (or `fallback` when there are several scans).
+    /// Read problems become `DS3008` at the scan when the query reads one source or at `fallback`
+    /// when there are several; every other error becomes `DS4002` at `fallback`.
     pub(crate) fn diagnostic(&self, fallback: Span, error: &DataFusionError) -> Diagnostic {
         if let Some(e) = find_cause::<RuntimeError>(error) {
             return e.diagnostic();
@@ -286,10 +287,21 @@ fn read_problem(error: &DataFusionError) -> Option<ReadProblem> {
                          `read_csv(..., infer_rows = n)` reads more rows to infer them",
                     ),
                 }),
+                ArrowError::ParquetError(_) => Some(ReadProblem {
+                    label: "the Parquet data in this source could not be read",
+                    multi_label: INVALID_DATA_MULTI_LABEL,
+                    help: None,
+                }),
                 _ => None,
             };
         }
-        if let Some(DataFusionError::ParquetError(_)) = e.downcast_ref::<DataFusionError>() {
+        if matches!(
+            e.downcast_ref::<DataFusionError>(),
+            Some(DataFusionError::ParquetError(_))
+        ) || e
+            .downcast_ref::<datafusion::parquet::errors::ParquetError>()
+            .is_some()
+        {
             found = Some(ReadProblem {
                 label: "the Parquet data in this source could not be read",
                 multi_label: INVALID_DATA_MULTI_LABEL,
@@ -350,23 +362,22 @@ mod tests {
     use datascript_diagnostics::FileId;
     use datascript_diagnostics::codes::DS3007;
 
+    fn scan(span: Span, path: &str, url: &str) -> ScanInfo {
+        ScanInfo {
+            span,
+            source: SourceRef::Path(path.into()),
+            display: path.into(),
+            urls: vec![url.into()],
+        }
+    }
+
     #[test]
     fn unmatched_multi_scan_escape_uses_shared_fallback_ds3007() {
         let span = Span::new(FileId(0), 0, 10);
         let ctx = ErrorContext {
             scans: vec![
-                ScanInfo {
-                    span,
-                    source: SourceRef::Path("a.csv".into()),
-                    display: "a.csv".into(),
-                    urls: vec!["root/a.csv".into()],
-                },
-                ScanInfo {
-                    span,
-                    source: SourceRef::Path("b.csv".into()),
-                    display: "b.csv".into(),
-                    urls: vec!["root/b.csv".into()],
-                },
+                scan(span, "a.csv", "root/a.csv"),
+                scan(span, "b.csv", "root/b.csv"),
             ],
         };
         let err =
@@ -381,5 +392,148 @@ mod tests {
         assert_eq!(d.code, DS3007);
         assert_eq!(d.message, "a source is outside the allowed root directory");
         assert_eq!(d.notes, ["only files inside `/sandbox` can be read"]);
+    }
+
+    #[test]
+    fn multi_scan_read_problems_report_generic_ds3008_at_fallback() {
+        let s1 = Span::new(FileId(0), 5, 12);
+        let s2 = Span::new(FileId(0), 20, 27);
+        let fallback = Span::new(FileId(0), 0, 35);
+        let ctx = ErrorContext {
+            scans: vec![
+                scan(s1, "a.csv", "root/a.csv"),
+                scan(s2, "b.csv", "root/b.csv"),
+            ],
+        };
+
+        let parse_err =
+            DataFusionError::ArrowError(Box::new(ArrowError::ParseError("bad int".into())), None);
+        let d = ctx.diagnostic(fallback, &parse_err);
+        assert_eq!(d.code, DS3008);
+        assert_eq!(d.message, "cannot read one of the query's sources");
+        let primary = d.primary.as_ref().expect("primary label");
+        assert_eq!(primary.span, fallback);
+        assert_eq!(primary.message, INVALID_DATA_MULTI_LABEL);
+        assert!(
+            d.help.iter().any(|h| h.message.contains("infer_rows")),
+            "{d:#?}"
+        );
+
+        let obj_err =
+            DataFusionError::ObjectStore(Box::new(datafusion::object_store::Error::Generic {
+                store: "LocalFileSystem",
+                source: Box::new(std::io::Error::other("io failed")),
+            }));
+        let d = ctx.diagnostic(fallback, &obj_err);
+        assert_eq!(d.code, DS3008);
+        assert_eq!(d.message, "cannot read one of the query's sources");
+        let primary = d.primary.as_ref().expect("primary label");
+        assert_eq!(primary.span, fallback);
+        assert_eq!(
+            primary.message,
+            "a file read by this query could not be read"
+        );
+    }
+
+    #[test]
+    fn value_out_of_range_uses_scan_span_for_single_and_fallback_for_multi_scan() {
+        let s1 = Span::new(FileId(0), 5, 16);
+        let s2 = Span::new(FileId(0), 25, 36);
+        let fallback = Span::new(FileId(0), 0, 40);
+
+        let err = DataFusionError::ArrowError(
+            Box::new(ArrowError::ExternalError(Box::new(ValueOutOfRange {
+                column: "big".into(),
+                value: u64::MAX,
+            }))),
+            None,
+        );
+
+        let single = ErrorContext {
+            scans: vec![scan(s1, "u.parquet", "root/u.parquet")],
+        };
+        let d1 = single.diagnostic(fallback, &err);
+        assert_eq!(d1.code, DS4003);
+        assert_eq!(d1.message, "a value in column `big` is too large");
+        assert_eq!(d1.primary.as_ref().unwrap().span, s1);
+        assert!(d1.notes[0].contains(&u64::MAX.to_string()));
+
+        let multi = ErrorContext {
+            scans: vec![
+                scan(s1, "a.parquet", "root/a.parquet"),
+                scan(s2, "b.parquet", "root/b.parquet"),
+            ],
+        };
+        let d2 = multi.diagnostic(fallback, &err);
+        assert_eq!(d2.code, DS4003);
+        assert_eq!(d2.message, "a value in column `big` is too large");
+        assert_eq!(d2.primary.as_ref().unwrap().span, fallback);
+    }
+
+    #[test]
+    fn runtime_parquet_error_maps_to_ds3008() {
+        let s1 = Span::new(FileId(0), 5, 18);
+        let s2 = Span::new(FileId(0), 25, 38);
+        let fallback = Span::new(FileId(0), 0, 45);
+        let err = DataFusionError::ParquetError(Box::new(
+            datafusion::parquet::errors::ParquetError::General("corrupt data page".into()),
+        ));
+        let arrow_wrapped = DataFusionError::ArrowError(
+            Box::new(ArrowError::ParquetError("corrupt data page".into())),
+            None,
+        );
+        let external_wrapped = DataFusionError::External(Box::new(
+            datafusion::parquet::errors::ParquetError::General("corrupt data page".into()),
+        ));
+
+        let single = ErrorContext {
+            scans: vec![scan(s1, "bad.parquet", "root/bad.parquet")],
+        };
+        for err in [&err, &arrow_wrapped, &external_wrapped] {
+            let d1 = single.diagnostic(fallback, err);
+            assert_eq!(d1.code, DS3008);
+            assert_eq!(d1.message, "cannot read `bad.parquet`");
+            let primary = d1.primary.as_ref().unwrap();
+            assert_eq!(primary.span, s1);
+            assert_eq!(
+                primary.message,
+                "the Parquet data in this source could not be read"
+            );
+            assert!(d1.notes[0].contains("corrupt data page"), "{d1:#?}");
+        }
+
+        let multi = ErrorContext {
+            scans: vec![
+                scan(s1, "a.parquet", "root/a.parquet"),
+                scan(s2, "b.parquet", "root/b.parquet"),
+            ],
+        };
+        for err in [&err, &arrow_wrapped, &external_wrapped] {
+            let d2 = multi.diagnostic(fallback, err);
+            assert_eq!(d2.code, DS3008);
+            assert_eq!(d2.message, "cannot read one of the query's sources");
+            assert_eq!(d2.primary.as_ref().unwrap().span, fallback);
+            assert_eq!(
+                d2.primary.as_ref().unwrap().message,
+                INVALID_DATA_MULTI_LABEL
+            );
+        }
+    }
+
+    #[test]
+    fn generic_execution_error_maps_to_ds4002_at_fallback() {
+        let s1 = Span::new(FileId(0), 5, 12);
+        let fallback = Span::new(FileId(0), 0, 30);
+        let ctx = ErrorContext {
+            scans: vec![scan(s1, "a.csv", "root/a.csv")],
+        };
+        let err = DataFusionError::Execution("unexpected operator state".into());
+        let d = ctx.diagnostic(fallback, &err);
+        assert_eq!(d.code, DS4002);
+        assert_eq!(d.message, "the query failed while running");
+        let primary = d.primary.as_ref().unwrap();
+        assert_eq!(primary.span, fallback);
+        assert_eq!(primary.message, "this step failed");
+        assert!(d.notes[0].contains("unexpected operator state"), "{d:#?}");
     }
 }

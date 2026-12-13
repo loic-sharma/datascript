@@ -456,7 +456,37 @@ fn several_partitions_give_the_same_results_as_one() {
         from 'orders.csv' | summarize revenue = sum(amount), orders = count(), first = min(timestamp) by customer_id \
             | sort by customer_id asc;\n\
         from 'orders.csv' | sort by amount desc, order_id asc | project order_id, amount;\n\
-        from 'orders.csv' | join kind = leftanti 'customers.csv' on customer_id | sort by order_id asc";
+        from 'orders.csv' | join kind = leftanti 'customers.csv' on customer_id | sort by order_id asc;\n\
+        from 'orders.csv' \
+            | extend cents = tolong(round(amount * 100.0)), age = timestamp - datetime(2024-01-01) \
+            | summarize \
+                sum_long = sum(cents), \
+                sumif_ts = sumif(age, amount >= 50.0), \
+                p50_long = percentile(cents, 50), \
+                p90_real = percentile(amount, 90), \
+                p50_dt = percentile(timestamp, 50), \
+                p50_ts = percentile(age, 50), \
+                dc = dcount(order_id), \
+                avg_ts = avg(age), \
+                sd = stdev(amount), \
+                vr = variance(amount), \
+                any_order = take_any(order_id) \
+              by customer_id \
+            | extend sd = round(sd, 6), vr = round(vr, 6) \
+            | sort by customer_id asc;\n\
+        from 'orders.csv' \
+            | extend cents = tolong(round(amount * 100.0)), age = timestamp - datetime(2024-01-01) \
+            | summarize \
+                sum_long = sum(cents), \
+                sumif_ts = sumif(age, amount >= 50.0), \
+                p50_long = percentile(cents, 50), \
+                p90_real = percentile(amount, 90), \
+                dc = dcount(customer_id), \
+                avg_ts = avg(age), \
+                sd = stdev(amount), \
+                vr = variance(amount), \
+                any_order = take_any(order_id) \
+            | extend sd = round(sd, 6), vr = round(vr, 6)";
     let ctx = ctx(&fixtures());
     let results = |target_partitions: usize| {
         let session = session_with(DataFusionConfig {
@@ -466,7 +496,7 @@ fn several_partitions_give_the_same_results_as_one() {
         run_ok(&session, text, &ctx)
     };
     let one = results(1);
-    assert_eq!(one.len(), 4);
+    assert_eq!(one.len(), 6);
     assert_eq!(results(4), one);
 }
 
@@ -537,6 +567,64 @@ fn runtime_json_syntax_and_non_object_errors_are_ds3008_without_infer_rows_help(
             "syntax/non-object errors must not suggest infer_rows: {d:#?}"
         );
     }
+}
+
+#[test]
+fn multi_source_join_late_read_failure_reports_ds3008() {
+    let dir = TempDir::new().unwrap();
+    write(&dir, "left.csv", "id\n1\n2\n");
+    let body = late_text(1200, |i| format!("{i}\n"), "oops\n");
+    write(&dir, "right.csv", &format!("id\n{body}"));
+    let session = session();
+    let output = run(
+        &session,
+        "from 'left.csv' | join 'right.csv' on id",
+        &ctx(dir.path()),
+    );
+    assert_fails_with(&output, DS3008);
+    let d = &output.diagnostics[0];
+    assert_eq!(d.message, "cannot read one of the query's sources");
+    assert!(d.primary.is_some(), "{d:#?}");
+    assert!(said(d).contains("infer_rows"), "{d:#?}");
+}
+
+#[test]
+fn corrupt_parquet_data_page_reports_ds3008() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("corrupt.parquet");
+    let values: Vec<i64> = (0..200).collect();
+    write_i64_parquet(&path, &values);
+
+    // Overwrite bytes right after the 4-byte `PAR1` header (inside the first data page) while
+    // leaving the trailing footer and magic intact so `schema_of` succeeds and execution fails.
+    let mut bytes = std::fs::read(&path).unwrap();
+    assert!(
+        bytes.len() > 64,
+        "unexpectedly tiny parquet: {}",
+        bytes.len()
+    );
+    for b in &mut bytes[4..24] {
+        *b = 0xFF;
+    }
+    std::fs::write(&path, &bytes).unwrap();
+
+    let session = session();
+    let query = "from 'corrupt.parquet' | summarize total = sum(n)";
+    let analysis = block_on(session.check(&src(query), FileId(0), &ctx(dir.path())));
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "footer should still parse during check: {:#?}",
+        analysis.diagnostics
+    );
+
+    let output = run(&session, query, &ctx(dir.path()));
+    assert_fails_with(&output, DS3008);
+    let d = &output.diagnostics[0];
+    assert_eq!(d.message, "cannot read `corrupt.parquet`");
+    assert!(
+        said(d).contains("the Parquet data in this source could not be read"),
+        "{d:#?}"
+    );
 }
 
 #[test]
@@ -714,6 +802,210 @@ fn describe_handles_negative_zero_and_zero_column_and_single_column_inputs() {
         table.contains("x           | real        |     3 |             0.0 |             2"),
         "{table}"
     );
+
+    // 0-column inputs (`empty.csv` and empty JSON array `[]`) exercise `lower.rs`'s
+    // `fields.is_empty()` branch and return 0 rows with the standard 12-column `describe` schema.
+    write(&dir, "empty.csv", "");
+    write(&dir, "empty.json", "[]");
+    for file in ["empty.csv", "empty.json"] {
+        let query = format!("from '{file}' | describe");
+        let out = run(&session(), &query, &ctx(dir.path()));
+        assert!(out.diagnostics.is_empty(), "{file}: {:#?}", out.diagnostics);
+        assert_eq!(out.results.len(), 1);
+        assert_eq!(rows(&out.results[0]), 0, "{file}");
+        let col_names: Vec<&str> = out.results[0]
+            .schema
+            .fields()
+            .iter()
+            .map(|f| f.name().as_str())
+            .collect();
+        assert_eq!(
+            col_names,
+            [
+                "column_name",
+                "column_type",
+                "count",
+                "null_percentage",
+                "approx_unique",
+                "min",
+                "max",
+                "avg",
+                "std",
+                "q25",
+                "q50",
+                "q75",
+            ],
+            "{file}"
+        );
+    }
+}
+
+fn write_f64_parquet(path: &Path, cols: &[(&str, &[Option<f64>])]) {
+    use arrow_array::{Float64Array, RecordBatch};
+    use arrow_schema::{DataType, Field, Schema};
+    use parquet::arrow::ArrowWriter;
+
+    let fields: Vec<Field> = cols
+        .iter()
+        .map(|(name, _)| Field::new(*name, DataType::Float64, true))
+        .collect();
+    let schema = Arc::new(Schema::new(fields));
+    let arrays: Vec<arrow_array::ArrayRef> = cols
+        .iter()
+        .map(|(_, vals)| Arc::new(Float64Array::from(vals.to_vec())) as arrow_array::ArrayRef)
+        .collect();
+    let batch = RecordBatch::try_new(schema.clone(), arrays).unwrap();
+    let file = std::fs::File::create(path).unwrap();
+    let mut writer = ArrowWriter::try_new(file, schema, None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+}
+
+#[test]
+fn describe_handles_nan_inf_and_extreme_floats_in_exact_and_spilled_modes() {
+    use arrow_array::Array;
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::{Float64Type, Int64Type};
+
+    let dir = TempDir::new().unwrap();
+    let nan1 = f64::from_bits(0x7ff8_0000_0000_0001);
+    let nan2 = f64::from_bits(0x7ff8_0000_0000_0042);
+    let neg_nan = f64::from_bits(0xfff8_0000_0000_0007);
+
+    // Exact mode (<= 2048 rows):
+    // - `with_nan`: 3 distinct NaN bit patterns collapse to 1, +0.0 and -0.0 collapse to 1 =>
+    //   count=10, approx_unique=7 (-inf, f64::MIN, 0.0, 1.0, f64::MAX, +inf, NaN).
+    // - `inf_extreme`: ±inf and f64::MIN/f64::MAX without NaNs => min="-inf", max="inf".
+    let exact_nan = vec![
+        Some(f64::NEG_INFINITY),
+        Some(f64::MIN),
+        Some(-0.0),
+        Some(0.0),
+        Some(f64::MAX),
+        Some(f64::INFINITY),
+        Some(nan1),
+        Some(nan2),
+        Some(neg_nan),
+        Some(1.0),
+        None,
+        None,
+    ];
+    let exact_inf = vec![
+        Some(f64::NEG_INFINITY),
+        Some(f64::MIN),
+        Some(0.0),
+        Some(1.0),
+        Some(f64::MAX),
+        Some(f64::INFINITY),
+        Some(f64::MIN),
+        Some(f64::MAX),
+        Some(0.0),
+        Some(1.0),
+        None,
+        None,
+    ];
+    write_f64_parquet(
+        &dir.path().join("exact.parquet"),
+        &[("with_nan", &exact_nan), ("inf_extreme", &exact_inf)],
+    );
+
+    let out = run(
+        &session(),
+        "from 'exact.parquet' | describe",
+        &ctx(dir.path()),
+    );
+    assert!(out.diagnostics.is_empty(), "{:#?}", out.diagnostics);
+    let batch = &out.results[0].batches[0];
+    assert_eq!(batch.num_rows(), 2);
+
+    // Row 0: `with_nan` (DataFusion orders floats with IEEE totalOrder so -NaN < -inf < +inf < +NaN).
+    assert_eq!(batch.column(0).as_string::<i32>().value(0), "with_nan");
+    assert_eq!(batch.column(1).as_string::<i32>().value(0), "real");
+    assert_eq!(batch.column(2).as_primitive::<Int64Type>().value(0), 10);
+    assert_eq!(batch.column(4).as_primitive::<Int64Type>().value(0), 7);
+    assert_eq!(batch.column(5).as_string::<i32>().value(0), "NaN");
+    assert_eq!(batch.column(6).as_string::<i32>().value(0), "NaN");
+    assert!(
+        batch
+            .column(7)
+            .as_primitive::<Float64Type>()
+            .value(0)
+            .is_nan(),
+        "avg of NaN/±inf should be NaN"
+    );
+    assert!(!batch.column(9).as_string::<i32>().is_null(0));
+    assert_eq!(batch.column(10).as_string::<i32>().value(0), "0.5");
+    assert_eq!(batch.column(11).as_string::<i32>().value(0), "inf");
+
+    // Row 1: `inf_extreme`.
+    assert_eq!(batch.column(0).as_string::<i32>().value(1), "inf_extreme");
+    assert_eq!(batch.column(2).as_primitive::<Int64Type>().value(1), 10);
+    assert_eq!(batch.column(4).as_primitive::<Int64Type>().value(1), 6);
+    assert_eq!(batch.column(5).as_string::<i32>().value(1), "-inf");
+    assert_eq!(batch.column(6).as_string::<i32>().value(1), "inf");
+    assert!(!batch.column(9).as_string::<i32>().is_null(1));
+    assert_eq!(batch.column(10).as_string::<i32>().value(1), "0.5");
+    assert!(!batch.column(11).as_string::<i32>().is_null(1));
+
+    // Spilled t-digest mode (> 2048 rows): include all edge floats plus 2500 finite values.
+    let mut spilled_nan: Vec<Option<f64>> = (0..2500).map(|i| Some(i as f64)).collect();
+    spilled_nan.extend([
+        Some(f64::NEG_INFINITY),
+        Some(f64::MIN),
+        Some(-0.0),
+        Some(f64::MAX),
+        Some(f64::INFINITY),
+        Some(nan1),
+        Some(nan2),
+        Some(neg_nan),
+        None,
+        None,
+    ]);
+    let mut spilled_inf: Vec<Option<f64>> = (0..2500).map(|i| Some(i as f64)).collect();
+    spilled_inf.extend([
+        Some(f64::NEG_INFINITY),
+        Some(f64::MIN),
+        Some(-0.0),
+        Some(f64::MAX),
+        Some(f64::INFINITY),
+        Some(0.0),
+        Some(1.0),
+        Some(2.0),
+        None,
+        None,
+    ]);
+    write_f64_parquet(
+        &dir.path().join("spilled.parquet"),
+        &[("with_nan", &spilled_nan), ("inf_extreme", &spilled_inf)],
+    );
+
+    for partitions in [1, 4] {
+        let s = session_with(DataFusionConfig {
+            target_partitions: partitions,
+            batch_size: 256,
+        });
+        let out = run(&s, "from 'spilled.parquet' | describe", &ctx(dir.path()));
+        assert!(
+            out.diagnostics.is_empty(),
+            "partitions={partitions}: {:#?}",
+            out.diagnostics
+        );
+        let batch = &out.results[0].batches[0];
+        assert_eq!(batch.num_rows(), 2);
+        assert_eq!(batch.column(2).as_primitive::<Int64Type>().value(0), 2508);
+        assert_eq!(batch.column(5).as_string::<i32>().value(0), "NaN");
+        assert_eq!(batch.column(2).as_primitive::<Int64Type>().value(1), 2508);
+        assert_eq!(batch.column(5).as_string::<i32>().value(1), "-inf");
+        assert_eq!(batch.column(6).as_string::<i32>().value(1), "inf");
+        for row in 0..2 {
+            for col in [9, 10, 11] {
+                assert!(
+                    !batch.column(col).as_string::<i32>().is_null(row),
+                    "partitions={partitions} row={row} col={col} should be non-null"
+                );
+            }
+        }
+    }
 }
 
 // ---- path sandbox (D-016, M4-12) ----
