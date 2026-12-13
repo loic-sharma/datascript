@@ -159,6 +159,10 @@ fn ui(args: UiArgs, color: ColorChoice) -> ExitCode {
                 return ExitCode::from(EXIT_USAGE);
             }
         };
+        // Register the signal listener before announcing "Press Ctrl-C to stop." so a SIGINT
+        // delivered immediately after startup cannot race ahead of handler installation.
+        let shutdown = install_shutdown_signal();
+
         let url = server.launch_url();
         println!("DataScript UI: {url}");
         println!("Workspace root: {}", server.root().display());
@@ -173,12 +177,7 @@ fn ui(args: UiArgs, color: ColorChoice) -> ExitCode {
             );
         }
 
-        if let Err(e) = server
-            .serve_with_shutdown(async {
-                let _ = tokio::signal::ctrl_c().await;
-            })
-            .await
-        {
+        if let Err(e) = server.serve_with_shutdown(shutdown).await {
             eprintln!("error: UI server stopped with an error: {e}");
             return ExitCode::from(EXIT_USAGE);
         }
@@ -186,36 +185,60 @@ fn ui(args: UiArgs, color: ColorChoice) -> ExitCode {
     })
 }
 
+/// Installs the Ctrl-C shutdown listener eagerly so signals arriving right after startup are
+/// caught and buffered instead of terminating the process before `serve_with_shutdown` polls.
+#[cfg(unix)]
+fn install_shutdown_signal() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
+        Ok(mut sig) => Box::pin(async move {
+            let _ = sig.recv().await;
+        }),
+        Err(_) => Box::pin(async {
+            let _ = tokio::signal::ctrl_c().await;
+        }),
+    }
+}
+
+#[cfg(not(unix))]
+fn install_shutdown_signal() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+}
+
 /// Prints a plain, actionable startup error for `ds ui`, naming the workspace path or port.
 fn report_ui_bind_error(root: &str, port: u16, error: &std::io::Error) {
+    eprint!("{}", format_ui_bind_error(root, port, error));
+}
+
+/// Formats a plain, actionable startup error for `ds ui`, naming the workspace path or port.
+fn format_ui_bind_error(root: &str, port: u16, error: &std::io::Error) -> String {
     use std::io::ErrorKind;
     match error.kind() {
-        ErrorKind::NotFound => {
-            eprintln!("error: workspace directory `{root}` does not exist");
-            eprintln!("  = help: check the path or create the directory before starting `ds ui`");
-        }
+        ErrorKind::NotFound => format!(
+            "error: workspace directory `{root}` does not exist\n\
+             \x20 = help: check the path or create the directory before starting `ds ui`\n"
+        ),
         ErrorKind::InvalidInput => {
-            eprintln!("error: `{root}` is not a directory");
             let help = std::path::Path::new(root)
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .map(|p| format!("pass its parent folder instead: `ds ui {}`", p.display()))
                 .unwrap_or_else(|| "pass a folder path to `ds ui`, such as `ds ui .`".to_string());
-            eprintln!("  = help: {help}");
+            format!(
+                "error: `{root}` is not a directory\n\
+                 \x20 = help: {help}\n"
+            )
         }
-        ErrorKind::PermissionDenied => {
-            eprintln!("error: permission denied accessing `{root}`");
-            eprintln!("  = help: check that the directory can be read by the current user");
-        }
-        ErrorKind::AddrInUse => {
-            eprintln!("error: port {port} on 127.0.0.1 is already in use");
-            eprintln!(
-                "  = help: choose another port with `--port <port>`, or omit `--port` to use a random free port"
-            );
-        }
-        _ => {
-            eprintln!("error: cannot start the UI server for `{root}`: {error}");
-        }
+        ErrorKind::PermissionDenied => format!(
+            "error: permission denied accessing `{root}`\n\
+             \x20 = help: check that the directory can be read by the current user\n"
+        ),
+        ErrorKind::AddrInUse => format!(
+            "error: port {port} on 127.0.0.1 is already in use\n\
+             \x20 = help: choose another port with `--port <port>`, or omit `--port` to use a random free port\n"
+        ),
+        _ => format!("error: cannot start the UI server for `{root}`: {error}\n"),
     }
 }
 
@@ -498,5 +521,37 @@ mod tests {
             statement_help(&[3, 8]),
             "pick one with `--statement <n>`: 1 (line 3), 2 (line 8)"
         );
+    }
+
+    #[test]
+    fn format_ui_bind_error_covers_every_error_kind_and_nested_parent_tip() {
+        use std::io::{Error, ErrorKind};
+
+        let not_found = format_ui_bind_error("missing", 0, &Error::from(ErrorKind::NotFound));
+        assert!(not_found.contains("workspace directory `missing` does not exist"));
+        assert!(not_found.contains("= help:"));
+
+        // Bare file path falls back to `ds ui .` tip.
+        let bare_file =
+            format_ui_bind_error("orders.csv", 0, &Error::from(ErrorKind::InvalidInput));
+        assert!(bare_file.contains("`orders.csv` is not a directory"));
+        assert!(bare_file.contains("such as `ds ui .`"));
+
+        // Nested file path suggests its parent folder.
+        let nested_file =
+            format_ui_bind_error("data/orders.csv", 0, &Error::from(ErrorKind::InvalidInput));
+        assert!(nested_file.contains("`data/orders.csv` is not a directory"));
+        assert!(nested_file.contains("pass its parent folder instead: `ds ui data`"));
+
+        let perm = format_ui_bind_error("locked", 0, &Error::from(ErrorKind::PermissionDenied));
+        assert!(perm.contains("permission denied accessing `locked`"));
+        assert!(perm.contains("can be read by the current user"));
+
+        let in_use = format_ui_bind_error(".", 4567, &Error::from(ErrorKind::AddrInUse));
+        assert!(in_use.contains("port 4567 on 127.0.0.1 is already in use"));
+        assert!(in_use.contains("--port <port>"));
+
+        let other = format_ui_bind_error(".", 0, &Error::other("unexpected socket failure"));
+        assert!(other.contains("cannot start the UI server for `.`: unexpected socket failure"));
     }
 }

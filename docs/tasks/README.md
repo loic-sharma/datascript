@@ -146,7 +146,7 @@ Two shared files are touched by many tasks:
 | [M2-66](M2-66-frontend-bug-fixes-and-test-gaps.md) | Frontend, diagnostics, and harness bug fixes and test gaps | M2-32 | todo |
 | [M2-67](M2-67-datafusion-udf-udaf-and-runtime-fixes.md) | DataFusion UDF/UDAF bug fixes and runtime execution test gaps | M2-29 | todo |
 | [M2-68](M2-68-engine-sources-sandbox-and-printer-tests.md) | Engine, DataFusion sources, sandbox, and printer test gaps | M2-29, M4-19 | todo |
-| [M2-69](M2-69-cli-repl-pty-and-edge-tests.md) | CLI and interactive TTY REPL test gaps | M2-31 | todo |
+| [M2-69](M2-69-cli-repl-pty-and-edge-tests.md) | CLI and interactive TTY REPL test gaps | M2-31 | done |
 
 ## M3 — Editor experience
 

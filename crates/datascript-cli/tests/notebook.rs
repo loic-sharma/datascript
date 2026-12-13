@@ -512,3 +512,49 @@ fn example_sales_analysis_notebook_checks_runs_and_explains() {
         .stderr("")
         .stdout(contains("Join:").and(contains("Aggregate:")));
 }
+
+#[test]
+fn uppercase_dsnb_extension_supports_table_and_max_rows_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let nb = write_file(
+        dir.path(),
+        "REPORT.DSNB",
+        "\
+# Uppercase notebook
+
+```ds
+let top = from o | project order_id;
+```
+
+```ds
+from top
+```
+",
+    );
+    let nb_str = nb.to_str().unwrap();
+
+    // `ds check` recognizes `.DSNB` case-insensitively and binds `--table`.
+    ds().args(["check", nb_str, "--table", "o=orders.csv"])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+
+    // `ds run` honors `--table` and `--max-rows` on `.DSNB`.
+    ds().args(["run", nb_str, "--table", "o=orders.csv", "--max-rows", "2"])
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(
+            contains("o-0001\n")
+                .and(contains("o-0002\n"))
+                .and(contains("… 48 more rows (show them with --max-rows 50)")),
+        );
+
+    // `ds explain` honors `--table` on `.DSNB`.
+    ds().args(["explain", nb_str, "--table", "o=orders.csv"])
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(contains("Scan: table `o`"));
+}

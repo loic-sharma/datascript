@@ -290,3 +290,49 @@ impl Reporter {
         EXIT_USAGE
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error, ErrorKind};
+
+    use super::*;
+
+    #[test]
+    fn unreadable_adds_missing_parent_directory_note_and_classifies_io_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_parent = dir.path().join("no_such_parent");
+        let missing_script = missing_parent.join("report.ds");
+        let d = unreadable(&missing_script, &Error::from(ErrorKind::NotFound));
+        assert_eq!(d.code, DS3001);
+        assert!(
+            d.notes.iter().any(|n| n.contains("does not exist")
+                && n.contains(&missing_parent.display().to_string())),
+            "{:?}",
+            d.notes
+        );
+
+        let non_utf8 = unreadable(
+            Path::new("bad.ds"),
+            &Error::new(ErrorKind::InvalidData, "invalid utf-8"),
+        );
+        assert_eq!(non_utf8.code, DS3008);
+        assert!(
+            non_utf8.notes.iter().any(|n| n.contains("not UTF-8 text")),
+            "{:?}",
+            non_utf8.notes
+        );
+
+        let perm = unreadable(
+            Path::new("secret.ds"),
+            &Error::new(ErrorKind::PermissionDenied, "denied"),
+        );
+        assert_eq!(perm.code, DS3008);
+        assert!(
+            perm.notes
+                .iter()
+                .any(|n| n.contains("the system said:") && n.contains("denied")),
+            "{:?}",
+            perm.notes
+        );
+    }
+}

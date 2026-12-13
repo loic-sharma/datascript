@@ -2013,3 +2013,409 @@ fn dynamic_columns_print_in_table_json_ndjson_and_csv() {
                 )),
         );
 }
+
+// ---- M2-69: ds ui flags/env/shutdown, non-UTF-8 stdin, ds explain error paths, ds lsp --help ----
+
+#[test]
+fn lsp_help_mentions_stdio_and_language_server() {
+    ds().args(["lsp", "--help"])
+        .assert()
+        .success()
+        .stdout(contains("--stdio").and(contains("language server")));
+}
+
+#[test]
+fn non_utf8_stdin_exits_2_for_run_check_and_explain() {
+    let invalid = vec![0xffu8, 0xfe];
+
+    for args in [&["run", "-"][..], &["check", "-"], &["explain", "-"]] {
+        ds().args(args)
+            .write_stdin(invalid.clone())
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(contains("error[DS3008]").and(contains("cannot read standard input")));
+    }
+
+    // `ds check - --format json` also surfaces DS3008 in JSON and exits 2.
+    let output = ds()
+        .args(["check", "-", "--format", "json"])
+        .write_stdin(invalid)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["diagnostics"][0]["code"], "DS3008");
+}
+
+#[test]
+fn explain_error_usage_and_empty_program_paths() {
+    // Missing file with did-you-mean.
+    ds().args(["explain", "../../examples/top_customer.ds"])
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(
+            contains("error[DS3001]: file `../../examples/top_customer.ds` not found").and(
+                contains("a file with a similar name exists: `../../examples/top_customers.ds`"),
+            ),
+        );
+
+    // Missing file under a missing parent directory includes the missing-directory note.
+    ds().args(["explain", "no_such_dir/report.ds"])
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(
+            contains("error[DS3001]").and(contains("the directory `no_such_dir` does not exist")),
+        );
+
+    // Directory path.
+    ds().args(["explain", "."])
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(contains("error[DS3008]: cannot read `.`").and(contains("this is a directory")));
+
+    // Invalid `--table` format.
+    ds().args(["explain", "-e", "from o", "--table", "o=orders.txt"])
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(contains(
+            "error[DS3002]: cannot tell the format of `orders.txt`",
+        ));
+
+    // Empty and `let`-only programs succeed with empty stdout and stderr.
+    ds().args(["explain", "-e", ""])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+    ds().args(["explain", "-e", "let x = 1;"])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+}
+
+/// Sends a single HTTP/1.1 request over `127.0.0.1:<port>` and returns `(status_code, headers, body)`.
+fn http_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
+) -> (u16, String, Vec<u8>) {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut head =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    for (k, v) in extra_headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if !body.is_empty() {
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).unwrap();
+    if !body.is_empty() {
+        stream.write_all(body).unwrap();
+    }
+    stream.flush().unwrap();
+
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or_else(|| {
+            panic!(
+                "malformed HTTP response: {:?}",
+                String::from_utf8_lossy(&raw)
+            )
+        });
+    let headers_text = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let body_bytes = raw[split + 4..].to_vec();
+    let status_line = headers_text.lines().next().unwrap_or("");
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("0")
+        .parse()
+        .unwrap_or(0);
+    (status, headers_text, body_bytes)
+}
+
+/// Extracts `ds_session_<port>=...` from a `Set-Cookie` header.
+fn extract_session_cookie(headers: &str, port: u16) -> String {
+    let prefix = format!("ds_session_{port}=");
+    for line in headers.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("set-cookie:")
+            && let Some(start) = line.find(&prefix)
+        {
+            let rest = &line[start..];
+            return rest.split(';').next().unwrap().to_string();
+        }
+    }
+    panic!("missing {prefix} Set-Cookie header in:\n{headers}");
+}
+
+#[test]
+fn ui_port_collision_bad_table_and_nested_file_parent_tip() {
+    use std::net::TcpListener;
+
+    // Occupied port -> AddrInUse -> exit 2 with `--port` help.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    ds().args(["ui", ".", "--no-open", "--port", &port.to_string()])
+        .assert()
+        .code(2)
+        .stderr(
+            contains(format!("port {port} on 127.0.0.1 is already in use"))
+                .and(contains("--port <port>")),
+        );
+    drop(listener);
+
+    // Unknown `--table` format -> DS3002 -> exit 2.
+    ds().args(["ui", ".", "--no-open", "--table", "o=orders.txt"])
+        .assert()
+        .code(2)
+        .stderr(contains("error[DS3002]").and(contains("orders.txt")));
+
+    // Nested file path gives parent-folder tip (`ds ui subdir`).
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("subdir");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("notes.csv"), "a\n1\n").unwrap();
+    let nested = std::path::Path::new("subdir").join("notes.csv");
+    ds().current_dir(dir.path())
+        .args(["ui", nested.to_str().unwrap(), "--no-open"])
+        .assert()
+        .code(2)
+        .stderr(
+            contains(format!("`{}` is not a directory", nested.display()))
+                .and(contains("pass its parent folder instead: `ds ui subdir`")),
+        );
+}
+
+#[test]
+fn ui_default_dir_table_wiring_and_config_cache_env_forwarding() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Stdio};
+
+    struct ChildGuard(Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let workspace = tempfile::tempdir().unwrap();
+    let config_dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    let workspace_orders = workspace.path().join("orders.csv");
+    std::fs::copy(data_dir().join("orders.csv"), &workspace_orders).unwrap();
+
+    // Omit positional `DIR` so `ds ui` defaults to `.` (`workspace`), pass `--table`, and
+    // forward `DATASCRIPT_CONFIG_DIR` and `DATASCRIPT_CACHE_DIR`.
+    let mut child = ChildGuard(
+        ds_process()
+            .current_dir(workspace.path())
+            .env("DATASCRIPT_CONFIG_DIR", config_dir.path())
+            .env("DATASCRIPT_CACHE_DIR", cache_dir.path())
+            .args(["ui", "--no-open", "--table", "o=orders.csv"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut url_line = String::new();
+    stdout.read_line(&mut url_line).unwrap();
+    let mut root_line = String::new();
+    stdout.read_line(&mut root_line).unwrap();
+
+    // Verify default `.` resolved to the current workspace directory.
+    let printed_root = root_line
+        .trim()
+        .strip_prefix("Workspace root: ")
+        .unwrap_or_else(|| panic!("unexpected root line: {root_line}"));
+    assert_eq!(
+        Path::new(printed_root).canonicalize().unwrap(),
+        workspace.path().canonicalize().unwrap()
+    );
+
+    let url = url_line
+        .trim()
+        .strip_prefix("DataScript UI: ")
+        .unwrap_or_else(|| panic!("unexpected launch URL line: {url_line}"));
+    let rest = url.strip_prefix("http://127.0.0.1:").unwrap();
+    let (port_str, path_and_query) = rest.split_once('/').unwrap();
+    let port: u16 = port_str.parse().unwrap();
+
+    // Sign in and obtain the session cookie.
+    let (status, headers, _) = http_request(port, "GET", &format!("/{path_and_query}"), &[], &[]);
+    assert_eq!(status, 302, "{headers}");
+    let cookie = extract_session_cookie(&headers, port);
+    let origin = format!("http://127.0.0.1:{port}");
+
+    // `GET /api/info` exposes the registered host table `o`.
+    let (status, _, body) = http_request(port, "GET", "/api/info", &[("Cookie", &cookie)], &[]);
+    assert_eq!(status, 200);
+    let info: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["hostTables"], serde_json::json!(["o"]));
+    assert_eq!(info["capabilities"]["outputCache"], true);
+
+    // `GET /api/schema?source=o` reads the registered `--table` file.
+    let (status, _, body) = http_request(
+        port,
+        "GET",
+        "/api/schema?source=o",
+        &[("Cookie", &cookie)],
+        &[],
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let schema: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let col_names: Vec<&str> = schema["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        col_names,
+        ["order_id", "customer_id", "amount", "timestamp"]
+    );
+
+    // `PATCH /api/prefs` writes into `DATASCRIPT_CONFIG_DIR/ui-prefs.json`.
+    let prefs_body = br#"{"rowLimit":250}"#;
+    let (status, _, body) = http_request(
+        port,
+        "PATCH",
+        "/api/prefs",
+        &[
+            ("Cookie", &cookie),
+            ("Origin", &origin),
+            ("Content-Type", "application/json"),
+        ],
+        prefs_body,
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let prefs_file = config_dir.path().join("ui-prefs.json");
+    let saved_prefs = std::fs::read_to_string(&prefs_file)
+        .unwrap_or_else(|e| panic!("expected {} to be written: {e}", prefs_file.display()));
+    assert!(saved_prefs.contains("250"), "{saved_prefs}");
+
+    // `PUT /api/output-cache` writes into `DATASCRIPT_CACHE_DIR/v1/`.
+    let meta = datascript_server::CachedCellMeta {
+        version: datascript_server::OUTPUT_CACHE_SCHEMA_VERSION,
+        path: "notes.ds".to_string(),
+        fingerprint_hash: "a".repeat(64),
+        cell_index: 0,
+        active_cell_indices: None,
+        cached_at_ms: 1_700_000_000_000,
+        mode: datascript_server::RunMode::Bindings,
+        statement_index: None,
+        now_micros: Some(0),
+        row_limit: 100,
+        duration_ms: Some(1),
+        bindings_count: 1,
+        diagnostics: Vec::new(),
+        results: Vec::new(),
+    };
+    let frame = datascript_server::encode_cached_cell_frame(&meta, &[]).unwrap();
+    let (status, _, body) = http_request(
+        port,
+        "PUT",
+        "/api/output-cache",
+        &[
+            ("Cookie", &cookie),
+            ("Origin", &origin),
+            ("Content-Type", "application/octet-stream"),
+        ],
+        &frame,
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let cache_index = cache_dir.path().join("v1").join("index.json");
+    assert!(
+        cache_index.exists(),
+        "expected {} to be written under DATASCRIPT_CACHE_DIR",
+        cache_index.display()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ui_sigint_shuts_down_gracefully_with_exit_0() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Stdio};
+    use std::time::{Duration, Instant};
+
+    struct ChildGuard(Option<Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    let workspace = tempfile::tempdir().unwrap();
+    let mut guard = ChildGuard(Some(
+        ds_process()
+            .current_dir(workspace.path())
+            .args(["ui", ".", "--no-open"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
+
+    let child = guard.0.as_mut().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut url_line = String::new();
+    assert!(stdout.read_line(&mut url_line).unwrap() > 0);
+    for _ in 0..2 {
+        let mut line = String::new();
+        assert!(stdout.read_line(&mut line).unwrap() > 0);
+    }
+
+    let url = url_line
+        .trim()
+        .strip_prefix("DataScript UI: ")
+        .unwrap_or_else(|| panic!("unexpected launch URL line: {url_line}"));
+    let rest = url.strip_prefix("http://127.0.0.1:").unwrap();
+    let (port_str, _) = rest.split_once('/').unwrap();
+    let port: u16 = port_str.parse().unwrap();
+
+    // Wait for `axum::serve(...).with_graceful_shutdown(...)` to actively handle a request
+    // before sending SIGINT so the server and shutdown listener are guaranteed to be polling.
+    let (status, _, _) = http_request(port, "GET", "/api/info", &[], &[]);
+    assert_eq!(status, 401);
+
+    let pid = child.id().to_string();
+    let sent = Instant::now();
+    let kill = std::process::Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .unwrap();
+    assert!(kill.success());
+
+    let child = guard.0.take().unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(sent.elapsed() < Duration::from_secs(5));
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+}

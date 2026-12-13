@@ -616,3 +616,52 @@ fn describe_meta_command_summarizes_sources_and_reports_errors() {
         .success()
         .stdout(contains(".describe <source>"));
 }
+
+// ---- M2-69: non-UTF-8 stdin and piped BrokenPipe ----
+
+#[test]
+fn non_utf8_stdin_exits_2_with_error() {
+    ds().write_stdin(vec![0xffu8, 0xfe])
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(contains("error: cannot read standard input"));
+}
+
+#[test]
+fn piped_broken_pipe_exits_0_with_clean_stderr() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir().unwrap();
+    // 60,000 rows (~1.14 MB) exceeds any OS pipe buffer so closing stdout triggers BrokenPipe.
+    let mut text = String::from("x\n");
+    text.push_str(&"1\n".repeat(60_000));
+    std::fs::write(dir.path().join("big.csv"), text).unwrap();
+
+    let mut child = ds_process()
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(b".format csv\nfrom 'big.csv' | extend y = x * 1000000000000000;\n")
+        .unwrap();
+    drop(stdin);
+
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut header = String::new();
+    stdout.read_line(&mut header).unwrap();
+    assert_eq!(header, "x,y\n");
+    // Close the read end like `| head -1`.
+    drop(stdout);
+
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+}
