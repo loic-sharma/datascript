@@ -470,4 +470,105 @@ describe('notebook grammar (`.dsnb`)', () => {
     assert.equal(innermostScope(nb, 7, 'from'), '');
     assert.equal(innermostScope(nb, 10, 'SELECT'), '');
   });
+
+  it('handles 4-tilde and 5-backtick/tilde fences with shorter inner fence lines', () => {
+    const nb = [
+      '~~~~ds',
+      '~~~',
+      'from t | where x > 1',
+      '~~~~',
+      '# Outside 4-tilde',
+      '',
+      '`````ds',
+      '````',
+      'let a = 1;',
+      '`````',
+      '# Outside 5-backtick',
+      '',
+      '~~~~~datascript',
+      '~~~~',
+      'from t | take 2',
+      '~~~~~',
+      '# Outside 5-tilde',
+    ].join('\n');
+    // 4-tilde fence ignores 3-tilde line and closes on 4-tilde line.
+    assert.ok(notebookScopes(nb)[1][0]?.includes('meta.embedded.block.datascript'));
+    assert.equal(innermostScope(nb, 2, 'from'), 'keyword.other.from.datascript');
+    assert.equal(innermostScope(nb, 2, 'where'), 'keyword.control.operator.datascript');
+    assert.equal(innermostScope(nb, 3, '~~~~'), 'punctuation.definition.markdown');
+    assert.equal(innermostScope(nb, 4, '#'), '');
+
+    // 5-backtick fence ignores 4-backtick line and closes on 5-backtick line.
+    assert.ok(notebookScopes(nb)[7][0]?.includes('meta.embedded.block.datascript'));
+    assert.equal(innermostScope(nb, 8, 'let'), 'storage.type.let.datascript');
+    assert.equal(innermostScope(nb, 9, '`````'), 'punctuation.definition.markdown');
+    assert.equal(innermostScope(nb, 10, '#'), '');
+
+    // 5-tilde fence ignores 4-tilde line and closes on 5-tilde line.
+    assert.ok(notebookScopes(nb)[13][0]?.includes('meta.embedded.block.datascript'));
+    assert.equal(innermostScope(nb, 14, 'from'), 'keyword.other.from.datascript');
+    assert.equal(innermostScope(nb, 14, 'take'), 'keyword.control.operator.datascript');
+    assert.equal(innermostScope(nb, 15, '~~~~~'), 'punctuation.definition.markdown');
+    assert.equal(innermostScope(nb, 16, '#'), '');
+  });
+
+  it('keeps 6+-backtick and 6+-tilde fences open across a 5-char fence line', () => {
+    const nb = [
+      '``````ds',
+      '/* comment spanning 5 backticks',
+      '`````',
+      'still comment */',
+      'from t | take 1',
+      '``````',
+      '# Outside 6-backtick',
+      '',
+      '~~~~~~datascript',
+      '/* comment spanning 5 tildes',
+      '~~~~~',
+      'still comment */',
+      'from t | where a == 1',
+      '~~~~~~',
+      '# Outside 6-tilde',
+    ].join('\n');
+
+    // Inside the 6-backtick fence, a 5-backtick line stays embedded (and inside the block comment).
+    assert.ok(notebookScopes(nb)[2][0]?.includes('meta.embedded.block.datascript'));
+    assert.equal(innermostScope(nb, 2, '`````'), 'comment.block.datascript');
+    assert.equal(innermostScope(nb, 3, 'still'), 'comment.block.datascript');
+    assert.equal(innermostScope(nb, 4, 'from'), 'keyword.other.from.datascript');
+    assert.equal(innermostScope(nb, 4, 'take'), 'keyword.control.operator.datascript');
+    assert.equal(innermostScope(nb, 5, '``````'), 'punctuation.definition.markdown');
+    assert.equal(innermostScope(nb, 6, '#'), '');
+
+    // Inside the 6-tilde fence, a 5-tilde line stays embedded (and inside the block comment).
+    assert.ok(notebookScopes(nb)[10][0]?.includes('meta.embedded.block.datascript'));
+    assert.equal(innermostScope(nb, 10, '~~~~~'), 'comment.block.datascript');
+    assert.equal(innermostScope(nb, 11, 'still'), 'comment.block.datascript');
+    assert.equal(innermostScope(nb, 12, 'from'), 'keyword.other.from.datascript');
+    assert.equal(innermostScope(nb, 12, 'where'), 'keyword.control.operator.datascript');
+    assert.equal(innermostScope(nb, 13, '~~~~~~'), 'punctuation.definition.markdown');
+    assert.equal(innermostScope(nb, 14, '#'), '');
+  });
+
+  it('handles empty 6-char fences, longer closing fences, and 4-space indented lines', () => {
+    const nb = [
+      '``````ds',
+      '``````',
+      '# After empty',
+      '',
+      '``````ds',
+      '    ``````',
+      'from t | where x > 1',
+      '```````',
+      '# After 7-backtick close',
+    ].join('\n');
+    assert.equal(innermostScope(nb, 1, '``````'), 'punctuation.definition.markdown');
+    assert.equal(innermostScope(nb, 2, '#'), '');
+    // 4 leading spaces is not a CommonMark closing fence, so line 6 remains embedded DataScript.
+    assert.ok(notebookScopes(nb)[5][4]?.includes('meta.embedded.block.datascript'));
+    assert.equal(innermostScope(nb, 6, 'from'), 'keyword.other.from.datascript');
+    assert.equal(innermostScope(nb, 6, 'where'), 'keyword.control.operator.datascript');
+    assert.equal(innermostScope(nb, 7, '```````'), 'punctuation.definition.markdown');
+    assert.equal(innermostScope(nb, 8, '#'), '');
+  });
 });

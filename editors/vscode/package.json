@@ -210,7 +210,7 @@
           "type": "string",
           "default": "ds",
           "scope": "machine-overridable",
-          "markdownDescription": "The `ds` executable that serves the language server (`ds lsp`). A bare name is looked up on `PATH`; a relative path resolves against the first workspace folder. Ignored in workspace settings of an untrusted workspace."
+          "markdownDescription": "The `ds` executable that serves the language server (`ds lsp`). A bare name is looked up on `PATH`; a relative path resolves against the first workspace folder in a trusted workspace. Ignored in workspace settings of an untrusted workspace."
         },
         "datascript.server.extraArgs": {
           "type": "array",
@@ -278,7 +278,7 @@
     "typecheck": "tsc -p . --noEmit",
     "compile-tests": "tsc -p tsconfig.test.json",
     "test:grammar": "npm run compile-tests && mocha out/test/grammar/grammar.test.js",
-    "test:unit": "npm run compile-tests && mocha out/test/e2e/runTests.test.js",
+    "test:unit": "npm run compile-tests && mocha \"out/test/e2e/runTests.test.js\" \"out/test/unit/*.test.js\"",
     "test:e2e": "npm run build && npm run compile-tests && node out/test/e2e/runTests.js",
     "test": "npm run typecheck && npm run test:grammar && npm run test:unit && npm run test:e2e",
     "package": "node scripts/copy-licenses.mjs && vsce package --no-dependencies",

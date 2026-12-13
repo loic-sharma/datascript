@@ -1,6 +1,7 @@
 import {
   appendArrowIpcBatch,
   createEmptyArrowStore,
+  decodeArrowIpcBatch,
   type CellRunOutput,
   type StatementResultState,
 } from "../components/results/index.ts";
@@ -173,13 +174,29 @@ export function arrowRunResultToCellRunOutput(
     let store = createEmptyArrowStore(res.columns);
     if (res.arrowIpc.length > 0) {
       try {
-        store = appendArrowIpcBatch(store, decodeBase64(res.arrowIpc));
+        const bytes = decodeBase64(res.arrowIpc);
+        if (res.rows === 0 && res.columns.length > 0) {
+          const table = decodeArrowIpcBatch(bytes);
+          if (table.schema.fields.length !== res.columns.length) {
+            throw new Error(
+              `decoded ${table.schema.fields.length} schema field(s) from Arrow IPC stream, expected ${res.columns.length}`,
+            );
+          }
+        }
+        store = appendArrowIpcBatch(store, bytes);
+        if (store.totalRows !== res.rows) {
+          throw new Error(
+            `decoded ${store.totalRows} row(s) from Arrow IPC stream, expected ${res.rows}`,
+          );
+        }
       } catch (err) {
-        decodeError =
+        decodeError ??=
           err instanceof Error
             ? `Failed to decode Arrow IPC result: ${err.message}`
             : `Failed to decode Arrow IPC result: ${String(err)}`;
       }
+    } else if (res.rows > 0) {
+      decodeError ??= `Failed to decode Arrow IPC result: missing Arrow IPC stream for ${res.rows} row(s)`;
     }
     return {
       statementIndex: res.statementIndex,

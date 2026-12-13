@@ -164,6 +164,87 @@ describe('in a trusted workspace', () => {
     await waitForCodes(document.uri, ['DS0110', 'DS2103']);
   });
 
+  it('serves definition, references, rename, codeAction, documentSymbol, signatureHelp, and semanticTokens on `.ds` files', async () => {
+    const document = await open(
+      'providers.ds',
+      "let big = from 'orders.csv' | where amount = 10;\nfrom big | summarize total = sum(amount)\n",
+    );
+    const [diag] = await waitForCodes(document.uri, ['DS0110']);
+
+    // Definition of `big` on line 1 jumps to `let big` on line 0.
+    const defs = await vscode.commands.executeCommand<vscode.Location[]>(
+      'vscode.executeDefinitionProvider',
+      document.uri,
+      new vscode.Position(1, 6),
+    );
+    assert.ok(defs && defs.length === 1, `expected 1 definition, got ${JSON.stringify(defs)}`);
+    assert.equal(defs[0].range.start.line, 0);
+    assert.equal(defs[0].range.start.character, 4);
+
+    // References to `big` include both the declaration and the use.
+    const refs = await vscode.commands.executeCommand<vscode.Location[]>(
+      'vscode.executeReferenceProvider',
+      document.uri,
+      new vscode.Position(0, 5),
+    );
+    assert.ok(refs && refs.length >= 2, `expected >= 2 references, got ${refs?.length}`);
+    assert.ok(refs.some((r) => r.range.start.line === 0 && r.range.start.character === 4));
+    assert.ok(refs.some((r) => r.range.start.line === 1 && r.range.start.character === 5));
+
+    // Rename `big` -> `large` edits both declaration and reference.
+    const renameEdit = await vscode.commands.executeCommand<vscode.WorkspaceEdit>(
+      'vscode.executeDocumentRenameProvider',
+      document.uri,
+      new vscode.Position(1, 6),
+      'large',
+    );
+    assert.ok(renameEdit, 'rename returned a WorkspaceEdit');
+    const edits = renameEdit.get(document.uri);
+    assert.equal(edits.length, 2);
+    assert.ok(edits.every((e) => e.newText === 'large'));
+
+    // CodeAction on DS0110 (`=`) offers a quick fix replacing `=` with `==`.
+    const actions = await vscode.commands.executeCommand<Array<vscode.CodeAction | vscode.Command>>(
+      'vscode.executeCodeActionProvider',
+      document.uri,
+      diag.range,
+    );
+    const quickFix = actions?.find(
+      (a): a is vscode.CodeAction => 'edit' in a && Boolean(a.edit),
+    );
+    assert.ok(quickFix, `expected a quick-fix CodeAction, got ${JSON.stringify(actions)}`);
+    const fixEdits = quickFix.edit?.get(document.uri) ?? [];
+    assert.ok(fixEdits.some((e) => e.newText === '=='));
+
+    // DocumentSymbol lists `big`.
+    const symbols = await vscode.commands.executeCommand<vscode.DocumentSymbol[]>(
+      'vscode.executeDocumentSymbolProvider',
+      document.uri,
+    );
+    assert.ok(
+      symbols?.some((s) => s.name === 'big'),
+      `expected symbol \`big\`, got ${JSON.stringify(symbols?.map((s) => s.name))}`,
+    );
+
+    // SignatureHelp inside `sum(amount)` returns `sum`'s signature.
+    const sigHelp = await vscode.commands.executeCommand<vscode.SignatureHelp>(
+      'vscode.executeSignatureHelpProvider',
+      document.uri,
+      new vscode.Position(1, 35),
+    );
+    assert.ok(
+      sigHelp && sigHelp.signatures.some((s) => /\bsum\s*\(/.test(s.label)),
+      `expected sum(...) signature help, got ${JSON.stringify(sigHelp?.signatures.map((s) => s.label))}`,
+    );
+
+    // SemanticTokens returns non-empty token data.
+    const semTokens = await vscode.commands.executeCommand<vscode.SemanticTokens>(
+      'vscode.provideDocumentSemanticTokens',
+      document.uri,
+    );
+    assert.ok(semTokens && semTokens.data.length > 0, 'expected non-empty semantic tokens');
+  });
+
   it('shows diagnostics for an untitled document, reading files in the workspace folder', async () => {
     const document = await vscode.workspace.openTextDocument({
       language: 'datascript',
@@ -367,8 +448,15 @@ describe('in a trusted workspace', () => {
           const summary = await api.waitForPanelRender(record.runId, (s) => s.status === 'done');
           assert.equal(summary.decodedRows, 2);
           assert.equal(summary.truncated, true);
+          assert.equal(summary.rowLimit, 2);
           assert.match(summary.truncationText ?? '', /Showing first 2 rows/);
           assert.deepEqual(summary.diagnosticCodes, ['DS4060']);
+
+          // Updating `datascript.run.panelMaxRows` while the panel is open pushes `rowLimitChanged`
+          // to the webview without needing to re-run.
+          await config.update('panelMaxRows', 5_000, vscode.ConfigurationTarget.Workspace);
+          const synced = await api.waitForPanelRender(record.runId, (s) => s.rowLimit === 5_000);
+          assert.equal(synced.rowLimit, 5_000);
         } finally {
           await config.update('panelMaxRows', undefined, vscode.ConfigurationTarget.Workspace);
         }
@@ -529,6 +617,21 @@ describe('in a trusted workspace', () => {
         )) as RunRecord;
         assert.equal(atCursor.statement, 1);
         assert.equal(atCursor.output, 'count\nlong\n-----\n    2\n');
+
+        // Two query statements sharing a single line: cursor inside the second statement runs it.
+        const inline = await open(
+          'inline-two.ds',
+          "from 'orders.csv' | count; from 'orders.csv' | project order_id | sort by order_id asc | take 1\n",
+        );
+        await waitForCodes(inline.uri, []);
+        const inlineEditor = await vscode.window.showTextDocument(inline);
+        inlineEditor.selection = new vscode.Selection(0, 40, 0, 40);
+        const secondInline = (await vscode.commands.executeCommand(
+          'datascript.runStatement',
+        )) as RunRecord;
+        assert.equal(secondInline.outcome, 'ok');
+        assert.equal(secondInline.statement, 2);
+        assert.equal(secondInline.output, 'order_id\nlong\n--------\n       1\n');
       });
 
       it('runs nothing on a let or blank line, and runs a multi-line query from line 2 or later', async () => {
@@ -680,6 +783,17 @@ describe('in a trusted workspace', () => {
           const terminal = await terminalNamed('DataScript');
           await sleep(200);
           terminal.sendText('\x03', false);
+          const record = (await running) as RunRecord;
+          assert.equal(record.outcome, 'cancelled', record.terminalText);
+          assert.match(record.terminalText, /Cancelled after/);
+        });
+
+        it('cancels a terminal run via datascript.cancelRun', async () => {
+          const document = await open('cancel-cmd.ds', slow);
+          const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          await terminalNamed('DataScript');
+          await sleep(200);
+          await vscode.commands.executeCommand('datascript.cancelRun');
           const record = (await running) as RunRecord;
           assert.equal(record.outcome, 'cancelled', record.terminalText);
           assert.match(record.terminalText, /Cancelled after/);

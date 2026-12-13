@@ -61,6 +61,7 @@ function collectRenderSummary(
       gridColumnNames: [],
       hasChartCanvas: false,
       truncated: false,
+      rowLimit: state.rowLimit,
       diagnosticCodes: [],
       transportError: null,
     };
@@ -125,6 +126,7 @@ function collectRenderSummary(
     hasChartCanvas,
     ...(activeResult?.render ? { renderKind: activeResult.render.kind } : {}),
     truncated: activeResult?.truncated ?? false,
+    rowLimit: state.rowLimit,
     ...(truncationEl?.textContent
       ? { truncationText: truncationEl.textContent.trim() }
       : {}),

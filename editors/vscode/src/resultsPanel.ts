@@ -91,6 +91,7 @@ export interface WebviewRenderSummary {
   hasChartCanvas: boolean;
   renderKind?: string;
   truncated: boolean;
+  rowLimit: number;
   truncationText?: string;
   singleResultStatusText?: string;
   diagnosticCodes: string[];

@@ -358,16 +358,21 @@ export class Runner implements vscode.Disposable {
     const lenses = (await client.sendRequest('textDocument/codeLens', {
       textDocument: { uri: document.uri.toString() },
     })) as Array<{
-      range: { start: { line: number }; end: { line: number } };
+      range: {
+        start: { line: number; character: number };
+        end: { line: number; character: number };
+      };
       command?: { command: string; arguments?: unknown[] };
     }> | null;
     for (const lens of lenses ?? []) {
       const { start, end } = lens.range;
-      if (
-        lens.command?.command === RUN_STATEMENT_COMMAND &&
-        start.line <= position.line &&
-        position.line <= end.line
-      ) {
+      const afterStart =
+        position.line > start.line ||
+        (position.line === start.line && position.character >= start.character);
+      const beforeEnd =
+        position.line < end.line ||
+        (position.line === end.line && position.character <= end.character);
+      if (lens.command?.command === RUN_STATEMENT_COMMAND && afterStart && beforeEnd) {
         return Number(lens.command.arguments?.[1]);
       }
     }
