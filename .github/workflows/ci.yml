@@ -169,6 +169,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: sudo apt-get update && sudo apt-get install -y clang llvm brotli
       # Ubuntu 24.04's apt `binaryen` is 108 (2022), too old for Rust 1.94 / wasm-bindgen output.
       - name: Install Binaryen (wasm-opt)
@@ -242,3 +245,5 @@ jobs:
           build_and_check datascript-wasm-compiler datascript_wasm_compiler 1000000 "1 MB"
           build_and_check datascript-wasm-engine datascript_wasm_engine 10000000 "10 MB"
           exit "$failed"
+      - name: Smoke-test wasm-release + wasm-opt -Oz bundles in headless Chrome
+        run: node scripts/wasm-release-smoke.mjs
