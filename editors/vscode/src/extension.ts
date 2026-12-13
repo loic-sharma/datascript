@@ -128,7 +128,9 @@ async function start(): Promise<void> {
   const args = [...config.get<string[]>('extraArgs', []), 'lsp'];
   const startOptions: InitializationOptions = { syntaxOnly: !vscode.workspace.isTrusted };
 
-  const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
+  const cwd = vscode.workspace.isTrusted
+    ? (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir())
+    : os.homedir();
   const serverOptions: ServerOptions = { command, args, options: { cwd } };
   const clientOptions: LanguageClientOptions = {
     documentSelector: [
@@ -176,16 +178,20 @@ async function stop(): Promise<void> {
 
 /**
  * The executable to run. A bare name is looked up on `PATH` by the OS; a path starting with `~`
- * is in the home directory; any other relative path is relative to the first workspace folder.
+ * is in the home directory; any other relative path resolves against the first workspace folder
+ * only when the workspace is trusted (never into an untrusted workspace in Restricted Mode).
  */
 export function resolveServerPath(setting: string): string {
-  if (setting === '~' || setting.startsWith('~/') || setting.startsWith('~\\')) {
-    return path.join(os.homedir(), setting.slice(1));
+  if (setting === '~') {
+    return os.homedir();
+  }
+  if (setting.startsWith('~/') || setting.startsWith('~\\')) {
+    return path.join(os.homedir(), ...setting.slice(2).split(/[\\/]/));
   }
   if (path.isAbsolute(setting) || !/[\\/]/.test(setting)) {
     return setting;
   }
-  const folder = vscode.workspace.workspaceFolders?.[0];
+  const folder = vscode.workspace.isTrusted ? vscode.workspace.workspaceFolders?.[0] : undefined;
   return folder ? path.join(folder.uri.fsPath, setting) : setting;
 }
 

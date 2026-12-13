@@ -83,6 +83,7 @@ export interface WebviewRenderSummary {
   readonly hasChartCanvas: boolean;
   readonly renderKind?: string;
   readonly truncated: boolean;
+  readonly rowLimit: number;
   readonly truncationText?: string;
   readonly singleResultStatusText?: string;
   readonly diagnosticCodes: readonly string[];

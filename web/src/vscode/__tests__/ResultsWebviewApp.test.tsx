@@ -2,7 +2,21 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { tableFromArrays, tableToIPC } from "apache-arrow";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decodeBase64 } from "../convert.ts";
+import type { EChartsInstance } from "../../components/results/echartsSetup.ts";
+import {
+  arrowRunResultToCellRunOutput,
+  decodeBase64,
+} from "../convert.ts";
+
+const { mockEchartsInit } = vi.hoisted(() => ({
+  mockEchartsInit: vi.fn(),
+}));
+
+vi.mock("../../components/results/echartsSetup.ts", () => ({
+  echarts: {
+    init: (...args: unknown[]) => mockEchartsInit(...args),
+  },
+}));
 import type {
   ArrowRunResultPayload,
   HostToWebviewMessage,
@@ -13,6 +27,7 @@ import { ResultsWebviewApp } from "../ResultsWebviewApp.tsx";
 
 afterEach(() => {
   cleanup();
+  mockEchartsInit.mockReset();
   document.body.className = "";
   delete document.documentElement.dataset.theme;
 });
@@ -526,5 +541,241 @@ describe("ResultsWebviewApp", () => {
     expect(renderedMsgs[0]!.summary.runId).toBe("9");
     expect(renderedMsgs[0]!.summary.status).toBe("done");
     expect(renderedMsgs[0]!.summary.decodedRows).toBe(2);
+  });
+
+  it("posts changeRowLimit when the user picks a new row limit in the footer select", () => {
+    const { api, posted } = makeMockVsCodeApi();
+    render(<ResultsWebviewApp vscodeApi={api} />);
+
+    const ipc = tableToIPC(tableFromArrays({ n: Int32Array.from([1, 2]) }), "stream");
+    sendHostMessage({
+      type: "runCompleted",
+      runId: "10",
+      title: "many.ds (whole file)",
+      documentText: "from 'many.csv'\n",
+      result: {
+        output: "",
+        failed: false,
+        rowLimit: 10_000,
+        durationMs: 8,
+        diagnosticsVersion: 1,
+        diagnostics: [],
+        results: [
+          {
+            statementIndex: 0,
+            sourceCount: 1,
+            columns: [{ name: "n", type: "long" }],
+            arrowIpc: bytesToBase64(ipc),
+            rows: 2,
+            truncated: true,
+            durationMs: 6,
+            diagnostics: [],
+          },
+        ],
+      },
+    });
+
+    const trigger = screen.getByTestId("row-limit-select");
+    // Radix Select opens on Enter/Space/ArrowDown in jsdom without requiring PointerEvent capture.
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const option = screen.getByRole("option", { name: "50,000" });
+    fireEvent.click(option);
+
+    expect(posted).toContainEqual({ type: "changeRowLimit", rowLimit: 50_000 });
+    expect(trigger.textContent).toContain("50,000");
+  });
+
+  it("posts exportFile when triggering PNG and SVG chart export from the chart toolbar", () => {
+    const pngBase64 = "iVBORw0KGgo=";
+    const svgXml = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>';
+    mockEchartsInit.mockImplementation((_el: unknown, _theme: unknown, opts?: { renderer?: string }) => {
+      let disposed = false;
+      const fake = {
+        setOption: vi.fn(),
+        resize: vi.fn(),
+        off: vi.fn(),
+        on: vi.fn(),
+        getOption: vi.fn(() => ({})),
+        isDisposed: vi.fn(() => disposed),
+        dispose: vi.fn(() => {
+          disposed = true;
+        }),
+        getDataURL: vi.fn(() => `data:image/png;base64,${pngBase64}`),
+        renderToSVGString: vi.fn(() => (opts?.renderer === "svg" ? svgXml : "")),
+      };
+      return fake as unknown as EChartsInstance;
+    });
+
+    const { api, posted } = makeMockVsCodeApi();
+    render(<ResultsWebviewApp vscodeApi={api} />);
+
+    const ipc = tableToIPC(
+      tableFromArrays({
+        customer_id: ["c-1", "c-2"],
+        amount: Float64Array.from([10.5, 20.0]),
+      }),
+      "stream",
+    );
+    sendHostMessage({
+      type: "runCompleted",
+      runId: "11",
+      title: "chart.ds (whole file)",
+      documentText: "from 'orders.csv' | render barchart with (title = \"Sales Report\")\n",
+      result: {
+        output: "",
+        failed: false,
+        rowLimit: 10_000,
+        durationMs: 10,
+        diagnosticsVersion: 1,
+        diagnostics: [],
+        results: [
+          {
+            statementIndex: 0,
+            sourceCount: 1,
+            columns: [
+              { name: "customer_id", type: "string" },
+              { name: "amount", type: "real" },
+            ],
+            arrowIpc: bytesToBase64(ipc),
+            rows: 2,
+            truncated: false,
+            durationMs: 8,
+            render: {
+              kind: "barchart",
+              x: "customer_id",
+              y: ["amount"],
+              title: "Sales Report",
+            },
+            diagnostics: [],
+          },
+        ],
+      },
+    });
+
+    const exportBtn = screen.getByTestId("chart-export-button");
+    fireEvent.keyDown(exportBtn, { key: "Enter" });
+    fireEvent.click(screen.getByTestId("chart-export-png"));
+    expect(posted).toContainEqual({
+      type: "exportFile",
+      filename: "sales-report.png",
+      mimeType: "image/png",
+      base64: pngBase64,
+    });
+
+    fireEvent.keyDown(exportBtn, { key: "Enter" });
+    fireEvent.click(screen.getByTestId("chart-export-svg"));
+    expect(posted).toContainEqual({
+      type: "exportFile",
+      filename: "sales-report.svg",
+      mimeType: "image/svg+xml",
+      base64: btoa(svgXml),
+    });
+  });
+
+  it("reports status: error and transportError gracefully on invalid base64 or corrupt/truncated Arrow IPC", () => {
+    const validIpc = tableToIPC(tableFromArrays({ n: Int32Array.from([1, 2, 3]) }), "stream");
+    const truncatedBase64 = bytesToBase64(validIpc.slice(0, Math.max(1, Math.floor(validIpc.length / 2))));
+    const garbageBase64 = bytesToBase64(Uint8Array.from([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02]));
+
+    for (const [label, arrowIpc] of [
+      ["invalid base64", "!!!not-base64!!!"],
+      ["corrupt bytes", garbageBase64],
+      ["truncated Arrow IPC", truncatedBase64],
+    ] as const) {
+      const converted = arrowRunResultToCellRunOutput(
+        `err-${label}`,
+        undefined,
+        "from 'orders.csv'\n",
+        {
+          output: "",
+          failed: false,
+          rowLimit: 10_000,
+          durationMs: 5,
+          diagnosticsVersion: 1,
+          diagnostics: [],
+          results: [
+            {
+              statementIndex: 0,
+              sourceCount: 1,
+              columns: [{ name: "n", type: "long" }],
+              arrowIpc,
+              rows: 3,
+              truncated: false,
+              durationMs: 4,
+              diagnostics: [],
+            },
+          ],
+        },
+        10_000,
+      );
+      expect(converted.status, label).toBe("error");
+      expect(converted.ok, label).toBe(false);
+      expect(converted.transportError, label).toMatch(/^Failed to decode Arrow IPC result:/);
+    }
+
+    // End-to-end through the component: renders Failed header and error banner cleanly.
+    const { api } = makeMockVsCodeApi();
+    render(<ResultsWebviewApp vscodeApi={api} />);
+    sendHostMessage({
+      type: "runCompleted",
+      runId: "12",
+      title: "corrupt.ds (whole file)",
+      documentText: "from 'orders.csv'\n",
+      result: {
+        output: "",
+        failed: false,
+        rowLimit: 10_000,
+        durationMs: 5,
+        diagnosticsVersion: 1,
+        diagnostics: [],
+        results: [
+          {
+            statementIndex: 0,
+            sourceCount: 1,
+            columns: [{ name: "n", type: "long" }],
+            arrowIpc: "!!!not-base64!!!",
+            rows: 1,
+            truncated: false,
+            durationMs: 4,
+            diagnostics: [],
+          },
+        ],
+      },
+    });
+    expect(screen.getByTestId("vscode-results-status").textContent).toContain("Failed");
+    expect(screen.getByTestId("cell-run-error").textContent).toContain(
+      "Failed to decode Arrow IPC result:",
+    );
+  });
+
+  it("updates <html data-theme> via MutationObserver when body classes toggle between VS Code themes", async () => {
+    document.body.className = "vscode-dark";
+    const { api } = makeMockVsCodeApi();
+    render(<ResultsWebviewApp vscodeApi={api} />);
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    await act(async () => {
+      document.body.className = "vscode-light";
+      await Promise.resolve();
+    });
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    await act(async () => {
+      document.body.className = "vscode-dark";
+      await Promise.resolve();
+    });
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    await act(async () => {
+      document.body.className = "vscode-high-contrast-light";
+      await Promise.resolve();
+    });
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    await act(async () => {
+      document.body.className = "vscode-high-contrast";
+      await Promise.resolve();
+    });
+    expect(document.documentElement.dataset.theme).toBe("dark");
   });
 });

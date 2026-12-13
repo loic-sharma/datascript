@@ -174,6 +174,11 @@ export function arrowRunResultToCellRunOutput(
     if (res.arrowIpc.length > 0) {
       try {
         store = appendArrowIpcBatch(store, decodeBase64(res.arrowIpc));
+        if (store.totalRows !== res.rows) {
+          throw new Error(
+            `decoded ${store.totalRows} row(s) from Arrow IPC stream, expected ${res.rows}`,
+          );
+        }
       } catch (err) {
         decodeError =
           err instanceof Error

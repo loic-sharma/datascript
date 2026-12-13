@@ -1,6 +1,6 @@
 # M3-14 — VS Code extension security, webview bridge, unit suite, and grammar tests
 
-**Status:** todo
+**Status:** done — hardened `resolveServerPath`/server `cwd` in Restricted Mode, fixed `Runner.statementAt` same-line offsets, `datascript-notebook.tmLanguage.json` 6+-fence closing, and corrupt Arrow IPC decoding, and added VS Code unit, metadata, grammar, webview bridge, and trusted/untrusted E2E tests.
 **Depends on:** M3-06, M3-10
 **Crates:** `editors/vscode`, `web/` (`web/src/vscode/` only)
 **Diagnostic codes:** none.
@@ -15,7 +15,7 @@ and a TextMate 6+-fence closing bug.
 ## Scope
 
 ### Critical security and webview-bridge gaps
-- [ ] **VS Code webview-to-host bridge (`resultsPanel.ts` and `run.ts`).**
+- [x] **VS Code webview-to-host bridge (`resultsPanel.ts` and `run.ts`).**
       Add unit tests (mocked `vscode`) for `ResultsPanelManager` (`editors/vscode/src/resultsPanel.ts`)
       and `Runner` (`editors/vscode/src/run.ts`) covering all untested message types:
       - `exportFile` / `saveExportedFile`: path-traversal sanitization (`../../etc/passwd`,
@@ -32,7 +32,7 @@ and a TextMate 6+-fence closing bug.
       config-to-webview row-limit sync (`datascript.run.panelMaxRows` -> `rowLimitChanged`), or
       full `changeRowLimit` round-trip if a `DataScriptApi` test hook is added (`jumpToSpan` E2E
       is tracked in [M3-12](M3-12-vscode-panel-sort-export.md)).
-- [ ] **Restricted Mode trust elevation (`onDidGrantWorkspaceTrust`) and `resolveServerPath`.**
+- [x] **Restricted Mode trust elevation (`onDidGrantWorkspaceTrust`) and `resolveServerPath`.**
       In `editors/vscode/src/extension.ts`:
       - Verify and harden `resolveServerPath`: cover `~`, `~/...`, `~\...`, bare `'ds'`, and
         relative paths with/without a workspace folder — ensure a relative user-level
@@ -42,7 +42,7 @@ and a TextMate 6+-fence closing bug.
         with `{ syntaxOnly: false }`.
 
 ### High-priority extension and webview frontend gaps
-- [ ] **`Runner` and extension lifecycle edge flows (`editors/vscode/src/run.ts`, `extension.ts`).**
+- [x] **`Runner` and extension lifecycle edge flows (`editors/vscode/src/run.ts`, `extension.ts`).**
       Add unit tests (and targeted `trusted.test.ts` E2E checks where appropriate) for:
       - `outcome: 'refused'` (`showRunRefused` in panel, red `error:` in terminal),
       - cross-document panel run superseding (`activePanelRunId` ensuring stale `runCancelled`
@@ -57,7 +57,7 @@ and a TextMate 6+-fence closing bug.
       - fix `Runner.statementAt` (`editors/vscode/src/run.ts`) to compare character offsets as
         well as line numbers when two query statements share a single line, and add a regression
         test covering a cursor inside the second statement.
-- [ ] **VS Code webview frontend bridge (`web/src/vscode/`).**
+- [x] **VS Code webview frontend bridge (`web/src/vscode/`).**
       Expand `web/src/vscode/__tests__/ResultsWebviewApp.test.tsx` to cover:
       - outbound `postMessage({ type: "changeRowLimit", ... })` when changing row limit,
       - outbound `postMessage({ type: "exportFile", ... })` when triggering PNG/SVG chart export,
@@ -67,14 +67,14 @@ and a TextMate 6+-fence closing bug.
         between `vscode-dark`, `vscode-light`, and `vscode-high-contrast-light`.
 
 ### Medium and low extension and grammar gaps
-- [ ] **Dedicated VS Code unit suite and broader E2E provider smoke coverage.**
+- [x] **Dedicated VS Code unit suite and broader E2E provider smoke coverage.**
       - Add `editors/vscode/test/unit/*.test.ts` wired into `npm run test:unit` (today `test:unit`
         only runs `runTests.test.ts`).
       - Add a `trusted.test.ts` smoke test invoking VS Code's `definition`, `references`,
         `rename`, `codeAction`, `documentSymbol`, `signatureHelp`, and `semanticTokens` providers
         on a `.ds` document, and an `untrusted.test.ts` check verifying syntax-only completion/
         hover/quick-fixes work in Restricted Mode.
-- [ ] **Fix and test TextMate notebook 4+-tilde / 5+-backtick fences.**
+- [x] **Fix and test TextMate notebook 4+-tilde / 5+-backtick fences.**
       In `editors/vscode/syntaxes/datascript-notebook.tmLanguage.json` (`fenced_ds_backtick_5plus`,
       `fenced_ds_tilde_5plus`), restructure the nested rules (both the inner `begin` and `while`
       patterns hardcode `{5,}`, and TextMate cannot backreference a parent rule's `\2` inside a
@@ -82,7 +82,7 @@ and a TextMate 6+-fence closing bug.
       prematurely terminate embedded DataScript scopes while the outer fence remains open. Add
       cases in `editors/vscode/test/grammar/grammar.test.ts` for 4-tilde, 5-backtick/tilde, and
       6-backtick/tilde fences containing a 5-char line.
-- [ ] **Static JSON metadata validation.**
+- [x] **Static JSON metadata validation.**
       Add a Mocha test validating JSON syntax and required fields for
       `editors/vscode/snippets/datascript.code-snippets` and
       `editors/vscode/*language-configuration.json`.
@@ -93,9 +93,9 @@ and a TextMate 6+-fence closing bug.
   `trusted.test.ts` ([M3-12](M3-12-vscode-panel-sort-export.md)).
 
 ## Acceptance criteria
-- [ ] `npm run typecheck`, `npm run test:grammar`, `npm run test:unit`, and `npm run test:e2e`
+- [x] `npm run typecheck`, `npm run test:grammar`, `npm run test:unit`, and `npm run test:e2e`
       pass in `editors/vscode/`.
-- [ ] `npm run test:unit` passes in `web/`.
-- [ ] The 6+-fence TextMate test fails before the grammar fix and passes after.
+- [x] `npm run test:unit` passes in `web/`.
+- [x] The 6+-fence TextMate test fails before the grammar fix and passes after.
 
 ## Follow-ups
