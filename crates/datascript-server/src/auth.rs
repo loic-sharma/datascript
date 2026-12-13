@@ -365,4 +365,17 @@ mod tests {
         assert!(auth.has_valid_cookie(&cookie_headers(auth.cookie_name(), &first)));
         assert!(!auth.has_valid_cookie(&cookie_headers(auth.cookie_name(), &second)));
     }
+
+    #[test]
+    fn constant_time_eq_compares_lengths_and_every_byte_position() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"abcdef0123456789", b"abcdef0123456789"));
+        assert!(!constant_time_eq(b"", b"a"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+        assert!(!constant_time_eq(b"abcd", b"abc"));
+        // Single-bit differences at start, middle, and end.
+        assert!(!constant_time_eq(b"abcdef", b"bbcdef"));
+        assert!(!constant_time_eq(b"abcdef", b"abedef"));
+        assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
+    }
 }

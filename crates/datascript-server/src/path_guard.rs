@@ -2266,4 +2266,310 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn verify_safe_folder_recursive_enforces_max_depth_and_max_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(dir.path()).unwrap());
+
+        // 1. Nesting depth cap (`MAX_FOLDER_WALK_DEPTH` = 64).
+        // Use 1-char folder names so the full path stays well under Windows' 260-char MAX_PATH.
+        let mut deep_exact = root.join("d");
+        for _ in 0..MAX_FOLDER_WALK_DEPTH {
+            deep_exact.push("a");
+        }
+        std::fs::create_dir_all(&deep_exact).unwrap();
+        std::fs::write(deep_exact.join("ok.ds"), "let x = 1;\n").unwrap();
+
+        let exact_resolved = parse_workspace_path(&root, "d", false).unwrap();
+        // Depth 0..=64 (64 nested levels inside `d`) succeeds.
+        verify_safe_folder_tree(&root, &exact_resolved, "delete")
+            .expect("depth == MAX_FOLDER_WALK_DEPTH should succeed");
+
+        // Adding one more level reaches depth 65 > MAX_FOLDER_WALK_DEPTH -> 403 Forbidden.
+        let too_deep = deep_exact.join("a");
+        std::fs::create_dir(&too_deep).unwrap();
+        let depth_err = verify_safe_folder_tree(&root, &exact_resolved, "delete").unwrap_err();
+        match &depth_err {
+            PathError::Forbidden(msg) => {
+                assert!(
+                    msg.contains(&format!("maximum depth ({MAX_FOLDER_WALK_DEPTH})")),
+                    "unexpected depth error: {msg}"
+                );
+            }
+            other => panic!("expected Forbidden for max depth, got {other:?}"),
+        }
+        assert_eq!(depth_err.into_response().status(), StatusCode::FORBIDDEN);
+
+        // 2. Entry count cap (`MAX_FOLDER_WALK_ENTRIES` = 10,000).
+        let counted_dir = root.join("counted");
+        std::fs::create_dir(&counted_dir).unwrap();
+        std::fs::write(counted_dir.join("one.ds"), "let a = 1;\n").unwrap();
+
+        // Visiting the 10,000th entry is allowed.
+        let mut visited_at_cap = MAX_FOLDER_WALK_ENTRIES - 1;
+        let mut steps = Vec::new();
+        verify_safe_folder_recursive(
+            &root,
+            "counted",
+            "counted",
+            &counted_dir,
+            "delete",
+            0,
+            &mut visited_at_cap,
+            &mut steps,
+        )
+        .expect("visited_entries == MAX_FOLDER_WALK_ENTRIES should succeed");
+        assert_eq!(visited_at_cap, MAX_FOLDER_WALK_ENTRIES);
+
+        // Visiting the 10,001st entry fails with 403 Forbidden.
+        let mut visited_over_cap = MAX_FOLDER_WALK_ENTRIES;
+        let mut steps_over = Vec::new();
+        let entries_err = verify_safe_folder_recursive(
+            &root,
+            "counted",
+            "counted",
+            &counted_dir,
+            "delete",
+            0,
+            &mut visited_over_cap,
+            &mut steps_over,
+        )
+        .unwrap_err();
+        match &entries_err {
+            PathError::Forbidden(msg) => {
+                assert!(
+                    msg.contains(&format!("maximum entry count ({MAX_FOLDER_WALK_ENTRIES})")),
+                    "unexpected entry-count error: {msg}"
+                );
+            }
+            other => panic!("expected Forbidden for max entries, got {other:?}"),
+        }
+        assert_eq!(entries_err.into_response().status(), StatusCode::FORBIDDEN);
+    }
+
+    #[cfg(windows)]
+    fn create_ntfs_junction(link: &Path, target: &Path) {
+        let link_str = crate::strip_verbatim(link);
+        let target_str = crate::strip_verbatim(target);
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link_str)
+            .arg(&target_str)
+            .output()
+            .expect("invoke cmd /C mklink /J");
+        assert!(
+            output.status.success(),
+            "mklink /J failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ads_ntfs_junction_and_unsafe_ffi_branches() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        let outside = dir.path().join("outside_target");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let root = crate::strip_verbatim(&std::fs::canonicalize(&workspace).unwrap());
+        std::fs::write(outside.join("secret.ds"), "let secret = 1;\n").unwrap();
+
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir_all(root.join("real_dir")).unwrap();
+        std::fs::write(root.join("data/orders.csv"), "a\n1\n").unwrap();
+        std::fs::write(root.join("real_dir/note.ds"), "let x = 1;\n").unwrap();
+
+        // 1. NTFS Alternate Data Stream (`:`) rejection on path parsers -> Forbidden (403).
+        for bad in [
+            "data/orders.csv:evil.ds",
+            "notes.dsnb:stream",
+            "dir:alt/file.ds",
+        ] {
+            let err = parse_workspace_path(&root, bad, false).unwrap_err();
+            assert!(matches!(err, PathError::Forbidden(_)), "{bad}: {err:?}");
+            assert_eq!(err.into_response().status(), StatusCode::FORBIDDEN);
+
+            let acc_err = parse_accessible_file_path(&root, bad).unwrap_err();
+            assert!(
+                matches!(acc_err, PathError::Forbidden(_)),
+                "accessible {bad}: {acc_err:?}"
+            );
+
+            let cre_err = parse_creatable_file_path(&root, bad).unwrap_err();
+            assert!(
+                matches!(cre_err, PathError::Forbidden(_)),
+                "creatable {bad}: {cre_err:?}"
+            );
+        }
+
+        // 2. NTFS directory junctions (`mklink /J`) set `FILE_ATTRIBUTE_REPARSE_POINT` and are
+        //    detected by `is_symlink_or_reparse` and blocked across path_guard helpers.
+        let outside_junction = root.join("junc_outside");
+        create_ntfs_junction(&outside_junction, &outside);
+        let in_root_junction = root.join("junc_inside");
+        create_ntfs_junction(&in_root_junction, &root.join("real_dir"));
+
+        let real_meta = std::fs::symlink_metadata(root.join("real_dir")).unwrap();
+        assert!(!is_symlink_or_reparse(&real_meta));
+        let junc_meta = std::fs::symlink_metadata(&outside_junction).unwrap();
+        assert!(
+            is_symlink_or_reparse(&junc_meta),
+            "NTFS junction must be detected by is_symlink_or_reparse"
+        );
+        let in_junc_meta = std::fs::symlink_metadata(&in_root_junction).unwrap();
+        assert!(is_symlink_or_reparse(&in_junc_meta));
+
+        for junc_name in ["junc_outside", "junc_inside"] {
+            let resolved_dir = parse_workspace_path(&root, junc_name, true).unwrap();
+            assert!(matches!(
+                verify_existing_dir(&root, &resolved_dir),
+                Err(PathError::Forbidden(_))
+            ));
+
+            let resolved_child =
+                parse_workspace_path(&root, &format!("{junc_name}/secret.ds"), false).unwrap();
+            assert!(matches!(
+                verify_parent_dirs_exist(&root, &resolved_child),
+                Err(PathError::Forbidden(_))
+            ));
+            assert!(matches!(
+                open_existing_file_nofollow(&root, &resolved_child),
+                Err(PathError::Forbidden(_))
+            ));
+            assert!(matches!(
+                resolve_notebook_base_dir(&root, Some(&format!("{junc_name}/nb.dsnb"))),
+                Err(PathError::Forbidden(_))
+            ));
+        }
+
+        // Safe folder verification refuses a folder containing an NTFS junction.
+        std::fs::create_dir_all(root.join("holder")).unwrap();
+        let holder_sub_junc = root.join("holder").join("sub_junc");
+        create_ntfs_junction(&holder_sub_junc, &root.join("real_dir"));
+        let holder = parse_workspace_path(&root, "holder", false).unwrap();
+        assert!(matches!(
+            verify_safe_folder_tree(&root, &holder, "delete"),
+            Err(PathError::Forbidden(_))
+        ));
+
+        // 3. `GetFileInformationByHandle` branches in `read_file_identities_nofollow` /
+        //    `is_case_only_same_entry`:
+        //    - reparse-point junction returns `None` / `false` (never treated as same entry),
+        //    - missing path returns `None`,
+        //    - device handle (`\\.\NUL`) makes `GetFileInformationByHandle` fail (`ok == 0`) -> `None`.
+        assert!(read_file_identities_nofollow(&root.join("real_dir"), &in_root_junction).is_none());
+        assert!(!is_case_only_same_entry(
+            &root.join("real_dir"),
+            &in_root_junction,
+            "real_dir",
+            "junc_inside",
+        ));
+        assert!(
+            read_file_identities_nofollow(&root.join("real_dir"), &root.join("missing.ds"))
+                .is_none()
+        );
+        assert!(
+            read_file_identities_nofollow(Path::new(r"\\.\NUL"), &root.join("real_dir/note.ds"))
+                .is_none()
+        );
+
+        // 4. `MoveFileExW` branches in `rename_no_replace` / `rename_no_replace_raw`:
+        //    - file and folder renames succeed,
+        //    - existing regular destination via `rename_no_replace_raw` hits `ERROR_ALREADY_EXISTS`,
+        //    - case-only rename via `rename_no_replace` returns the case-insensitive conflict message,
+        //    - reparse-point junction destination is refused as `Forbidden`,
+        //    - missing source returns `PathError::Io(NotFound)`.
+        std::fs::write(root.join("mv_src.ds"), "let mv = 1;\n").unwrap();
+        let src_p = parse_workspace_path(&root, "mv_src.ds", false).unwrap();
+        let dst_p = parse_workspace_path(&root, "mv_dst.ds", false).unwrap();
+        rename_no_replace(&src_p, &dst_p, false).unwrap();
+        assert!(!src_p.full_path.exists());
+        assert!(dst_p.full_path.exists());
+
+        std::fs::create_dir(root.join("mv_dir_a")).unwrap();
+        let dir_a = parse_workspace_path(&root, "mv_dir_a", false).unwrap();
+        let dir_b = parse_workspace_path(&root, "mv_dir_b", false).unwrap();
+        rename_no_replace(&dir_a, &dir_b, true).unwrap();
+        assert!(!dir_a.full_path.exists());
+        assert!(dir_b.full_path.is_dir());
+
+        // Existing regular destination via raw `MoveFileExW` -> AlreadyExists.
+        std::fs::write(root.join("mv_other.ds"), "let other = 2;\n").unwrap();
+        let other_p = parse_workspace_path(&root, "mv_other.ds", false).unwrap();
+        let exists_err = rename_no_replace_raw(
+            &dst_p.full_path,
+            &other_p.full_path,
+            false,
+            &dst_p.rel_posix,
+            &other_p.rel_posix,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(exists_err, PathError::AlreadyExists(_)),
+            "{exists_err:?}"
+        );
+
+        // Case-only collision via `rename_no_replace` -> AlreadyExists with case-insensitive message.
+        let dst_upper = parse_workspace_path(&root, "MV_DST.ds", false).unwrap();
+        let case_err = rename_no_replace(&dst_p, &dst_upper, false).unwrap_err();
+        match case_err {
+            PathError::AlreadyExists(msg) => {
+                assert!(msg.contains("intermediate name"), "{msg}");
+            }
+            other => panic!("expected case-only AlreadyExists, got {other:?}"),
+        }
+
+        // Destination is an NTFS junction -> Forbidden (reparse point) via both
+        // `verify_rename_dest_absent` and `map_existing_dest_err`.
+        let junc_p = parse_workspace_path(&root, "junc_inside", false).unwrap();
+        assert!(matches!(
+            verify_rename_dest_absent(&dir_b, &junc_p),
+            Err(PathError::Forbidden(_))
+        ));
+        assert!(matches!(
+            map_existing_dest_err(
+                &dir_b.full_path,
+                &in_root_junction,
+                &dir_b.rel_posix,
+                "junc_inside",
+            ),
+            PathError::Forbidden(_)
+        ));
+        // Raw `MoveFileExW` onto an existing junction must fail (never clobber or replace it).
+        let raw_junc_err = rename_no_replace_raw(
+            &dir_b.full_path,
+            &in_root_junction,
+            true,
+            &dir_b.rel_posix,
+            "junc_inside",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(raw_junc_err, PathError::Forbidden(_) | PathError::Io(_)),
+            "{raw_junc_err:?}"
+        );
+        assert!(dir_b.full_path.is_dir());
+
+        // Missing source via raw `MoveFileExW` -> PathError::Io(NotFound).
+        let missing_err = rename_no_replace_raw(
+            &root.join("no_such_src.ds"),
+            &root.join("no_such_dst.ds"),
+            false,
+            "no_such_src.ds",
+            "no_such_dst.ds",
+        )
+        .unwrap_err();
+        match missing_err {
+            PathError::Io(io_err) => assert_eq!(io_err.kind(), io::ErrorKind::NotFound),
+            other => panic!("expected PathError::Io(NotFound), got {other:?}"),
+        }
+
+        // Clean up junctions before tempdir drop so recursive removal never trips on reparse points.
+        let _ = std::fs::remove_dir(&outside_junction);
+        let _ = std::fs::remove_dir(&in_root_junction);
+        let _ = std::fs::remove_dir(&holder_sub_junc);
+    }
 }

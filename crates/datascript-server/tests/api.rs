@@ -8,13 +8,15 @@ use datascript_datafusion::DataFusionEngine;
 use datascript_diagnostics::JsonReport;
 use datascript_engine::{Session, SystemClock};
 use datascript_server::{
-    BoundServer, CONTENT_SECURITY_POLICY, CheckResponse, DEFAULT_ROW_LIMIT, SchemaColumn,
+    ApiError, BoundServer, CONTENT_SECURITY_POLICY, CheckResponse, DEFAULT_ROW_LIMIT, SchemaColumn,
     SchemaKind, SchemaResponse, ServerConfig, Theme, WorkspaceInfo, WorkspacePrefs,
 };
-use reqwest::header::{COOKIE, LOCATION, ORIGIN, SET_COOKIE, UPGRADE};
+use reqwest::header::{CACHE_CONTROL, COOKIE, LOCATION, ORIGIN, SET_COOKIE, UPGRADE};
 use reqwest::redirect::Policy;
 use reqwest::{Client, StatusCode};
 use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -926,7 +928,7 @@ async fn edge_cases_assets_fallbacks_duplicate_origin_glob_and_prefs_clamping() 
     let (_, reused_sid, _) = parse_set_cookie(&re_signin);
     assert_eq!(reused_sid, sid);
 
-    // GET /api/schema on glob (`size_bytes` omitted) and projection-only Arrow column (`arrowType`).
+    // GET /api/schema on glob (`size_bytes` omitted) and `dynamic` JSON object column.
     let glob_schema: SchemaResponse = raw
         .get(server.url("/api/schema"))
         .header(COOKIE, &cookie)
@@ -1027,6 +1029,413 @@ async fn symlink_escapes_are_rejected_in_check_and_schema() {
         .await
         .unwrap();
     assert_eq!(dangling.status(), StatusCode::FORBIDDEN);
+
+    server.stop().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_ntfs_junction_blocked_in_check_and_schema() {
+    let (tmp, root) = setup_workspace();
+    let outside_dir = tmp.path().join("outside_junc_api");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::write(outside_dir.join("x.csv"), "secret\n42\n").unwrap();
+
+    let junc = root.join("junc_dir");
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junc)
+        .arg(&outside_dir)
+        .output()
+        .expect("invoke cmd /C mklink /J");
+    assert!(
+        output.status.success(),
+        "mklink /J failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut cfg = ServerConfig::new(&root);
+    cfg.config_dir = Some(tmp.path().join("cfg"));
+    let server = TestServer::start(DataFusionEngine::default(), cfg).await;
+
+    let client = jar_client();
+    client.get(&server.launch_url).send().await.unwrap();
+
+    // 1. POST /api/check `path` traversing NTFS junction -> 403 Forbidden.
+    let check_path = client
+        .post(server.url("/api/check"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({
+            "path": "junc_dir/nb.dsnb",
+            "text": "let x = 1;",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(check_path.status(), StatusCode::FORBIDDEN);
+
+    // 2. POST /api/check querying through NTFS junction -> DS3007.
+    let check_query: CheckResponse = client
+        .post(server.url("/api/check"))
+        .header(ORIGIN, server.origin())
+        .json(&json!({ "text": "from 'junc_dir/x.csv' | take 1" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        check_query.cells[0]
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "DS3007"),
+        "{:?}",
+        check_query.cells[0].diagnostics
+    );
+
+    // 3. GET /api/schema through NTFS junction -> 403 + DS3007.
+    let schema_resp = client
+        .get(server.url("/api/schema"))
+        .query(&[("source", "junc_dir/x.csv")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(schema_resp.status(), StatusCode::FORBIDDEN);
+    let report: JsonReport = schema_resp.json().await.unwrap();
+    assert!(report.diagnostics.iter().any(|d| d.code == "DS3007"));
+
+    server.stop().await;
+    let _ = std::fs::remove_dir(&junc);
+}
+
+async fn raw_http_get(port: u16, raw_target: &str, cookie: &str) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let req = format!(
+        "GET {raw_target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .unwrap_or_else(|| panic!("malformed HTTP response for `{raw_target}`: {text:?}"));
+    let status: u16 = head
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (status, head.to_owned(), body.to_owned())
+}
+
+#[tokio::test]
+async fn asset_handler_blocks_encoded_traversal_malformed_escapes_and_serves_index_variants() {
+    let (tmp, root) = setup_workspace();
+    let mut cfg = ServerConfig::new(&root);
+    cfg.config_dir = Some(tmp.path().join("cfg"));
+    let server = TestServer::start(DataFusionEngine::default(), cfg).await;
+
+    let raw = no_redirect_client();
+    let signin = raw.get(&server.launch_url).send().await.unwrap();
+    let (name, sid, _) = parse_set_cookie(&signin);
+    let cookie = format!("{name}={sid}");
+
+    // Switch theme to `light` so we verify theme injection on both `/index.html` and `/INDEX.HTML`.
+    let patch_resp = raw
+        .patch(server.url("/api/prefs"))
+        .header(COOKIE, &cookie)
+        .header(ORIGIN, server.origin())
+        .json(&json!({ "theme": "light" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch_resp.status(), StatusCode::OK);
+
+    // 1. Raw HTTP percent-encoded traversal and malformed `%` escapes -> 404.
+    for bad_target in [
+        "/%2e%2e/Cargo.toml",
+        "/assets/%5cfoo",
+        "/C%3a/win.ini",
+        "/bad%ZZ",
+        "/bad%FF",
+    ] {
+        let (status, head, _body) = raw_http_get(server.port, bad_target, &cookie).await;
+        assert_eq!(
+            status, 404,
+            "expected 404 for `{bad_target}`, got status {status}, headers:\n{head}"
+        );
+    }
+
+    // 2. Authenticated `GET /index.html` and `GET /INDEX.HTML` -> 200 with theme injection + security headers.
+    for index_path in ["/index.html", "/INDEX.HTML"] {
+        let resp = raw
+            .get(server.url(index_path))
+            .header(COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{index_path}");
+        assert_eq!(
+            resp.headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            CONTENT_SECURITY_POLICY,
+            "{index_path}"
+        );
+        assert_eq!(
+            resp.headers()
+                .get("x-content-type-options")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "nosniff",
+            "{index_path}"
+        );
+        assert_eq!(
+            resp.headers()
+                .get("referrer-policy")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "no-referrer",
+            "{index_path}"
+        );
+        assert_eq!(
+            resp.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+            "no-store",
+            "{index_path}"
+        );
+        let html = resp.text().await.unwrap();
+        assert!(
+            html.contains(r#"data-theme="light" data-theme-pref="light""#),
+            "expected injected light theme on {index_path}, got: {html}"
+        );
+    }
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn bound_server_bind_schema_errors_arrow_type_prefs_500_and_security_headers() {
+    let (tmp, root) = setup_workspace();
+
+    // Copy `types.parquet` (contains projection-only `Binary` column `bin`) into the workspace.
+    let types_parquet =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/types.parquet");
+    std::fs::copy(&types_parquet, root.join("data/types.parquet")).unwrap();
+
+    // Write a corrupt CSV file (invalid UTF-8 bytes) so DataFusion schema inference fails (`DS3008`).
+    std::fs::write(root.join("data/corrupt.csv"), b"\xff\xfe\x00\x80\n").unwrap();
+
+    // 1. `BoundServer::bind` error branches: nonexistent root, file-as-root, and port-in-use.
+    let session = Arc::new(Session::new(
+        Arc::new(DataFusionEngine::default()),
+        Arc::new(SystemClock),
+    ));
+    let missing_err = BoundServer::bind(
+        Arc::clone(&session),
+        ServerConfig::new(tmp.path().join("does-not-exist")),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing_err.kind(), std::io::ErrorKind::NotFound);
+
+    let file_root_err = BoundServer::bind(
+        Arc::clone(&session),
+        ServerConfig::new(root.join("data/orders.csv")),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(file_root_err.kind(), std::io::ErrorKind::InvalidInput);
+
+    let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let occupied_port = occupied.local_addr().unwrap().port();
+    let mut occupied_cfg = ServerConfig::new(&root);
+    occupied_cfg.port = occupied_port;
+    let in_use_err = BoundServer::bind(Arc::clone(&session), occupied_cfg)
+        .await
+        .unwrap_err();
+    assert_eq!(in_use_err.kind(), std::io::ErrorKind::AddrInUse);
+    drop(occupied);
+
+    // 2. Pre-write a corrupt `ui-prefs.json` so `PATCH /api/prefs` fails with 500 Internal Server Error.
+    let corrupt_cfg_dir = tmp.path().join("corrupt-cfg");
+    std::fs::create_dir_all(&corrupt_cfg_dir).unwrap();
+    let corrupt_prefs_path = corrupt_cfg_dir.join("ui-prefs.json");
+    let corrupt_bytes = b"{ \"version\": 1, broken";
+    std::fs::write(&corrupt_prefs_path, corrupt_bytes).unwrap();
+
+    let mut cfg = ServerConfig::new(&root);
+    cfg.config_dir = Some(corrupt_cfg_dir);
+    let server = TestServer::start(DataFusionEngine::default(), cfg).await;
+    let raw = no_redirect_client();
+
+    // 3. Security headers on `GET /` 401 (`unauthenticated_page`).
+    let unauth_root = raw.get(server.url("/")).send().await.unwrap();
+    assert_eq!(unauth_root.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        unauth_root.headers().get(CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+    assert_eq!(
+        unauth_root.headers().get("referrer-policy").unwrap(),
+        "no-referrer"
+    );
+    assert_eq!(
+        unauth_root.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+
+    // 4. Security headers on `GET /?token=` (302 sign-in redirect).
+    let signin = raw.get(&server.launch_url).send().await.unwrap();
+    assert_eq!(signin.status(), StatusCode::FOUND);
+    assert_eq!(signin.headers().get(CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        signin.headers().get("referrer-policy").unwrap(),
+        "no-referrer"
+    );
+    assert_eq!(
+        signin.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+    let (name, sid, _) = parse_set_cookie(&signin);
+    let cookie = format!("{name}={sid}");
+
+    // 5. Security headers on `/api/*` 401 and 403.
+    let api_401 = raw.get(server.url("/api/info")).send().await.unwrap();
+    assert_eq!(api_401.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(api_401.headers().get(CACHE_CONTROL).unwrap(), "no-store");
+
+    let api_403 = raw
+        .post(server.url("/api/check"))
+        .header(COOKIE, &cookie)
+        .header(ORIGIN, "http://evil.example")
+        .json(&json!({ "text": "let a = 1;" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(api_403.status(), StatusCode::FORBIDDEN);
+    assert_eq!(api_403.headers().get(CACHE_CONTROL).unwrap(), "no-store");
+
+    // 6. Security headers on authenticated `/api/*` (200 and 404).
+    let api_200 = raw
+        .get(server.url("/api/info"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(api_200.status(), StatusCode::OK);
+    assert_eq!(api_200.headers().get(CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        api_200.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+
+    let api_404 = raw
+        .get(server.url("/api/nope"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(api_404.status(), StatusCode::NOT_FOUND);
+    assert_eq!(api_404.headers().get(CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        api_404.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+
+    // 7. `GET /api/schema` with projection-only Arrow column (`Binary` in `types.parquet`)
+    //    serializes `"arrowType": "Binary"` on wire JSON while mapped columns omit `"arrowType"`.
+    let parquet_resp = raw
+        .get(server.url("/api/schema"))
+        .header(COOKIE, &cookie)
+        .query(&[("source", "data/types.parquet")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(parquet_resp.status(), StatusCode::OK);
+    let raw_schema: serde_json::Value = parquet_resp.json().await.unwrap();
+    let raw_cols = raw_schema["columns"].as_array().unwrap();
+    let raw_id = raw_cols.iter().find(|c| c["name"] == "id").unwrap();
+    assert_eq!(raw_id["type"], "long");
+    assert!(raw_id.get("arrowType").is_none(), "{raw_id}");
+    let raw_bin = raw_cols.iter().find(|c| c["name"] == "bin").unwrap();
+    assert_eq!(raw_bin["type"], "Binary");
+    assert_eq!(raw_bin["arrowType"], "Binary");
+
+    let parsed_schema: SchemaResponse = serde_json::from_value(raw_schema).unwrap();
+    let bin_col = parsed_schema
+        .columns
+        .iter()
+        .find(|c| c.name == "bin")
+        .unwrap();
+    assert_eq!(bin_col.ty, "Binary");
+    assert_eq!(bin_col.arrow_type.as_deref(), Some("Binary"));
+
+    // 8. `GET /api/schema` error branches: missing/empty `?source=` (400), unmatched glob DS3004
+    //    (404), and corrupt CSV (400).
+    for url in [server.url("/api/schema"), server.url("/api/schema?source=")] {
+        let resp = raw.get(&url).header(COOKIE, &cookie).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{url}");
+        let err: ApiError = resp.json().await.unwrap();
+        assert!(err.error.contains("source"), "{}", err.error);
+    }
+
+    let unmatched_glob = raw
+        .get(server.url("/api/schema"))
+        .header(COOKIE, &cookie)
+        .query(&[("source", "data/no_such_*.csv")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unmatched_glob.status(), StatusCode::NOT_FOUND);
+    let glob_report: JsonReport = unmatched_glob.json().await.unwrap();
+    assert!(
+        glob_report.diagnostics.iter().any(|d| d.code == "DS3004"),
+        "{glob_report:?}"
+    );
+
+    let corrupt_csv = raw
+        .get(server.url("/api/schema"))
+        .header(COOKIE, &cookie)
+        .query(&[("source", "data/corrupt.csv")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(corrupt_csv.status(), StatusCode::BAD_REQUEST);
+    let corrupt_report: JsonReport = corrupt_csv.json().await.unwrap();
+    assert!(
+        corrupt_report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "DS3008"),
+        "{corrupt_report:?}"
+    );
+
+    // 9. `PATCH /api/prefs` returns 500 JSON `ApiError` on a corrupt prefs file without overwriting it.
+    let prefs_500 = raw
+        .patch(server.url("/api/prefs"))
+        .header(COOKIE, &cookie)
+        .header(ORIGIN, server.origin())
+        .json(&json!({ "theme": "light" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prefs_500.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let prefs_err: ApiError = prefs_500.json().await.unwrap();
+    assert!(
+        prefs_err.error.contains("failed to save preferences"),
+        "{}",
+        prefs_err.error
+    );
+    assert_eq!(std::fs::read(&corrupt_prefs_path).unwrap(), corrupt_bytes);
 
     server.stop().await;
 }

@@ -1476,6 +1476,168 @@ mod tests {
     }
 
     #[test]
+    fn dscache1_and_dsbatch1_decoders_reject_malformed_and_overflow_inputs() {
+        let base_meta = sample_meta("notebooks/sales.dsnb", &fp("cell-neg"), 0);
+        let chunk = b"ipc-bytes";
+
+        // --- DSCACHE1 negative cases ---
+        // 1. Unsupported `meta.version`.
+        let mut bad_ver_meta = base_meta.clone();
+        bad_ver_meta.version = OUTPUT_CACHE_SCHEMA_VERSION + 1;
+        let bad_ver_frame = encode_cached_cell_frame(&bad_ver_meta, &[chunk]).unwrap();
+        let err = decode_cached_cell_frame(&bad_ver_frame).unwrap_err();
+        assert!(
+            matches!(err, OutputCacheError::Invalid(ref m) if m.contains("schema version")),
+            "{err:?}"
+        );
+
+        // 2. `meta_len` exceeding frame size / u32::MAX overflow.
+        let mut bad_meta_len = Vec::new();
+        bad_meta_len.extend_from_slice(OUTPUT_CACHE_ENTRY_MAGIC);
+        bad_meta_len.extend_from_slice(&u32::MAX.to_be_bytes());
+        bad_meta_len.extend_from_slice(&[0u8; 8]);
+        assert!(matches!(
+            decode_cached_cell_frame(&bad_meta_len),
+            Err(OutputCacheError::Invalid(_))
+        ));
+
+        // 3. Invalid metadata JSON.
+        let bad_json = b"{not-json";
+        let mut bad_json_frame = Vec::new();
+        bad_json_frame.extend_from_slice(OUTPUT_CACHE_ENTRY_MAGIC);
+        bad_json_frame.extend_from_slice(&(bad_json.len() as u32).to_be_bytes());
+        bad_json_frame.extend_from_slice(bad_json);
+        bad_json_frame.extend_from_slice(&0u32.to_be_bytes());
+        assert!(matches!(
+            decode_cached_cell_frame(&bad_json_frame),
+            Err(OutputCacheError::Invalid(_))
+        ));
+
+        // 4. `chunk_count` overflow (`u32::MAX`) and `chunk_count` exceeding remaining bytes / 4.
+        let meta_bytes = serde_json::to_vec(&base_meta).unwrap();
+        for bogus_count in [u32::MAX, 100] {
+            let mut f = Vec::new();
+            f.extend_from_slice(OUTPUT_CACHE_ENTRY_MAGIC);
+            f.extend_from_slice(&(meta_bytes.len() as u32).to_be_bytes());
+            f.extend_from_slice(&meta_bytes);
+            f.extend_from_slice(&bogus_count.to_be_bytes());
+            f.extend_from_slice(&[0u8; 8]);
+            assert!(
+                matches!(
+                    decode_cached_cell_frame(&f),
+                    Err(OutputCacheError::Invalid(ref m)) if m.contains("chunk count")
+                ),
+                "bogus_count={bogus_count}"
+            );
+        }
+
+        // 5. Truncated chunk payload (declared length > remaining bytes) and u32::MAX chunk length.
+        for bogus_chunk_len in [999u32, u32::MAX] {
+            let mut f = Vec::new();
+            f.extend_from_slice(OUTPUT_CACHE_ENTRY_MAGIC);
+            f.extend_from_slice(&(meta_bytes.len() as u32).to_be_bytes());
+            f.extend_from_slice(&meta_bytes);
+            f.extend_from_slice(&1u32.to_be_bytes());
+            f.extend_from_slice(&bogus_chunk_len.to_be_bytes());
+            f.extend_from_slice(b"short");
+            assert!(
+                matches!(
+                    decode_cached_cell_frame(&f),
+                    Err(OutputCacheError::Invalid(_))
+                ),
+                "bogus_chunk_len={bogus_chunk_len}"
+            );
+        }
+
+        // 6. OOB `batch_chunk_start + batch_chunk_count` (and usize::MAX overflow).
+        let mut oob_meta = base_meta.clone();
+        oob_meta.results[0].batch_chunk_start = 0;
+        oob_meta.results[0].batch_chunk_count = 2; // frame only has 1 chunk
+        let oob_bytes = serde_json::to_vec(&oob_meta).unwrap();
+        let mut oob_frame = Vec::new();
+        oob_frame.extend_from_slice(OUTPUT_CACHE_ENTRY_MAGIC);
+        oob_frame.extend_from_slice(&(oob_bytes.len() as u32).to_be_bytes());
+        oob_frame.extend_from_slice(&oob_bytes);
+        oob_frame.extend_from_slice(&1u32.to_be_bytes());
+        oob_frame.extend_from_slice(&(chunk.len() as u32).to_be_bytes());
+        oob_frame.extend_from_slice(chunk);
+        assert!(matches!(
+            decode_cached_cell_frame(&oob_frame),
+            Err(OutputCacheError::Invalid(ref m)) if m.contains("references chunks")
+        ));
+
+        let mut overflow_meta = base_meta.clone();
+        overflow_meta.results[0].batch_chunk_start = usize::MAX;
+        overflow_meta.results[0].batch_chunk_count = 1;
+        let overflow_bytes = serde_json::to_vec(&overflow_meta).unwrap();
+        let mut overflow_frame = Vec::new();
+        overflow_frame.extend_from_slice(OUTPUT_CACHE_ENTRY_MAGIC);
+        overflow_frame.extend_from_slice(&(overflow_bytes.len() as u32).to_be_bytes());
+        overflow_frame.extend_from_slice(&overflow_bytes);
+        overflow_frame.extend_from_slice(&0u32.to_be_bytes());
+        assert!(matches!(
+            decode_cached_cell_frame(&overflow_frame),
+            Err(OutputCacheError::Invalid(ref m)) if m.contains("overflow")
+        ));
+
+        // --- DSBATCH1 negative cases ---
+        let valid_cell = encode_cached_cell_frame(&base_meta, &[chunk]).unwrap();
+        let valid_batch = encode_lookup_batch_frame(&[(0, valid_cell)]).unwrap();
+
+        // 1. Bad magic.
+        let mut bad_batch_magic = valid_batch.clone();
+        bad_batch_magic[0] = b'Z';
+        assert!(matches!(
+            decode_lookup_batch_frame(&bad_batch_magic),
+            Err(OutputCacheError::Invalid(ref m)) if m.contains("magic")
+        ));
+
+        // 2. Truncated header (< 12 bytes) and truncated entry payload.
+        assert!(matches!(
+            decode_lookup_batch_frame(&valid_batch[..8]),
+            Err(OutputCacheError::Invalid(ref m)) if m.contains("truncated")
+        ));
+        assert!(matches!(
+            decode_lookup_batch_frame(&valid_batch[..valid_batch.len() - 1]),
+            Err(OutputCacheError::Invalid(_))
+        ));
+
+        // 3. Entry-count overflow (`u32::MAX` and `count > (len - 12) / 8`).
+        for bogus_entries in [u32::MAX, 10] {
+            let mut f = Vec::new();
+            f.extend_from_slice(OUTPUT_CACHE_BATCH_MAGIC);
+            f.extend_from_slice(&bogus_entries.to_be_bytes());
+            f.extend_from_slice(&[0u8; 8]);
+            assert!(
+                matches!(
+                    decode_lookup_batch_frame(&f),
+                    Err(OutputCacheError::Invalid(ref m)) if m.contains("entry count")
+                ),
+                "bogus_entries={bogus_entries}"
+            );
+        }
+
+        // 4. Entry payload length overflow (`u32::MAX`).
+        let mut bad_entry_len = Vec::new();
+        bad_entry_len.extend_from_slice(OUTPUT_CACHE_BATCH_MAGIC);
+        bad_entry_len.extend_from_slice(&1u32.to_be_bytes());
+        bad_entry_len.extend_from_slice(&0u32.to_be_bytes()); // cell_index
+        bad_entry_len.extend_from_slice(&u32::MAX.to_be_bytes()); // payload_len
+        assert!(matches!(
+            decode_lookup_batch_frame(&bad_entry_len),
+            Err(OutputCacheError::Invalid(_))
+        ));
+
+        // 5. Trailing bytes after valid entries.
+        let mut trailing_batch = valid_batch.clone();
+        trailing_batch.push(0xAA);
+        assert!(matches!(
+            decode_lookup_batch_frame(&trailing_batch),
+            Err(OutputCacheError::Invalid(ref m)) if m.contains("trailing")
+        ));
+    }
+
+    #[test]
     fn lru_eviction_by_byte_budget_and_entry_count() {
         let cache_dir = tempfile::tempdir().unwrap();
         let root = PathBuf::from("/workspace-lru");

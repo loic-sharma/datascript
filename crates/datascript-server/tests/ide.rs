@@ -14,12 +14,14 @@ use datascript_engine::{FixedClock, Session};
 use datascript_lsp::Config as LspConfig;
 use datascript_server::{
     ApiError, BoundServer, CompletionItemKind, CompletionResponse, HoverResponse, IdeRequest,
-    ServerConfig, SignatureHelpResponse,
+    MAX_DOCUMENT_JSON_BODY_BYTES, ServerConfig, SignatureHelpResponse,
 };
-use reqwest::header::ORIGIN;
+use reqwest::header::{ORIGIN, SET_COOKIE};
+use reqwest::redirect::Policy;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, WriteHalf};
+use tokio::net::TcpStream;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -1091,4 +1093,277 @@ fn strip_verbatim_removes_windows_extended_prefixes() {
         strip_verbatim(PathBuf::from("/tmp/workspace")),
         PathBuf::from("/tmp/workspace")
     );
+}
+
+async fn sign_in_cookie_header(launch_url: &str) -> String {
+    let no_redir = Client::builder().redirect(Policy::none()).build().unwrap();
+    let resp = no_redir.get(launch_url).send().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FOUND);
+    resp.headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+async fn send_oversized_json_post(
+    port: u16,
+    route: &str,
+    cookie: &str,
+    origin: &str,
+    content_length: usize,
+) -> (u16, ApiError) {
+    let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let (mut reader, mut writer) = stream.into_split();
+    let head = format!(
+        "POST {route} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {content_length}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nConnection: close\r\n\r\n"
+    );
+    let write_task = tokio::spawn(async move {
+        if writer.write_all(head.as_bytes()).await.is_err() {
+            return writer;
+        }
+        let chunk = vec![b'x'; 64 * 1024];
+        let mut remaining = content_length;
+        while remaining > 0 {
+            let n = remaining.min(chunk.len());
+            if writer.write_all(&chunk[..n]).await.is_err() {
+                break;
+            }
+            remaining -= n;
+        }
+        let _ = writer.flush().await;
+        writer
+    });
+
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        let n = reader
+            .read(&mut buf)
+            .await
+            .unwrap_or_else(|e| panic!("failed reading response headers for {route}: {e}"));
+        assert!(
+            n > 0,
+            "unexpected EOF before response headers for {route}: {:?}",
+            String::from_utf8_lossy(&raw)
+        );
+        raw.extend_from_slice(&buf[..n]);
+    };
+
+    let head_str = std::str::from_utf8(&raw[..header_end]).expect("UTF-8 HTTP response headers");
+    let status: u16 = head_str
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut content_type = "";
+    let mut resp_content_length: Option<usize> = None;
+    for line in head_str.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("content-type") {
+                content_type = v.trim();
+            } else if k.eq_ignore_ascii_case("content-length") {
+                resp_content_length = v.trim().parse().ok();
+            }
+        }
+    }
+    assert!(
+        content_type.starts_with("application/json"),
+        "{route}: expected application/json Content-Type, got `{content_type}`"
+    );
+
+    let body_start = header_end + 4;
+    if let Some(len) = resp_content_length {
+        while raw.len() < body_start + len {
+            let n = reader
+                .read(&mut buf)
+                .await
+                .unwrap_or_else(|e| panic!("failed reading response body for {route}: {e}"));
+            assert!(n > 0, "unexpected EOF reading {len}-byte body for {route}");
+            raw.extend_from_slice(&buf[..n]);
+        }
+    } else {
+        reader.read_to_end(&mut raw).await.unwrap();
+    }
+
+    write_task.abort();
+    let _ = write_task.await;
+
+    let body_end = body_start + resp_content_length.unwrap_or(raw.len() - body_start);
+    let body = std::str::from_utf8(&raw[body_start..body_end]).expect("UTF-8 JSON error body");
+    let err: ApiError = serde_json::from_str(body)
+        .unwrap_or_else(|e| panic!("expected ApiError JSON for {route}, got {body:?}: {e}"));
+    (status, err)
+}
+
+#[tokio::test]
+async fn ide_request_path_validates_sandbox_directories_symlinks_and_body_cap() {
+    let (_tmp, root) = setup_ide_workspace();
+    std::fs::write(root.join("notebooks/real.dsnb"), "```ds\nlet x = 1;\n```\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(
+            root.join("notebooks/real.dsnb"),
+            root.join("notebooks/link_nb.dsnb"),
+        )
+        .unwrap();
+        symlink(root.parent().unwrap(), root.join("escape_dir")).unwrap();
+        symlink(root.join("notebooks"), root.join("in_root_link_dir")).unwrap();
+    }
+
+    let server = TestServer::start(DataFusionEngine::default(), ServerConfig::new(&root)).await;
+    let authed = server.signed_in_client().await;
+    let cookie = sign_in_cookie_header(&server.launch_url).await;
+
+    let path_cases: Vec<(&str, StatusCode)> = vec![
+        ("../../etc/passwd", StatusCode::FORBIDDEN),
+        ("../outside.dsnb", StatusCode::FORBIDDEN),
+        ("/tmp/x.ds", StatusCode::FORBIDDEN),
+        ("notebooks/", StatusCode::BAD_REQUEST),
+        ("notebooks", StatusCode::BAD_REQUEST),
+        #[cfg(unix)]
+        ("notebooks/link_nb.dsnb", StatusCode::FORBIDDEN),
+        #[cfg(unix)]
+        ("escape_dir/nb.dsnb", StatusCode::FORBIDDEN),
+        #[cfg(unix)]
+        ("in_root_link_dir/real.dsnb", StatusCode::FORBIDDEN),
+    ];
+
+    for route in ["/api/complete", "/api/hover", "/api/signature-help"] {
+        for &(bad_path, expected_status) in &path_cases {
+            let resp = authed
+                .post(server.url(route))
+                .header(ORIGIN, server.origin())
+                .json(&IdeRequest {
+                    path: Some(bad_path.to_owned()),
+                    cells: vec![Cell::datascript("from 'orders.csv' | take 1")],
+                    target_cell_index: 0,
+                    offset: 5,
+                })
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                expected_status,
+                "{route} with path `{bad_path}`"
+            );
+            let err: ApiError = resp.json().await.unwrap();
+            assert!(
+                !err.error.is_empty(),
+                "{route} with path `{bad_path}` returned empty ApiError"
+            );
+        }
+
+        // Body exceeding `MAX_DOCUMENT_JSON_BODY_BYTES` -> 413 JSON `ApiError`.
+        let (status, err) = send_oversized_json_post(
+            server.port,
+            route,
+            &cookie,
+            &server.origin(),
+            MAX_DOCUMENT_JSON_BODY_BYTES + 1,
+        )
+        .await;
+        assert_eq!(status, 413, "{route} > MAX_DOCUMENT_JSON_BODY_BYTES");
+        assert!(
+            err.error.contains("limit"),
+            "{route} 413 error message: {}",
+            err.error
+        );
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_ide_rejects_ads_and_ntfs_junction() {
+    let (_tmp, root) = setup_ide_workspace();
+    let outside_dir = root.parent().unwrap().join("outside_junc_target");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::write(outside_dir.join("secret.csv"), "a\n1\n").unwrap();
+
+    let junc_dir = root.join("junc_dir");
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(strip_verbatim(junc_dir.clone()))
+        .arg(strip_verbatim(outside_dir))
+        .output()
+        .expect("invoke cmd /C mklink /J");
+    assert!(
+        output.status.success(),
+        "mklink /J failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let server = TestServer::start(DataFusionEngine::default(), ServerConfig::new(&root)).await;
+    let authed = server.signed_in_client().await;
+
+    // 1. ADS `:` and NTFS junction in `IdeRequest.path` -> 403 JSON ApiError on all IDE routes.
+    for route in ["/api/complete", "/api/hover", "/api/signature-help"] {
+        for bad_path in ["data/orders.csv:evil.ds", "junc_dir/nb.dsnb"] {
+            let resp = authed
+                .post(server.url(route))
+                .header(ORIGIN, server.origin())
+                .json(&IdeRequest {
+                    path: Some(bad_path.to_owned()),
+                    cells: vec![Cell::datascript("from 'orders.csv'")],
+                    target_cell_index: 0,
+                    offset: 5,
+                })
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{route} `{bad_path}`");
+            let err: ApiError = resp.json().await.unwrap();
+            assert!(!err.error.is_empty());
+        }
+    }
+
+    // 2. ADS `:` and NTFS junction typed inside a query completion path -> 200 with empty file items.
+    for (query, offset) in [("from 'dir:stream/'", 17), ("from 'junc_dir/'", 15)] {
+        let resp = server
+            .complete(
+                &authed,
+                &IdeRequest {
+                    path: None,
+                    cells: vec![Cell::datascript(query)],
+                    target_cell_index: 0,
+                    offset,
+                },
+            )
+            .await;
+        assert!(
+            resp.items.is_empty(),
+            "expected empty completions for `{query}`, got {:?}",
+            resp.items
+        );
+    }
+
+    // 3. Root file completion omits NTFS junctions.
+    let root_items = server
+        .complete(
+            &authed,
+            &IdeRequest {
+                path: None,
+                cells: vec![Cell::datascript("from ''")],
+                target_cell_index: 0,
+                offset: 6,
+            },
+        )
+        .await;
+    assert!(!root_items.items.iter().any(|i| i.label == "junc_dir/"));
+
+    let _ = std::fs::remove_dir(&junc_dir);
 }

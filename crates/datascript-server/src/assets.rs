@@ -417,4 +417,29 @@ mod tests {
             r#"<html data-theme="dark" data-theme-pref="system"><body></body></html>"#
         );
     }
+
+    #[test]
+    fn content_type_maps_known_extensions_case_insensitively_with_octet_stream_fallback() {
+        for (path, expected) in [
+            ("index.html", "text/html; charset=utf-8"),
+            ("PAGE.HTM", "text/html; charset=utf-8"),
+            ("assets/app.js", "text/javascript; charset=utf-8"),
+            ("assets/worker.MJS", "text/javascript; charset=utf-8"),
+            ("assets/main.css", "text/css; charset=utf-8"),
+            ("manifest.json", "application/json; charset=utf-8"),
+            ("assets/app.js.map", "application/json; charset=utf-8"),
+            ("logo.svg", "image/svg+xml"),
+            ("icon.PNG", "image/png"),
+            ("favicon.ico", "image/x-icon"),
+            ("engine.wasm", "application/wasm"),
+            ("fonts/inter.woff", "font/woff"),
+            ("fonts/inter.woff2", "font/woff2"),
+            ("fonts/inter.ttf", "font/ttf"),
+            ("robots.txt", "text/plain; charset=utf-8"),
+            ("README", "application/octet-stream"),
+            ("archive.bin", "application/octet-stream"),
+        ] {
+            assert_eq!(content_type(path), expected, "{path}");
+        }
+    }
 }

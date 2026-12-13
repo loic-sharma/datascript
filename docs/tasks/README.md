@@ -208,7 +208,7 @@ Two shared files are touched by many tasks:
 | [M4-35](M4-35-web-file-management-followups.md) | Web UI & server: file management follow-ups | M4-16 | done |
 | [M4-36](M4-36-web-file-tree-keyboard.md) | Web UI: keyboard navigation in the File Explorer | M4-16, M4-05 | done |
 | [M4-37](M4-37-web-multi-window-rename-sync.md) | Web UI & server: multi-window rename tab remapping & file-identity case check | M4-35 | done |
-| [M4-38](M4-38-server-security-dos-and-wire-tests.md) | Local server security, Windows FFI, DoS guards, and wire-contract tests | M4-37 | todo |
+| [M4-38](M4-38-server-security-dos-and-wire-tests.md) | Local server security, Windows FFI, DoS guards, and wire-contract tests | M4-37 | done |
 | [M4-39](M4-39-web-ui-e2e-and-accessibility-tests.md) | Web UI Playwright E2E, accessibility, and CI test gaps | M4-36, M4-37 | todo |
 | [M4-40](M4-40-web-ui-unit-and-component-tests.md) | Web UI Vitest unit and component test gaps | M4-36, M4-37 | todo |
 

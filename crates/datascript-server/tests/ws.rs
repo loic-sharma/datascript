@@ -3162,3 +3162,521 @@ async fn m4_37_patch_file_emits_rename_provenance_for_nested_and_large_folder_re
 
     server.stop().await;
 }
+
+#[tokio::test]
+async fn ws_zero_row_query_validation_malformed_client_id_ping_pong_and_arrow_type() {
+    let (tmp, root) = setup_workspace();
+    // Copy the shared `types.parquet` fixture (which includes a projection-only `Binary` column
+    // `bin`) into the workspace to verify `arrowType: Some("Binary")` on WS `ResultStarted`.
+    let types_parquet =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/types.parquet");
+    std::fs::copy(&types_parquet, root.join("data/types.parquet")).unwrap();
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, client) = server.sign_in().await;
+    let origin = server.origin();
+
+    // Connect with a malformed `?clientId=bad/id` (slash is invalid -> normalized to `None`).
+    let mut ws = server
+        .connect_ws_with_client_id(Some(&cookie), Some(&origin), Some("bad/id"))
+        .await
+        .expect("malformed clientId should still connect as unnamed client");
+
+    // 1. Ping/Pong control frames work and keep the connection healthy.
+    ws.send(WsMsg::Ping(b"ds-ping".to_vec().into()))
+        .await
+        .unwrap();
+    let pong_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let rem = pong_deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!rem.is_zero(), "timed out waiting for WS Pong");
+        match tokio::time::timeout(rem, ws.next())
+            .await
+            .expect("pong timeout")
+            .expect("ws closed")
+            .expect("ws err")
+        {
+            WsMsg::Pong(payload) => {
+                assert_eq!(payload.as_ref(), b"ds-ping");
+                break;
+            }
+            WsMsg::Text(_) => continue, // ignore any stray workspaceChanged
+            other => panic!("unexpected frame while awaiting Pong: {other:?}"),
+        }
+    }
+    // Unsolicited client Pong is silently accepted.
+    ws.send(WsMsg::Pong(b"unsolicited".to_vec().into()))
+        .await
+        .unwrap();
+
+    // 2. Malformed `?clientId=bad/id` normalized to `None`: a server mutation sent with
+    //    `X-DataScript-Client-Id: bad/id` (also normalized to `None`) IS still delivered.
+    let mk = client
+        .post(server.url("/api/dir"))
+        .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, "bad/id")
+        .json(&json!({ "path": "malformed_cid_dir" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mk.status(), StatusCode::CREATED);
+    let ev = recv_workspace_change_matching(&mut ws, Duration::from_secs(3), |ev| {
+        ev.changes.iter().any(|c| c.path == "malformed_cid_dir")
+    })
+    .await
+    .pop()
+    .unwrap();
+    assert_eq!(ev.changes[0].kind, FileChangeKind::Created);
+
+    // 3. 0-row query (`where false`) -> `ResultStarted` with columns, 0 binary batch frames,
+    //    `ResultDone { rows: 0, truncated: false, diagnostics: [] }`, `Done { ok: true }`.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-zero-rows".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv' | where false")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-zero-rows").await;
+    let batch_count = frames
+        .iter()
+        .filter(|f| matches!(f, Frame::Batch { .. }))
+        .count();
+    assert_eq!(
+        batch_count, 0,
+        "0-row query must emit 0 binary batch frames"
+    );
+    let started_cols = frames
+        .iter()
+        .find_map(|f| match f {
+            Frame::Json(WsServerMessage::ResultStarted { columns, .. }) => Some(columns),
+            _ => None,
+        })
+        .expect("ResultStarted");
+    let col_names: Vec<&str> = started_cols.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(col_names, ["order_id", "customer_id", "amount"]);
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::ResultDone {
+            rows: 0,
+            truncated: false,
+            diagnostics,
+            ..
+        }) if diagnostics.is_empty()
+    )));
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        Frame::Json(WsServerMessage::Done {
+            ok: true,
+            result_count: 1,
+            ..
+        })
+    )));
+
+    // 4. Empty and whitespace-only `runId` -> `Error { run_id: None, ... }`.
+    for bad_run_id in ["", "   "] {
+        send_client(
+            &mut ws,
+            &WsClientMessage::Run(WsRunRequest {
+                run_id: bad_run_id.into(),
+                path: None,
+                cells: vec![Cell::datascript("from 'data/orders.csv' | take 1")],
+                target_cell_index: 0,
+                mode: RunMode::Cell,
+                statement_index: None,
+                now_micros: None,
+                row_limit: None,
+            }),
+        )
+        .await;
+        let frames = collect_run(&mut ws, bad_run_id).await;
+        assert!(
+            matches!(
+                &frames[0],
+                Frame::Json(WsServerMessage::Error {
+                    run_id: None,
+                    error,
+                }) if error.contains("runId")
+            ),
+            "expected runId Error for `{bad_run_id}`, got {frames:?}"
+        );
+    }
+
+    // 5. `RunMode::Bindings` with `statementIndex: Some(0)` -> `Error { run_id: Some(...), ... }`.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-bindings-stmt-idx".into(),
+            path: None,
+            cells: vec![Cell::datascript("let x = 1;")],
+            target_cell_index: 0,
+            mode: RunMode::Bindings,
+            statement_index: Some(0),
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let frames = collect_run(&mut ws, "r-bindings-stmt-idx").await;
+    assert!(
+        matches!(
+            &frames[0],
+            Frame::Json(WsServerMessage::Error {
+                run_id: Some(id),
+                error,
+            }) if id == "r-bindings-stmt-idx" && error.contains("statementIndex")
+        ),
+        "expected statementIndex Error, got {frames:?}"
+    );
+
+    // 6. Projection-only Arrow column (`Binary` in `types.parquet`) serializes `"arrowType"` on
+    //    `ResultStarted` while mapped DataScript columns omit `"arrowType"`.
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-arrow-type".into(),
+            path: None,
+            cells: vec![Cell::datascript(
+                "from 'data/types.parquet' | project id, bin | take 1",
+            )],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: None,
+        }),
+    )
+    .await;
+    let mut saw_result_started_json = false;
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("timeout")
+            .expect("ws closed")
+            .expect("ws err");
+        if let WsMsg::Text(text) = msg {
+            let val: serde_json::Value = serde_json::from_str(&text).unwrap();
+            match val["type"].as_str() {
+                Some("resultStarted") if val["runId"] == "r-arrow-type" => {
+                    let cols = val["columns"].as_array().unwrap();
+                    let id_col = cols.iter().find(|c| c["name"] == "id").unwrap();
+                    assert_eq!(id_col["type"], "long");
+                    assert!(id_col.get("arrowType").is_none(), "{id_col}");
+                    let bin_col = cols.iter().find(|c| c["name"] == "bin").unwrap();
+                    assert_eq!(bin_col["type"], "Binary");
+                    assert_eq!(bin_col["arrowType"], "Binary");
+                    saw_result_started_json = true;
+                }
+                Some("done") if val["runId"] == "r-arrow-type" => {
+                    assert_eq!(val["ok"], true);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_result_started_json);
+
+    server.stop().await;
+}
+
+/// Engine that floods a WebSocket's outbound buffer with large batches until `stop` is signalled,
+/// deterministically backpressuring `writer_task` so `workspace_events` lags past capacity 64.
+struct BackpressureFloodEngine {
+    caps: Capabilities,
+    batches_emitted: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl Engine for BackpressureFloodEngine {
+    fn name(&self) -> &str {
+        "backpressure-flood"
+    }
+
+    fn capabilities(&self) -> &Capabilities {
+        &self.caps
+    }
+
+    async fn schema_of(
+        &self,
+        _source: &SourceRef,
+        _ctx: &ExecContext,
+    ) -> Result<SchemaRef, SourceError> {
+        Ok(Arc::new(Schema::new(vec![Field::new(
+            "payload",
+            DataType::Utf8,
+            false,
+        )])))
+    }
+
+    async fn execute(
+        &self,
+        plan: &QueryPlan,
+        _ctx: &ExecContext,
+    ) -> Result<ResultStream, Diagnostic> {
+        let schema = plan.output_schema.clone();
+        // ~256 KiB per single-row batch so TCP send/recv buffers + 64-slot mpsc channel fill fast.
+        let big = "x".repeat(256 * 1024);
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(StringArray::from(vec![big.as_str()]))],
+        )
+        .unwrap();
+        let emitted = Arc::clone(&self.batches_emitted);
+        let stop = Arc::clone(&self.stop);
+        let stream = futures::stream::unfold(
+            (batch, emitted, stop),
+            |(batch, emitted, stop)| async move {
+                if stop.load(Ordering::SeqCst) {
+                    return None;
+                }
+                emitted.fetch_add(1, Ordering::SeqCst);
+                Some((Ok(batch.clone()), (batch, emitted, stop)))
+            },
+        );
+        Ok(ResultStream {
+            schema,
+            batches: Box::pin(stream),
+        })
+    }
+}
+
+#[tokio::test]
+async fn ws_slow_subscriber_lagging_past_workspace_events_capacity_receives_rescan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("workspace");
+    std::fs::create_dir_all(&root).unwrap();
+
+    let batches_emitted = Arc::new(AtomicUsize::new(0));
+    let stop_flood = Arc::new(AtomicBool::new(false));
+    let engine = Arc::new(BackpressureFloodEngine {
+        caps: Capabilities::full(),
+        batches_emitted: Arc::clone(&batches_emitted),
+        stop: Arc::clone(&stop_flood),
+    });
+    let mut cfg = ServerConfig::new(&root);
+    cfg.config_dir = Some(tmp.path().join("cfg"));
+    let server = TestServer::start_with_engine(engine, cfg).await;
+    let (cookie, client) = server.sign_in().await;
+    let origin = server.origin();
+
+    let mut ws = server
+        .connect_ws_with_client_id(Some(&cookie), Some(&origin), Some("slow-client"))
+        .await
+        .expect("connect slow ws");
+
+    // Start flooding `ws` WITHOUT reading from `ws`, until `writer_task` blocks inside
+    // `ws_tx.send().await` (detected when `batches_emitted` stops advancing).
+    send_client(
+        &mut ws,
+        &WsClientMessage::Run(WsRunRequest {
+            run_id: "r-flood".into(),
+            path: None,
+            cells: vec![Cell::datascript("from 'data/orders.csv'")],
+            target_cell_index: 0,
+            mode: RunMode::Cell,
+            statement_index: None,
+            now_micros: None,
+            row_limit: Some(100_000),
+        }),
+    )
+    .await;
+
+    // Wait until the flood has started emitting and then stalled on TCP/mpsc backpressure.
+    let stall_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut last_count = 0usize;
+    let mut stable_ticks = 0usize;
+    loop {
+        assert!(
+            tokio::time::Instant::now() < stall_deadline,
+            "timed out waiting for writer_task backpressure (batches_emitted={last_count})"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let cur = batches_emitted.load(Ordering::SeqCst);
+        if cur > 64 && cur == last_count {
+            stable_ticks += 1;
+            if stable_ticks >= 3 {
+                break;
+            }
+        } else {
+            stable_ticks = 0;
+            last_count = cur;
+        }
+    }
+
+    // While `writer_task` is blocked in `ws_tx.send`, publish > WORKSPACE_EVENTS_CAPACITY (64)
+    // workspace events via another client's `POST /api/dir` requests -> guaranteed `RecvError::Lagged`.
+    for i in 0..75 {
+        let resp = client
+            .post(server.url("/api/dir"))
+            .header(ORIGIN, &origin)
+            .header(CLIENT_ID_HEADER, "other-client")
+            .json(&json!({ "path": format!("lag_dir_{i:03}") }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+    }
+
+    // End the flood and drain `ws` until we observe the lagged `WorkspaceChanged { changes: [], rescan: true }`.
+    stop_flood.store(true, Ordering::SeqCst);
+
+    let mut saw_lag_rescan = false;
+    let drain_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !saw_lag_rescan {
+        let rem = drain_deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !rem.is_zero(),
+            "timed out waiting for lagged WorkspaceChanged {{ changes: [], rescan: true }}"
+        );
+        let msg = tokio::time::timeout(rem, ws.next())
+            .await
+            .expect("drain timeout")
+            .expect("ws closed")
+            .expect("ws err");
+        if let WsMsg::Text(text) = msg
+            && let Ok(WsServerMessage::WorkspaceChanged(ev)) = serde_json::from_str(&text)
+            && ev.rescan
+            && ev.changes.is_empty()
+        {
+            saw_lag_rescan = true;
+        }
+    }
+    assert!(saw_lag_rescan);
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn partial_folder_delete_returns_409_envelope_and_broadcasts_partial_removed_events() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("workspace");
+    std::fs::create_dir_all(root.join("partial_target/sub_a")).unwrap();
+    std::fs::create_dir_all(root.join("partial_target/sub_b")).unwrap();
+    std::fs::write(
+        root.join("partial_target/sub_a/a.dsnb"),
+        "```ds\nlet a = 1;\n```\n",
+    )
+    .unwrap();
+    let blocked_file = root.join("partial_target/sub_b/b.dsnb");
+    std::fs::write(&blocked_file, "```ds\nlet b = 2;\n```\n").unwrap();
+
+    // Prevent unlinking `partial_target/sub_b/b.dsnb` during phase 2 while allowing phase 1
+    // (`verify_safe_folder_tree`) to inspect the folder and allowing `partial_target/sub_a` to
+    // be deleted first:
+    // - Unix: remove write bit on `sub_b` (`0o555`, readable & searchable, not unlinked).
+    // - Windows: hold an open file handle on `sub_b/b.dsnb` without `FILE_SHARE_DELETE`.
+    #[cfg(unix)]
+    let sub_b_dir = root.join("partial_target/sub_b");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&sub_b_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // Skip cleanly if running as root where mode 0o555 still permits unlink.
+        let probe = sub_b_dir.join(".root_probe");
+        if std::fs::write(&probe, b"").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            std::fs::set_permissions(&sub_b_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+    }
+    #[cfg(windows)]
+    let lock_handle = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&blocked_file)
+            .unwrap()
+    };
+
+    let server = TestServer::start(&root, tmp.path().join("cfg")).await;
+    let (cookie, client) = server.sign_in().await;
+    let origin = server.origin();
+
+    let mut ws_other = server
+        .connect_ws_with_client_id(Some(&cookie), Some(&origin), Some("win-other"))
+        .await
+        .expect("connect ws_other");
+
+    let resp = client
+        .delete(server.url("/api/file"))
+        .header(ORIGIN, &origin)
+        .header(CLIENT_ID_HEADER, "win-origin")
+        .query(&[("path", "partial_target")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["partial"], json!(true), "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("partially deleted")),
+        "{body}"
+    );
+    let deleted: Vec<&str> = body["deleted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        deleted,
+        ["partial_target/sub_a/a.dsnb", "partial_target/sub_a"]
+    );
+    let remaining: Vec<&str> = body["remaining"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(remaining.contains(&"partial_target"), "{remaining:?}");
+    assert!(remaining.contains(&"partial_target/sub_b"), "{remaining:?}");
+    assert!(
+        remaining.contains(&"partial_target/sub_b/b.dsnb"),
+        "{remaining:?}"
+    );
+
+    // Other connected window receives `Removed` events for the already-deleted entries.
+    let ev = recv_workspace_change_matching(&mut ws_other, Duration::from_secs(3), |ev| {
+        ev.changes
+            .iter()
+            .any(|c| c.path == "partial_target/sub_a/a.dsnb" && c.kind == FileChangeKind::Removed)
+    })
+    .await
+    .pop()
+    .unwrap();
+    let ws_paths: Vec<(&str, FileChangeKind)> = ev
+        .changes
+        .iter()
+        .map(|c| (c.path.as_str(), c.kind))
+        .collect();
+    assert_eq!(
+        ws_paths,
+        vec![
+            ("partial_target/sub_a", FileChangeKind::Removed),
+            ("partial_target/sub_a/a.dsnb", FileChangeKind::Removed),
+        ]
+    );
+
+    server.stop().await;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&sub_b_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    drop(lock_handle);
+}

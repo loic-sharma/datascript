@@ -1569,4 +1569,158 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn classify_notify_event_maps_all_event_kinds_and_rescan_flag() {
+        use notify::event::{AccessKind, CreateKind, DataChange, Flag, RemoveKind};
+
+        let p1 = PathBuf::from("/w/a.dsnb");
+        let p2 = PathBuf::from("/w/b.dsnb");
+
+        let make_ev = |kind: EventKind, paths: Vec<PathBuf>, rescan: bool| {
+            let mut ev = Event::new(kind);
+            for p in paths {
+                ev = ev.add_path(p);
+            }
+            if rescan {
+                ev = ev.set_flag(Flag::Rescan);
+            }
+            ev
+        };
+
+        type EntryCase<'a> = (&'a str, Event, Vec<(PathBuf, PendingHint)>, bool);
+
+        // Table of event kinds that produce `RawEvent::Entries`.
+        let entry_cases: Vec<EntryCase<'_>> = vec![
+            (
+                "Create(File)",
+                make_ev(EventKind::Create(CreateKind::File), vec![p1.clone()], false),
+                vec![(p1.clone(), PendingHint::Created)],
+                false,
+            ),
+            (
+                "Create(File) with rescan",
+                make_ev(EventKind::Create(CreateKind::File), vec![p1.clone()], true),
+                vec![(p1.clone(), PendingHint::Created)],
+                true,
+            ),
+            (
+                "Remove(File)",
+                make_ev(EventKind::Remove(RemoveKind::File), vec![p1.clone()], false),
+                vec![(p1.clone(), PendingHint::Removed)],
+                false,
+            ),
+            (
+                "Modify(Name(From))",
+                make_ev(
+                    EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+                    vec![p1.clone()],
+                    false,
+                ),
+                vec![(p1.clone(), PendingHint::Removed)],
+                false,
+            ),
+            (
+                "Modify(Name(To))",
+                make_ev(
+                    EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+                    vec![p2.clone()],
+                    false,
+                ),
+                vec![(p2.clone(), PendingHint::Renamed)],
+                false,
+            ),
+            (
+                "Modify(Name(Both))",
+                make_ev(
+                    EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                    vec![p1.clone(), p2.clone()],
+                    false,
+                ),
+                vec![
+                    (p1.clone(), PendingHint::Removed),
+                    (p2.clone(), PendingHint::Renamed),
+                ],
+                false,
+            ),
+            (
+                "Modify(Name(Any))",
+                make_ev(
+                    EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+                    vec![p1.clone()],
+                    false,
+                ),
+                vec![(p1.clone(), PendingHint::Renamed)],
+                false,
+            ),
+            (
+                "Modify(Name(Other))",
+                make_ev(
+                    EventKind::Modify(ModifyKind::Name(RenameMode::Other)),
+                    vec![p1.clone()],
+                    false,
+                ),
+                vec![(p1.clone(), PendingHint::Renamed)],
+                false,
+            ),
+            (
+                "Modify(Data(Content))",
+                make_ev(
+                    EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+                    vec![p1.clone()],
+                    false,
+                ),
+                vec![(p1.clone(), PendingHint::Modified)],
+                false,
+            ),
+            (
+                "Any",
+                make_ev(EventKind::Any, vec![p1.clone()], false),
+                vec![(p1.clone(), PendingHint::Modified)],
+                false,
+            ),
+        ];
+
+        for (label, ev, expected_entries, expected_rescan) in entry_cases {
+            match classify_notify_event(ev) {
+                Some(RawEvent::Entries { entries, rescan }) => {
+                    assert_eq!(entries, expected_entries, "{label}");
+                    assert_eq!(rescan, expected_rescan, "{label}");
+                }
+                other => panic!("{label}: expected RawEvent::Entries, got {other:?}"),
+            }
+        }
+
+        // `Access`, `Other`, and empty-path events return `None` unless `need_rescan()` is set.
+        for (label, kind, paths) in [
+            (
+                "Access",
+                EventKind::Access(AccessKind::Read),
+                vec![p1.clone()],
+            ),
+            ("Other", EventKind::Other, vec![p1.clone()]),
+            (
+                "Create empty paths",
+                EventKind::Create(CreateKind::Any),
+                vec![],
+            ),
+            (
+                "Modify(Name(Both)) empty paths",
+                EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                vec![],
+            ),
+        ] {
+            assert!(
+                classify_notify_event(make_ev(kind, paths.clone(), false)).is_none(),
+                "{label} without rescan should return None"
+            );
+            assert!(
+                matches!(
+                    classify_notify_event(make_ev(kind, paths, true)),
+                    Some(RawEvent::Rescan)
+                ),
+                "{label} with rescan should return Some(RawEvent::Rescan)"
+            );
+        }
+    }
 }

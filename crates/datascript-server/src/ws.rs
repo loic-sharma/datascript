@@ -950,6 +950,40 @@ mod tests {
     }
 
     #[test]
+    fn decode_batch_frame_rejects_short_truncated_invalid_json_and_overflow() {
+        // 1. Shorter than 4-byte header length prefix.
+        for short in [&b""[..], &b"\x00"[..], &b"\x00\x00\x01"[..]] {
+            let err = decode_batch_frame(short).unwrap_err();
+            assert!(err.contains("shorter than 4-byte"), "{err}");
+        }
+
+        // 2. Declared header length exceeds available bytes (truncated header).
+        let mut truncated = Vec::new();
+        truncated.extend_from_slice(&50u32.to_be_bytes());
+        truncated.extend_from_slice(b"{\"type\":\"batch\"");
+        let err = decode_batch_frame(&truncated).unwrap_err();
+        assert!(err.contains("truncated"), "{err}");
+
+        // 3. Invalid JSON inside header slice.
+        let bad_json = b"{not valid json";
+        let mut invalid_json = Vec::new();
+        invalid_json.extend_from_slice(&(bad_json.len() as u32).to_be_bytes());
+        invalid_json.extend_from_slice(bad_json);
+        let err = decode_batch_frame(&invalid_json).unwrap_err();
+        assert!(err.contains("invalid batch header JSON"), "{err}");
+
+        // 4. Length overflow / `u32::MAX` header length.
+        let mut overflow = Vec::new();
+        overflow.extend_from_slice(&u32::MAX.to_be_bytes());
+        overflow.extend_from_slice(b"{}");
+        let err = decode_batch_frame(&overflow).unwrap_err();
+        assert!(
+            err.contains("overflow") || err.contains("truncated"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn workspace_changed_message_serializes_as_tagged_camel_case_json() {
         let msg = WsServerMessage::WorkspaceChanged(WorkspaceChangedEvent {
             changes: vec![
