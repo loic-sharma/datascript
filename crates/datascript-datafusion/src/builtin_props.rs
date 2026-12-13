@@ -9,10 +9,10 @@ use std::sync::Arc;
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, Float64Array, RecordBatch, StringArray};
 use datafusion::arrow::datatypes::{DataType, Float64Type, Int64Type};
 use datafusion::functions::expr_fn::{
-    ceil, character_length, contains, ends_with, exp, floor, ln, log10, lower, starts_with, upper,
+    ceil, character_length, contains, ends_with, exp, floor, lower, upper,
 };
 use datafusion::logical_expr::cast;
-use datafusion::prelude::{Expr, SessionContext, col};
+use datafusion::prelude::{Expr, SessionContext, col, lit};
 use proptest::prelude::*;
 
 /// Runs `exprs` over a one-batch table and returns one array per expression.
@@ -113,10 +113,8 @@ proptest! {
             upper(col("a")),
             cast(character_length(col("a")), DataType::Int64),
             contains(col("a"), col("b")),
-            starts_with(col("a"), col("b")),
             ends_with(col("a"), col("b")),
             contains(lower(col("a")), lower(col("b"))),
-            starts_with(lower(col("a")), lower(col("b"))),
             ends_with(lower(col("a")), lower(col("b"))),
         ]);
         let lowered: Vec<_> = a.iter().map(|s| s.as_deref().map(str::to_lowercase)).collect();
@@ -134,25 +132,47 @@ proptest! {
             }).collect()
         };
         prop_assert_eq!(bools(&out[3]), test(|x, y| x.contains(y), false));
-        prop_assert_eq!(bools(&out[4]), test(|x, y| x.starts_with(y), false));
-        prop_assert_eq!(bools(&out[5]), test(|x, y| x.ends_with(y), false));
-        prop_assert_eq!(bools(&out[6]), test(|x, y| x.contains(y), true));
-        prop_assert_eq!(bools(&out[7]), test(|x, y| x.starts_with(y), true));
-        prop_assert_eq!(bools(&out[8]), test(|x, y| x.ends_with(y), true));
+        prop_assert_eq!(bools(&out[4]), test(|x, y| x.ends_with(y), false));
+        prop_assert_eq!(bools(&out[5]), test(|x, y| x.contains(y), true));
+        prop_assert_eq!(bools(&out[6]), test(|x, y| x.ends_with(y), true));
+    }
+
+    /// Against a literal, DataFusion may rewrite a call while planning (`simplify`): the
+    /// results must still be the kernels'. Needles include `LIKE` and regex metacharacters.
+    #[test]
+    fn string_builtins_against_a_literal_match_std(
+        values in prop::collection::vec(a_string(), 1..40),
+        needle in prop_oneof![
+            a_string().prop_map(|s| s.unwrap_or_default()),
+            "[_%\\\\.*a-cA-C]{0,4}",
+        ],
+    ) {
+        let batch = strings(&values);
+        let out = eval(batch, vec![
+            contains(col("a"), lit(needle.clone())),
+            ends_with(col("a"), lit(needle.clone())),
+            contains(lower(col("a")), lower(lit(needle.clone()))),
+            ends_with(lower(col("a")), lower(lit(needle.clone()))),
+        ]);
+        let test = |f: fn(&str, &str) -> bool, fold: bool| -> Vec<Option<bool>> {
+            values.iter().map(|x| x.as_deref().map(|x| if fold {
+                f(&x.to_lowercase(), &needle.to_lowercase())
+            } else {
+                f(x, &needle)
+            })).collect()
+        };
+        prop_assert_eq!(bools(&out[0]), test(|x, y| x.contains(y), false));
+        prop_assert_eq!(bools(&out[1]), test(|x, y| x.ends_with(y), false));
+        prop_assert_eq!(bools(&out[2]), test(|x, y| x.contains(y), true));
+        prop_assert_eq!(bools(&out[3]), test(|x, y| x.ends_with(y), true));
     }
 
     #[test]
     fn real_builtins_match_std(values in prop::collection::vec(a_real(), 1..40)) {
         let x: ArrayRef = Arc::new(Float64Array::from(values.clone()));
         let batch = RecordBatch::try_from_iter([("x", x)]).unwrap();
-        let out = eval(batch, vec![
-            floor(col("x")),
-            ceil(col("x")),
-            ln(col("x")),
-            log10(col("x")),
-            exp(col("x")),
-        ]);
-        let fns: [fn(f64) -> f64; 5] = [f64::floor, f64::ceil, f64::ln, f64::log10, f64::exp];
+        let out = eval(batch, vec![floor(col("x")), ceil(col("x")), exp(col("x"))]);
+        let fns: [fn(f64) -> f64; 3] = [f64::floor, f64::ceil, f64::exp];
         for (array, f) in out.iter().zip(fns) {
             prop_assert_eq!(array.data_type(), &DataType::Float64);
             let got: Vec<Option<u64>> =

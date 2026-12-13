@@ -18,8 +18,7 @@ use datafusion::datasource::listing::{ListingTable, ListingTableConfig};
 use datafusion::datasource::provider_as_source;
 use datafusion::error::DataFusionError;
 use datafusion::functions::expr_fn::{
-    ceil, character_length, coalesce, contains, ends_with, exp, floor, ln, log10, lower, nullif,
-    starts_with, upper,
+    ceil, character_length, coalesce, contains, ends_with, exp, floor, lower, nullif, upper,
 };
 use datafusion::functions_aggregate::expr_fn as agg;
 use datafusion::logical_expr::{
@@ -114,23 +113,24 @@ pub(crate) const SUPPORTED: &[&str] = &[
 ];
 
 /// The scalar functions of [`SUPPORTED`] that lower to DataFusion built-ins instead of our own
-/// UDFs (D-094): each cannot fail on any value, and its results match LANGUAGE.md exactly. The
-/// string operators `contains`, `startswith` and `endswith` (with `_cs` and `!`), `=~`, `!~`,
-/// `in~` and `!in~` lower to built-ins too. `tests/cases/functions/builtins/` pins their edge
-/// cases, so a DataFusion upgrade that changes one fails there. Every other scalar function is a
-/// UDF; a test checks both directions.
+/// UDFs (D-094): each cannot fail, neither on a value nor while DataFusion plans it, and its
+/// results match LANGUAGE.md exactly, also after DataFusion's plan rewrites (`simplify`,
+/// `preimage`, ordering rules). The string operators `contains` and `endswith` (with `_cs` and
+/// `!`), `=~`, `!~`, `in~` and `!in~` lower to built-ins too. `tests/cases/functions/builtins/`
+/// pins their edge cases, so a DataFusion upgrade that changes one fails there. Every other
+/// scalar function is a UDF; a test checks both directions.
 ///
 /// Not here on purpose: `sqrt` and `pow` (DataFusion fails on `sqrt(-1)` and `0 ^ -1`, we give
-/// `NaN` and `inf`), `replace_string` (an empty lookup), `matches regex`, `trim` and `extract`
-/// (a pattern can fail to compile), `round` (integer rounding is checked), and every
-/// conversion, datetime and arithmetic function (they can fail, D-045).
+/// `NaN` and `inf`); `log` and `log10` (their ordering rules fail while planning a filter over
+/// sorted input); `startswith` (against a literal it becomes `LIKE`, whose regex can fail to build);
+/// `replace_string` (an empty lookup); `matches regex`, `trim` and `extract` (a pattern can fail
+/// to compile); `round` (integer rounding is checked); and every conversion, datetime and
+/// arithmetic function (they can fail, D-045).
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the record of D-094; the lowering test reads it")
 )]
-pub(crate) const BUILTINS: &[&str] = &[
-    "tolower", "toupper", "strlen", "floor", "ceiling", "log", "log10", "exp",
-];
+pub(crate) const BUILTINS: &[&str] = &["tolower", "toupper", "strlen", "floor", "ceiling", "exp"];
 
 /// Lowers one query plan. Scans are resolved before lowering starts (resolving reads files,
 /// lowering does not), and `resolved` holds them in the order [`scans`] lists them.
@@ -1139,11 +1139,14 @@ impl Exprs {
                         contains(l, r)
                     }
                     StringOp::ContainsCs => contains(l, r),
+                    // Ours: DataFusion turns `starts_with` against a literal into `LIKE`,
+                    // whose regex form can fail to build (D-094).
                     StringOp::StartsWith => {
-                        let (l, r) = folded();
-                        starts_with(l, r)
+                        self.kernel("startswith", udf::k_startswith, e, vec![l, r])
                     }
-                    StringOp::StartsWithCs => starts_with(l, r),
+                    StringOp::StartsWithCs => {
+                        self.kernel("startswith_cs", udf::k_startswith_cs, e, vec![l, r])
+                    }
                     StringOp::EndsWith => {
                         let (l, r) = folded();
                         ends_with(l, r)
@@ -1287,8 +1290,10 @@ impl Exprs {
             "floor" => floor(arg(0)),
             "ceiling" => ceil(arg(0)),
             "sqrt" => k("sqrt", udf::k_sqrt, vec![real(0)]),
-            "log" => ln(real(0)),
-            "log10" => log10(real(0)),
+            // Ours: DataFusion's ordering rules for `ln`/`log10` fail while planning a filter
+            // over a sorted input (D-094).
+            "log" => k("log", udf::k_ln, vec![real(0)]),
+            "log10" => k("log10", udf::k_log10, vec![real(0)]),
             "exp" => exp(real(0)),
             "pow" => k("pow", udf::k_pow, vec![real(0), real(1)]),
             other if SUPPORTED.contains(&other) => {
@@ -1403,7 +1408,7 @@ mod tests {
 
     /// Scalar functions that lower to plain DataFusion expressions (`CASE`, `IS NULL`,
     /// `coalesce`), which D-045 already allowed; neither UDFs nor [`BUILTINS`]. `now()` with no
-    /// argument, a literal, is the other exception.
+    /// argument (a literal) is the other exception.
     const NATIVE_EXPRESSIONS: &[&str] = &[
         "iff",
         "case",

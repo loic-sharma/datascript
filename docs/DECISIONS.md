@@ -2265,16 +2265,20 @@ semantics towards SQL, which is mostly what DataFusion already does, and the bac
 reimplemented several things DataFusion provides. *(Maintainer, 2026-12-13.)*
 
 - **Built-in functions where they cannot fail and match.** A catalog function lowers to a
-  DataFusion built-in when the built-in cannot fail on any value and its results are exactly
-  LANGUAGE.md's. Everything that can fail stays a span-carrying UDF (D-045), so its runtime error
-  points at the expression: checked integer and temporal arithmetic, conversions, regexes, and
-  functions whose arguments are only checked when constant. Built-ins now: `tolower`,
-  `toupper`, `strlen` (`character_length`, cast to `long`), `floor`, `ceiling`, `log` (`ln`),
-  `log10`, `exp`, the string operators `contains`, `startswith`, `endswith` (`_cs` and `!`
-  forms; the case-insensitive ones compare `lower()`ed operands, as the kernels did) and the
-  lowercasing in `=~`, `!~`, `in~`, `!in~`. **Not** built-ins, because DataFusion differs:
-  `sqrt` (fails on a negative number; we give `NaN`), `pow` (fails on `0 ^ negative`; we give
-  `inf`), `replace_string` (an empty lookup), `round` (half away from zero; checked on integers),
+  DataFusion built-in when the built-in cannot fail, neither on a value nor while DataFusion
+  plans it, and its results are exactly LANGUAGE.md's, also after DataFusion's plan rewrites
+  (`simplify`, `preimage`, its ordering rules). Everything else stays a span-carrying UDF
+  (D-045), so its runtime error points at the expression: checked integer and temporal
+  arithmetic, conversions, regexes, and functions whose arguments are only checked when
+  constant. Built-ins now: `tolower`, `toupper`, `strlen` (`character_length`, cast to `long`),
+  `floor` (its comparisons become range tests on the argument, which keep IEEE results),
+  `ceiling`, `exp`, the string operators `contains` and `endswith` (`_cs` and `!` forms; the
+  case-insensitive ones compare `lower()`ed operands, as the kernels did) and the lowercasing in
+  `=~`, `!~`, `in~`, `!in~`. **Not** built-ins, because DataFusion differs: `sqrt` (fails on a
+  negative number; we give `NaN`), `pow` (fails on `0 ^ negative`; we give `inf`), `log` and
+  `log10` (the ordering rules of `ln`/`log10` fail while planning a filter over input sorted by
+  them, "Input range of LN contains out-of-domain values"), `startswith` (against a literal it
+  becomes `LIKE`, whose pattern DataFusion compiles to a regex that can fail), `replace_string` (an empty lookup), `round` (half away from zero; checked on integers),
   `strcat` (our value formatting), the datetime functions (Sunday weeks until D-084 lands, and
   `date_trunc` fails outside chrono's range), and `has`, `substring`, `indexof`, `trim`,
   `extract`, `matches regex`.
@@ -2284,7 +2288,9 @@ reimplemented several things DataFusion provides. *(Maintainer, 2026-12-13.)*
   Greek final sigma, `ß`, dotted `İ`, combining marks, emoji, empty and null strings, `NaN`,
   `±inf`, `-0.0`) on values DataFusion cannot fold at plan time, and property tests
   (`builtin_props.rs`) compare each built-in with the Rust standard library behaviour the
-  kernels had, bit for bit for reals. A DataFusion upgrade that changes one fails there.
+  kernels had, bit for bit for reals, against columns and against literals.
+  `plan_rewrites.dstest` pins the plan-time cases: the `log` and `startswith` failures above and
+  `floor`'s range tests. A DataFusion upgrade that changes one fails there.
   Functions added later (M2-50, M2-51, M2-62) follow the same rule and add their cases.
 - **Corrects D-045.** D-045 said the crate builds DataFusion without its string, math, regex and
   datetime function sets. It never did: `datafusion` depends on `datafusion-functions` with its
@@ -2293,7 +2299,11 @@ reimplemented several things DataFusion provides. *(Maintainer, 2026-12-13.)*
 - **Row limits are in the plan.** With `ExecContext::row_limit`, the DataFusion plan ends in
   `LIMIT row_limit + 1`, so a sort keeps only the top rows (TopK) and scans stop early; the
   session's `LimitedBatchStream` still cuts the result and sees the extra row that marks it
-  `truncated` (D-066). Before, the UI's 10,000-row cap sorted the whole input.
+  `truncated` (D-066). Before, the UI's 10,000-row cap sorted the whole input. Two effects
+  callers can see: rows that tie on the sort key may come out in a different order than a full
+  sort gives (D-083 never fixed the order of ties), and a runtime error in a row past the limit
+  no longer stops the query when the plan never computes that row. The limit must never wrap a
+  plan that writes a file (M2-27).
 - **Parquet globs with different schemas are one table** *(amends D-044)*. The scan reads them
   with one `ListingTable` over the merged, widened schema, and DataFusion maps each file's
   columns by name, fills missing ones with nulls and casts the rest. Per-file tables combined
@@ -2303,13 +2313,14 @@ reimplemented several things DataFusion provides. *(Maintainer, 2026-12-13.)*
   M2-63). Per-file schema inference, still needed for `DS3005`, now reads 16 files at a time in
   path order.
 - **One long-lived DataFusion session per engine.** `DataFusionEngine` builds its
-  `SessionContext` once, so DataFusion's Parquet metadata and file statistics caches last
-  across queries; their entries are checked against each file's size and modification time.
-  DataFusion's list-files cache is off: it never expires, and DataFusion falls back to a listing
+  `SessionContext` once, with its session state, function registry and memory pool. Its Parquet
+  footer (metadata) cache is emptied at the start of each call: it checks an entry only against
+  the file's size and modification time, which a quick rewrite can keep, and a fresh session per
+  call never kept it longer either. DataFusion's list-files cache is off: it never expires, and DataFusion falls back to a listing
   when a file it was given is gone, so it could show a deleted file. The engine lists files
   itself. A sandboxed run (D-016) gets a session derived from it with its own object-store
   registry holding that run's `SandboxedObjectStore`, sharing the memory pool, disk manager and
-  caches; concurrent runs with different sandboxes never see each other's store.
+  cache manager; concurrent runs with different sandboxes never see each other's store.
 - **`ds explain --engine`** prints, after the IR, DataFusion's optimized logical and physical
   plans of each query (`Engine::explain`, `Session::explain_engine`). They change between
   DataFusion versions, so golden files never contain them; Rust tests check single facts

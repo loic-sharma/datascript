@@ -81,5 +81,8 @@ clears every cache after a run that writes (until then, see M2-25's known gap). 
       temporary-file-and-rename rule, snappy as the default, and the extension-type metadata (do not
       skip the Arrow schema). The scope's "new streaming Parquet writer in
       `datascript_engine::writers`" is replaced by this.
+      Apply `ExecContext::row_limit`'s `LIMIT row_limit + 1` (`DataFusionEngine::prepare`) only
+      to the query that is read back, never inside a plan that writes the file, or the file loses
+      rows.
 
 ## Follow-ups

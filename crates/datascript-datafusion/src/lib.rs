@@ -298,6 +298,7 @@ impl DataFusionEngine {
         SessionContext,
         Option<Arc<sandbox_store::SandboxedObjectStore>>,
     ) {
+        self.forget_file_metadata();
         let (Storage::Filesystem, Some(root)) = (&self.storage, &ctx.sandbox) else {
             return (self.base.clone(), None);
         };
@@ -322,7 +323,21 @@ impl DataFusionEngine {
 
     #[cfg(target_arch = "wasm32")]
     fn context_with_store(&self, _ctx: &ExecContext) -> (SessionContext, Option<()>) {
+        self.forget_file_metadata();
         (self.base.clone(), None)
+    }
+
+    /// Empties DataFusion's Parquet footer cache, so every call reads files as they are now.
+    /// The cache checks an entry only against the file's size and modification time, which a
+    /// rewrite within the same second (or a copy that keeps them) leaves unchanged; a fresh
+    /// session per call had a fresh cache, and this keeps that. A concurrent call only loses
+    /// its cache hits, as it reads the footers again.
+    fn forget_file_metadata(&self) {
+        self.base
+            .runtime_env()
+            .cache_manager
+            .get_file_metadata_cache()
+            .clear();
     }
 
     /// Reads `source` and remembers what was found unless a concurrent mutation invalidated the
@@ -383,8 +398,7 @@ impl DataFusionEngine {
 /// The list-files cache is off: it keeps directory listings forever, and DataFusion falls back to
 /// a listing when a file it was given has disappeared, so a long-lived session could see a file
 /// that is gone. The engine lists files itself (`sources.rs`), so nothing is lost. The Parquet
-/// metadata and statistics caches stay on; their entries are checked against each file's size
-/// and modification time.
+/// footer (metadata) cache stays on for the length of one call: see `forget_file_metadata`.
 fn runtime(disk: Option<DiskManagerBuilder>) -> Arc<RuntimeEnv> {
     let mut builder = RuntimeEnvBuilder::new()
         .with_cache_manager(CacheManagerConfig::default().with_list_files_cache_limit(0));

@@ -511,6 +511,14 @@ fn real_fn(arrays: &[ArrayRef], f: impl Fn(f64) -> f64) -> Result<ArrayRef> {
     ))
 }
 
+pub(crate) fn k_ln(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
+    real_fn(arrays, f64::ln)
+}
+
+pub(crate) fn k_log10(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
+    real_fn(arrays, f64::log10)
+}
+
 pub(crate) fn k_sqrt(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
     real_fn(arrays, f64::sqrt)
 }
@@ -585,6 +593,14 @@ pub(crate) fn k_has(a: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
 }
 pub(crate) fn k_has_cs(a: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
     string_test(a, false, has_term)
+}
+
+pub(crate) fn k_startswith(a: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
+    string_test(a, true, |x, y| x.starts_with(y))
+}
+
+pub(crate) fn k_startswith_cs(a: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
+    string_test(a, false, |x, y| x.starts_with(y))
 }
 
 /// Compiled regexes for one kernel call; most patterns are constants.

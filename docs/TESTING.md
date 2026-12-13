@@ -27,8 +27,10 @@ are behaviour, and they are reviewed in diffs like any other output.
 `BUILTINS` run DataFusion's code, not ours, so a DataFusion upgrade can change them.
 `tests/cases/functions/builtins/` pins their edge cases on values computed from a column (a
 `case` over `id`), so DataFusion runs them on arrays instead of folding constants, and
-`src/builtin_props.rs` compares them with the Rust standard library on random input. A function
-added to `BUILTINS` adds cases to both.
+`src/builtin_props.rs` compares them with the Rust standard library on random input, against
+columns and literals. DataFusion also rewrites calls while planning (`simplify`, `preimage`,
+ordering rules), so `plan_rewrites.dstest` puts them in filters, comparisons with literals and
+sorted input too. A function added to `BUILTINS` adds cases to all of these.
 
 ## The `.dstest` format
 

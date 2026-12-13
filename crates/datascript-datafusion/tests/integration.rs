@@ -441,6 +441,32 @@ fn a_rewritten_parquet_file_is_read_afresh_by_a_long_lived_engine() {
     assert!(second[0].contains("100"), "{}", second[0]);
 }
 
+/// DataFusion's Parquet footer cache checks entries only against size and modification time.
+/// A rewrite that keeps both must still be read afresh on the next call, as it was when each
+/// call had its own session; `min`/`max` come from the footer's statistics, so a stale footer
+/// would show the old values.
+#[test]
+fn a_parquet_rewrite_keeping_size_and_mtime_is_read_afresh() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("ids.parquet");
+    write_parquet(&dir, "ids.parquet", &[1, 2]);
+    let before = std::fs::metadata(&path).unwrap();
+    let session = session();
+    let query = "from 'ids.parquet' | summarize lo = min(id), hi = max(id)";
+    let first = run_ok(&session, query, &ctx(dir.path()));
+    assert!(first[0].contains("1 |"), "{}", first[0]);
+    write_parquet(&dir, "ids.parquet", &[7, 9]);
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(before.modified().unwrap()).unwrap();
+    drop(file);
+    let after = std::fs::metadata(&path).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    session.invalidate_source(&SourceRef::Path("ids.parquet".into()));
+    let second = run_ok(&session, query, &ctx(dir.path()));
+    assert!(second[0].contains("7 |"), "{}", second[0]);
+}
+
 /// A result that fits the row limit exactly is not truncated: the plan's limit is one past it.
 #[test]
 fn row_limit_equal_to_the_row_count_is_not_truncated() {

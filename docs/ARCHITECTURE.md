@@ -207,13 +207,15 @@ pub struct ResultStream { pub schema: SchemaRef, pub batches: BatchStream }  // 
 - Engine errors are mapped to `Diagnostic`s by the backend. When the backend can trace an error
   back to an IR node, it attaches that node's source span. The IR carries spans for this reason.
   The DataFusion backend lowers scalar functions and checked arithmetic to UDFs that carry their
-  expression's span, so their errors point at that expression (D-045). Functions that cannot fail
-  and whose results match LANGUAGE.md use DataFusion's built-ins instead (`lower.rs::BUILTINS`,
+  expression's span, so their errors point at that expression (D-045). Functions that cannot fail,
+  also while DataFusion plans them, and whose results match LANGUAGE.md use DataFusion's built-ins
+  instead (`lower.rs::BUILTINS`,
   D-094), pinned by `tests/cases/functions/builtins/`.
 - `Engine::explain` returns the engine's own plans of a query, if it has any to show;
   `Session::explain_engine` and `ds explain --engine` print them after the IR (D-094). The
-  DataFusion engine keeps one `SessionContext` for its life, so DataFusion's caches last across
-  queries; a sandboxed run derives a session with its own object store (D-016, D-094).
+  DataFusion engine keeps one `SessionContext` for its life and empties DataFusion's Parquet footer
+  cache at the start of each call; a sandboxed run derives a session with its own object store
+  (D-016, D-094).
 - A `Session` type in this crate wires everything together for frontends: it holds the engine, a
   schema cache, and the clock, and offers `check`, `explain`, and `run` over a `SourceFile`. It does
   not hold one document's text, so the LSP and the web server use one `Session` for many documents

@@ -46,7 +46,9 @@ from orders
       any value and its results match LANGUAGE.md exactly (add it to `lower.rs::BUILTINS`, add edge
       cases to `tests/cases/functions/builtins/` on values DataFusion cannot fold, and a property in
       `builtin_props.rs`); otherwise a span-carrying UDF. Check DataFusion's source for
-      Postgres-style errors first (`sqrt` and `power` fail where we return `NaN`/`inf`).
+      Postgres-style errors first (`sqrt` and `power` fail where we return `NaN`/`inf`), and its
+      plan rewrites (`simplify`, `preimage`, ordering rules: `ln` fails while planning a sorted
+      filter, `starts_with` against a literal becomes `LIKE`); pin those in `plan_rewrites.dstest`.
       DataFusion's timestamp functions already handle time zones through `chrono-tz` (D-087).
 
 ## Follow-ups
