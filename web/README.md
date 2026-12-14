@@ -80,6 +80,7 @@ upgrades pass the server's `Origin` check.
 |---|---|
 | `npm run dev` | Start Vite dev server on `http://127.0.0.1:5173` with `/api` proxy |
 | `npm run build` | Build production bundle into `web/dist/` |
+| `npm run build:vscode` | Build the shared results webview bundle for `editors/vscode/` |
 | `npm run typecheck` | Run strict TypeScript checking across `src/`, `e2e/`, and configs |
 | `npm run test:unit` | Run Vitest unit tests (`ServerRuntime`, `FileSaveQueue`, …) |
 | `npm run test:e2e` | Build `web/`, start real `ds ui` instances, and run Playwright E2E tests (Chromium) |

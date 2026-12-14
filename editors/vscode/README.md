@@ -58,7 +58,9 @@ The results panel reuses `web/src/components/results/`, so install dependencies 
 (cd ../../web && npm ci)
 npm ci
 npm run build          # bundle webview (dist/webview/) and extension (dist/extension.js)
+npm run typecheck      # strict TypeScript check
 npm run test:grammar   # the grammar against the lexer's tokens (no VS Code needed)
+npm run test:unit      # extension unit tests (no VS Code needed)
 npm run test:e2e       # the extension in VS Code, trusted and untrusted (needs target/debug/ds)
 npm run package        # build datascript-<version>.vsix
 ```
