@@ -1034,14 +1034,24 @@ export function ConfirmDeleteDialog({
   const [partialDetails, setPartialDetails] =
     useState<PartialDeleteDetails | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const pendingFocusCancelRef = useRef(false);
+  const [focusCancelSeq, setFocusCancelSeq] = useState(0);
 
   useEffect(() => {
     if (entry) {
       setSubmitting(false);
       setError(null);
       setPartialDetails(null);
+      pendingFocusCancelRef.current = false;
     }
   }, [entry]);
+
+  useEffect(() => {
+    if (pendingFocusCancelRef.current && !submitting && entry) {
+      pendingFocusCancelRef.current = false;
+      cancelRef.current?.focus();
+    }
+  }, [focusCancelSeq, submitting, entry]);
 
   const isDirectory = entry?.kind === "directory";
   const hasUnsavedOpenTabs = affectedTabs.some(
@@ -1052,6 +1062,7 @@ export function ConfirmDeleteDialog({
     if (!entry || submitting) {
       return;
     }
+    pendingFocusCancelRef.current = false;
     setSubmitting(true);
     setError(null);
     setPartialDetails(null);
@@ -1063,7 +1074,8 @@ export function ConfirmDeleteDialog({
       if (isRuntimeError(err) && err.partialDelete) {
         setPartialDetails(err.partialDelete);
       }
-      cancelRef.current?.focus();
+      pendingFocusCancelRef.current = true;
+      setFocusCancelSeq((seq) => seq + 1);
     } finally {
       setSubmitting(false);
     }

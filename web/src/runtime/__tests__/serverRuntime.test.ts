@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   CLIENT_ID_HEADER,
+  MAX_CACHE_ENTRY_BYTES,
   MAX_KEEPALIVE_BODY_BYTES,
   RuntimeError,
   ServerRuntime,
   decodeWsBatchFrame,
   isRuntimeError,
+  sha256Hex,
   type CheckResponse,
   type ExportFailedEvent,
   type FileDocument,
@@ -1822,5 +1824,293 @@ describe("ServerRuntime — WS /api/ws streaming runs & workspace sync (M4-09)",
 
     unsub();
     runtime.dispose();
+  });
+
+  it("decodes Uint8Array (non-zero byteOffset) and Blob binary WS batch frames (M4-40)", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: vi.fn<typeof fetch>(),
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const events: RunEvent[] = [];
+    const handle = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => events.push(ev),
+    );
+    sockets[0]!.open();
+
+    // 1. Uint8Array view with non-zero byteOffset inside a larger padded ArrayBuffer.
+    const frame1 = encodeTestBatchFrame(
+      {
+        type: "batch",
+        runId: handle.runId,
+        statementIndex: 0,
+        batchIndex: 0,
+        rows: 1,
+      },
+      Uint8Array.from([10, 20, 30]),
+    );
+    const padded = new Uint8Array(frame1.byteLength + 16);
+    padded.set(new Uint8Array(frame1), 7);
+    const slicedView = padded.subarray(7, 7 + frame1.byteLength);
+    sockets[0]!.onmessage?.({ data: slicedView });
+
+    expect(events).toHaveLength(1);
+    expect(events[0]!.type === "batch" && Array.from(events[0]!.payload)).toEqual([
+      10, 20, 30,
+    ]);
+
+    // 2. Blob binary frame decoded asynchronously via blob.arrayBuffer().
+    const frame2 = encodeTestBatchFrame(
+      {
+        type: "batch",
+        runId: handle.runId,
+        statementIndex: 0,
+        batchIndex: 1,
+        rows: 2,
+      },
+      Uint8Array.from([40, 50, 60, 70]),
+    );
+    sockets[0]!.onmessage?.({ data: new Blob([frame2]) });
+
+    await vi.waitFor(() => {
+      expect(events).toHaveLength(2);
+    });
+    expect(events[1]!.type === "batch" && Array.from(events[1]!.payload)).toEqual([
+      40, 50, 60, 70,
+    ]);
+
+    runtime.dispose();
+  });
+
+  it("prunes expired pending export listeners after TTL elapses (M4-40)", async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: FakeWebSocket[] = [];
+      let exportSeq = 0;
+      const mockFetch = vi.fn<typeof fetch>(async () => {
+        exportSeq += 1;
+        return jsonResponse({
+          exportId: `exp-${exportSeq}`,
+          url: `/api/export/ticket_${exportSeq}`,
+          filename: `out_${exportSeq}.csv`,
+        });
+      });
+
+      const runtime = new ServerRuntime({
+        baseUrl: "http://127.0.0.1:7777",
+        fetch: mockFetch,
+        triggerDownload: vi.fn(),
+        createWebSocket: (url) => {
+          const ws = new FakeWebSocket(url);
+          sockets.push(ws);
+          return ws;
+        },
+      });
+
+      const unsub = runtime.subscribeWorkspace(() => {});
+      sockets[0]!.open();
+
+      const onFailedExpired = vi.fn();
+      await runtime.exportResult(
+        {
+          cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+          targetCellIndex: 0,
+          statementIndex: 0,
+          format: "csv",
+        },
+        { onFailed: onFailedExpired },
+      );
+
+      // Advance past the 30-minute listener TTL so `exp-1` expires.
+      vi.advanceTimersByTime(30 * 60 * 1_000 + 1);
+
+      sockets[0]!.receiveText({
+        type: "exportFailed",
+        exportId: "exp-1",
+        cellIndex: 0,
+        statementIndex: 0,
+        format: "csv",
+        diagnostic: {
+          code: "DS4002",
+          severity: "error",
+          message: "too late",
+          cellIndex: 0,
+          primary: null,
+          secondary: [],
+          help: [],
+          notes: [],
+        },
+      });
+      expect(onFailedExpired).not.toHaveBeenCalled();
+
+      // A fresh export listener within TTL still receives exportFailed.
+      const onFailedFresh = vi.fn();
+      await runtime.exportResult(
+        {
+          cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+          targetCellIndex: 0,
+          statementIndex: 0,
+          format: "csv",
+        },
+        { onFailed: onFailedFresh },
+      );
+      vi.advanceTimersByTime(5 * 60 * 1_000);
+      sockets[0]!.receiveText({
+        type: "exportFailed",
+        exportId: "exp-2",
+        cellIndex: 0,
+        statementIndex: 0,
+        format: "csv",
+        diagnostic: {
+          code: "DS4002",
+          severity: "error",
+          message: "mid-stream error",
+          cellIndex: 0,
+          primary: null,
+          secondary: [],
+          help: [],
+          notes: [],
+        },
+      });
+      expect(onFailedFresh).toHaveBeenCalledTimes(1);
+
+      unsub();
+      runtime.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("dispose() terminates active runs and rejects subsequent run() and exportResult() calls (M4-40)", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const mockFetch = vi.fn<typeof fetch>();
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: mockFetch,
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const activeEvents: RunEvent[] = [];
+    const activeHandle = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => activeEvents.push(ev),
+    );
+    const cancellingEvents: RunEvent[] = [];
+    const cancellingHandle = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'customers.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => cancellingEvents.push(ev),
+    );
+    sockets[0]!.open();
+    cancellingHandle.cancel();
+
+    // Disposing terminates both active runs and closes the socket.
+    runtime.dispose();
+    expect(sockets[0]!.closed).toBe(true);
+    expect(activeEvents).toEqual([
+      {
+        type: "error",
+        runId: activeHandle.runId,
+        error: "Runtime disposed",
+      },
+    ]);
+    expect(cancellingEvents).toEqual([
+      { type: "cancelled", runId: cancellingHandle.runId },
+    ]);
+
+    // Subsequent run() delivers `{ type: "error", error: "Runtime has been disposed" }` via onEvent.
+    const postDisposeEvents: RunEvent[] = [];
+    const postHandle = runtime.run(
+      {
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        mode: "cell",
+      },
+      (ev) => postDisposeEvents.push(ev),
+    );
+    await Promise.resolve();
+    expect(postDisposeEvents).toEqual([
+      {
+        type: "error",
+        runId: postHandle.runId,
+        error: "Runtime has been disposed",
+      },
+    ]);
+    expect(sockets).toHaveLength(1);
+
+    // Subsequent exportResult() rejects with RuntimeError("disposed", ...).
+    let caught: unknown;
+    try {
+      await runtime.exportResult({
+        cells: [{ kind: "datascript", text: "from 'orders.csv'" }],
+        targetCellIndex: 0,
+        statementIndex: 0,
+        format: "csv",
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(isRuntimeError(caught)).toBe(true);
+    expect((caught as RuntimeError).kind).toBe("disposed");
+    expect((caught as RuntimeError).message).toBe("Runtime has been disposed");
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("skips PUT /api/output-cache when encoded frame exceeds MAX_CACHE_ENTRY_BYTES (>8 MiB) (M4-40)", async () => {
+    const mockFetch = vi.fn<typeof fetch>();
+    const runtime = new ServerRuntime({
+      baseUrl: "http://127.0.0.1:7777",
+      fetch: mockFetch,
+    });
+
+    const oversizedBatch = new Uint8Array(MAX_CACHE_ENTRY_BYTES + 1);
+    await runtime.putCachedOutput({
+      path: "notebooks/big.dsnb",
+      fingerprintHash: sha256Hex("big-cell"),
+      cellIndex: 0,
+      cachedAtMs: Date.now(),
+      mode: "cell",
+      nowMicros: 0,
+      rowLimit: 10_000,
+      durationMs: 10,
+      bindingsCount: 0,
+      diagnostics: [],
+      results: [
+        {
+          statementIndex: 0,
+          sourceCount: 1,
+          columns: [{ name: "x", type: "string" }],
+          rows: 1,
+          truncated: false,
+          durationMs: 10,
+          diagnostics: [],
+          batches: [oversizedBatch],
+        },
+      ],
+    });
+
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });

@@ -193,4 +193,54 @@ describe("renderSanitizedMarkdown", () => {
   it("returns empty string for whitespace-only input", () => {
     expect(renderSanitizedMarkdown("   \n\t  ")).toBe("");
   });
+
+  it("strips target and rel from mailto: and #anchor links while keeping href (M4-40)", () => {
+    const md = [
+      '<a href="mailto:team@example.com" target="_blank" rel="noopener noreferrer">Email us</a>',
+      '<a href="#overview" target="_blank" rel="nofollow">Jump to overview</a>',
+      "[Docs](https://example.com/docs)",
+    ].join("\n\n");
+
+    const html = renderSanitizedMarkdown(md);
+    const container = document.createElement("div");
+    container.innerHTML = html;
+
+    const links = [...container.querySelectorAll("a")];
+    expect(links).toHaveLength(3);
+
+    expect(links[0]!.getAttribute("href")).toBe("mailto:team@example.com");
+    expect(links[0]!.hasAttribute("target")).toBe(false);
+    expect(links[0]!.hasAttribute("rel")).toBe(false);
+
+    expect(links[1]!.getAttribute("href")).toBe("#overview");
+    expect(links[1]!.hasAttribute("target")).toBe(false);
+    expect(links[1]!.hasAttribute("rel")).toBe(false);
+
+    expect(links[2]!.getAttribute("href")).toBe("https://example.com/docs");
+    expect(links[2]!.getAttribute("target")).toBe("_blank");
+    expect(links[2]!.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  it("strips arbitrary non-language-* classes while preserving valid language-* classes (M4-40)", () => {
+    const md = [
+      '<div class="evil-overlay fixed inset-0">Wrapped text</div>',
+      '<code class="evil-badge language-ds-v2 another-bad-class language-sql">x</code>',
+      '<span class="language-invalid!chars foo">plain</span>',
+    ].join("\n\n");
+
+    const html = renderSanitizedMarkdown(md);
+    const container = document.createElement("div");
+    container.innerHTML = html;
+
+    const div = container.querySelector("div");
+    expect(div?.textContent).toBe("Wrapped text");
+    expect(div?.hasAttribute("class")).toBe(false);
+
+    const code = container.querySelector("code");
+    expect(code?.getAttribute("class")).toBe("language-ds-v2 language-sql");
+
+    const span = container.querySelector("span");
+    expect(span?.textContent).toBe("plain");
+    expect(span?.hasAttribute("class")).toBe(false);
+  });
 });

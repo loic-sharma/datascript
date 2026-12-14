@@ -22,6 +22,7 @@ import {
   MAX_COLLAPSED_DYNAMIC_CHARS,
   appendArrowIpcBatch,
   buildSortedRowIndices,
+  compareArrowValues,
   createEmptyArrowStore,
   decimalWordsToBigInt,
   formatArrowScalar,
@@ -401,5 +402,105 @@ describe("arrowFormat — IPC batch store, sorting, and TSV export", () => {
     expect(buildSortedRowIndices(store, 0, "asc")).toEqual([2, 3, 1, 0, 4]);
     // desc -> [10 (row 0), 1.5 (row 1), 0 (row 3), -2.25 (row 2), null (row 4)]
     expect(buildSortedRowIndices(store, 0, "desc")).toEqual([0, 1, 3, 2, 4]);
+  });
+
+  it("formats, sorts, and TSV-escapes NaN, ±Infinity, -0, embedded tabs/newlines, and <script> payloads", () => {
+    // Scalar formatting for IEEE-754 special floats
+    expect(formatArrowScalar(Number.NaN, { name: "x", type: "real" })).toEqual({
+      isNull: false,
+      display: "NaN",
+      fullText: "NaN",
+    });
+    expect(formatArrowScalar(Number.POSITIVE_INFINITY, { name: "x", type: "real" })).toEqual({
+      isNull: false,
+      display: "Infinity",
+      fullText: "Infinity",
+    });
+    expect(formatArrowScalar(Number.NEGATIVE_INFINITY, { name: "x", type: "real" })).toEqual({
+      isNull: false,
+      display: "-Infinity",
+      fullText: "-Infinity",
+    });
+    expect(formatArrowScalar(-0, { name: "x", type: "real" })).toEqual({
+      isNull: false,
+      display: "0",
+      fullText: "0",
+    });
+
+    // compareArrowValues puts NaN after finite/infinite numbers in both directions, and null last.
+    expect(compareArrowValues(Number.NaN, Number.NaN, "asc")).toBe(0);
+    expect(compareArrowValues(Number.NaN, Number.POSITIVE_INFINITY, "asc")).toBe(1);
+    expect(compareArrowValues(Number.NaN, Number.NEGATIVE_INFINITY, "desc")).toBe(1);
+    expect(compareArrowValues(Number.NaN, null, "asc")).toBe(-1);
+    expect(compareArrowValues(null, Number.NaN, "desc")).toBe(1);
+
+    const columns: SchemaColumn[] = [
+      { name: "num", type: "real" },
+      { name: "txt\twith\nbreak", type: "string" },
+    ];
+    const schema = new Schema([
+      new Field("num", new Float64(), true),
+      new Field("txt\twith\nbreak", new Utf8(), true),
+    ]);
+
+    const tbl = new Table(schema, {
+      num: vectorFromArray(
+        [
+          Number.NaN, // row 0
+          Number.POSITIVE_INFINITY, // row 1
+          -0, // row 2
+          null, // row 3
+          Number.NEGATIVE_INFINITY, // row 4
+          2.5, // row 5
+        ],
+        new Float64(),
+      ),
+      "txt\twith\nbreak": vectorFromArray(
+        [
+          "a\tb\nc", // row 0: embedded tab + LF
+          "line1\r\nline2", // row 1: CRLF
+          "<script>alert('xss')</script>", // row 2: raw HTML/script string
+          null, // row 3
+          "plain", // row 4
+          "x\t\ty\nz", // row 5: multiple tabs + LF
+        ],
+        new Utf8(),
+      ),
+    });
+
+    let store = createEmptyArrowStore(columns);
+    store = appendArrowIpcBatch(store, tableToIPC(tbl, "stream"));
+
+    expect(formatStoreCell(store, 0, 0).display).toBe("NaN");
+    expect(formatStoreCell(store, 1, 0).display).toBe("Infinity");
+    expect(formatStoreCell(store, 2, 0).display).toBe("0");
+    expect(formatStoreCell(store, 4, 0).display).toBe("-Infinity");
+    expect(formatStoreCell(store, 2, 1)).toEqual({
+      isNull: false,
+      display: "<script>alert('xss')</script>",
+      fullText: "<script>alert('xss')</script>",
+    });
+
+    // Asc: -Infinity (4), -0 (2), 2.5 (5), +Infinity (1), NaN (0), null (3)
+    expect(buildSortedRowIndices(store, 0, "asc")).toEqual([4, 2, 5, 1, 0, 3]);
+    // Desc: +Infinity (1), 2.5 (5), -0 (2), -Infinity (4), NaN (0), null (3)
+    expect(buildSortedRowIndices(store, 0, "desc")).toEqual([1, 5, 2, 4, 0, 3]);
+
+    // TSV escaping turns embedded \t, \n, and \r\n into spaces in both headers and cell values.
+    expect(formatRowAsTsv(store, 0)).toBe("NaN\ta b c");
+    expect(formatRowAsTsv(store, 1)).toBe("Infinity\tline1 line2");
+    expect(formatRowAsTsv(store, 2)).toBe("0\t<script>alert('xss')</script>");
+    expect(formatRowAsTsv(store, 3)).toBe("\t");
+    expect(formatRowAsTsv(store, 5)).toBe("2.5\tx  y z");
+
+    const tsv = formatTableAsTsv(store, [4, 2, 0]);
+    expect(tsv).toBe(
+      [
+        "num\ttxt with break",
+        "-Infinity\tplain",
+        "0\t<script>alert('xss')</script>",
+        "NaN\ta b c",
+      ].join("\n"),
+    );
   });
 });

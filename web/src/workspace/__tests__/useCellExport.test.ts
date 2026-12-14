@@ -293,3 +293,230 @@ describe("M4-14 run-time export snapshot capture & useCellExport", () => {
     expect(result.current.getExportError("r-10", 0)).toBeNull();
   });
 });
+
+describe("useCellExport defensive edge cases (M4-40)", () => {
+  const baseOutput = {
+    runId: "r-edge",
+    mode: "cell" as const,
+    status: "done" as const,
+    nowMicros: 1_000,
+    rowLimit: 100,
+    durationMs: 10,
+    ok: true,
+    bindingsCount: 0,
+    results: [],
+    diagnostics: [],
+    transportError: null,
+    cellTextSnapshot: "from 'orders.csv'",
+    runFingerprint: "fp",
+    documentSignature: "sig",
+    exportSnapshot: {
+      path: "sales.dsnb",
+      cells: [{ kind: "datascript" as const, text: "from 'orders.csv'" }],
+      targetCellIndex: 0,
+    },
+  };
+
+  it("ignores stale resolutions, rejections, and onFailed callbacks from superseded overlapping attempts", async () => {
+    type PendingCall = {
+      resolve: () => void;
+      reject: (err: unknown) => void;
+      onFailed?: (ev: ExportFailedEvent) => void;
+    };
+    const calls: PendingCall[] = [];
+    const exportResult = vi.fn(
+      (_req: ExportRequest, opts?: ExportResultOptions) =>
+        new Promise<void>((resolve, reject) => {
+          calls.push({ resolve, reject, onFailed: opts?.onFailed });
+        }),
+    );
+
+    const { result } = renderHook(() =>
+      useCellExport({
+        runtime: { exportResult },
+        outputsByTabId: { "tab-1": { "c-1": baseOutput } },
+      }),
+    );
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    act(() => {
+      p1 = result.current.exportStatement(baseOutput, 0, "csv");
+    });
+    expect(result.current.isExporting("r-edge", 0)).toBe(true);
+
+    // Start an overlapping second export for the same (runId, statementIndex).
+    act(() => {
+      p2 = result.current.exportStatement(baseOutput, 0, "ndjson");
+    });
+    expect(calls).toHaveLength(2);
+    expect(result.current.isExporting("r-edge", 0)).toBe(true);
+
+    // Stale attempt 1 rejects and also fires its stale onFailed callback while attempt 2 is active.
+    await act(async () => {
+      calls[0]!.onFailed?.({
+        type: "exportFailed",
+        exportId: "exp-stale",
+        cellIndex: 0,
+        statementIndex: 0,
+        format: "csv",
+        diagnostic: {
+          code: "DS4002",
+          severity: "error",
+          message: "stale failure",
+          cellIndex: 0,
+          primary: null,
+          secondary: [],
+          help: [],
+          notes: [],
+        },
+      });
+      calls[0]!.reject(new RuntimeError("server_error", "stale 500", { status: 500 }));
+      await p1;
+    });
+
+    // Attempt 2 must remain exporting with no stale error.
+    expect(result.current.isExporting("r-edge", 0)).toBe(true);
+    expect(result.current.getExportError("r-edge", 0)).toBeNull();
+
+    // Completing attempt 2 clears exporting and sets attempt 2's feedback.
+    await act(async () => {
+      calls[1]!.resolve();
+      await p2;
+    });
+    expect(result.current.isExporting("r-edge", 0)).toBe(false);
+    expect(result.current.getExportFeedback("r-edge", 0)).toBe("Exporting NDJSON…");
+    expect(result.current.getExportError("r-edge", 0)).toBeNull();
+  });
+
+  it("falls back to plain RuntimeError message on non-diagnostic 429 and 500 failures", async () => {
+    const exportResult = vi
+      .fn<(req: ExportRequest, opts?: ExportResultOptions) => Promise<void>>()
+      .mockRejectedValueOnce(
+        new RuntimeError("bad_request", "Too many concurrent exports", {
+          status: 429,
+        }),
+      )
+      .mockRejectedValueOnce(
+        new RuntimeError("server_error", "Internal server error", {
+          status: 500,
+        }),
+      );
+
+    const { result } = renderHook(() =>
+      useCellExport({
+        runtime: { exportResult },
+        outputsByTabId: { "tab-1": { "c-1": baseOutput } },
+      }),
+    );
+
+    await act(async () => {
+      await result.current.exportStatement(baseOutput, 0, "csv");
+    });
+    expect(result.current.getExportError("r-edge", 0)).toEqual({
+      format: "csv",
+      diagnostics: [],
+      message: "Too many concurrent exports",
+      cellTextSnapshot: "from 'orders.csv'",
+      cellIndex: 0,
+    });
+
+    await act(async () => {
+      await result.current.exportStatement(baseOutput, 0, "parquet");
+    });
+    expect(result.current.getExportError("r-edge", 0)).toEqual({
+      format: "parquet",
+      diagnostics: [],
+      message: "Internal server error",
+      cellTextSnapshot: "from 'orders.csv'",
+      cellIndex: 0,
+    });
+  });
+
+  it("no-ops cleanly when exportSnapshot is missing", async () => {
+    const exportResult = vi.fn(async () => {});
+    const { exportSnapshot: _omitted, ...outputWithoutSnapshot } = baseOutput;
+
+    expect(buildExportRequest(outputWithoutSnapshot, 0, "csv")).toBeNull();
+
+    const { result } = renderHook(() =>
+      useCellExport({
+        runtime: { exportResult },
+        outputsByTabId: { "tab-1": { "c-1": outputWithoutSnapshot } },
+      }),
+    );
+
+    await act(async () => {
+      await result.current.exportStatement(outputWithoutSnapshot, 0, "csv");
+    });
+    expect(exportResult).not.toHaveBeenCalled();
+    expect(result.current.isExporting("r-edge", 0)).toBe(false);
+    expect(result.current.getExportError("r-edge", 0)).toBeNull();
+    expect(result.current.getExportFeedback("r-edge", 0)).toBeNull();
+  });
+
+  it("clears pending feedback timers and ignores late callbacks after unmount", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolvePending!: () => void;
+      let capturedOnFailed: ((ev: ExportFailedEvent) => void) | undefined;
+      const exportResult = vi
+        .fn<(req: ExportRequest, opts?: ExportResultOptions) => Promise<void>>()
+        .mockResolvedValueOnce(undefined)
+        .mockImplementationOnce(
+          (_req, opts) =>
+            new Promise<void>((resolve) => {
+              capturedOnFailed = opts?.onFailed;
+              resolvePending = resolve;
+            }),
+        );
+
+      const { result, unmount } = renderHook(() =>
+        useCellExport({
+          runtime: { exportResult },
+          outputsByTabId: { "tab-1": { "c-1": baseOutput } },
+        }),
+      );
+
+      // 1. Trigger a completed export on statement 0 so a 2s feedback timer is armed.
+      await act(async () => {
+        await result.current.exportStatement(baseOutput, 0, "csv");
+      });
+      expect(result.current.getExportFeedback("r-edge", 0)).toBe("Exporting CSV…");
+      expect(vi.getTimerCount()).toBe(1);
+
+      // 2. Start an in-flight export on statement 1, then unmount before it settles.
+      let pendingPromise!: Promise<void>;
+      act(() => {
+        pendingPromise = result.current.exportStatement(baseOutput, 1, "ndjson");
+      });
+
+      unmount();
+      // Unmount cleared the armed feedback timer.
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Late mid-stream failure and promise settlement after unmount must not throw.
+      capturedOnFailed?.({
+        type: "exportFailed",
+        exportId: "exp-after-unmount",
+        cellIndex: 0,
+        statementIndex: 1,
+        format: "ndjson",
+        diagnostic: {
+          code: "DS4002",
+          severity: "error",
+          message: "late",
+          cellIndex: 0,
+          primary: null,
+          secondary: [],
+          help: [],
+          notes: [],
+        },
+      });
+      resolvePending();
+      await pendingPromise;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
