@@ -24,8 +24,8 @@ Read [README.md](README.md) for the vision. This file explains how to work in th
   ([DIAGNOSTICS.md](docs/DIAGNOSTICS.md)).
 - **Respect the layering** in [ARCHITECTURE.md](docs/ARCHITECTURE.md): `datascript-diagnostics`,
   `datascript-syntax`, and `datascript-compiler` stay pure (no I/O, async, or DataFusion);
-  `datascript-engine` stays backend-agnostic; all four plus `datascript-datafusion` (`--features wasm`)
-  must build for `wasm32-unknown-unknown`.
+  `datascript-engine` stays backend-agnostic; all four plus `datascript-datafusion`
+  (`--no-default-features --features wasm`) must build for `wasm32-unknown-unknown`.
 - **Web, server, and desktop guardrails:** any `web/`, `datascript-server`, or M8 change must follow
   the boundary rules in [docs/tasks/README.md](docs/tasks/README.md#web-server-and-desktop-guardrails).
 - **The spec is the contract.** If an implementation must differ from [LANGUAGE.md](docs/LANGUAGE.md),
@@ -45,12 +45,15 @@ Run the CI checks for every area you touched ([.github/workflows/ci.yml](.github
 - **`wasm32-unknown-unknown`:**
   `cargo check --target wasm32-unknown-unknown -p datascript-diagnostics -p datascript-syntax -p datascript-compiler -p datascript-engine`
   and `cargo check -p datascript-datafusion --no-default-features --features wasm --target wasm32-unknown-unknown`
-  (plus `wasm-pack test --headless --chrome` on `crates/datascript-wasm-compiler` and
-  `crates/datascript-wasm-engine` if touching WASM crates).
-- **`web/`** ([web/README.md](web/README.md)): `npm run typecheck`, `npm run test:unit`,
-  `npm run test:e2e` (plus `npm run build:vscode` if touching shared results components).
-- **`editors/vscode/`** ([editors/vscode/README.md](editors/vscode/README.md)): `npm run typecheck`,
-  `npm run test:grammar`, `npm run test:unit`, `npm run test:e2e`.
+  (on macOS set `CC_wasm32_unknown_unknown`/`AR_wasm32_unknown_unknown` per `ci.yml`; if touching
+  WASM crates, also run `wasm-pack test --headless --chrome` on `crates/datascript-wasm-{compiler,engine}`
+  and check the `wasm-release` size/smoke gates in `ci.yml`).
+- **`web/`** ([web/README.md](web/README.md)): rebuild `ds` (`cargo build -p datascript-cli`) if
+  Rust changed, then run `npm run typecheck`, `npm run build:vscode`, `npm run test:unit`,
+  `npm run test:e2e`, and `DS_SKIP_WEB_BUILD=1 npm run test:e2e:firefox`.
+- **`editors/vscode/`** ([editors/vscode/README.md](editors/vscode/README.md)): rebuild `ds` if
+  Rust changed, then run `npm run typecheck`, `npm run test:grammar`, `npm run test:unit`,
+  `npm run test:e2e`, and `npm run package`.
 
 Then wrap up the task record:
 

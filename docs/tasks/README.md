@@ -254,7 +254,7 @@ Two shared files are touched by many tasks:
 | [M8-16](M8-16-desktop-menus.md) | Desktop: native menus and shortcuts | M8-06, M8-14, M4-05 | todo |
 | [M8-17](M8-17-desktop-auto-update.md) | Desktop: auto-update | M8-10, M8-14, M8-16, M6-02 | todo |
 
-### Web, server, and desktop guardrails
+## Web, server, and desktop guardrails
 
 Every M8 task, and any `web/` or `datascript-server` task, follows these guardrails (keeping a later
 switch to IPC cheap):
@@ -286,7 +286,7 @@ switch to IPC cheap):
   `M2-36`, `M2-49`, `M2-52`, `M2-53`, and through `M2-06` also `M2-50`/`M2-51`) wait for `M2-54`.
 - **Parser & `Type` overlaps:**
   - `M2-01`, `M2-02`, `M2-04`–`M2-07`, `M2-09`, `M2-25`, `M2-36`, `M2-44`, `M2-47`–`M2-49`,
-    `M2-52`–`M2-54` all edit `datascript-syntax` — run them one at a time.
+    `M2-52`–`M2-54`, `M2-61` all edit `datascript-syntax` — run them one at a time.
   - `M2-09` builds the shared `name: type` parser list; `M2-05` and `M2-52` wait for it and reuse it.
   - `M2-59` touches every user of `Type`, and `M2-60` and `M2-63` change how files are read and
     re-bless many golden files: run one at a time and not alongside `M2-42`, `M2-43`, or `M2-54`.
@@ -300,8 +300,9 @@ switch to IPC cheap):
 - **M2 safe parallel pairs:**
   - `M2-35` (catalog + DataFusion UDFs) and `M2-36` (parser, binder, plan, lowering) can run in
     parallel once `M2-54` and `M2-63` land.
-  - `M2-50`, `M2-51`, `M2-61`, and `M2-62` can run in parallel (each edits `builtins.rs` and
-    `catalog.rs`; whichever lands second rebases).
+  - `M2-50` and `M2-51` can run in parallel once `M2-06` lands; after `M2-51` lands, `M2-61` and
+    `M2-62` can run in parallel with each other (and with `M2-50`) — each edits `builtins.rs` and
+    `catalog.rs`, so whichever lands second rebases.
   - `M2-49` edits the lexer/parser (not the catalog) and waits only on `M2-54`.
 - **M7 embedding:** `M7-03` and `M7-04` both wait for `M7-05` (in-memory host tables); once `M7-04`
   is unblocked, `M7-03` and `M7-04` can run in parallel.
