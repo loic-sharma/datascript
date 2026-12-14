@@ -1,12 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
+import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import {
   attachCspMonitor,
   expect,
+  flushWatcherRoundTrip,
   signIn,
   startDsUi,
   test,
+  waitForAnimationsToSettle,
 } from "./harness.ts";
 
 const EDITOR_MOD_KEY = process.platform === "darwin" ? "Meta" : "Control";
@@ -224,10 +227,13 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
   });
 
   test("virtualized scrolling (500 rows), NULL badge, inspector trigger, click-to-copy, fullscreen expand, and multi-statement sub-tabs with per-result sourceCount", async ({
+    browserName,
     context,
     page,
   }) => {
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    if (browserName === "chromium") {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    }
     const notebook = [
       "```ds",
       "from 'large.csv' | sort by id asc",
@@ -323,7 +329,11 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
       await expect(largeCell.getByTestId("grid-copy-feedback")).toContainText(
         "Copied cell",
       );
-      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("1");
+      if (browserName === "chromium") {
+        expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+          "1",
+        );
+      }
 
       await largeCell
         .locator('[data-testid="grid-row"][data-row-index="0"]')
@@ -332,9 +342,11 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
       await expect(largeCell.getByTestId("grid-copy-feedback")).toContainText(
         "Copied row 1",
       );
-      expect(
-        await page.evaluate(() => navigator.clipboard.readText()),
-      ).toContain("1\t");
+      if (browserName === "chromium") {
+        expect(
+          await page.evaluate(() => navigator.clipboard.readText()),
+        ).toContain("1\t");
+      }
 
       // Fullscreen expand & Escape to close.
       await largeCell.getByTestId("grid-expand-fullscreen").click();
@@ -643,8 +655,8 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
         .filter({ hasText: "autosave.dsnb" });
       await expect(autoTab).toHaveAttribute("data-save-status", "saved");
 
-      // Wait comfortably past watcher debounce (~300ms) and assert no banner appears.
-      await page.waitForTimeout(800);
+      // Flush one full watcher cycle and assert no self-echo conflict banner appears.
+      await flushWatcherRoundTrip(page, instance.workspaceDir, "own_save");
       await expect(page.getByTestId("conflict-banner")).toHaveCount(0);
       await expect(autoTab).toHaveAttribute("data-save-status", "saved");
 
@@ -918,6 +930,299 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
       await instance.stop();
     }
   });
+
+  test("real ds ui cancellation over WS via Stop button, Cmd/Ctrl+., and mid-Run all batch leaves subsequent cells unexecuted", async ({
+    page,
+  }) => {
+    // Build a small hash-join build side (`side.csv`, 1,000 rows) joined against a glob of 250
+    // small probe files (`chunks/c_000.csv`..`chunks/c_249.csv`, 200 rows each = 50M joined rows).
+    // Each probe file opens via async I/O in DataFusion's FileStream, so the server's Tokio task
+    // yields on every file boundary and cancels promptly (<50ms) when WS `cancel` arrives, while
+    // `where lv + rv == -1` prevents `row_limit` from short-circuiting early.
+    const sideLines = ["k,lv"];
+    for (let i = 1; i <= 1000; i += 1) {
+      sideLines.push(`1,${i}`);
+    }
+    const chunkLines = ["k,rv"];
+    for (let i = 1; i <= 200; i += 1) {
+      chunkLines.push(`1,${i}`);
+    }
+    const chunkCsv = `${chunkLines.join("\n")}\n`;
+    const files: Record<string, string> = {
+      "orders.csv": SAMPLE_ORDERS_CSV,
+      "side.csv": `${sideLines.join("\n")}\n`,
+    };
+    for (let f = 0; f < 250; f += 1) {
+      files[`chunks/c_${String(f).padStart(3, "0")}.csv`] = chunkCsv;
+    }
+
+    const slowQuery = [
+      "from 'side.csv'",
+      "| join kind = inner 'chunks/*.csv' on k",
+      "| where lv + rv == -1",
+    ].join("\n");
+    const notebook = [
+      "```ds",
+      "from 'orders.csv' | take 1",
+      "```",
+      "",
+      "```ds",
+      slowQuery,
+      "```",
+      "",
+      "```ds",
+      "from 'orders.csv' | take 3",
+      "```",
+      "",
+    ].join("\n");
+    files["cancel.dsnb"] = notebook;
+
+    const instance = await startDsUi({
+      rootName: "real-cancel-demo",
+      files,
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+      const modKey = await getBrowserModKey(page);
+
+      await page.getByTestId("tree-row-cancel.dsnb").click();
+      const cells = page.getByTestId("notebook-cell");
+      await expect(cells).toHaveCount(3);
+      const fastCell1 = cells.nth(0);
+      const slowCell = cells.nth(1);
+      const fastCell3 = cells.nth(2);
+
+      // 1. Real WS cancel via the Stop button.
+      const slowRunBtn = slowCell.getByTestId("cell-run-button");
+      await slowRunBtn.click();
+      await expect(slowRunBtn).toHaveAttribute("data-running", "true");
+      await expect(slowCell.getByTestId("cell-running-badge")).toBeVisible();
+
+      await slowRunBtn.click();
+      await expect(slowRunBtn).not.toHaveAttribute("data-running", "true");
+      await expect(slowCell.getByTestId("cell-status-line")).toHaveText(
+        "Cancelled",
+      );
+
+      // 2. Real WS cancel via global Cmd/Ctrl+. keyboard shortcut.
+      await slowRunBtn.click();
+      await expect(slowRunBtn).toHaveAttribute("data-running", "true");
+      await expect(slowCell.getByTestId("cell-running-badge")).toBeVisible();
+
+      await page.keyboard.press(`${modKey}+.`);
+      await expect(slowRunBtn).not.toHaveAttribute("data-running", "true");
+      await expect(slowCell.getByTestId("cell-status-line")).toHaveText(
+        "Cancelled",
+      );
+
+      // 3. Cancel mid-Run all batch: cell 1 finishes, cell 2 starts running, cancel via Cmd/Ctrl+.
+      //    -> cell 2 cancels and cell 3 MUST NOT execute!
+      await page.getByTestId("run-all-button").click();
+      await expect(fastCell1.getByTestId("cell-status-line")).toContainText(
+        "1 row",
+      );
+      await expect(slowRunBtn).toHaveAttribute("data-running", "true");
+      await expect(slowCell.getByTestId("cell-running-badge")).toBeVisible();
+
+      await page.keyboard.press(`${modKey}+.`);
+      await expect(slowRunBtn).not.toHaveAttribute("data-running", "true");
+      await expect(slowCell.getByTestId("cell-status-line")).toHaveText(
+        "Cancelled",
+      );
+      await expect(fastCell3.getByTestId("cell-status-line")).toHaveCount(0);
+      await expect(fastCell3.getByTestId("arrow-results-grid")).toHaveCount(0);
+
+      // Verify the server and WS connection remain healthy after cancellation by running cell 3.
+      await fastCell3.getByTestId("cell-run-button").click();
+      await expect(fastCell3.getByTestId("cell-status-line")).toContainText(
+        "3 rows",
+      );
+
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test("wide 55-column table horizontal virtualization and sorted table TSV clipboard copy", async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    if (browserName === "chromium") {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    }
+
+    const colCount = 55;
+    const headers = Array.from(
+      { length: colCount },
+      (_, i) => `col_${String(i + 1).padStart(2, "0")}`,
+    );
+    const unsortedKeys = [30, 10, 50, 20, 40];
+    const rows = unsortedKeys.map((key) =>
+      headers
+        .map((_, idx) => (idx === 0 ? String(key) : `r${key}_c${idx + 1}`))
+        .join(","),
+    );
+    const wideCsv = `${[headers.join(","), ...rows].join("\n")}\n`;
+    const notebook = ["```ds", "from 'wide.csv'", "```", ""].join("\n");
+
+    const instance = await startDsUi({
+      rootName: "wide-grid-demo",
+      files: {
+        "wide.csv": wideCsv,
+        "wide.dsnb": notebook,
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+
+      await page.getByTestId("tree-row-wide.dsnb").click();
+      const cell = page.getByTestId("notebook-cell").first();
+      await cell.getByTestId("cell-run-button").click();
+      await expect(cell.getByTestId("cell-status-line")).toContainText(
+        "5 rows",
+      );
+
+      const gridScroll = cell.getByTestId("results-grid-scroll");
+      await expect(gridScroll).toBeVisible();
+
+      // Horizontal virtualization: far fewer than 55 column headers rendered initially,
+      // and the last column (`col_55`) is not in the DOM until scrolled right.
+      const initialHeaderCount = await cell
+        .locator('[data-testid^="grid-col-header-"]')
+        .count();
+      expect(initialHeaderCount).toBeGreaterThan(0);
+      expect(initialHeaderCount).toBeLessThan(colCount);
+      await expect(cell.getByTestId("grid-col-header-col_55")).toHaveCount(0);
+
+      // Scroll horizontally to the far right -> `col_55` header and cells mount and render!
+      await gridScroll.evaluate((el) => {
+        el.scrollLeft = el.scrollWidth;
+      });
+      await expect(cell.getByTestId("grid-col-header-col_55")).toBeVisible();
+      await expect(
+        cell
+          .locator('[data-testid="grid-row"][data-row-index="0"]')
+          .locator('[data-col-name="col_55"]'),
+      ).toHaveText("r30_c55");
+
+      // Scroll back to the left, sort ascending by `col_01`, and verify sorted TSV copy.
+      await gridScroll.evaluate((el) => {
+        el.scrollLeft = 0;
+      });
+      await expect(cell.getByTestId("grid-col-sort-col_01")).toBeVisible();
+      await cell.getByTestId("grid-col-sort-col_01").click();
+      await expect(
+        cell
+          .locator('[data-testid="grid-row"][data-row-index="0"]')
+          .locator('[data-col-name="col_01"]'),
+      ).toHaveText("10");
+
+      await cell.getByTestId("copy-table-button").click();
+      await expect(cell.getByTestId("grid-copy-feedback")).toContainText(
+        "Copied table",
+      );
+
+      if (browserName === "chromium") {
+        const tsv = await page.evaluate(() => navigator.clipboard.readText());
+        const tsvLines = tsv.split("\n");
+        expect(tsvLines).toHaveLength(6);
+        expect(tsvLines[0]).toBe(headers.join("\t"));
+        const sortedKeys = [10, 20, 30, 40, 50];
+        for (let i = 0; i < sortedKeys.length; i += 1) {
+          const cols = tsvLines[i + 1]!.split("\t");
+          expect(cols).toHaveLength(colCount);
+          expect(cols[0]).toBe(String(sortedKeys[i]));
+          expect(cols[colCount - 1]).toBe(`r${sortedKeys[i]}_c55`);
+        }
+      }
+
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`axe-core accessibility check on results grid and fullscreen overlay (${theme} theme)`, async ({
+      page,
+    }) => {
+      const notebook = [
+        "```ds",
+        "from 'orders.csv' | sort by order_id asc",
+        "```",
+        "",
+      ].join("\n");
+
+      const instance = await startDsUi({
+        rootName: `grid-axe-${theme}`,
+        files: {
+          "orders.csv": SAMPLE_ORDERS_CSV,
+          "grid.dsnb": notebook,
+        },
+      });
+
+      try {
+        const monitor = await attachCspMonitor(page);
+        await signIn(page, instance);
+        await expect(page.getByTestId("workspace-shell")).toBeVisible();
+
+        if (theme === "light") {
+          await page.getByTestId("theme-toggle-button").click();
+          await expect
+            .poll(() =>
+              page.evaluate(() => document.documentElement.dataset.theme),
+            )
+            .toBe("light");
+        }
+
+        await page.getByTestId("tree-row-grid.dsnb").click();
+        const cell = page.getByTestId("notebook-cell").first();
+        await cell.getByTestId("cell-run-button").click();
+        await expect(cell.getByTestId("arrow-results-grid")).toBeVisible();
+        await waitForAnimationsToSettle(page);
+
+        const inlineBuilder = new AxeBuilder({ page }).include(
+          '[data-testid="arrow-results-grid"]',
+        );
+        if (theme === "dark") {
+          // Tracked in M4-41: dark-theme NullBadge (`--text-tertiary` on `bg-fill-hover`, 4.37:1).
+          inlineBuilder.exclude('[data-null="true"]');
+        }
+        const inlineAxe = await inlineBuilder.analyze();
+        expect(inlineAxe.violations).toEqual([]);
+
+        // Expand fullscreen overlay and run axe-core on the dialog.
+        await cell.getByTestId("grid-expand-fullscreen").click();
+        await expect(page.getByTestId("grid-fullscreen-overlay")).toBeVisible();
+        await waitForAnimationsToSettle(page);
+
+        const fullscreenBuilder = new AxeBuilder({ page }).include(
+          '[data-testid="grid-fullscreen-overlay"]',
+        );
+        if (theme === "dark") {
+          fullscreenBuilder.exclude('[data-null="true"]');
+        }
+        const fullscreenAxe = await fullscreenBuilder.analyze();
+        expect(fullscreenAxe.violations).toEqual([]);
+
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId("grid-fullscreen-overlay")).toBeHidden();
+
+        expect(await monitor.getViolations()).toEqual([]);
+        expect(monitor.pageErrors).toEqual([]);
+      } finally {
+        await instance.stop();
+      }
+    });
+  }
 });
 
 test.describe("M4-09 visual-regression baselines (both themes @ 1280 & 1440)", () => {

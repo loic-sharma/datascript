@@ -8,6 +8,7 @@ import {
   signIn,
   startDsUi,
   test,
+  waitForAnimationsToSettle,
 } from "./harness.ts";
 
 async function getBrowserModKey(page: Page): Promise<"Meta" | "Control"> {
@@ -492,6 +493,19 @@ test.describe("M4-36 File Explorer keyboard navigation & accessibility", () => {
         .include('[data-testid="left-pane"]')
         .analyze();
       expect(axeWithoutTables.violations).toEqual([]);
+
+      // Also verify light theme File Explorer sidebar passes axe-core.
+      await page.getByTestId("theme-toggle-button").click();
+      await expect
+        .poll(() =>
+          page.evaluate(() => document.documentElement.dataset.theme),
+        )
+        .toBe("light");
+      await waitForAnimationsToSettle(page);
+      const axeLightWithoutTables = await new AxeBuilder({ page })
+        .include('[data-testid="left-pane"]')
+        .analyze();
+      expect(axeLightWithoutTables.violations).toEqual([]);
     } finally {
       await instanceWithoutTables.stop();
     }

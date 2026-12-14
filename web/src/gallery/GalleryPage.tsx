@@ -325,6 +325,7 @@ function ColorTokenSwatches({ theme }: { theme: "dark" | "light" }) {
                   className="rounded-md border border-border-subtle bg-surface-base overflow-hidden"
                 >
                   <div
+                    data-testid={`swatch-chip-${name}`}
                     className="h-10 border-b border-border-subtle grid place-items-center font-semibold text-[13px] tabular-nums"
                     style={{
                       background: chipBg,

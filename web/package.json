@@ -12,7 +12,8 @@
     "typecheck": "tsc -b --noEmit",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
-    "test:e2e": "playwright test",
+    "test:e2e": "playwright test --project=chromium",
+    "test:e2e:firefox": "playwright test --project=firefox-smoke --workers=2",
     "test": "npm run typecheck && npm run test:unit && npm run test:e2e"
   },
   "dependencies": {

@@ -608,7 +608,15 @@ test.describe("M4-03 visual-regression baselines (dark & light themes for every 
 
           // Scroll canvas slightly so both KPI card and timechart are cleanly framed.
           await cells.nth(3).scrollIntoViewIfNeeded();
-          await page.waitForTimeout(100);
+          await expect(cells.nth(3)).toBeInViewport();
+          await page.evaluate(
+            () =>
+              new Promise<void>((resolve) =>
+                requestAnimationFrame(() =>
+                  requestAnimationFrame(() => resolve()),
+                ),
+              ),
+          );
 
           if (captureDir) {
             fs.mkdirSync(captureDir, { recursive: true });
@@ -680,10 +688,27 @@ test.describe("M4-03 visual-regression baselines (dark & light themes for every 
           const resultsView = cell.getByTestId("cell-results-view");
           await resultsView.scrollIntoViewIfNeeded();
           await expect(resultsView).toBeVisible();
+          await expect(resultsView).toBeInViewport();
           if (kind !== "card" && kind !== "table") {
-            await expect(resultsView.locator("canvas")).toBeVisible();
+            const canvas = resultsView.locator("canvas");
+            await expect(canvas).toBeVisible();
+            await expect
+              .poll(() =>
+                canvas.evaluate((el) => {
+                  const rect = el.getBoundingClientRect();
+                  return rect.width > 0 && rect.height > 0;
+                }),
+              )
+              .toBe(true);
           }
-          await page.waitForTimeout(50);
+          await page.evaluate(
+            () =>
+              new Promise<void>((resolve) =>
+                requestAnimationFrame(() =>
+                  requestAnimationFrame(() => resolve()),
+                ),
+              ),
+          );
 
           if (captureDir) {
             fs.mkdirSync(captureDir, { recursive: true });

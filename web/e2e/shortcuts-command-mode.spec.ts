@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import {
   attachCspMonitor,
@@ -7,6 +8,7 @@ import {
   signIn,
   startDsUi,
   test,
+  waitForAnimationsToSettle,
 } from "./harness.ts";
 
 /**
@@ -811,6 +813,111 @@ test.describe("M4-05 Command Mode, Command Palette, Quick Open & shortcuts", () 
       await instance.stop();
     }
   });
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`axe-core accessibility check on Quick Open, Command Palette, Shortcuts Cheat Sheet, and workspace dialogs (${theme} theme)`, async ({
+      page,
+    }) => {
+      const instance = await startDsUi({
+        rootName: `modals-axe-${theme}`,
+        files: {
+          "data/orders.csv": ORDERS_CSV,
+          "notebooks/sales.dsnb": SALES_NOTEBOOK,
+        },
+      });
+
+      try {
+        const monitor = await attachCspMonitor(page);
+        await signIn(page, instance);
+        const modKey = await getBrowserModKey(page);
+        await expect(page.getByTestId("workspace-shell")).toBeVisible();
+
+        if (theme === "light") {
+          await page.getByTestId("theme-toggle-button").click();
+          await expect
+            .poll(() =>
+              page.evaluate(() => document.documentElement.dataset.theme),
+            )
+            .toBe("light");
+          await waitForAnimationsToSettle(page);
+        }
+
+        await page.getByTestId("tree-row-notebooks").click();
+        await page.getByTestId("tree-row-notebooks/sales.dsnb").click();
+        await expect(
+          page.locator(
+            '[data-testid="open-tab"][data-tab-path="notebooks/sales.dsnb"]',
+          ),
+        ).toBeVisible();
+
+        // 1. Quick Open modal.
+        await page.keyboard.press(`${modKey}+p`);
+        await expect(page.getByTestId("quick-open-modal")).toBeVisible();
+        await page.keyboard.type("ord");
+        await expect(page.getByTestId("quick-open-row").first()).toBeVisible();
+        const quickOpenAxe = await new AxeBuilder({ page })
+          .include('[data-testid="quick-open-modal"]')
+          .analyze();
+        expect(quickOpenAxe.violations).toEqual([]);
+
+        // 2. Command Palette modal.
+        await page.keyboard.press(`${modKey}+k`);
+        await expect(page.getByTestId("command-palette-modal")).toBeVisible();
+        const paletteAxe = await new AxeBuilder({ page })
+          .include('[data-testid="command-palette-modal"]')
+          .analyze();
+        expect(paletteAxe.violations).toEqual([]);
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId("command-palette-modal")).toBeHidden();
+
+        // 3. Keyboard Shortcuts Cheat Sheet modal.
+        await page.getByTestId("open-tab").first().focus();
+        await page.keyboard.press("?");
+        await expect(
+          page.getByTestId("shortcuts-cheat-sheet-modal"),
+        ).toBeVisible();
+        const sheetAxe = await new AxeBuilder({ page })
+          .include('[data-testid="shortcuts-cheat-sheet-modal"]')
+          .analyze();
+        expect(sheetAxe.violations).toEqual([]);
+        await page.keyboard.press("Escape");
+        await expect(
+          page.getByTestId("shortcuts-cheat-sheet-modal"),
+        ).toBeHidden();
+
+        // 4. Rename dialog.
+        await page
+          .getByTestId("tree-row-notebooks/sales.dsnb")
+          .click({ button: "right" });
+        await page.getByTestId("tree-menu-rename").click();
+        await expect(page.getByTestId("rename-entry-dialog")).toBeVisible();
+        const renameAxe = await new AxeBuilder({ page })
+          .include('[data-testid="rename-entry-dialog"]')
+          .analyze();
+        expect(renameAxe.violations).toEqual([]);
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId("rename-entry-dialog")).toBeHidden();
+
+        // 5. Delete confirmation AlertDialog.
+        await page
+          .getByTestId("tree-row-notebooks/sales.dsnb")
+          .click({ button: "right" });
+        await page.getByTestId("tree-menu-delete").click();
+        await expect(page.getByTestId("confirm-delete-dialog")).toBeVisible();
+        const deleteAxe = await new AxeBuilder({ page })
+          .include('[data-testid="confirm-delete-dialog"]')
+          .analyze();
+        expect(deleteAxe.violations).toEqual([]);
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId("confirm-delete-dialog")).toBeHidden();
+
+        expect(await monitor.getViolations()).toEqual([]);
+        expect(monitor.pageErrors).toEqual([]);
+      } finally {
+        await instance.stop();
+      }
+    });
+  }
 
   // Visual regression baselines in both dark and light themes at 1280×820 and 1440×900
   // (M4-22 carry-over). Set `DS_CAPTURE_SCREENSHOTS=<dir>` to save local review PNGs.

@@ -1,11 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
+import AxeBuilder from "@axe-core/playwright";
 import {
   attachCspMonitor,
   expect,
   signIn,
   startDsUi,
   test,
+  waitForAnimationsToSettle,
 } from "./harness.ts";
 
 const SALES_CSV = [
@@ -723,6 +725,79 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
       await instance.stop();
     }
   });
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`axe-core accessibility check on Contextual Inspector Result Profile and Source Schema (${theme} theme)`, async ({
+      page,
+    }) => {
+      const instance = await startDsUi({
+        rootName: `inspector-axe-${theme}`,
+        files: {
+          "data/sales.csv": SALES_CSV,
+          "notebooks/analysis.dsnb": ANALYSIS_NOTEBOOK,
+        },
+      });
+
+      try {
+        const monitor = await attachCspMonitor(page);
+        await signIn(page, instance);
+        await expect(page.getByTestId("workspace-shell")).toBeVisible();
+
+        if (theme === "light") {
+          await page.getByTestId("theme-toggle-button").click();
+          await expect
+            .poll(() =>
+              page.evaluate(() => document.documentElement.dataset.theme),
+            )
+            .toBe("light");
+        }
+
+        await page.getByTestId("tree-row-data").click();
+        await page.getByTestId("tree-row-notebooks").click();
+        await page.getByTestId("tree-row-notebooks/analysis.dsnb").click();
+
+        const cells = page.getByTestId("notebook-cell");
+        await expect(cells).toHaveCount(4);
+        await cells.nth(1).getByTestId("cell-run-button").click();
+        await expect(cells.nth(1).getByTestId("arrow-results-grid")).toBeVisible();
+
+        // Open Result Profile with expanded column details.
+        await cells.nth(1).getByTestId("grid-col-null-amount").click();
+        await expect(page.getByTestId("inspector-result-profile")).toBeVisible();
+        await expect(page.getByTestId("profiler-detail-amount")).toBeVisible();
+        await waitForAnimationsToSettle(page);
+
+        const profileBuilder = new AxeBuilder({ page }).include(
+          '[data-testid="right-pane"]',
+        );
+        if (theme === "light") {
+          // Tracked in M4-41: light `--text-tertiary` on muted badge (4.46:1) and `--warning`
+          // on selected profiler row (4.28:1).
+          profileBuilder
+            .exclude('[data-dim="true"]')
+            .exclude('[data-selected="true"] .text-warning');
+        }
+        const profileAxe = await profileBuilder.analyze();
+        expect(profileAxe.violations).toEqual([]);
+
+        // Switch to Source Schema inspector.
+        await page.getByTestId("tree-row-data/sales.csv").click();
+        await expect(page.getByTestId("inspector-source-schema")).toBeVisible();
+        await expect(page.getByTestId("schema-col-created_at")).toBeVisible();
+        await waitForAnimationsToSettle(page);
+
+        const schemaAxe = await new AxeBuilder({ page })
+          .include('[data-testid="right-pane"]')
+          .analyze();
+        expect(schemaAxe.violations).toEqual([]);
+
+        expect(await monitor.getViolations()).toEqual([]);
+        expect(monitor.pageErrors).toEqual([]);
+      } finally {
+        await instance.stop();
+      }
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------

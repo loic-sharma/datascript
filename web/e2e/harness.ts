@@ -402,6 +402,46 @@ export async function signIn(
   return response;
 }
 
+/**
+ * Deterministically flushes one full OS filesystem watcher + server coalesce + WS broadcast cycle
+ * by creating a temporary sentinel file in `workspaceDir`, waiting for its row to appear in the
+ * File Explorer tree, removing it, and waiting for its row to disappear.
+ *
+ * Prefer this over fixed `page.waitForTimeout(...)` sleeps when asserting that a prior server
+ * save/rename/delete did not produce a spurious self-echo conflict banner.
+ */
+export async function flushWatcherRoundTrip(
+  page: Page,
+  workspaceDir: string,
+  tag: string,
+): Promise<void> {
+  const filename = `_watcher_flush_${tag}.txt`;
+  const fullPath = path.join(workspaceDir, filename);
+  const row = page.getByTestId(`tree-row-${filename}`);
+  fs.writeFileSync(fullPath, "ok\n", "utf8");
+  try {
+    await expect(row).toBeVisible({ timeout: 10_000 });
+  } finally {
+    fs.rmSync(fullPath, { force: true });
+  }
+  await expect(row).toHaveCount(0, { timeout: 10_000 });
+}
+
+/**
+ * Waits for in-flight CSS transitions and animations (such as theme toggles or button
+ * enabled-state transitions) to finish before running contrast-sensitive checks like axe-core.
+ */
+export async function waitForAnimationsToSettle(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    await Promise.all(
+      document.getAnimations().map((anim) => anim.finished.catch(() => {})),
+    );
+  });
+}
+
 function allocateFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();

@@ -18,10 +18,11 @@ cd web
 npm ci
 ```
 
-Install Playwright's Chromium browser once (for E2E tests):
+Install Playwright's Chromium browser once (for E2E tests; add `firefox` for the cross-browser smoke suite):
 
 ```bash
 npx playwright install chromium
+npx playwright install firefox # optional, for npm run test:e2e:firefox
 ```
 
 ## Production build (embedded in `ds ui`)
@@ -81,7 +82,8 @@ upgrades pass the server's `Origin` check.
 | `npm run build` | Build production bundle into `web/dist/` |
 | `npm run typecheck` | Run strict TypeScript checking across `src/`, `e2e/`, and configs |
 | `npm run test:unit` | Run Vitest unit tests (`ServerRuntime`, `FileSaveQueue`, …) |
-| `npm run test:e2e` | Build `web/`, start real `ds ui` instances, and run Playwright E2E tests |
+| `npm run test:e2e` | Build `web/`, start real `ds ui` instances, and run Playwright E2E tests (Chromium) |
+| `npm run test:e2e:firefox` | Run the lightweight Firefox cross-browser smoke suite (`smoke`, `results-grid`, `export`) |
 | `npm test` | Run `typecheck`, `test:unit`, and `test:e2e` |
 
 Playwright E2E tests use `DS_BIN` if set, otherwise `../target/debug/ds` (building

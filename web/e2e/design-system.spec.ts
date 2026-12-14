@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import AxeBuilder from "@axe-core/playwright";
 import {
   EXPECTED_CSP,
   expect,
@@ -353,6 +354,39 @@ test.describe("dev-only /__gallery interactive & visual-regression baselines", (
 
     expect(pageErrors).toEqual([]);
   });
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`axe-core accessibility check on /__gallery (${theme} theme)`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(`${viteDev!.origin}/__gallery?theme=${theme}`, {
+        waitUntil: "networkidle",
+      });
+      await page.evaluate(() => document.fonts.ready);
+      await expect(page.getByTestId("design-gallery")).toHaveAttribute(
+        "data-gallery-theme",
+        theme,
+      );
+
+      const builder = new AxeBuilder({ page })
+        .include('[data-testid="design-gallery"]')
+        // The `--text-disabled` token swatch intentionally previews disabled-text contrast
+        // (WCAG 1.4.3 exempts inactive/disabled UI text).
+        .exclude('[data-testid="swatch-chip-text-disabled"]')
+        // Tracked in M4-41 (requires updating tokens + regenerating Linux visual baselines):
+        // danger active-state preview (4.12:1 dark / 4.06:1 light).
+        .exclude('[data-preview="active"].text-error');
+      if (theme === "light") {
+        // Tracked in M4-41: light `--text-tertiary` on tinted hover/selected rows (4.46:1).
+        builder
+          .exclude('[data-dim="true"]')
+          .exclude('[data-preview="hover"] .text-text-tertiary');
+      }
+      const axeResults = await builder.analyze();
+      expect(axeResults.violations).toEqual([]);
+    });
+  }
 
   for (const theme of ["dark", "light"] as const) {
     for (const [width, height] of [

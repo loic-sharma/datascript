@@ -445,6 +445,7 @@ test.describe("M4-26 plain text file tabs (real ds ui)", () => {
       await page.keyboard.type("MUTATED=1");
       const modKey = await getBrowserModKey(page);
       await page.keyboard.press(`${modKey}+s`);
+      // Debounce wait (> FileSaveQueue's 500ms debounce) to confirm no delayed PUT fires.
       await page.waitForTimeout(600);
 
       await expect(envEditor).toHaveText("API_KEY=do-not-edit");
@@ -482,6 +483,7 @@ test.describe("M4-26 plain text file tabs (real ds ui)", () => {
         await execEditor.click();
         await page.keyboard.type("MUTATED");
         await page.keyboard.press(`${modKey}+s`);
+        // Debounce wait (> FileSaveQueue's 500ms debounce) to confirm no delayed PUT fires.
         await page.waitForTimeout(600);
         expect(fs.readFileSync(execPath, "utf8")).toBe(
           "#!/bin/sh\necho deploy\n",

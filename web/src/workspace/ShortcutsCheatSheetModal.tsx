@@ -210,7 +210,11 @@ export function ShortcutsCheatSheetModal({
           </div>
 
           {/* Body: balanced two-column layout on desktop (Left: Workspace + File Explorer, Right: Execution + Cell Command Mode) */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div
+            tabIndex={0}
+            aria-label="Keyboard shortcuts list"
+            className="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-1 md:grid-cols-2 gap-6 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
+          >
             <div className="flex flex-col gap-5">
               {[sections[1]!, sections[3]!].map((section) => (
                 <section key={section.title} className="flex flex-col gap-2">
