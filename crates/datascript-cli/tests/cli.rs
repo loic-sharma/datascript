@@ -1372,14 +1372,16 @@ fn ctrl_c_stops_a_running_query() {
         vec![join; 14].join(" | ")
     );
     let mut stderr_file = tempfile::tempfile().unwrap();
-    let mut child = ds_process()
-        .args(["run", "-e", &program])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::from(stderr_file.try_clone().unwrap()))
-        .spawn()
-        .unwrap();
+    let mut guard = ChildGuard::new(
+        ds_process()
+            .args(["run", "-e", &program])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(stderr_file.try_clone().unwrap()))
+            .spawn()
+            .unwrap(),
+    );
     let (tx, rx) = mpsc::channel();
-    let stdout = child.stdout.take().unwrap();
+    let stdout = guard.as_mut().stdout.take().unwrap();
     let reader = std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         loop {
@@ -1401,8 +1403,8 @@ fn ctrl_c_stops_a_running_query() {
             Ok(line) if line == "o-0001\n" => break,
             Ok(_) => continue,
             Err(reason) => {
-                let _ = child.kill();
-                let status = child.wait().unwrap();
+                let _ = guard.as_mut().kill();
+                let status = guard.as_mut().wait().unwrap();
                 let _ = reader.join();
                 let stderr = read_temp_file(&mut stderr_file);
                 panic!(
@@ -1413,15 +1415,30 @@ fn ctrl_c_stops_a_running_query() {
     }
     let sent = Instant::now();
     let kill = std::process::Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
+        .args(["-INT", &guard.as_mut().id().to_string()])
         .status()
         .unwrap();
     assert!(kill.success());
-    let status = child.wait().unwrap();
+    let exit_deadline = sent + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = guard.as_mut().try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < exit_deadline,
+            "`ds run` did not exit within 15s of SIGINT; stderr: {}",
+            read_temp_file(&mut stderr_file)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let elapsed = sent.elapsed();
     drop(rx);
     reader.join().unwrap();
     let stderr = read_temp_file(&mut stderr_file);
-    assert!(sent.elapsed() < Duration::from_secs(5));
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "SIGINT cancellation took {elapsed:?}; stderr: {stderr}"
+    );
     assert_eq!(
         status.code(),
         Some(130),

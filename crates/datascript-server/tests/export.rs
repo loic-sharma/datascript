@@ -3,10 +3,10 @@
 
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arrow_array::{Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
@@ -688,6 +688,57 @@ async fn export_streams_multi_batch_uncapped_csv_and_ndjson_past_row_limit_row_f
     server.stop().await;
 }
 
+/// Tracks `MockBatchStream` lifecycle timestamps and notifies waiters immediately on drop.
+#[derive(Default)]
+struct DropTracker {
+    count: AtomicUsize,
+    created_at: Mutex<Option<Instant>>,
+    dropped_at: Mutex<Option<Instant>>,
+    notify: tokio::sync::Notify,
+}
+
+impl DropTracker {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn record_created(&self) {
+        *self.created_at.lock().unwrap() = Some(Instant::now());
+    }
+
+    fn record_dropped(&self) {
+        *self.dropped_at.lock().unwrap() = Some(Instant::now());
+        self.count.fetch_add(1, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    fn is_dropped(&self) -> bool {
+        self.count.load(Ordering::SeqCst) > 0
+    }
+
+    async fn wait_for_drops(&self, expected: usize, timeout: Duration, msg: &str) {
+        tokio::time::timeout(timeout, async {
+            loop {
+                let notified = self.notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.count.load(Ordering::SeqCst) >= expected {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect(msg);
+    }
+
+    fn lifetime(&self) -> Duration {
+        let created = self.created_at.lock().unwrap().expect("stream created");
+        let dropped = self.dropped_at.lock().unwrap().expect("stream dropped");
+        dropped.saturating_duration_since(created)
+    }
+}
+
 /// Custom engine whose batch stream tracks drops (to verify ticket-expiry cancellation) and can
 /// optionally emit a runtime `Diagnostic` error after yielding one valid batch (to test mid-stream
 /// connection abort + `exportFailed` WS broadcast).
@@ -695,11 +746,11 @@ struct MockExportEngine {
     caps: Capabilities,
     schema: SchemaRef,
     fail_gate: Option<Arc<tokio::sync::Notify>>,
-    dropped: Arc<AtomicBool>,
+    drops: Arc<DropTracker>,
 }
 
 impl MockExportEngine {
-    fn new(fail_gate: Option<Arc<tokio::sync::Notify>>, dropped: Arc<AtomicBool>) -> Self {
+    fn new(fail_gate: Option<Arc<tokio::sync::Notify>>, drops: Arc<DropTracker>) -> Self {
         let schema = Arc::new(Schema::new(vec![
             Field::new("id", DataType::Int64, false),
             Field::new("name", DataType::Utf8, false),
@@ -708,7 +759,7 @@ impl MockExportEngine {
             caps: Capabilities::full(),
             schema,
             fail_gate,
-            dropped,
+            drops,
         }
     }
 }
@@ -719,12 +770,12 @@ struct MockBatchStream {
     fail_gate: Option<Arc<tokio::sync::Notify>>,
     gate_fut: Option<Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
     statement_span: datascript_diagnostics::Span,
-    dropped: Arc<AtomicBool>,
+    drops: Arc<DropTracker>,
 }
 
 impl Drop for MockBatchStream {
     fn drop(&mut self) {
-        self.dropped.store(true, Ordering::SeqCst);
+        self.drops.record_dropped();
     }
 }
 
@@ -791,13 +842,14 @@ impl Engine for MockExportEngine {
         plan: &QueryPlan,
         _ctx: &ExecContext,
     ) -> Result<ResultStream, Diagnostic> {
+        self.drops.record_created();
         let stream = MockBatchStream {
             schema: self.schema.clone(),
             step: 0,
             fail_gate: self.fail_gate.clone(),
             gate_fut: None,
             statement_span: plan.span,
-            dropped: Arc::clone(&self.dropped),
+            drops: Arc::clone(&self.drops),
         };
         Ok(ResultStream {
             schema: self.schema.clone(),
@@ -809,11 +861,12 @@ impl Engine for MockExportEngine {
 #[tokio::test]
 async fn export_ticket_expiry_drops_started_stream_and_returns_404() {
     let (tmp, root) = setup_workspace();
-    let dropped = Arc::new(AtomicBool::new(false));
-    let engine = Arc::new(MockExportEngine::new(None, Arc::clone(&dropped)));
+    let drops = DropTracker::new();
+    let engine = Arc::new(MockExportEngine::new(None, Arc::clone(&drops)));
+    let ttl = Duration::from_millis(120);
     let mut cfg = ServerConfig::new(&root);
     cfg.config_dir = Some(tmp.path().join("config"));
-    cfg.export_ticket_ttl = Some(Duration::from_millis(80));
+    cfg.export_ticket_ttl = Some(ttl);
 
     let server = TestServer::start_with_engine(engine, cfg).await;
     let cookie = server.sign_in_cookie().await;
@@ -836,18 +889,20 @@ async fn export_ticket_expiry_drops_started_stream_and_returns_404() {
         .await
         .unwrap();
 
-    // Stream is held alive while the ticket is valid.
-    assert!(!dropped.load(Ordering::SeqCst));
-
-    // Wait for expiry timer to fire and drop the unconsumed `QueryStream`.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while !dropped.load(Ordering::SeqCst) {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "expected expired export ticket to drop its QueryStream"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // Wait deterministically for the expiry timer to drop the unconsumed `QueryStream`, then verify
+    // it stayed alive for the full TTL (immune to client scheduling pauses during `POST`).
+    drops
+        .wait_for_drops(
+            1,
+            Duration::from_secs(5),
+            "expected expired export ticket to drop its QueryStream",
+        )
+        .await;
+    let lifetime = drops.lifetime();
+    assert!(
+        lifetime >= ttl.saturating_sub(Duration::from_millis(5)),
+        "QueryStream dropped too early ({lifetime:?} < {ttl:?})"
+    );
 
     // Redeeming the expired ticket returns 404.
     let resp = client
@@ -864,11 +919,11 @@ async fn export_ticket_expiry_drops_started_stream_and_returns_404() {
 #[tokio::test]
 async fn export_mid_stream_error_aborts_connection_and_emits_ws_export_failed() {
     let (tmp, root) = setup_workspace();
-    let dropped = Arc::new(AtomicBool::new(false));
+    let drops = DropTracker::new();
     let fail_gate = Arc::new(tokio::sync::Notify::new());
     let engine = Arc::new(MockExportEngine::new(
         Some(Arc::clone(&fail_gate)),
-        Arc::clone(&dropped),
+        Arc::clone(&drops),
     ));
     let mut cfg = ServerConfig::new(&root);
     cfg.config_dir = Some(tmp.path().join("config"));
@@ -1076,27 +1131,36 @@ async fn export_ticket_cap_returns_429_and_recovers_on_redeem_and_expiry() {
     server.stop().await;
 
     // 2. Expiring pending tickets frees capacity so the next POST /api/export succeeds.
-    //    Use `MockExportEngine` so minting 32 tickets avoids 32 DataFusion CSV scans and stays
-    //    well within the TTL even on loaded debug CI runners.
-    let dropped = Arc::new(AtomicBool::new(false));
-    let mock_engine = Arc::new(MockExportEngine::new(None, Arc::clone(&dropped)));
+    //    Use `MockExportEngine` and mint all 32 tickets concurrently so sequential HTTP latency
+    //    cannot eat into the TTL on loaded debug CI runners.
+    let drops = DropTracker::new();
+    let mock_engine = Arc::new(MockExportEngine::new(None, Arc::clone(&drops)));
     let mut short_cfg = ServerConfig::new(&root);
     short_cfg.config_dir = Some(tmp.path().join("config-short"));
     short_cfg.export_ticket_ttl = Some(Duration::from_millis(1500));
     let short_server = TestServer::start_with_engine(mock_engine, short_cfg).await;
     let short_cookie = short_server.sign_in_cookie().await;
 
-    for i in 0..32 {
-        let resp = client
-            .post(short_server.url("/api/export"))
-            .header(COOKIE, &short_cookie)
-            .header(ORIGIN, short_server.origin())
-            .json(&payload)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK, "short ttl ticket #{i}");
-    }
+    let mint_futs = (0..32).map(|i| {
+        let client = client.clone();
+        let url = short_server.url("/api/export");
+        let cookie = short_cookie.clone();
+        let origin = short_server.origin();
+        let payload = payload.clone();
+        async move {
+            let resp = client
+                .post(url)
+                .header(COOKIE, &cookie)
+                .header(ORIGIN, origin)
+                .json(&payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "short ttl ticket #{i}");
+        }
+    });
+    futures::future::join_all(mint_futs).await;
+
     let overflow2 = client
         .post(short_server.url("/api/export"))
         .header(COOKIE, &short_cookie)
@@ -1107,30 +1171,24 @@ async fn export_ticket_cap_returns_429_and_recovers_on_redeem_and_expiry() {
         .unwrap();
     assert_eq!(overflow2.status(), StatusCode::TOO_MANY_REQUESTS);
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let after_expiry = client
-            .post(short_server.url("/api/export"))
-            .header(COOKIE, &short_cookie)
-            .header(ORIGIN, short_server.origin())
-            .json(&payload)
-            .send()
-            .await
-            .unwrap();
-        if after_expiry.status() == StatusCode::OK {
-            break;
-        }
-        assert_eq!(
-            after_expiry.status(),
-            StatusCode::TOO_MANY_REQUESTS,
-            "unexpected status while waiting for ticket expiry recovery"
-        );
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "expected pending export tickets to expire and free capacity"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    // Wait deterministically for the first expiry task to evict and drop a pending ticket; once
+    // `Drop` runs, the slot is already removed from `ExportStore`, so the next POST succeeds.
+    drops
+        .wait_for_drops(
+            1,
+            Duration::from_secs(5),
+            "expected pending export tickets to expire and free capacity",
+        )
+        .await;
+    let after_expiry = client
+        .post(short_server.url("/api/export"))
+        .header(COOKIE, &short_cookie)
+        .header(ORIGIN, short_server.origin())
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_expiry.status(), StatusCode::OK);
     short_server.stop().await;
 }
 
@@ -1554,12 +1612,12 @@ async fn export_client_disconnect_and_server_shutdown_drop_query_streams() {
     let (tmp, root) = setup_workspace();
 
     // 1. Client disconnecting mid-download on `GET /api/export/{ticket}` drops `QueryStream`.
-    let dropped_abort = Arc::new(AtomicBool::new(false));
+    let drops_abort = DropTracker::new();
     // Never notify `park_gate` so the stream waits on batch 2 until dropped by client disconnect.
     let park_gate = Arc::new(tokio::sync::Notify::new());
     let engine = Arc::new(MockExportEngine::new(
         Some(park_gate),
-        Arc::clone(&dropped_abort),
+        Arc::clone(&drops_abort),
     ));
     let mut cfg = ServerConfig::new(&root);
     cfg.config_dir = Some(tmp.path().join("cfg-abort"));
@@ -1594,25 +1652,24 @@ async fn export_client_disconnect_and_server_shutdown_drop_query_streams() {
     // Read the first chunk so the stream is actively parked waiting for batch 2.
     let first = dl.chunk().await.unwrap().expect("initial CSV bytes");
     assert!(!first.is_empty());
-    assert!(!dropped_abort.load(Ordering::SeqCst));
+    assert!(!drops_abort.is_dropped());
 
     // Drop the HTTP response (closing the TCP connection mid-download).
     drop(dl);
     drop(client);
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while !dropped_abort.load(Ordering::SeqCst) {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "expected client disconnect mid-download to drop QueryStream"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    drops_abort
+        .wait_for_drops(
+            1,
+            Duration::from_secs(3),
+            "expected client disconnect mid-download to drop QueryStream",
+        )
+        .await;
     server.stop().await;
 
     // 2. `ExportStore::drop` drops pending unconsumed streams immediately on server shutdown.
-    let dropped_shutdown = Arc::new(AtomicBool::new(false));
-    let engine2 = Arc::new(MockExportEngine::new(None, Arc::clone(&dropped_shutdown)));
+    let drops_shutdown = DropTracker::new();
+    let engine2 = Arc::new(MockExportEngine::new(None, Arc::clone(&drops_shutdown)));
     let mut cfg2 = ServerConfig::new(&root);
     cfg2.config_dir = Some(tmp.path().join("cfg-shutdown"));
     // Long TTL so only `ExportStore::drop` on shutdown can drop the pending stream.
@@ -1635,15 +1692,14 @@ async fn export_client_disconnect_and_server_shutdown_drop_query_streams() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    assert!(!dropped_shutdown.load(Ordering::SeqCst));
+    assert!(!drops_shutdown.is_dropped());
 
     server2.stop().await;
-    let deadline2 = tokio::time::Instant::now() + Duration::from_secs(3);
-    while !dropped_shutdown.load(Ordering::SeqCst) {
-        assert!(
-            tokio::time::Instant::now() < deadline2,
-            "expected ExportStore::drop on shutdown to drop pending QueryStream"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    drops_shutdown
+        .wait_for_drops(
+            1,
+            Duration::from_secs(3),
+            "expected ExportStore::drop on shutdown to drop pending QueryStream",
+        )
+        .await;
 }

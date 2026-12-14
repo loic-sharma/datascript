@@ -661,20 +661,21 @@ mod tests {
         assert!(nearby.contains(&"orders.csv".to_string()), "{nearby:?}");
     }
 
-    /// A fresh directory under the system temp directory, removed when dropped.
-    struct TempDir(PathBuf);
+    /// A fresh unique directory under the system temp directory, removed when dropped.
+    struct TempDir(PathBuf, tempfile::TempDir);
 
     impl TempDir {
         fn new(name: &str) -> TempDir {
-            let dir =
-                std::env::temp_dir().join(format!("datascript-df-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            TempDir(dir)
+            let guard = tempfile::Builder::new()
+                .prefix(&format!("datascript-df-{name}-"))
+                .tempdir()
+                .unwrap();
+            let path = guard.path().to_path_buf();
+            TempDir(path, guard)
         }
 
         fn write(&self, name: &str, contents: &str) -> PathBuf {
-            let path = self.0.join(name);
+            let path = self.1.path().join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, contents).unwrap();
             path
@@ -682,15 +683,9 @@ mod tests {
 
         fn ctx(&self) -> ExecContext {
             ExecContext {
-                base_dir: self.0.clone(),
+                base_dir: self.1.path().to_path_buf(),
                 ..ctx()
             }
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
