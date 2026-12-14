@@ -1189,14 +1189,9 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
         await expect(cell.getByTestId("arrow-results-grid")).toBeVisible();
         await waitForAnimationsToSettle(page);
 
-        const inlineBuilder = new AxeBuilder({ page }).include(
-          '[data-testid="arrow-results-grid"]',
-        );
-        if (theme === "dark") {
-          // Tracked in M4-41: dark-theme NullBadge (`--text-tertiary` on `bg-fill-hover`, 4.37:1).
-          inlineBuilder.exclude('[data-null="true"]');
-        }
-        const inlineAxe = await inlineBuilder.analyze();
+        const inlineAxe = await new AxeBuilder({ page })
+          .include('[data-testid="arrow-results-grid"]')
+          .analyze();
         expect(inlineAxe.violations).toEqual([]);
 
         // Expand fullscreen overlay and run axe-core on the dialog.
@@ -1204,13 +1199,9 @@ test.describe("M4-09 cell execution, virtualized Arrow grid, multi-result tabs &
         await expect(page.getByTestId("grid-fullscreen-overlay")).toBeVisible();
         await waitForAnimationsToSettle(page);
 
-        const fullscreenBuilder = new AxeBuilder({ page }).include(
-          '[data-testid="grid-fullscreen-overlay"]',
-        );
-        if (theme === "dark") {
-          fullscreenBuilder.exclude('[data-null="true"]');
-        }
-        const fullscreenAxe = await fullscreenBuilder.analyze();
+        const fullscreenAxe = await new AxeBuilder({ page })
+          .include('[data-testid="grid-fullscreen-overlay"]')
+          .analyze();
         expect(fullscreenAxe.violations).toEqual([]);
 
         await page.keyboard.press("Escape");

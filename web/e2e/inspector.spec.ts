@@ -767,17 +767,9 @@ test.describe("M4-04 Contextual Inspector — Result Profiler & Source Schema", 
         await expect(page.getByTestId("profiler-detail-amount")).toBeVisible();
         await waitForAnimationsToSettle(page);
 
-        const profileBuilder = new AxeBuilder({ page }).include(
-          '[data-testid="right-pane"]',
-        );
-        if (theme === "light") {
-          // Tracked in M4-41: light `--text-tertiary` on muted badge (4.46:1) and `--warning`
-          // on selected profiler row (4.28:1).
-          profileBuilder
-            .exclude('[data-dim="true"]')
-            .exclude('[data-selected="true"] .text-warning');
-        }
-        const profileAxe = await profileBuilder.analyze();
+        const profileAxe = await new AxeBuilder({ page })
+          .include('[data-testid="right-pane"]')
+          .analyze();
         expect(profileAxe.violations).toEqual([]);
 
         // Switch to Source Schema inspector.

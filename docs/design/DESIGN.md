@@ -45,7 +45,7 @@ so no class names carry raw hex values.
 | `--border-strong` | `#4b4b48` | `#bcb8b0` |
 | `--text-primary` | `#e6e4df` | `#1c1b19` |
 | `--text-secondary` | `#b4b1ab` | `#55524c` |
-| `--text-tertiary` | `#96938d` | `#6c6963` |
+| `--text-tertiary` | `#9c9993` | `#68655f` |
 | `--text-disabled` | `#5f5d59` | `#a9a59e` |
 | `--text-on-accent` | `#ffffff` | `#ffffff` |
 | `--accent` | `#7d7cf0` | `#4f4cc9` |
@@ -53,10 +53,10 @@ so no class names carry raw hex values.
 | `--accent-strong` | `#5b59d6` | `#4f4cc9` |
 | `--accent-fill` | `rgba(125, 124, 240, 0.16)` | `rgba(79, 76, 201, 0.10)` |
 | `--accent-fill-strong` | `rgba(125, 124, 240, 0.26)` | `rgba(79, 76, 201, 0.17)` |
-| `--error` | `#f07a71` | `#c0392f` |
-| `--error-fill` | `rgba(240, 122, 113, 0.10)` | `rgba(192, 57, 47, 0.07)` |
-| `--error-border` | `rgba(240, 122, 113, 0.38)` | `rgba(192, 57, 47, 0.32)` |
-| `--warning` | `#e0a94f` | `#8c5d00` |
+| `--error` | `#f89189` | `#ad2c23` |
+| `--error-fill` | `rgba(248, 145, 137, 0.10)` | `rgba(173, 44, 35, 0.07)` |
+| `--error-border` | `rgba(248, 145, 137, 0.38)` | `rgba(173, 44, 35, 0.32)` |
+| `--warning` | `#e0a94f` | `#825600` |
 | `--warning-fill` | `rgba(224, 169, 79, 0.10)` | `rgba(176, 118, 0, 0.09)` |
 | `--warning-border` | `rgba(224, 169, 79, 0.38)` | `rgba(176, 118, 0, 0.36)` |
 | `--success` | `#6dc287` | `#2a7942` |
@@ -71,7 +71,7 @@ so no class names carry raw hex values.
 | `--syn-number` | `#e8a780` | `#ad501c` |
 | `--syn-type` | `#8ac5cd` | `#1d717d` |
 | `--syn-operator` | `#b4b1ab` | `#55524c` |
-| `--syn-comment` | `#96938d` | `#6c6963` |
+| `--syn-comment` | `#9c9993` | `#68655f` |
 | `--viz-1` | `#5b8ff0` | `#2c62c9` |
 | `--viz-2` | `#e3a640` | `#b87500` |
 | `--viz-3` | `#4cb5a3` | `#13806f` |
@@ -125,26 +125,29 @@ data-viz series are non-text graphics and need 3:1. Disabled text is exempt.
 | `--text-secondary` | `--surface-sunken` | 8.31 | 4.5:1 | pass |
 | `--text-secondary` | `--surface-raised` | 7.26 | 4.5:1 | pass |
 | `--text-secondary` | `--surface-overlay` | 6.63 | 4.5:1 | pass |
-| `--text-tertiary` | `--surface-base` | 5.45 | 4.5:1 | pass |
-| `--text-tertiary` | `--surface-sunken` | 5.80 | 4.5:1 | pass |
-| `--text-tertiary` | `--surface-raised` | 5.07 | 4.5:1 | pass |
-| `--text-tertiary` | `--surface-overlay` | 4.63 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-base` | 5.87 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-sunken` | 6.25 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-raised` | 5.47 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-overlay` | 4.99 | 4.5:1 | pass |
+| `--text-tertiary` | `--fill-hover over --surface-raised` | 4.72 | 4.5:1 | pass |
 | `--text-primary` | `--surface-grid-header` | 11.15 | 4.5:1 | pass |
 | `--text-primary` | `--surface-banner` | 12.23 | 4.5:1 | pass |
 | `--text-secondary` | `--surface-banner` | 7.26 | 4.5:1 | pass |
 | `--warning` | `--surface-banner` | 7.37 | 3:1 | pass |
-| `--error` | `--surface-banner` | 5.72 | 3:1 | pass |
+| `--error` | `--surface-banner` | 6.96 | 3:1 | pass |
 | `--info` | `--surface-banner` | 6.87 | 3:1 | pass |
 | `--success` | `--surface-banner` | 7.19 | 3:1 | pass |
-| `--text-tertiary` | `--surface-grid-header` | 4.63 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-grid-header` | 4.99 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-raised` | 5.51 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-overlay` | 5.00 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-sunken` | 6.46 | 4.5:1 | pass |
 | `--text-on-accent` | `--accent-strong` | 5.46 | 4.5:1 | pass |
 | `--text-on-accent` | `--accent-hover` | 4.69 | 4.5:1 | pass |
-| `--error` | `--surface-raised` | 5.72 | 4.5:1 | pass |
-| `--error` | `--error-fill over --surface-raised` | 4.91 | 4.5:1 | pass |
-| `--error` | `--surface-sunken` | 6.54 | 4.5:1 | pass |
+| `--error` | `--surface-raised` | 6.96 | 4.5:1 | pass |
+| `--error` | `--error-fill over --surface-raised` | 5.81 | 4.5:1 | pass |
+| `--error` | `--surface-sunken` | 7.96 | 4.5:1 | pass |
+| `--error` | `--fill-pressed over --surface-base` | 5.00 | 4.5:1 | pass |
+| `--error` | `--fill-pressed over --surface-banner` | 4.61 | 4.5:1 | pass |
 | `--warning` | `--surface-base` | 7.91 | 4.5:1 | pass |
 | `--warning` | `--warning-fill over --surface-base` | 6.57 | 4.5:1 | pass |
 | `--success` | `--surface-raised` | 7.19 | 4.5:1 | pass |
@@ -156,7 +159,7 @@ data-viz series are non-text graphics and need 3:1. Disabled text is exempt.
 | `--syn-number` | `--surface-raised` | 7.60 | 4.5:1 | pass |
 | `--syn-type` | `--surface-raised` | 8.10 | 4.5:1 | pass |
 | `--syn-operator` | `--surface-raised` | 7.26 | 4.5:1 | pass |
-| `--syn-comment` | `--surface-raised` | 5.07 | 4.5:1 | pass |
+| `--syn-comment` | `--surface-raised` | 5.47 | 4.5:1 | pass |
 | `--accent` | `--surface-base` | 4.78 | 3:1 | pass |
 | `--accent` | `--surface-raised` | 4.45 | 3:1 | pass |
 | `--accent` | `--surface-sunken` | 5.09 | 3:1 | pass |
@@ -184,28 +187,32 @@ data-viz series are non-text graphics and need 3:1. Disabled text is exempt.
 | `--text-secondary` | `--surface-sunken` | 6.95 | 4.5:1 | pass |
 | `--text-secondary` | `--surface-raised` | 7.78 | 4.5:1 | pass |
 | `--text-secondary` | `--surface-overlay` | 7.78 | 4.5:1 | pass |
-| `--text-tertiary` | `--surface-base` | 5.24 | 4.5:1 | pass |
-| `--text-tertiary` | `--surface-sunken` | 4.89 | 4.5:1 | pass |
-| `--text-tertiary` | `--surface-raised` | 5.47 | 4.5:1 | pass |
-| `--text-tertiary` | `--surface-overlay` | 5.47 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-base` | 5.56 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-sunken` | 5.19 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-raised` | 5.81 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-overlay` | 5.81 | 4.5:1 | pass |
+| `--text-tertiary` | `--fill-hover over --surface-sunken` | 4.70 | 4.5:1 | pass |
 | `--text-primary` | `--surface-grid-header` | 15.37 | 4.5:1 | pass |
 | `--text-primary` | `--surface-banner` | 15.37 | 4.5:1 | pass |
 | `--text-secondary` | `--surface-banner` | 6.95 | 4.5:1 | pass |
-| `--warning` | `--surface-banner` | 5.10 | 3:1 | pass |
-| `--error` | `--surface-banner` | 4.85 | 3:1 | pass |
+| `--warning` | `--surface-banner` | 5.72 | 3:1 | pass |
+| `--error` | `--surface-banner` | 5.93 | 3:1 | pass |
 | `--info` | `--surface-banner` | 4.91 | 3:1 | pass |
 | `--success` | `--surface-banner` | 4.79 | 3:1 | pass |
-| `--text-tertiary` | `--surface-grid-header` | 4.89 | 4.5:1 | pass |
+| `--text-tertiary` | `--surface-grid-header` | 5.19 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-raised` | 6.51 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-overlay` | 6.51 | 4.5:1 | pass |
 | `--text-secondary` | `--fill-selected over --surface-sunken` | 5.82 | 4.5:1 | pass |
 | `--text-on-accent` | `--accent-strong` | 6.54 | 4.5:1 | pass |
 | `--text-on-accent` | `--accent-hover` | 8.36 | 4.5:1 | pass |
-| `--error` | `--surface-raised` | 5.43 | 4.5:1 | pass |
-| `--error` | `--error-fill over --surface-raised` | 4.90 | 4.5:1 | pass |
-| `--error` | `--surface-sunken` | 4.85 | 4.5:1 | pass |
-| `--warning` | `--surface-base` | 5.46 | 4.5:1 | pass |
-| `--warning` | `--warning-fill over --surface-base` | 4.93 | 4.5:1 | pass |
+| `--error` | `--surface-raised` | 6.64 | 4.5:1 | pass |
+| `--error` | `--error-fill over --surface-raised` | 5.94 | 4.5:1 | pass |
+| `--error` | `--surface-sunken` | 5.93 | 4.5:1 | pass |
+| `--error` | `--fill-pressed over --surface-base` | 4.95 | 4.5:1 | pass |
+| `--error` | `--fill-pressed over --surface-banner` | 4.63 | 4.5:1 | pass |
+| `--warning` | `--surface-base` | 6.13 | 4.5:1 | pass |
+| `--warning` | `--warning-fill over --surface-base` | 5.54 | 4.5:1 | pass |
+| `--warning` | `--fill-selected over --surface-sunken` | 4.79 | 4.5:1 | pass |
 | `--success` | `--surface-raised` | 5.37 | 4.5:1 | pass |
 | `--info` | `--surface-sunken` | 4.91 | 4.5:1 | pass |
 | `--info` | `--info-fill over --surface-base` | 4.78 | 4.5:1 | pass |
@@ -215,7 +222,7 @@ data-viz series are non-text graphics and need 3:1. Disabled text is exempt.
 | `--syn-number` | `--surface-raised` | 5.33 | 4.5:1 | pass |
 | `--syn-type` | `--surface-raised` | 5.66 | 4.5:1 | pass |
 | `--syn-operator` | `--surface-raised` | 7.78 | 4.5:1 | pass |
-| `--syn-comment` | `--surface-raised` | 5.47 | 4.5:1 | pass |
+| `--syn-comment` | `--surface-raised` | 5.81 | 4.5:1 | pass |
 | `--accent` | `--surface-base` | 6.26 | 3:1 | pass |
 | `--accent` | `--surface-raised` | 6.54 | 3:1 | pass |
 | `--accent` | `--surface-sunken` | 5.84 | 3:1 | pass |
@@ -233,7 +240,7 @@ data-viz series are non-text graphics and need 3:1. Disabled text is exempt.
 ### 2.3 Contrast rules the tokens rely on
 
 - `--text-tertiary` passes on every surface, but **not** on `--fill-selected` over a raised surface
-  (3.8:1 in dark). Dim text inside a selected row (extension label, null %, shortcut in a
+  (4.15:1 in dark). Dim text inside a selected row (extension label, null %, shortcut in a
   highlighted menu item) steps up to `--text-secondary`. The mock does this with one CSS rule.
 - The accent is 4.1–5.1:1 in dark and 5.8–6.5:1 in light. That is enough for rings, bars and
   icons; it is still not used for text, so links use `--text-primary` with an underline in

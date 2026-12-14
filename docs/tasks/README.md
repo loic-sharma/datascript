@@ -201,7 +201,7 @@ Two shared files are touched by many tasks:
 | [M4-38](M4-38-server-security-dos-and-wire-tests.md) | Local server security, Windows FFI, DoS guards, and wire-contract tests | M4-37 | done |
 | [M4-39](M4-39-web-ui-e2e-and-accessibility-tests.md) | Web UI Playwright E2E, accessibility, and CI test gaps | M4-36, M4-37 | done |
 | [M4-40](M4-40-web-ui-unit-and-component-tests.md) | Web UI Vitest unit and component test gaps | M4-36, M4-37 | done |
-| [M4-41](M4-41-web-design-token-contrast-and-baselines.md) | Web UI WCAG AA color-contrast polish & Linux visual baselines | M4-39 | todo |
+| [M4-41](M4-41-web-design-token-contrast-and-baselines.md) | Web UI WCAG AA color-contrast polish & Linux visual baselines | M4-39 | done |
 
 ## M5 — In-browser runtime (WASM)
 
