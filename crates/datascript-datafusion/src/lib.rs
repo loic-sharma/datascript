@@ -985,4 +985,333 @@ mod tests {
         assert_eq!(conformed_zero.num_columns(), 0);
         assert_eq!(conformed_zero.num_rows(), 3);
     }
+
+    #[test]
+    fn resolved_cache_concurrent_invalidation_discards_stale_in_flight_resolution() {
+        use datafusion::object_store::path::Path as ObjectPath;
+        use datafusion::object_store::{
+            CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta,
+            ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, RenameOptions,
+        };
+        use futures::channel::oneshot;
+        use futures::stream::BoxStream;
+        use std::fmt;
+
+        struct GateStore {
+            inner: Arc<dyn ObjectStore>,
+            started: Mutex<Option<oneshot::Sender<()>>>,
+            release: Mutex<Option<oneshot::Receiver<()>>>,
+        }
+
+        impl fmt::Display for GateStore {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("GateStore")
+            }
+        }
+
+        impl fmt::Debug for GateStore {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("GateStore")
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl ObjectStore for GateStore {
+            async fn put_opts(
+                &self,
+                location: &ObjectPath,
+                payload: PutPayload,
+                opts: PutOptions,
+            ) -> datafusion::object_store::Result<PutResult> {
+                self.inner.put_opts(location, payload, opts).await
+            }
+
+            async fn put_multipart_opts(
+                &self,
+                location: &ObjectPath,
+                opts: PutMultipartOptions,
+            ) -> datafusion::object_store::Result<Box<dyn MultipartUpload>> {
+                self.inner.put_multipart_opts(location, opts).await
+            }
+
+            async fn get_opts(
+                &self,
+                location: &ObjectPath,
+                options: GetOptions,
+            ) -> datafusion::object_store::Result<GetResult> {
+                if let Some(tx) = self.started.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let rx = self.release.lock().unwrap().take();
+                if let Some(rx) = rx {
+                    let _ = rx.await;
+                }
+                self.inner.get_opts(location, options).await
+            }
+
+            fn delete_stream(
+                &self,
+                locations: BoxStream<'static, datafusion::object_store::Result<ObjectPath>>,
+            ) -> BoxStream<'static, datafusion::object_store::Result<ObjectPath>> {
+                self.inner.delete_stream(locations)
+            }
+
+            fn list(
+                &self,
+                prefix: Option<&ObjectPath>,
+            ) -> BoxStream<'static, datafusion::object_store::Result<ObjectMeta>> {
+                self.inner.list(prefix)
+            }
+
+            async fn list_with_delimiter(
+                &self,
+                prefix: Option<&ObjectPath>,
+            ) -> datafusion::object_store::Result<ListResult> {
+                self.inner.list_with_delimiter(prefix).await
+            }
+
+            async fn copy_opts(
+                &self,
+                from: &ObjectPath,
+                to: &ObjectPath,
+                options: CopyOptions,
+            ) -> datafusion::object_store::Result<()> {
+                self.inner.copy_opts(from, to, options).await
+            }
+
+            async fn rename_opts(
+                &self,
+                from: &ObjectPath,
+                to: &ObjectPath,
+                options: RenameOptions,
+            ) -> datafusion::object_store::Result<()> {
+                self.inner.rename_opts(from, to, options).await
+            }
+        }
+
+        let engine = Arc::new(DataFusionEngine::new_in_memory(DataFusionConfig::default()));
+        engine.register_file("a.csv", "n\n1\n").unwrap();
+        let vctx = ExecContext {
+            now_micros: 0,
+            base_dir: PathBuf::new(),
+            sandbox: None,
+            row_limit: None,
+        };
+        let Storage::InMemory(files) = &engine.storage else {
+            unreachable!();
+        };
+        let (started_tx, started_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let gate = Arc::new(GateStore {
+            inner: files.object_store(),
+            started: Mutex::new(Some(started_tx)),
+            release: Mutex::new(Some(release_rx)),
+        });
+
+        let session = engine.context(&vctx);
+        let url = ObjectStoreUrl::parse("memory://").unwrap();
+        session.register_object_store(url.as_ref(), gate);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let source = SourceRef::Path("a.csv".into());
+            let mut resolve_fut = Box::pin(engine.resolve(&session, &source, &vctx));
+            let mut started_rx = started_rx;
+
+            // Poll `resolve_fut` alongside `started_rx`: once `GateStore::get_opts` runs,
+            // `resolve` has captured `generation` and is suspended mid-flight.
+            match futures::future::select(&mut started_rx, &mut resolve_fut).await {
+                futures::future::Either::Left((res, _)) => {
+                    res.expect("gate signaled start");
+                }
+                futures::future::Either::Right(_) => {
+                    panic!("resolve completed before gate released");
+                }
+            }
+
+            // Mutate the file while `resolve_fut` is suspended, bumping `ResolvedCache::generation`.
+            engine.register_file("a.csv", "n,extra\n1,hi\n").unwrap();
+            let _ = release_tx.send(());
+
+            // The in-flight resolution returns its result, but must NOT populate the cache because
+            // `generation` changed while it was in flight.
+            let _ = resolve_fut.await.unwrap();
+            assert!(
+                engine.remembered().entries.is_empty(),
+                "stale in-flight resolution must not be cached after concurrent invalidation"
+            );
+
+            // A subsequent `schema_of` reads and caches the updated 2-column schema.
+            let fresh = engine.schema_of(&source, &vctx).await.unwrap();
+            assert_eq!(fresh.fields().len(), 2);
+            assert_eq!(fresh.field(1).name(), "extra");
+        });
+    }
+
+    #[test]
+    fn sources_merged_arrow_matches_or_conflicts_and_host_table_errors() {
+        use arrow_schema::extension::EXTENSION_TYPE_NAME_KEY;
+        use arrow_schema::{Field, Schema};
+        use datafusion::arrow::array::{BinaryArray, FixedSizeBinaryArray, Int64Array};
+        use parquet::arrow::ArrowWriter;
+
+        let write_parquet = |path: &Path, schema: SchemaRef, cols: Vec<ArrayRef>| {
+            let batch = RecordBatch::try_new(schema.clone(), cols).unwrap();
+            let file = std::fs::File::create(path).unwrap();
+            let mut writer = ArrowWriter::try_new(file, schema, None).unwrap();
+            writer.write(&batch).unwrap();
+            writer.close().unwrap();
+        };
+
+        // 1. Matching unsupported Arrow types (`Binary`, plus matching extension metadata) merge cleanly.
+        let dir_match = TempDir::new("merged-arrow-ok");
+        let uuid_meta = || {
+            HashMap::from([(
+                EXTENSION_TYPE_NAME_KEY.to_string(),
+                "arrow.uuid".to_string(),
+            )])
+        };
+        let make_schema = || {
+            Arc::new(Schema::new(vec![
+                Field::new("raw", DataType::Binary, true),
+                Field::new("uid", DataType::FixedSizeBinary(16), true).with_metadata(uuid_meta()),
+            ]))
+        };
+        let s = make_schema();
+        let fixed_a =
+            FixedSizeBinaryArray::try_from_iter([[1u8; 16].as_slice()].into_iter()).unwrap();
+        let fixed_b =
+            FixedSizeBinaryArray::try_from_iter([[2u8; 16].as_slice()].into_iter()).unwrap();
+        write_parquet(
+            &dir_match.0.join("a.parquet"),
+            s.clone(),
+            vec![
+                Arc::new(BinaryArray::from(vec![Some(b"aa".as_slice())])),
+                Arc::new(fixed_a),
+            ],
+        );
+        write_parquet(
+            &dir_match.0.join("b.parquet"),
+            s,
+            vec![
+                Arc::new(BinaryArray::from(vec![Some(b"bb".as_slice())])),
+                Arc::new(fixed_b),
+            ],
+        );
+        let engine = DataFusionEngine::default();
+        let merged = schema_of(
+            &engine,
+            SourceRef::Glob("*.parquet".into()),
+            &dir_match.ctx(),
+        )
+        .unwrap();
+        assert_eq!(merged.field(0).data_type(), &DataType::Binary);
+        assert_eq!(merged.field(0).extension_type_name(), None);
+        assert_eq!(merged.field(1).data_type(), &DataType::FixedSizeBinary(16));
+        assert_eq!(merged.field(1).extension_type_name(), Some("arrow.uuid"));
+
+        // 2. Conflicting unsupported Arrow types (`Binary` vs `Int64`) report `SourceError::Conflict`.
+        let dir_conflict_dt = TempDir::new("merged-arrow-conflict-dt");
+        write_parquet(
+            &dir_conflict_dt.0.join("a.parquet"),
+            Arc::new(Schema::new(vec![Field::new("x", DataType::Binary, true)])),
+            vec![Arc::new(BinaryArray::from(vec![Some(b"aa".as_slice())]))],
+        );
+        write_parquet(
+            &dir_conflict_dt.0.join("b.parquet"),
+            Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, true)])),
+            vec![Arc::new(Int64Array::from(vec![1]))],
+        );
+        let err = schema_of(
+            &engine,
+            SourceRef::Glob("*.parquet".into()),
+            &dir_conflict_dt.ctx(),
+        );
+        assert_eq!(
+            err,
+            Err(SourceError::Conflict {
+                column: "x".into(),
+                first: datascript_compiler::FileType {
+                    file: "a.parquet".into(),
+                    ty: "Binary".into(),
+                },
+                second: datascript_compiler::FileType {
+                    file: "b.parquet".into(),
+                    ty: "long".into(),
+                },
+            })
+        );
+
+        // 3. Same Arrow `DataType` with differing extension metadata also reports `Conflict`.
+        let dir_conflict_ext = TempDir::new("merged-arrow-conflict-ext");
+        let f_a = FixedSizeBinaryArray::try_from_iter([[1u8; 16].as_slice()].into_iter()).unwrap();
+        let f_b = FixedSizeBinaryArray::try_from_iter([[2u8; 16].as_slice()].into_iter()).unwrap();
+        write_parquet(
+            &dir_conflict_ext.0.join("a.parquet"),
+            Arc::new(Schema::new(vec![
+                Field::new("x", DataType::FixedSizeBinary(16), true).with_metadata(uuid_meta()),
+            ])),
+            vec![Arc::new(f_a)],
+        );
+        write_parquet(
+            &dir_conflict_ext.0.join("b.parquet"),
+            Arc::new(Schema::new(vec![Field::new(
+                "x",
+                DataType::FixedSizeBinary(16),
+                true,
+            )])),
+            vec![Arc::new(f_b)],
+        );
+        let err = schema_of(
+            &engine,
+            SourceRef::Glob("*.parquet".into()),
+            &dir_conflict_ext.ctx(),
+        );
+        assert_eq!(
+            err,
+            Err(SourceError::Conflict {
+                column: "x".into(),
+                first: datascript_compiler::FileType {
+                    file: "a.parquet".into(),
+                    ty: "FixedSizeBinary(16) (extension type `arrow.uuid`)".into(),
+                },
+                second: datascript_compiler::FileType {
+                    file: "b.parquet".into(),
+                    ty: "FixedSizeBinary(16)".into(),
+                },
+            })
+        );
+
+        // 4. Chained host table (`SourceRef::Table` -> `SourceRef::Table`) and unknown-format host
+        //    table both return descriptive `SourceError::Unreadable`.
+        let dir_host = TempDir::new("host-table-edges");
+        dir_host.write("notes.txt", "hello\n");
+        let host_engine = DataFusionEngine::default()
+            .with_table("alias", SourceRef::Table("orders".into()))
+            .with_table("unknown_ext", SourceRef::Path("notes.txt".into()));
+        assert_eq!(
+            schema_of(
+                &host_engine,
+                SourceRef::Table("alias".into()),
+                &dir_host.ctx()
+            ),
+            Err(SourceError::Unreadable {
+                file: "orders".into(),
+                problem: ReadProblem::Io("a host table cannot name another table".into()),
+            })
+        );
+        assert_eq!(
+            schema_of(
+                &host_engine,
+                SourceRef::Table("unknown_ext".into()),
+                &dir_host.ctx()
+            ),
+            Err(SourceError::Unreadable {
+                file: "notes.txt".into(),
+                problem: ReadProblem::Io("the format cannot be told from the file name".into()),
+            })
+        );
+    }
 }

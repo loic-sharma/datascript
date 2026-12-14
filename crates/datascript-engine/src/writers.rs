@@ -714,4 +714,82 @@ mod tests {
         assert_eq!(rows[0]["view"], serde_json::json!([1, 2]));
         assert_eq!(rows[1]["view"], serde_json::json!("not json"));
     }
+
+    #[test]
+    fn is_valid_json_rejects_invalid_matrix_and_accepts_valid_edges() {
+        for valid in [
+            "0",
+            "-0",
+            "0.5",
+            "-12.34e+5",
+            "1E-0",
+            "true",
+            "false",
+            "null",
+            "[]",
+            "{}",
+            r#"{"a":1,"b":[true,false,null,"\"\\\/\b\f\n\r\t\u0041"]}"#,
+            "  \t\r\n 42 \n ",
+        ] {
+            assert!(is_valid_json(valid), "expected valid JSON for {valid:?}");
+        }
+
+        let invalid_cases = [
+            "",
+            "   ",
+            // Leading zeros and malformed numbers
+            "01",
+            "-01",
+            "00",
+            "1.",
+            "-0.",
+            ".5",
+            "+1",
+            "-",
+            "1e",
+            "1e+",
+            "1E-",
+            "1.2.3",
+            // Unescaped control characters in strings
+            "\"line\nbreak\"",
+            "\"raw\ttab\"",
+            "\"nul\x00byte\"",
+            "\"ctrl\x1fchar\"",
+            // Invalid string escapes and unterminated strings
+            r#""\x""#,
+            r#""\a""#,
+            r#""\u123""#,
+            r#""\u123g""#,
+            r#""unterminated"#,
+            r#""trailing\"#,
+            // Bad keywords
+            "tru",
+            "fals",
+            "nul",
+            "True",
+            "NaN",
+            "Infinity",
+            // Malformed objects
+            "{1:2}",
+            r#"{"a":1,}"#,
+            r#"{"a" 1}"#,
+            r#"{"a":}"#,
+            r#"{,"a":1}"#,
+            r#"{"a":1 "b":2}"#,
+            r#"{"a":1"#,
+            // Malformed arrays
+            "[1,]",
+            "[,1]",
+            "[1 2]",
+            "[1",
+            // Trailing tokens
+            "{} 1",
+            "[] []",
+            "1 2",
+            "true false",
+        ];
+        for bad in invalid_cases {
+            assert!(!is_valid_json(bad), "expected invalid JSON for {bad:?}");
+        }
+    }
 }

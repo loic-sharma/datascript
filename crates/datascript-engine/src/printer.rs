@@ -526,4 +526,79 @@ mod tests {
         assert_eq!(count(1, "more row", "more rows"), "1 more row");
         assert_eq!(count(0, "more row", "more rows"), "0 more rows");
     }
+
+    #[test]
+    fn chart_not_drawn_handles_zero_table_single_and_multiple_charts() {
+        use datascript_compiler::ir::{ChartKind, Legend, RenderSpec};
+        use datascript_diagnostics::{FileId, Severity};
+
+        let make_spec = |kind: ChartKind| {
+            let mut spec = RenderSpec::new(kind);
+            if kind != ChartKind::Table {
+                spec.y = Some(vec!["v".into()]);
+                spec.legend = Some(Legend::Visible);
+            }
+            spec
+        };
+
+        let table = make_spec(ChartKind::Table);
+        let bar = make_spec(ChartKind::Barchart);
+        let line = make_spec(ChartKind::Linechart);
+        let pie = make_spec(ChartKind::Piechart);
+        let span1 = Span::new(FileId(0), 10, 25);
+        let span2 = Span::new(FileId(0), 30, 46);
+
+        // 0 renders -> None.
+        assert!(chart_not_drawn(std::iter::empty()).is_none());
+
+        // Only `render table` -> None.
+        assert!(chart_not_drawn([(&table, Some(span1))]).is_none());
+
+        // Single chart with span -> DS5001 with primary label on span, no extra notes.
+        let one_with_span = chart_not_drawn([(&table, Some(span1)), (&bar, Some(span2))]).unwrap();
+        assert_eq!(one_with_span.code, DS5001);
+        assert_eq!(one_with_span.severity, Severity::Info);
+        assert_eq!(
+            one_with_span
+                .primary
+                .as_ref()
+                .map(|l| (l.span, l.message.as_str())),
+            Some((span2, "this `barchart` is printed as a table"))
+        );
+        assert!(one_with_span.notes.is_empty(), "{:?}", one_with_span.notes);
+
+        // Single chart without span -> DS5001 with note instead of primary label.
+        let one_no_span = chart_not_drawn([(&bar, None)]).unwrap();
+        assert_eq!(one_no_span.code, DS5001);
+        assert!(one_no_span.primary.is_none());
+        assert_eq!(
+            one_no_span.notes,
+            vec!["the `barchart` is printed as a table".to_string()]
+        );
+
+        // Two non-table charts (plus a `table` that must not be counted) -> singular note.
+        let two = chart_not_drawn([
+            (&table, Some(span1)),
+            (&bar, Some(span1)),
+            (&line, Some(span2)),
+        ])
+        .unwrap();
+        assert_eq!(
+            two.primary.as_ref().map(|l| (l.span, l.message.as_str())),
+            Some((span1, "this `barchart` is printed as a table"))
+        );
+        assert_eq!(two.notes, vec!["1 other chart is not drawn either"]);
+
+        // Three non-table charts -> plural note.
+        let three =
+            chart_not_drawn([(&bar, None), (&line, Some(span1)), (&pie, Some(span2))]).unwrap();
+        assert!(three.primary.is_none());
+        assert_eq!(
+            three.notes,
+            vec![
+                "the `barchart` is printed as a table".to_string(),
+                "2 other charts are not drawn either".to_string(),
+            ]
+        );
+    }
 }

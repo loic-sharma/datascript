@@ -2555,6 +2555,66 @@ mod tests {
     }
 
     #[test]
+    fn sandboxed_store_rejects_inverted_ranges_and_if_match_precondition() {
+        use datafusion::object_store::GetOptions;
+
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("data.csv");
+        std::fs::write(&file, b"abcdefghij").unwrap();
+
+        let store = SandboxedObjectStore::new(&root);
+        let loc = obj_path(&file);
+
+        // Inverted range (`start > end`) fails with `Generic` wrapping `"invalid range"`.
+        let inverted = std::ops::Range { start: 5, end: 2 };
+        let range_err =
+            block_on(store.get_ranges(&loc, std::slice::from_ref(&inverted))).unwrap_err();
+        assert!(
+            matches!(range_err, datafusion::object_store::Error::Generic { .. })
+                && range_err.to_string().contains("invalid range 5..2"),
+            "unexpected inverted-range error: {range_err:?}"
+        );
+
+        // Mismatched `if_match` fails with `Precondition`, while the live e_tag succeeds.
+        let meta = block_on(store.head(&loc)).unwrap();
+        let live_etag = meta.e_tag.expect("regular file has e_tag");
+        let mismatch = block_on(store.get_opts(
+            &loc,
+            GetOptions {
+                if_match: Some("wrong-etag".into()),
+                ..GetOptions::default()
+            },
+        ))
+        .unwrap_err();
+        assert!(
+            matches!(
+                mismatch,
+                datafusion::object_store::Error::Precondition { .. }
+            ),
+            "expected Precondition error, got {mismatch:?}"
+        );
+
+        let matched = block_on(async {
+            store
+                .get_opts(
+                    &loc,
+                    GetOptions {
+                        if_match: Some(live_etag),
+                        ..GetOptions::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap()
+        });
+        assert_eq!(&matched[..], b"abcdefghij");
+    }
+
+    #[test]
     fn sandboxed_store_rejects_paths_outside_root_and_missing_root() {
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("root");
@@ -2785,6 +2845,56 @@ mod tests {
         let delim = block_on(store.list_with_delimiter(Some(&root_loc))).unwrap();
         assert_eq!(delim.objects.len(), 1);
         assert_eq!(delim.objects[0].location, ok_loc);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sandboxed_store_rejects_unix_fifo_without_blocking() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let regular = root.join("ok.csv");
+        let fifo = root.join("pipe.csv");
+        std::fs::write(&regular, b"a\n1\n").unwrap();
+
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("invoke mkfifo");
+        assert!(status.success(), "mkfifo failed with {status}");
+
+        let store = SandboxedObjectStore::new(&root);
+        let fifo_loc = obj_path(&fifo);
+        let root_loc = obj_path(&root);
+        let ok_loc = obj_path(&regular);
+
+        // `openat(..., O_NONBLOCK)` opens the FIFO without waiting for a writer, and the
+        // `!metadata.is_file()` check rejects it immediately as `OpenError::NotRegularFile`.
+        assert!(matches!(
+            store.open_path(&fifo),
+            Err(OpenError::NotRegularFile)
+        ));
+
+        for (op, err) in [
+            ("get", block_on(store.get(&fifo_loc)).unwrap_err()),
+            ("head", block_on(store.head(&fifo_loc)).unwrap_err()),
+        ] {
+            assert!(
+                matches!(err, datafusion::object_store::Error::Generic { .. })
+                    && err.to_string().contains("not a regular file"),
+                "{op} on FIFO returned unexpected error: {err:?}"
+            );
+        }
+
+        // `list` and `list_with_delimiter` skip FIFOs cleanly and return only regular files.
+        let listed: Vec<_> = block_on(store.list(Some(&root_loc)).try_collect()).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].location, ok_loc);
+
+        let delim = block_on(store.list_with_delimiter(Some(&root_loc))).unwrap();
+        assert_eq!(delim.objects.len(), 1);
+        assert_eq!(delim.objects[0].location, ok_loc);
+        assert!(delim.common_prefixes.is_empty());
     }
 
     #[cfg(unix)]

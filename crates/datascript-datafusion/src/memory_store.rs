@@ -981,4 +981,277 @@ mod tests {
         assert_eq!(out.diagnostics.len(), 1);
         assert_eq!(out.diagnostics[0].code, DS3007);
     }
+
+    #[test]
+    fn in_memory_parquet_nested_dynamic_and_u64_overflow_ds4003() {
+        use arrow_array::{
+            ArrayRef, Int64Array, RecordBatch, StringArray, StructArray, UInt64Array,
+        };
+        use arrow_schema::{Field, Fields, Schema};
+        use datascript_diagnostics::codes::DS4003;
+        use datascript_engine::table::format_table;
+        use parquet::arrow::ArrowWriter;
+
+        // 1. Parquet with a nested Struct column -> read as `dynamic` through `InMemoryFiles`.
+        let nested_fields = Fields::from(vec![
+            Field::new("k", DataType::Utf8, true),
+            Field::new("v", DataType::Int64, true),
+        ]);
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("meta", DataType::Struct(nested_fields.clone()), true),
+        ]));
+        let meta_arr = StructArray::new(
+            nested_fields,
+            vec![
+                Arc::new(StringArray::from(vec![Some("alpha"), Some("beta")])) as ArrayRef,
+                Arc::new(Int64Array::from(vec![Some(10), Some(20)])) as ArrayRef,
+            ],
+            None,
+        );
+        let batch = RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(Int64Array::from(vec![1, 2])), Arc::new(meta_arr)],
+        )
+        .unwrap();
+        let mut parquet_bytes = Vec::new();
+        {
+            let mut writer = ArrowWriter::try_new(&mut parquet_bytes, schema, None).unwrap();
+            writer.write(&batch).unwrap();
+            writer.close().unwrap();
+        }
+
+        // 2. Parquet with a `UInt64` value exceeding `i64::MAX` -> runtime `DS4003`.
+        let u64_schema = Arc::new(Schema::new(vec![Field::new("u", DataType::UInt64, false)]));
+        let u64_batch = RecordBatch::try_new(
+            u64_schema.clone(),
+            vec![Arc::new(UInt64Array::from(vec![42u64, u64::MAX]))],
+        )
+        .unwrap();
+        let mut u64_bytes = Vec::new();
+        {
+            let mut writer = ArrowWriter::try_new(&mut u64_bytes, u64_schema, None).unwrap();
+            writer.write(&u64_batch).unwrap();
+            writer.close().unwrap();
+        }
+
+        let engine = Arc::new(DataFusionEngine::new_in_memory(DataFusionConfig::default()));
+        engine
+            .register_file("nested.parquet", parquet_bytes)
+            .unwrap();
+        engine.register_file("u64.parquet", u64_bytes).unwrap();
+        let session = Session::new(engine, Arc::new(FixedClock(0)));
+        let ctx = vctx("", None);
+
+        let out = block_on(session.run(
+            &SourceFile::new(
+                "query.ds",
+                "from 'nested.parquet' | extend label = tostring(meta.k), val = tolong(meta.v) | project id, label, val | sort by id asc",
+            ),
+            FileId(0),
+            &ctx,
+        ));
+        assert!(out.diagnostics.is_empty(), "{:#?}", out.diagnostics);
+        assert_eq!(
+            format_table(&out.results[0].schema, &out.results[0].batches),
+            concat!(
+                "id   | label  | val\n",
+                "long | string | long\n",
+                "-----+--------+-----\n",
+                "   1 | alpha  |   10\n",
+                "   2 | beta   |   20\n",
+            )
+        );
+
+        let overflow = block_on(session.run(
+            &SourceFile::new("query.ds", "from 'u64.parquet'"),
+            FileId(0),
+            &ctx,
+        ));
+        assert_eq!(overflow.diagnostics.len(), 1, "{:#?}", overflow.diagnostics);
+        assert_eq!(overflow.diagnostics[0].code, DS4003);
+        assert!(overflow.results.is_empty());
+    }
+
+    #[test]
+    fn in_memory_ndjson_and_json_array_bom_stream_and_late_ds3008() {
+        use datascript_engine::table::format_table;
+
+        let engine = Arc::new(DataFusionEngine::new_in_memory(DataFusionConfig::default()));
+
+        // UTF-8 BOM + NDJSON and UTF-8 BOM + JSON array both go through `GetResultPayload::Stream`.
+        let mut bom_ndjson = b"\xEF\xBB\xBF".to_vec();
+        bom_ndjson
+            .extend_from_slice(b"{\"id\": 1, \"name\": \"a\"}\n{\"id\": 2, \"name\": \"b\"}\n");
+        let mut bom_array = b"\xEF\xBB\xBF".to_vec();
+        bom_array
+            .extend_from_slice(b"[{\"id\": 3, \"name\": \"c\"}, {\"id\": 4, \"name\": \"d\"}]\n");
+
+        engine.register_file("bom.ndjson", bom_ndjson).unwrap();
+        engine.register_file("bom.json", bom_array).unwrap();
+        // Late type mismatch past `infer_rows = 2` -> runtime `DS3008`.
+        engine
+            .register_file("late.ndjson", "{\"n\": 1}\n{\"n\": 2}\n{\"n\": \"oops\"}\n")
+            .unwrap();
+        engine
+            .register_file(
+                "late_arr.json",
+                "[{\"n\": 1}, {\"n\": 2}, {\"n\": \"oops\"}]\n",
+            )
+            .unwrap();
+
+        let session = Session::new(engine, Arc::new(FixedClock(0)));
+        let ctx = vctx("", None);
+
+        let nd_out = block_on(session.run(
+            &SourceFile::new("query.ds", "from 'bom.ndjson' | sort by id asc"),
+            FileId(0),
+            &ctx,
+        ));
+        assert!(nd_out.diagnostics.is_empty(), "{:#?}", nd_out.diagnostics);
+        assert_eq!(
+            format_table(&nd_out.results[0].schema, &nd_out.results[0].batches),
+            concat!(
+                "id   | name\n",
+                "long | string\n",
+                "-----+-------\n",
+                "   1 | a\n",
+                "   2 | b\n",
+            )
+        );
+
+        let arr_out = block_on(session.run(
+            &SourceFile::new("query.ds", "from 'bom.json' | sort by id asc"),
+            FileId(0),
+            &ctx,
+        ));
+        assert!(arr_out.diagnostics.is_empty(), "{:#?}", arr_out.diagnostics);
+        assert_eq!(
+            format_table(&arr_out.results[0].schema, &arr_out.results[0].batches),
+            concat!(
+                "id   | name\n",
+                "long | string\n",
+                "-----+-------\n",
+                "   3 | c\n",
+                "   4 | d\n",
+            )
+        );
+
+        for file in ["late.ndjson", "late_arr.json"] {
+            let query = format!("from read_json('{file}', infer_rows = 2)");
+            let out = block_on(session.run(&SourceFile::new("query.ds", &query), FileId(0), &ctx));
+            assert_eq!(out.diagnostics.len(), 1, "{file}: {:#?}", out.diagnostics);
+            assert_eq!(out.diagnostics[0].code, DS3008, "{file}");
+            assert!(out.results.is_empty());
+        }
+    }
+
+    #[cfg(feature = "compression")]
+    #[test]
+    fn in_memory_compressed_csv_ndjson_and_tsv() {
+        use datascript_engine::table::format_table;
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write;
+
+        let gzip = |data: &[u8]| {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap()
+        };
+
+        let engine = Arc::new(DataFusionEngine::new_in_memory(DataFusionConfig::default()));
+        engine
+            .register_file("data.csv.gz", gzip(b"id,v\n1,10\n2,20\n"))
+            .unwrap();
+        engine
+            .register_file(
+                "events.ndjson.gz",
+                gzip(b"{\"id\": 1, \"name\": \"ant\"}\n{\"id\": 2, \"name\": \"bee\"}\n"),
+            )
+            .unwrap();
+        engine
+            .register_file(
+                "items.tsv.zst",
+                zstd::encode_all(&b"id\tname\n1\tx\n2\ty\n"[..], 1).unwrap(),
+            )
+            .unwrap();
+
+        let session = Session::new(engine, Arc::new(FixedClock(0)));
+        let ctx = vctx("", None);
+
+        for (query, expected) in [
+            (
+                "from 'data.csv.gz' | sort by id asc",
+                "id   | v\nlong | long\n-----+-----\n   1 |   10\n   2 |   20\n",
+            ),
+            (
+                "from 'events.ndjson.gz' | sort by id asc",
+                "id   | name\nlong | string\n-----+-------\n   1 | ant\n   2 | bee\n",
+            ),
+            (
+                "from 'items.tsv.zst' | sort by id asc",
+                "id   | name\nlong | string\n-----+-------\n   1 | x\n   2 | y\n",
+            ),
+        ] {
+            let out = block_on(session.run(&SourceFile::new("query.ds", query), FileId(0), &ctx));
+            assert!(
+                out.diagnostics.is_empty(),
+                "{query}: {:#?}",
+                out.diagnostics
+            );
+            assert_eq!(
+                format_table(&out.results[0].schema, &out.results[0].batches),
+                expected,
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn in_memory_multi_file_glob_widening_reordered_columns_and_conflicts() {
+        use datascript_diagnostics::codes::DS3005;
+        use datascript_engine::table::format_table;
+
+        let engine = Arc::new(DataFusionEngine::new_in_memory(DataFusionConfig::default()));
+        // Reordered columns + numeric widening (`long` + `real` -> `real`) + missing column -> null.
+        engine
+            .register_file("merge/a.csv", "id,amount\n1,10\n")
+            .unwrap();
+        engine
+            .register_file("merge/b.csv", "amount,id,extra\n2.5,2,hi\n")
+            .unwrap();
+        // Conflicting types (`long` vs `bool`) -> `DS3005`.
+        engine.register_file("conflict/a.csv", "x\n1\n").unwrap();
+        engine.register_file("conflict/b.csv", "x\ntrue\n").unwrap();
+
+        let session = Session::new(engine, Arc::new(FixedClock(0)));
+        let ctx = vctx("", None);
+
+        let merged = block_on(session.run(
+            &SourceFile::new("query.ds", "from 'merge/*.csv' | sort by id asc"),
+            FileId(0),
+            &ctx,
+        ));
+        assert!(merged.diagnostics.is_empty(), "{:#?}", merged.diagnostics);
+        assert_eq!(
+            format_table(&merged.results[0].schema, &merged.results[0].batches),
+            concat!(
+                "id   | amount | extra\n",
+                "long | real   | string\n",
+                "-----+--------+-------\n",
+                "   1 |   10.0 | null\n",
+                "   2 |    2.5 | hi\n",
+            )
+        );
+
+        let conflict = block_on(session.run(
+            &SourceFile::new("query.ds", "from 'conflict/*.csv'"),
+            FileId(0),
+            &ctx,
+        ));
+        assert_eq!(conflict.diagnostics.len(), 1, "{:#?}", conflict.diagnostics);
+        assert_eq!(conflict.diagnostics[0].code, DS3005);
+        assert!(conflict.results.is_empty());
+    }
 }

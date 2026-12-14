@@ -158,7 +158,7 @@ impl Column {
         }
 
         Self {
-            name: field.name().clone(),
+            name: escape_string(field.name()),
             type_name,
             align,
             cells,
@@ -498,5 +498,32 @@ mod tests {
         assert_eq!(format_timespan(0), "00:00:00");
         assert_eq!(format_timespan(250_000), "00:00:00.25");
         assert_eq!(format_timespan(i64::MIN), "-106751991.04:00:54.775808");
+    }
+
+    #[test]
+    fn control_characters_in_column_headers_are_escaped() {
+        let (schema, b) = batch(
+            vec![
+                Field::new("a\nb", DataType::Int64, false),
+                Field::new("c\td", DataType::Utf8, false),
+                Field::new("e\x1b[31mf", DataType::Int64, false),
+            ],
+            vec![
+                Arc::new(Int64Array::from(vec![1])),
+                Arc::new(StringArray::from(vec!["x"])),
+                Arc::new(Int64Array::from(vec![2])),
+            ],
+        );
+        let rendered = format_table(&schema, &[b]);
+        assert_eq!(
+            rendered,
+            concat!(
+                "a\\nb | c\\td   | e\\u{1b}[31mf\n",
+                "long | string | long\n",
+                "-----+--------+-------------\n",
+                "   1 | x      |            2\n",
+            )
+        );
+        assert_eq!(rendered.lines().count(), 4);
     }
 }

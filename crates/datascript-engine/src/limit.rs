@@ -744,4 +744,108 @@ mod tests {
         assert_eq!(decoded_schema, schema);
         assert_eq!(values, vec![10, 20]);
     }
+
+    #[test]
+    fn limited_batch_stream_propagates_poll_pending_without_losing_state() {
+        use std::task::{Context, Poll};
+
+        use futures::task::noop_waker_ref;
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let guard = DropFlag(dropped.clone());
+        let mut step = 0usize;
+        let inner: BatchStream = Box::pin(futures::stream::poll_fn(move |_| {
+            let _keep_alive = &guard;
+            step += 1;
+            match step {
+                1 => Poll::Pending,
+                2 => Poll::Ready(Some(Ok(int_batch(&[1, 2])))),
+                3 => Poll::Pending,
+                4 => Poll::Ready(Some(Ok(int_batch(&[3, 4, 5])))),
+                _ => Poll::Ready(None),
+            }
+        }));
+
+        let mut limited = LimitedBatchStream::new(inner, Some(3));
+        let mut cx = Context::from_waker(noop_waker_ref());
+
+        assert!(matches!(
+            Pin::new(&mut limited).poll_next(&mut cx),
+            Poll::Pending
+        ));
+        assert!(!dropped.load(Ordering::SeqCst));
+        assert_eq!(limited.rows(), 0);
+        assert!(!limited.is_truncated());
+
+        let first = match Pin::new(&mut limited).poll_next(&mut cx) {
+            Poll::Ready(Some(Ok(b))) => b,
+            other => panic!("expected first batch, got {other:?}"),
+        };
+        assert_eq!(first.num_rows(), 2);
+        assert_eq!(limited.rows(), 2);
+        assert!(!limited.is_truncated());
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        assert!(matches!(
+            Pin::new(&mut limited).poll_next(&mut cx),
+            Poll::Pending
+        ));
+        assert!(!dropped.load(Ordering::SeqCst));
+        assert_eq!(limited.rows(), 2);
+
+        // Second batch exceeds limit (3): sliced to 1 row, marked truncated, and inner stream dropped.
+        let second = match Pin::new(&mut limited).poll_next(&mut cx) {
+            Poll::Ready(Some(Ok(b))) => b,
+            other => panic!("expected sliced second batch, got {other:?}"),
+        };
+        assert_eq!(second.num_rows(), 1);
+        assert_eq!(limited.rows(), 3);
+        assert!(limited.is_truncated());
+        assert!(dropped.load(Ordering::SeqCst));
+
+        assert!(matches!(
+            Pin::new(&mut limited).poll_next(&mut cx),
+            Poll::Ready(None)
+        ));
+    }
+
+    #[test]
+    fn collect_arrow_ipc_skips_interspersed_empty_batches_with_no_limit() {
+        let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
+        let span = Span::new(datascript_diagnostics::FileId(0), 0, 10);
+        let (batches, polled, dropped) = tracked_stream(vec![
+            Ok(int_batch(&[])),
+            Ok(int_batch(&[1, 2])),
+            Ok(int_batch(&[])),
+            Ok(int_batch(&[3])),
+            Ok(int_batch(&[])),
+        ]);
+        let q = QueryStream {
+            schema: schema.clone(),
+            batches,
+            render: None,
+            render_span: None,
+            statement: span,
+            source_count: 1,
+        }
+        .limit(None);
+
+        let res = block_on(q.collect_arrow_ipc()).expect("unlimited ipc");
+        assert_eq!(res.rows, 3);
+        assert!(!res.truncated);
+        assert!(res.truncation_diagnostic.is_none());
+        assert!(res.error.is_none());
+        assert_eq!(polled.load(Ordering::SeqCst), 5);
+        assert!(dropped.load(Ordering::SeqCst));
+
+        let reader =
+            arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(&res.ipc_bytes), None)
+                .expect("valid Arrow IPC stream");
+        assert_eq!(reader.schema(), schema);
+        let decoded_batches: Vec<RecordBatch> = reader.map(|b| b.expect("valid batch")).collect();
+        // Empty batches are skipped rather than serialized as 0-row IPC messages.
+        assert_eq!(decoded_batches.len(), 2);
+        let (_, values) = decode_ipc_rows(&res.ipc_bytes);
+        assert_eq!(values, vec![1, 2, 3]);
+    }
 }
