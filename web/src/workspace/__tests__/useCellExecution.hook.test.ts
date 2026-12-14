@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { tableFromArrays, tableToIPC } from "apache-arrow";
 import { describe, expect, it, vi } from "vitest";
 import {
+  MAX_CACHE_ENTRY_BYTES,
   decodeCachedCellFrame,
   encodeCachedCellFrame,
   sha256Hex,
@@ -1097,5 +1098,593 @@ describe("useCellExecution local output cache integration (M4-07)", () => {
       fingerprintHash: fpX,
       cellIndex: 2,
     });
+  });
+});
+
+describe("useCellExecution orchestration, cancellation, and cache overflow (M4-40)", () => {
+  it("runAll and runCellAndBelow share one nowMicros clock (D-015), skip markdown cells, and stop on first failure", async () => {
+    const cells: EditableCell[] = [
+      { id: "c-md", kind: "markdown", text: "# Intro" },
+      { id: "c-1", kind: "datascript", text: "from 'a.csv'" },
+      { id: "c-2", kind: "datascript", text: "from 'b.csv'" },
+      { id: "c-3", kind: "datascript", text: "from 'c.csv'" },
+    ];
+    const batch = makeArrowBatch();
+
+    let fakeNowMs = 1_750_000_000_000;
+    const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNowMs);
+
+    try {
+      const receivedReqs: RunRequest[] = [];
+      let failCellIndex: number | null = null;
+      let runSeq = 0;
+
+      const runSpy = vi.fn(
+        (req: RunRequest, onEvent: (ev: RunEvent) => void): RunHandle => {
+          receivedReqs.push(req);
+          runSeq += 1;
+          const runId = `r-batch-${runSeq}`;
+          // Advance wall clock between cells to prove batch cells share the initial timestamp.
+          fakeNowMs += 5_000;
+          const shouldFail = failCellIndex === req.targetCellIndex;
+          queueMicrotask(() => {
+            onEvent({
+              type: "started",
+              runId,
+              nowMicros: req.nowMicros ?? 0,
+              rowLimit: 10_000,
+            });
+            if (shouldFail) {
+              onEvent({
+                type: "done",
+                runId,
+                ok: false,
+                durationMs: 2,
+                resultCount: 0,
+                bindingsCount: 0,
+                version: 1,
+                diagnostics: [],
+              });
+              return;
+            }
+            onEvent({
+              type: "resultStarted",
+              runId,
+              statementIndex: 0,
+              sourceCount: 1,
+              columns: [
+                { name: "order_id", type: "string" },
+                { name: "amount", type: "real" },
+              ],
+            });
+            onEvent({
+              type: "batch",
+              runId,
+              statementIndex: 0,
+              batchIndex: 0,
+              rows: 2,
+              payload: batch,
+            });
+            onEvent({
+              type: "resultDone",
+              runId,
+              statementIndex: 0,
+              rows: 2,
+              truncated: false,
+              durationMs: 3,
+              diagnostics: [],
+            });
+            onEvent({
+              type: "done",
+              runId,
+              ok: true,
+              durationMs: 4,
+              resultCount: 1,
+              bindingsCount: 0,
+              version: 1,
+              diagnostics: [],
+            });
+          });
+          return { runId, cancel: vi.fn() };
+        },
+      );
+
+      const tabs = [makeNotebookTab(cells)];
+      const tabsRef = { current: tabs };
+      const editorHandlesRef = { current: new Map<string, CodeMirrorHandle>() };
+
+      const { result } = renderHook(() =>
+        useCellExecution({
+          runtime: {
+            run: runSpy,
+            lookupCachedOutputs: vi.fn(async () => []),
+            putCachedOutput: vi.fn(async () => {}),
+            clearCachedOutputs: vi.fn(async () => ({ clearedEntries: 0, clearedBytes: 0 })),
+          },
+          tabs,
+          tabsRef,
+          editorHandlesRef,
+          defaultRowLimit: 10_000,
+        }),
+      );
+
+      // 1. runAll skips c-md and executes c-1, c-2, c-3 with one shared nowMicros.
+      const expectedClock1 = fakeNowMs * 1_000;
+      await act(async () => {
+        await result.current.runAll("tab-nb");
+      });
+
+      expect(receivedReqs.map((r) => r.targetCellIndex)).toEqual([1, 2, 3]);
+      expect(receivedReqs.map((r) => r.nowMicros)).toEqual([
+        expectedClock1,
+        expectedClock1,
+        expectedClock1,
+      ]);
+
+      // 2. runCellAndBelow starts at c-2, stops when c-2 fails, and never runs c-3;
+      // c-1's previous output remains visible.
+      receivedReqs.length = 0;
+      failCellIndex = 2;
+      const expectedClock2 = fakeNowMs * 1_000;
+      await act(async () => {
+        await result.current.runCellAndBelow("tab-nb", "c-2");
+      });
+
+      expect(receivedReqs.map((r) => r.targetCellIndex)).toEqual([2]);
+      expect(receivedReqs[0]!.nowMicros).toBe(expectedClock2);
+      expect(result.current.outputsByTabId["tab-nb"]?.["c-1"]?.status).toBe("done");
+      expect(result.current.outputsByTabId["tab-nb"]?.["c-2"]?.status).toBe("error");
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
+
+  it("cancels a running cell's prior run when re-run and ignores stale events from the old runId", async () => {
+    const cells: EditableCell[] = [
+      { id: "c-1", kind: "datascript", text: "from 'orders.csv'" },
+    ];
+    const batch = makeArrowBatch();
+
+    const runs: Array<{
+      runId: string;
+      onEvent: (ev: RunEvent) => void;
+      cancel: ReturnType<typeof vi.fn>;
+    }> = [];
+
+    const runSpy = vi.fn(
+      (_req: RunRequest, onEvent: (ev: RunEvent) => void): RunHandle => {
+        const runId = `r-rerun-${runs.length + 1}`;
+        const cancel = vi.fn();
+        runs.push({ runId, onEvent, cancel });
+        return { runId, cancel };
+      },
+    );
+
+    const tabs = [makeNotebookTab(cells)];
+    const tabsRef = { current: tabs };
+    const editorHandlesRef = { current: new Map<string, CodeMirrorHandle>() };
+
+    const { result } = renderHook(() =>
+      useCellExecution({
+        runtime: {
+          run: runSpy,
+          lookupCachedOutputs: vi.fn(async () => []),
+          putCachedOutput: vi.fn(async () => {}),
+          clearCachedOutputs: vi.fn(async () => ({ clearedEntries: 0, clearedBytes: 0 })),
+        },
+        tabs,
+        tabsRef,
+        editorHandlesRef,
+        defaultRowLimit: 10_000,
+      }),
+    );
+
+    let firstPromise!: Promise<boolean>;
+    act(() => {
+      firstPromise = result.current.runCell("tab-nb", "c-1");
+    });
+    expect(runs).toHaveLength(1);
+    expect(result.current.isTabRunning("tab-nb")).toBe(true);
+
+    let secondPromise!: Promise<boolean>;
+    act(() => {
+      secondPromise = result.current.runCell("tab-nb", "c-1");
+    });
+    expect(runs).toHaveLength(2);
+    expect(runs[0]!.cancel).toHaveBeenCalledTimes(1);
+    await expect(firstPromise).resolves.toBe(false);
+
+    // Late events from the superseded first run must not overwrite the second run's output.
+    act(() => {
+      runs[0]!.onEvent({
+        type: "error",
+        runId: runs[0]!.runId,
+        error: "stale failure from run 1",
+      });
+    });
+    expect(result.current.outputsByTabId["tab-nb"]?.["c-1"]?.runId).toBe("r-rerun-2");
+    expect(result.current.outputsByTabId["tab-nb"]?.["c-1"]?.status).toBe("running");
+
+    // Completing the second run resolves it to true and updates the output.
+    act(() => {
+      const r2 = runs[1]!;
+      r2.onEvent({ type: "started", runId: r2.runId, nowMicros: 10, rowLimit: 100 });
+      r2.onEvent({
+        type: "resultStarted",
+        runId: r2.runId,
+        statementIndex: 0,
+        sourceCount: 1,
+        columns: [
+          { name: "order_id", type: "string" },
+          { name: "amount", type: "real" },
+        ],
+      });
+      r2.onEvent({
+        type: "batch",
+        runId: r2.runId,
+        statementIndex: 0,
+        batchIndex: 0,
+        rows: 2,
+        payload: batch,
+      });
+      r2.onEvent({
+        type: "resultDone",
+        runId: r2.runId,
+        statementIndex: 0,
+        rows: 2,
+        truncated: false,
+        durationMs: 7,
+        diagnostics: [],
+      });
+      r2.onEvent({
+        type: "done",
+        runId: r2.runId,
+        ok: true,
+        durationMs: 8,
+        resultCount: 1,
+        bindingsCount: 0,
+        version: 1,
+        diagnostics: [],
+      });
+    });
+
+    await expect(secondPromise).resolves.toBe(true);
+    expect(result.current.outputsByTabId["tab-nb"]?.["c-1"]?.status).toBe("done");
+    expect(result.current.outputsByTabId["tab-nb"]?.["c-1"]?.durationMs).toBe(8);
+    expect(result.current.isTabRunning("tab-nb")).toBe(false);
+  });
+
+  it("cancelTarget stops a batch only when cancelling the currently executing batch cell", async () => {
+    const cells: EditableCell[] = [
+      { id: "c-0", kind: "datascript", text: "from 'other.csv'" },
+      { id: "c-1", kind: "datascript", text: "from 'one.csv'" },
+      { id: "c-2", kind: "datascript", text: "from 'two.csv'" },
+      { id: "c-3", kind: "datascript", text: "from 'three.csv'" },
+    ];
+
+    const pendingByCellIndex = new Map<
+      number,
+      {
+        runId: string;
+        onEvent: (ev: RunEvent) => void;
+        cancel: ReturnType<typeof vi.fn>;
+      }
+    >();
+    const startedCellIndices: number[] = [];
+    let runSeq = 0;
+
+    const runSpy = vi.fn(
+      (req: RunRequest, onEvent: (ev: RunEvent) => void): RunHandle => {
+        runSeq += 1;
+        const runId = `r-ct-${runSeq}`;
+        startedCellIndices.push(req.targetCellIndex);
+        const cancel = vi.fn(() => {
+          onEvent({ type: "cancelled", runId });
+        });
+        pendingByCellIndex.set(req.targetCellIndex, { runId, onEvent, cancel });
+        return { runId, cancel };
+      },
+    );
+
+    const tabs = [makeNotebookTab(cells)];
+    const tabsRef = { current: tabs };
+    const editorHandlesRef = { current: new Map<string, CodeMirrorHandle>() };
+
+    const { result } = renderHook(() =>
+      useCellExecution({
+        runtime: {
+          run: runSpy,
+          lookupCachedOutputs: vi.fn(async () => []),
+          putCachedOutput: vi.fn(async () => {}),
+          clearCachedOutputs: vi.fn(async () => ({ clearedEntries: 0, clearedBytes: 0 })),
+        },
+        tabs,
+        tabsRef,
+        editorHandlesRef,
+        defaultRowLimit: 10_000,
+      }),
+    );
+
+    // Start c-0 independently, then start a batch from c-1 -> c-2 -> c-3.
+    let c0Promise!: Promise<boolean>;
+    let batchPromise!: Promise<void>;
+    act(() => {
+      c0Promise = result.current.runCell("tab-nb", "c-0");
+      batchPromise = result.current.runCellAndBelow("tab-nb", "c-1");
+    });
+    expect(startedCellIndices).toEqual([0, 1]);
+
+    // Cancelling c-0 (not the active batch cell) must NOT abort the c-1 -> c-2 -> c-3 batch.
+    act(() => {
+      result.current.cancelTarget("tab-nb", "c-0");
+    });
+    await expect(c0Promise).resolves.toBe(false);
+    expect(result.current.outputsByTabId["tab-nb"]?.["c-0"]?.status).toBe("cancelled");
+
+    // Finish c-1 cleanly; the batch must advance to c-2.
+    await act(async () => {
+      const c1 = pendingByCellIndex.get(1)!;
+      c1.onEvent({ type: "started", runId: c1.runId, nowMicros: 1, rowLimit: 100 });
+      c1.onEvent({
+        type: "done",
+        runId: c1.runId,
+        ok: true,
+        durationMs: 2,
+        resultCount: 0,
+        bindingsCount: 1,
+        version: 1,
+        diagnostics: [],
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(startedCellIndices).toEqual([0, 1, 2]);
+    });
+
+    // Now cancel c-2 (the active batch cell): c-2 cancels and c-3 MUST NOT start.
+    await act(async () => {
+      result.current.cancelTarget("tab-nb", "c-2");
+      await batchPromise;
+    });
+
+    expect(startedCellIndices).toEqual([0, 1, 2]);
+    expect(pendingByCellIndex.get(2)!.cancel).toHaveBeenCalledTimes(1);
+    expect(result.current.outputsByTabId["tab-nb"]?.["c-2"]?.status).toBe("cancelled");
+  });
+
+  it("skips putCachedOutput and clears stale cache when streamed batches exceed MAX_CACHE_ENTRY_BYTES (>8 MiB)", async () => {
+    const cells: EditableCell[] = [
+      { id: "c-big", kind: "datascript", text: "from 'big.parquet'" },
+    ];
+
+    // Build a valid ~4.5 MiB Arrow IPC batch and stream it twice so total exceeds 8 MiB.
+    const halfPlusBytes = Math.floor(MAX_CACHE_ENTRY_BYTES / 2) + 512 * 1024;
+    const largeValues = new Float64Array(Math.ceil(halfPlusBytes / 8));
+    const bigBatch = tableToIPC(tableFromArrays({ v: largeValues }), "stream");
+    expect(bigBatch.byteLength).toBeGreaterThan(MAX_CACHE_ENTRY_BYTES / 2);
+    expect(bigBatch.byteLength * 2).toBeGreaterThan(MAX_CACHE_ENTRY_BYTES);
+
+    const putSpy = vi.fn(async (_entry: CachedOutputPutRequest) => {});
+    const clearSpy = vi.fn(async () => ({ clearedEntries: 1, clearedBytes: 100 }));
+    const runSpy = vi.fn(
+      (_req: RunRequest, onEvent: (ev: RunEvent) => void): RunHandle => {
+        const runId = "r-big";
+        queueMicrotask(() => {
+          onEvent({ type: "started", runId, nowMicros: 1, rowLimit: 10_000 });
+          onEvent({
+            type: "resultStarted",
+            runId,
+            statementIndex: 0,
+            sourceCount: 1,
+            columns: [{ name: "v", type: "real" }],
+          });
+          onEvent({
+            type: "batch",
+            runId,
+            statementIndex: 0,
+            batchIndex: 0,
+            rows: largeValues.length,
+            payload: bigBatch,
+          });
+          onEvent({
+            type: "batch",
+            runId,
+            statementIndex: 0,
+            batchIndex: 1,
+            rows: largeValues.length,
+            payload: bigBatch,
+          });
+          onEvent({
+            type: "resultDone",
+            runId,
+            statementIndex: 0,
+            rows: largeValues.length * 2,
+            truncated: false,
+            durationMs: 12,
+            diagnostics: [],
+          });
+          onEvent({
+            type: "done",
+            runId,
+            ok: true,
+            durationMs: 13,
+            resultCount: 1,
+            bindingsCount: 0,
+            version: 1,
+            diagnostics: [],
+          });
+        });
+        return { runId, cancel: vi.fn() };
+      },
+    );
+
+    const tabs = [makeNotebookTab(cells)];
+    const tabsRef = { current: tabs };
+    const editorHandlesRef = { current: new Map<string, CodeMirrorHandle>() };
+
+    const { result } = renderHook(() =>
+      useCellExecution({
+        runtime: {
+          run: runSpy,
+          lookupCachedOutputs: vi.fn(async () => []),
+          putCachedOutput: putSpy,
+          clearCachedOutputs: clearSpy,
+        },
+        tabs,
+        tabsRef,
+        editorHandlesRef,
+        defaultRowLimit: 10_000,
+      }),
+    );
+
+    await act(async () => {
+      const ok = await result.current.runCell("tab-nb", "c-big");
+      expect(ok).toBe(true);
+    });
+
+    const out = result.current.outputsByTabId["tab-nb"]?.["c-big"];
+    expect(out?.status).toBe("done");
+    expect(out?.results[0]?.rows).toBe(largeValues.length * 2);
+    expect(putSpy).not.toHaveBeenCalled();
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("replays synchronous onEvent callbacks emitted before runtime.run returns its RunHandle", async () => {
+    const cells: EditableCell[] = [
+      { id: "c-sync", kind: "datascript", text: "from 'orders.csv' | take 2" },
+    ];
+    const batch = makeArrowBatch();
+    const putSpy = vi.fn(async (_entry: CachedOutputPutRequest) => {});
+
+    const runSpy = vi.fn(
+      (_req: RunRequest, onEvent: (ev: RunEvent) => void): RunHandle => {
+        const runId = "r-sync-1";
+        // Emit the full lifecycle synchronously BEFORE returning the RunHandle.
+        onEvent({ type: "started", runId, nowMicros: 999, rowLimit: 250 });
+        onEvent({
+          type: "resultStarted",
+          runId,
+          statementIndex: 0,
+          sourceCount: 1,
+          columns: [
+            { name: "order_id", type: "string" },
+            { name: "amount", type: "real" },
+          ],
+        });
+        onEvent({
+          type: "batch",
+          runId,
+          statementIndex: 0,
+          batchIndex: 0,
+          rows: 2,
+          payload: batch,
+        });
+        onEvent({
+          type: "resultDone",
+          runId,
+          statementIndex: 0,
+          rows: 2,
+          truncated: false,
+          durationMs: 1,
+          diagnostics: [],
+        });
+        onEvent({
+          type: "done",
+          runId,
+          ok: true,
+          durationMs: 2,
+          resultCount: 1,
+          bindingsCount: 0,
+          version: 1,
+          diagnostics: [],
+        });
+        return { runId, cancel: vi.fn() };
+      },
+    );
+
+    const tabs = [makeNotebookTab(cells)];
+    const tabsRef = { current: tabs };
+    const editorHandlesRef = { current: new Map<string, CodeMirrorHandle>() };
+
+    const { result } = renderHook(() =>
+      useCellExecution({
+        runtime: {
+          run: runSpy,
+          lookupCachedOutputs: vi.fn(async () => []),
+          putCachedOutput: putSpy,
+          clearCachedOutputs: vi.fn(async () => ({ clearedEntries: 0, clearedBytes: 0 })),
+        },
+        tabs,
+        tabsRef,
+        editorHandlesRef,
+        defaultRowLimit: 10_000,
+      }),
+    );
+
+    await act(async () => {
+      const ok = await result.current.runCell("tab-nb", "c-sync");
+      expect(ok).toBe(true);
+    });
+
+    const out = result.current.outputsByTabId["tab-nb"]?.["c-sync"];
+    expect(out).toMatchObject({
+      runId: "r-sync-1",
+      status: "done",
+      ok: true,
+      nowMicros: 999,
+      rowLimit: 250,
+      durationMs: 2,
+    });
+    expect(out?.results[0]?.store.totalRows).toBe(2);
+    expect(putSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels all active runs and settles pending promises to false on unmount", async () => {
+    const cells: EditableCell[] = [
+      { id: "c-1", kind: "datascript", text: "from 'orders.csv'" },
+      { id: "c-2", kind: "datascript", text: "from 'customers.csv'" },
+    ];
+    const cancels: Array<ReturnType<typeof vi.fn>> = [];
+
+    const runSpy = vi.fn((): RunHandle => {
+      const cancel = vi.fn();
+      cancels.push(cancel);
+      return { runId: `r-unmount-${cancels.length}`, cancel };
+    });
+
+    const tabs = [makeNotebookTab(cells)];
+    const tabsRef = { current: tabs };
+    const editorHandlesRef = { current: new Map<string, CodeMirrorHandle>() };
+
+    const { result, unmount } = renderHook(() =>
+      useCellExecution({
+        runtime: {
+          run: runSpy,
+          lookupCachedOutputs: vi.fn(async () => []),
+          putCachedOutput: vi.fn(async () => {}),
+          clearCachedOutputs: vi.fn(async () => ({ clearedEntries: 0, clearedBytes: 0 })),
+        },
+        tabs,
+        tabsRef,
+        editorHandlesRef,
+        defaultRowLimit: 10_000,
+      }),
+    );
+
+    let p1!: Promise<boolean>;
+    let p2!: Promise<boolean>;
+    act(() => {
+      p1 = result.current.runCell("tab-nb", "c-1");
+      p2 = result.current.runCell("tab-nb", "c-2");
+    });
+    expect(cancels).toHaveLength(2);
+
+    unmount();
+
+    expect(cancels[0]).toHaveBeenCalledTimes(1);
+    expect(cancels[1]).toHaveBeenCalledTimes(1);
+    await expect(p1).resolves.toBe(false);
+    await expect(p2).resolves.toBe(false);
   });
 });

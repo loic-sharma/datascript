@@ -25,6 +25,9 @@ interface MockIdbBehavior {
   failNextPutsWithQuota?: number;
   failAllPutsWithError?: Error;
   failTransactions?: boolean;
+  supportKeyCursor?: boolean;
+  blockNextOpens?: number;
+  emitSuccessAfterBlocked?: boolean;
 }
 
 function createMockIndexedDB(behavior: MockIdbBehavior = {}) {
@@ -42,6 +45,21 @@ function createMockIndexedDB(behavior: MockIdbBehavior = {}) {
       >;
     }
   >();
+  const keyCursorCalls: Array<{
+    indexName: string;
+    query: unknown;
+    direction: IDBCursorDirection;
+  }> = [];
+  const openCursorCalls: Array<{
+    indexName: string;
+    query: unknown;
+    direction: IDBCursorDirection;
+  }> = [];
+  const openedConnections: Array<{
+    close: ReturnType<typeof vi.fn>;
+    triggerVersionChange: () => void;
+  }> = [];
+  let openCount = 0;
 
   function makeRequest<T>(executor: () => T): IDBRequest<T> {
     const req: Record<string, unknown> = {
@@ -133,6 +151,27 @@ function createMockIndexedDB(behavior: MockIdbBehavior = {}) {
       },
       index: (idxName: string) => {
         const keyPath = storeState.indexes.get(idxName)!;
+        const collectOrdered = (
+          query?: unknown,
+          direction: IDBCursorDirection = "next",
+        ) => {
+          const matching = [...storeState.records.values()]
+            .filter(
+              (r) =>
+                query === undefined ||
+                query === null ||
+                keysEqual(extractIndexKey(r, keyPath), query),
+            )
+            .map((r) => ({
+              key: extractIndexKey(r, keyPath),
+              value: { ...r },
+            }))
+            .sort((a, b) => compareKeys(a.key, b.key));
+          if (direction === "prev" || direction === "prevunique") {
+            matching.reverse();
+          }
+          return matching[0] ?? null;
+        };
         return {
           getAll: (query?: unknown) =>
             makeRequest(() =>
@@ -144,28 +183,27 @@ function createMockIndexedDB(behavior: MockIdbBehavior = {}) {
                 )
                 .map((r) => ({ ...r })),
             ),
+          ...(behavior.supportKeyCursor
+            ? {
+                openKeyCursor: (
+                  query?: unknown,
+                  direction: IDBCursorDirection = "next",
+                ) => {
+                  keyCursorCalls.push({ indexName: idxName, query, direction });
+                  return makeRequest(() => {
+                    const top = collectOrdered(query, direction);
+                    return top ? { key: top.key } : null;
+                  });
+                },
+              }
+            : {}),
           openCursor: (
             query?: unknown,
             direction: IDBCursorDirection = "next",
-          ) =>
-            makeRequest(() => {
-              const matching = [...storeState.records.values()]
-                .filter(
-                  (r) =>
-                    query === undefined ||
-                    query === null ||
-                    keysEqual(extractIndexKey(r, keyPath), query),
-                )
-                .map((r) => ({
-                  key: extractIndexKey(r, keyPath),
-                  value: { ...r },
-                }))
-                .sort((a, b) => compareKeys(a.key, b.key));
-              if (direction === "prev" || direction === "prevunique") {
-                matching.reverse();
-              }
-              return matching[0] ?? null;
-            }),
+          ) => {
+            openCursorCalls.push({ indexName: idxName, query, direction });
+            return makeRequest(() => collectOrdered(query, direction));
+          },
         };
       },
     };
@@ -173,6 +211,7 @@ function createMockIndexedDB(behavior: MockIdbBehavior = {}) {
 
   const factory: IDBFactory = {
     open(name: string, requestedVersion = 1) {
+      openCount += 1;
       const req: Record<string, unknown> = {
         result: undefined,
         error: null,
@@ -197,7 +236,9 @@ function createMockIndexedDB(behavior: MockIdbBehavior = {}) {
           databases.set(name, dbState);
         }
 
+        const closeSpy = vi.fn();
         const dbObj: Record<string, unknown> = {
+          onversionchange: null,
           objectStoreNames: {
             contains: (s: string) => dbState!.stores.has(s),
           },
@@ -269,10 +310,29 @@ function createMockIndexedDB(behavior: MockIdbBehavior = {}) {
             setTimeout(finalize, 0);
             return tx as unknown as IDBTransaction;
           },
-          close: () => {},
+          close: closeSpy,
         };
 
+        openedConnections.push({
+          close: closeSpy,
+          triggerVersionChange: () => {
+            if (typeof dbObj.onversionchange === "function") {
+              (dbObj.onversionchange as () => void)();
+            }
+          },
+        });
+
         req.result = dbObj;
+        if (behavior.blockNextOpens && behavior.blockNextOpens > 0) {
+          behavior.blockNextOpens -= 1;
+          if (typeof req.onblocked === "function") {
+            (req.onblocked as () => void)();
+          }
+          if (behavior.emitSuccessAfterBlocked && typeof req.onsuccess === "function") {
+            (req.onsuccess as () => void)();
+          }
+          return;
+        }
         if (needsUpgrade) {
           dbState.version = requestedVersion;
           req.transaction = {
@@ -293,6 +353,10 @@ function createMockIndexedDB(behavior: MockIdbBehavior = {}) {
 
   return {
     factory,
+    keyCursorCalls,
+    openCursorCalls,
+    openedConnections,
+    getOpenCount: () => openCount,
     getRawRecords(dbName = "datascript-output-cache"): Map<string, Record<string, unknown>> {
       return databases.get(dbName)?.stores.get("entries")?.records ?? new Map();
     },
@@ -801,6 +865,71 @@ describe("IndexedDbOutputCache — LRU eviction, quota recovery, and IO fallback
     expect(cleared.clearedEntries).toBe(1);
     expect(cleared.clearedBytes).toBeGreaterThan(0);
     expect(mock.getRawRecords().size).toBe(0);
+  });
+
+  it("prefers openKeyCursor(null, 'prev') over openCursor for global accessSeq lookup (M4-40)", async () => {
+    const mock = createMockIndexedDB({ supportKeyCursor: true });
+    const fp1 = sha256Hex("kc-1");
+    const fp2 = sha256Hex("kc-2");
+
+    const session1 = new IndexedDbOutputCache({ indexedDB: mock.factory });
+    await session1.put(makePutRequest({ path: "nb/a.dsnb", fingerprintHash: fp1, cellIndex: 0 }));
+    await session1.put(makePutRequest({ path: "nb/b.dsnb", fingerprintHash: fp2, cellIndex: 0 }));
+    await session1.close();
+
+    // Fresh instance reads max accessSeq via openKeyCursor(null, "prev") without loading payloads.
+    const session2 = new IndexedDbOutputCache({ indexedDB: mock.factory });
+    const hits = await session2.lookup({
+      path: "nb/a.dsnb",
+      cells: [{ cellIndex: 0, fingerprintHash: fp1 }],
+    });
+    expect(hits).toHaveLength(1);
+    expect(mock.keyCursorCalls).toEqual([
+      { indexName: "by_access_seq", query: null, direction: "prev" },
+    ]);
+    expect(mock.openCursorCalls).toHaveLength(0);
+
+    const recA = [...mock.getRawRecords().values()].find((r) => r.path === "nb/a.dsnb");
+    expect(Number(recA?.accessSeq)).toBeGreaterThan(2);
+    await session2.close();
+  });
+
+  it("handles onblocked (closing late success) and onversionchange by resetting dbPromise and reopening cleanly (M4-40)", async () => {
+    const behavior: MockIdbBehavior = {
+      blockNextOpens: 1,
+      emitSuccessAfterBlocked: true,
+    };
+    const mock = createMockIndexedDB(behavior);
+    const cache = new IndexedDbOutputCache({ indexedDB: mock.factory });
+    const fp = sha256Hex("blocked-vc");
+
+    // 1. First open is blocked: degrades cleanly, closes the late-arriving connection, and resets dbPromise.
+    await expect(
+      cache.lookup({
+        path: "notebooks/sales.dsnb",
+        cells: [{ cellIndex: 0, fingerprintHash: fp }],
+      }),
+    ).resolves.toEqual([]);
+    expect(mock.getOpenCount()).toBe(1);
+    expect(mock.openedConnections[0]!.close).toHaveBeenCalledTimes(1);
+
+    // 2. Subsequent put succeeds by retrying open().
+    await cache.put(makePutRequest({ fingerprintHash: fp, cellIndex: 0 }));
+    expect(mock.getOpenCount()).toBe(2);
+    expect(mock.openedConnections[1]!.close).not.toHaveBeenCalled();
+
+    // 3. Another tab triggers onversionchange -> active connection closes and dbPromise clears.
+    mock.openedConnections[1]!.triggerVersionChange();
+    expect(mock.openedConnections[1]!.close).toHaveBeenCalledTimes(1);
+
+    // 4. Next lookup transparently reopens a fresh connection and reads the stored entry.
+    const hits = await cache.lookup({
+      path: "notebooks/sales.dsnb",
+      cells: [{ cellIndex: 0, fingerprintHash: fp }],
+    });
+    expect(mock.getOpenCount()).toBe(3);
+    expect(hits).toHaveLength(1);
+    await cache.close();
   });
 });
 
