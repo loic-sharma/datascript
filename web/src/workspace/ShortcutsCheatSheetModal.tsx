@@ -211,6 +211,7 @@ export function ShortcutsCheatSheetModal({
 
           {/* Body: balanced two-column layout on desktop (Left: Workspace + File Explorer, Right: Execution + Cell Command Mode) */}
           <div
+            role="region"
             tabIndex={0}
             aria-label="Keyboard shortcuts list"
             className="flex-1 min-h-0 overflow-y-auto p-4 grid grid-cols-1 md:grid-cols-2 gap-6 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"

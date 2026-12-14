@@ -428,8 +428,9 @@ export async function flushWatcherRoundTrip(
 }
 
 /**
- * Waits for in-flight CSS transitions and animations (such as theme toggles or button
+ * Waits for finite in-flight CSS transitions and animations (such as theme toggles or button
  * enabled-state transitions) to finish before running contrast-sensitive checks like axe-core.
+ * Infinite animations (e.g. spinners or CodeMirror's blinking caret) are skipped so this never hangs.
  */
 export async function waitForAnimationsToSettle(page: Page): Promise<void> {
   await page.evaluate(async () => {
@@ -437,7 +438,17 @@ export async function waitForAnimationsToSettle(page: Page): Promise<void> {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
     );
     await Promise.all(
-      document.getAnimations().map((anim) => anim.finished.catch(() => {})),
+      document
+        .getAnimations()
+        .filter((anim) => {
+          const timing = anim.effect?.getComputedTiming();
+          return (
+            timing !== undefined &&
+            Number.isFinite(timing.iterations) &&
+            Number.isFinite(timing.activeDuration)
+          );
+        })
+        .map((anim) => anim.finished.catch(() => {})),
     );
   });
 }

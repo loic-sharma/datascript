@@ -152,8 +152,15 @@ test.describe("M4-39 multi-window live sync & rename remapping (real ds ui)", ()
           .locator(".cm-content");
         await editorA.click();
         await pageA.keyboard.press("End");
+        const saveAPromise = pageA.waitForResponse(
+          (resp) =>
+            resp.request().method() === "PUT" &&
+            new URL(resp.url()).pathname === "/api/file",
+        );
         await pageA.keyboard.type(" // edit-from-a");
         await pageA.keyboard.press(`${modKeyA}+s`);
+        const saveAResp = await saveAPromise;
+        expect(saveAResp.status()).toBe(200);
         await expect(sharedTabA).toHaveAttribute("data-save-status", "saved");
 
         // Release Window B's PUT gate as soon as Window A's save is confirmed on disk. If
