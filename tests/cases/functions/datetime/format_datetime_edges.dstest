@@ -7,8 +7,8 @@ from '../../../data/orders.csv'
     midnight = datetime(2005-01-02T00:05:09.123456Z),
     noon = datetime(2024-06-15T12:00:00Z),
     one_am = datetime(2024-06-15T01:03:04Z),
-    neg5 = startofyear(datetime(2000-01-01), -2005),
-    neg95 = startofyear(datetime(2000-01-01), -2095)
+    neg5 = start_of_year(datetime(2000-01-01), -2005),
+    neg95 = start_of_year(datetime(2000-01-01), -2095)
 | project
     mid = format_datetime(midnight, 'y yy H HH h hh m f fffffff tt'),
     nn = format_datetime(noon, 'H hh m f fffffff tt'),

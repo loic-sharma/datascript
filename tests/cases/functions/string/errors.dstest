@@ -5,49 +5,49 @@ schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: l
 ---- query
 from 'orders.csv'
 | project
-    a = strlen(qty),
-    b = tolower(amount),
-    c = toupper(),
-    d = trim(customer_id),
+    a = length(qty),
+    b = to_lower(amount),
+    c = to_upper(),
+    d = trim(),
     e = substring(customer_id),
-    f = strcat(),
+    f = concat(),
     g = replace_string(customer_id, 'c-'),
-    h = indexof(qty, '1'),
+    h = index_of(qty, '1'),
     i = extract('(\\d+)', customer_id, 1)
 ---- expected
-error[DS2006]: argument `source` of `strlen` must be `string`, found `long`
+error[DS2006]: argument `source` of `length` must be `string`, found `long`
   --> query:3:16
   |
-3 |     a = strlen(qty),
+3 |     a = length(qty),
   |                ^^^ this is `long` (column `qty` was read from orders.csv)
   |
-  = help: convert it first if that is what you meant: `tostring(qty)`
-  = note: signature: `strlen(source: string) -> long`
+  = help: convert it first if that is what you meant: `to_string(qty)`
+  = note: signature: `length(source: string) -> long`
 
-error[DS2006]: argument `source` of `tolower` must be `string`, found `real`
-  --> query:4:17
+error[DS2006]: argument `source` of `to_lower` must be `string`, found `real`
+  --> query:4:18
   |
-4 |     b = tolower(amount),
-  |                 ^^^^^^ this is `real` (column `amount` was read from orders.csv)
+4 |     b = to_lower(amount),
+  |                  ^^^^^^ this is `real` (column `amount` was read from orders.csv)
   |
-  = help: convert it first if that is what you meant: `tostring(amount)`
-  = note: signature: `tolower(source: string) -> string`
+  = help: convert it first if that is what you meant: `to_string(amount)`
+  = note: signature: `to_lower(source: string) -> string`
 
-error[DS2002]: `toupper` takes 1 argument, found 0
+error[DS2002]: `to_upper` takes 1 argument, found 0
   --> query:5:9
   |
-5 |     c = toupper(),
-  |         ^^^^^^^^^ missing `source`
+5 |     c = to_upper(),
+  |         ^^^^^^^^^^ missing `source`
   |
-  = note: signature: `toupper(source: string) -> string`
+  = note: signature: `to_upper(source: string) -> string`
 
-error[DS2002]: `trim` takes 2 arguments, found 1
+error[DS2002]: `trim` takes 1 or 2 arguments, found 0
   --> query:6:9
   |
-6 |     d = trim(customer_id),
-  |         ^^^^^^^^^^^^^^^^^ missing `source`
+6 |     d = trim(),
+  |         ^^^^^^ missing `source`
   |
-  = note: signature: `trim(regex: string, source: string) -> string`
+  = note: signature: `trim(source: string[, regex: string]) -> string`
 
 error[DS2002]: `substring` takes 2 or 3 arguments, found 1
   --> query:7:9
@@ -57,13 +57,13 @@ error[DS2002]: `substring` takes 2 or 3 arguments, found 1
   |
   = note: signature: `substring(source: string, start: integer[, length: integer]) -> string`
 
-error[DS2002]: `strcat` takes at least 1 argument, found 0
+error[DS2002]: `concat` takes at least 1 argument, found 0
   --> query:8:9
   |
-8 |     f = strcat(),
+8 |     f = concat(),
   |         ^^^^^^^^ called with 0 arguments
   |
-  = note: signature: `strcat(value: any, ...) -> string`
+  = note: signature: `concat(value: any, ...) -> string`
 
 error[DS2002]: `replace_string` takes 3 arguments, found 2
   --> query:9:9
@@ -73,14 +73,14 @@ error[DS2002]: `replace_string` takes 3 arguments, found 2
   |
   = note: signature: `replace_string(source: string, lookup: string, rewrite: string) -> string`
 
-error[DS2006]: argument `source` of `indexof` must be `string`, found `long`
-   --> query:10:17
+error[DS2006]: argument `source` of `index_of` must be `string`, found `long`
+   --> query:10:18
    |
-10 |     h = indexof(qty, '1'),
-   |                 ^^^ this is `long` (column `qty` was read from orders.csv)
+10 |     h = index_of(qty, '1'),
+   |                  ^^^ this is `long` (column `qty` was read from orders.csv)
    |
-   = help: convert it first if that is what you meant: `tostring(qty)`
-   = note: signature: `indexof(source: string, lookup: string[, start: integer[, length: integer[, occurrence: integer]]]) -> long`
+   = help: convert it first if that is what you meant: `to_string(qty)`
+   = note: signature: `index_of(source: string, lookup: string[, start: integer[, length: integer[, occurrence: integer]]]) -> long`
 
 error[DS2006]: argument `group` of `extract` must be an integer (`int` or `long`), found `string`
    --> query:11:27

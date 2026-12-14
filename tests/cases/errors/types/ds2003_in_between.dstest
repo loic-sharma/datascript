@@ -14,7 +14,7 @@ error[DS2003]: cannot compare `long` with `string`
   |                           |
   |                           this is `long` (column `qty` was read from orders.csv)
   |
-  = help: convert the string first, e.g. `qty == tolong("two")`, or convert the other side with `tostring()`
+  = help: convert the string first, e.g. `qty == to_long("two")`, or convert the other side with `to_string()`
 
 error[DS2003]: cannot compare `string` with `long`
   --> query:2:27
@@ -24,7 +24,7 @@ error[DS2003]: cannot compare `string` with `long`
   |                           |
   |                           this is `string` (column `order_id` was read from orders.csv)
   |
-  = help: if `order_id` holds `long` values, convert it first: `tolong(order_id) >= 1`
+  = help: if `order_id` holds `long` values, convert it first: `to_long(order_id) >= 1`
 
 error[DS2003]: `=~` needs two strings, found `long` and `string`
   --> query:3:27
@@ -34,4 +34,4 @@ error[DS2003]: `=~` needs two strings, found `long` and `string`
   |                           |
   |                           this is `long` (column `qty` was read from orders.csv)
   |
-  = help: convert it to a string first: `tostring(qty)`
+  = help: convert it to a string first: `to_string(qty)`

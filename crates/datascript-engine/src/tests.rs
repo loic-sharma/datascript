@@ -403,7 +403,7 @@ fn capability_errors_come_from_the_engine_capabilities() {
     engine.caps.functions = FunctionSupport::Only(BTreeSet::new());
     let (session, engine) = session_with(engine);
     let ctx = ctx(&session);
-    let src = source("from 'orders.csv' | where strlen(name) > 1");
+    let src = source("from 'orders.csv' | where length(name) > 1");
 
     let analysis = block_on(session.check(&src, FileId(0), &ctx));
     assert_eq!(codes(&analysis.diagnostics), [DS4001]);

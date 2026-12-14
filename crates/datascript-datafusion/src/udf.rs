@@ -23,7 +23,7 @@ use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::{
     ColumnarValue, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
 };
-use datascript_compiler::arg_values;
+use datascript_compiler::arg_values::{self, WeekStart};
 use datascript_diagnostics::Span;
 use regex::Regex;
 
@@ -568,7 +568,7 @@ pub(crate) fn k_upper(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
     })?))
 }
 
-pub(crate) fn k_strlen(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_length(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
     let out = str_fn(arrays, |a, i| {
         Ok(a[0].str(i).map(|s| s.chars().count() as i64))
     })?;
@@ -682,27 +682,31 @@ pub(crate) fn k_matches_regex(arrays: &[ArrayRef], _: &DataType) -> Result<Array
     Ok(out_bool(out))
 }
 
-/// `trim(regex, source)`: removes leading and trailing runs of matches.
+/// `trim(source [, regex])`: removes leading and trailing whitespace, or runs of `regex` matches.
 pub(crate) fn k_trim(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
     let args = cols(arrays)?;
     let mut regexes = Regexes::default();
     let mut out = Vec::with_capacity(rows(arrays));
     for i in 0..rows(arrays) {
-        out.push(match (args[0].str(i), args[1].str(i)) {
-            (Some(p), Some(s)) => {
-                let start = regexes.wrapped(p, &format!("^(?:{p})+"))?;
-                let s = match start.find(s) {
-                    Some(m) => &s[m.end()..],
-                    None => s,
-                };
-                let end = regexes.wrapped(p, &format!("(?:{p})+$"))?;
-                let s = match end.find(s) {
-                    Some(m) => &s[..m.start()],
-                    None => s,
-                };
-                Some(s.to_string())
+        out.push(if args.len() == 1 {
+            args[0].str(i).map(|s| s.trim().to_string())
+        } else {
+            match (args[0].str(i), args[1].str(i)) {
+                (Some(s), Some(p)) => {
+                    let start = regexes.wrapped(p, &format!("^(?:{p})+"))?;
+                    let s = match start.find(s) {
+                        Some(m) => &s[m.end()..],
+                        None => s,
+                    };
+                    let end = regexes.wrapped(p, &format!("(?:{p})+$"))?;
+                    let s = match end.find(s) {
+                        Some(m) => &s[..m.start()],
+                        None => s,
+                    };
+                    Some(s.to_string())
+                }
+                _ => None,
             }
-            _ => None,
         });
     }
     Ok(out_str(out))
@@ -731,8 +735,8 @@ pub(crate) fn k_substring(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef>
     })?))
 }
 
-/// `strcat(...)`: the string forms of the arguments; a null argument adds nothing (as in KQL).
-pub(crate) fn k_strcat(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
+/// `concat(...)`: the string forms of the arguments; a null argument adds nothing (as in KQL).
+pub(crate) fn k_concat(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
     let texts = arrays.iter().map(to_text).collect::<Result<Vec<_>>>()?;
     let out = (0..rows(arrays))
         .map(|i| {
@@ -761,10 +765,10 @@ pub(crate) fn k_replace_string(arrays: &[ArrayRef], _: &DataType) -> Result<Arra
     })?))
 }
 
-/// `indexof(source, lookup [, start [, length [, occurrence]]])`, in characters, 0-based; -1 if
+/// `index_of(source, lookup [, start [, length [, occurrence]]])`, in characters, 0-based; -1 if
 /// absent. A negative `start` counts from the end; `length` -1 means to the end. A `length`
 /// below -1 or an `occurrence` below 1 gives null.
-pub(crate) fn k_indexof(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_index_of(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
     let out = str_fn(arrays, |a, i| {
         let (Some(s), Some(lookup)) = (a[0].str(i), a[1].str(i)) else {
             return Ok(None);
@@ -835,7 +839,7 @@ pub(crate) fn k_extract(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
 
 // --- Conversions (a value that does not convert is null) --------------------------------------
 
-/// The string form of each value, as `tostring` gives it; null stays null.
+/// The string form of each value, as `to_string` gives it; null stays null.
 fn to_text(array: &ArrayRef) -> Result<Vec<Option<String>>> {
     let dt = array.data_type().clone();
     let c = col(array)?;
@@ -853,7 +857,7 @@ fn to_text(array: &ArrayRef) -> Result<Vec<Option<String>>> {
         .collect())
 }
 
-pub(crate) fn k_tostring(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_to_string(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
     Ok(out_str(to_text(&arrays[0])?))
 }
 
@@ -929,7 +933,7 @@ fn to_integer(array: &ArrayRef, i: usize, c: &Col) -> Option<i64> {
     }
 }
 
-pub(crate) fn k_tolong(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_to_long(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
     let c = col(&arrays[0])?;
     let out = (0..rows(arrays))
         .map(|i| to_integer(&arrays[0], i, &c))
@@ -937,7 +941,7 @@ pub(crate) fn k_tolong(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> 
     out_int(out, ret)
 }
 
-pub(crate) fn k_toint(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_to_int(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
     let c = col(&arrays[0])?;
     let out = (0..rows(arrays))
         .map(|i| to_integer(&arrays[0], i, &c).filter(|v| i32::try_from(*v).is_ok()))
@@ -945,7 +949,7 @@ pub(crate) fn k_toint(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
     out_int(out, ret)
 }
 
-pub(crate) fn k_toreal(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_to_real(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
     let a = &arrays[0];
     let c = col(a)?;
     let out = (0..a.len())
@@ -959,7 +963,7 @@ pub(crate) fn k_toreal(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
     Ok(out_real(out))
 }
 
-pub(crate) fn k_tobool(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_to_bool(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
     let a = &arrays[0];
     let c = col(a)?;
     let out = (0..a.len())
@@ -984,7 +988,7 @@ pub(crate) fn k_tobool(arrays: &[ArrayRef], _: &DataType) -> Result<ArrayRef> {
 }
 
 /// A datetime from an ISO 8601 string (the `datetime(...)` literal syntax) or a datetime.
-pub(crate) fn k_todatetime(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_to_datetime(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
     let a = &arrays[0];
     let c = col(a)?;
     let out = (0..a.len())
@@ -998,7 +1002,7 @@ pub(crate) fn k_todatetime(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayR
 }
 
 /// A timespan from a string (`"1.02:03:04"`, `"90m"`) or a timespan.
-pub(crate) fn k_totimespan(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_to_timespan(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
     let a = &arrays[0];
     let c = col(a)?;
     let out = (0..a.len())
@@ -1046,28 +1050,68 @@ fn period(arrays: &[ArrayRef], ret: &DataType, p: Period, end: bool) -> Result<A
     out_int(out, ret)
 }
 
-pub(crate) fn k_startofday(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
+fn parse_week_start(name: &str) -> Result<WeekStart> {
+    WeekStart::parse(name).map_err(|e| fail(Fail::invalid(e.message, e.note)))
+}
+
+fn week_period(arrays: &[ArrayRef], ret: &DataType, end: bool) -> Result<ArrayRef> {
+    let args = cols(arrays)?;
+    let out = (0..rows(arrays))
+        .map(|i| {
+            let Some(us) = args[0].int(i) else {
+                return Ok(None);
+            };
+            let (offset, week_start) = match args.as_slice() {
+                [_] => (0, WeekStart::Monday),
+                [_, second] => match second {
+                    Col::Str(_) => match second.str(i) {
+                        Some(name) => (0, parse_week_start(name)?),
+                        None => return Ok(None),
+                    },
+                    _ => match second.int(i) {
+                        Some(offset) => (offset, WeekStart::Monday),
+                        None => return Ok(None),
+                    },
+                },
+                [_, second, third, ..] => match (second.int(i), third.str(i)) {
+                    (Some(offset), Some(name)) => (offset, parse_week_start(name)?),
+                    _ => return Ok(None),
+                },
+                [] => return Ok(None),
+            };
+            let r = if end {
+                calendar::end_of_week(us, offset, week_start)
+            } else {
+                calendar::start_of_week(us, offset, week_start)
+            };
+            r.map(Some).map_err(fail)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    out_int(out, ret)
+}
+
+pub(crate) fn k_start_of_day(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
     period(a, r, Period::Day, false)
 }
-pub(crate) fn k_startofweek(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
-    period(a, r, Period::Week, false)
+pub(crate) fn k_start_of_week(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
+    week_period(a, r, false)
 }
-pub(crate) fn k_startofmonth(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_start_of_month(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
     period(a, r, Period::Month, false)
 }
-pub(crate) fn k_startofyear(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_start_of_year(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
     period(a, r, Period::Year, false)
 }
-pub(crate) fn k_endofday(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_end_of_day(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
     period(a, r, Period::Day, true)
 }
-pub(crate) fn k_endofweek(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
-    period(a, r, Period::Week, true)
+pub(crate) fn k_end_of_week(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
+    week_period(a, r, true)
 }
-pub(crate) fn k_endofmonth(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_end_of_month(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
     period(a, r, Period::Month, true)
 }
-pub(crate) fn k_endofyear(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
+pub(crate) fn k_end_of_year(a: &[ArrayRef], r: &DataType) -> Result<ArrayRef> {
     period(a, r, Period::Year, true)
 }
 
@@ -1095,12 +1139,12 @@ pub(crate) fn k_datetime_diff(arrays: &[ArrayRef], ret: &DataType) -> Result<Arr
     out_int(out, ret)
 }
 
-/// `dayofweek(dt)`: the timespan since the start of its week (Sunday).
-pub(crate) fn k_dayofweek(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
+/// `day_of_week(dt)`: ISO 8601 day of week, 1 (Monday) to 7 (Sunday) (D-084).
+pub(crate) fn k_day_of_week(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
     let out = str_fn(arrays, |a, i| {
         Ok(a[0]
             .int(i)
-            .map(|us| calendar::weekday(us.div_euclid(MICROS_PER_DAY)) * MICROS_PER_DAY))
+            .map(|us| calendar::day_of_week(us.div_euclid(MICROS_PER_DAY))))
     })?;
     out_int(out, ret)
 }
@@ -1168,9 +1212,9 @@ mod tests {
     }
 
     #[test]
-    fn indexof_handles_boundary_start_length_and_empty_needle() {
+    fn index_of_handles_boundary_start_length_and_empty_needle() {
         let eval = |args: &[ArrayRef]| -> Option<i64> {
-            let out = k_indexof(args, &DataType::Int64).unwrap();
+            let out = k_index_of(args, &DataType::Int64).unwrap();
             let arr = out.as_primitive::<datafusion::arrow::datatypes::Int64Type>();
             arr.is_valid(0).then(|| arr.value(0))
         };

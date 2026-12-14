@@ -1,12 +1,12 @@
-# `endof*` give the last microsecond of the period (the week ends on Saturday).
+# `end_of_*` give the last microsecond of the period (Monday-start weeks end on Sunday, D-084).
 mode: run
 ---- query
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
 | extend t = datetime(2024-02-29T23:59:59Z)
-| project d = endofday(t), w = endofweek(t), m = endofmonth(t), y = endofyear(t), next_m = endofmonth(t, 1)
+| project d = end_of_day(t), w = end_of_week(t), m = end_of_month(t), y = end_of_year(t), next_m = end_of_month(t, 1)
 ---- expected
 d                           | w                           | m                           | y                           | next_m
 datetime                    | datetime                    | datetime                    | datetime                    | datetime
 ----------------------------+-----------------------------+-----------------------------+-----------------------------+----------------------------
-2024-02-29T23:59:59.999999Z | 2024-03-02T23:59:59.999999Z | 2024-02-29T23:59:59.999999Z | 2024-12-31T23:59:59.999999Z | 2024-03-31T23:59:59.999999Z
+2024-02-29T23:59:59.999999Z | 2024-03-03T23:59:59.999999Z | 2024-02-29T23:59:59.999999Z | 2024-12-31T23:59:59.999999Z | 2024-03-31T23:59:59.999999Z

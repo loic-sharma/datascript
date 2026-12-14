@@ -342,7 +342,7 @@ async function runSmoke() {
 
     // Dynamic JSON + arrow.json extension metadata in Arrow IPC.
     const dynOut = await engine.run(
-      "from 'json/dynamic_cases.ndjson' | sort by id asc | project id, doc, name = tostring(doc.user.name)",
+      "from 'json/dynamic_cases.ndjson' | sort by id asc | project id, doc, name = to_string(doc.user.name)",
       0,
       null,
     );

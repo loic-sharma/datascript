@@ -2014,7 +2014,7 @@ export function GalleryPage() {
               <span className="text-syn-keyword">where</span> amount{" "}
               <span className="text-syn-operator">&gt;</span> threshold{" "}
               <span className="text-syn-keyword">and</span>{" "}
-              <span className="text-syn-function">isnotnull</span>(region)
+              <span className="text-syn-function">is_not_null</span>(region)
             </span>
           </div>
           <div className="flex whitespace-pre">
@@ -2025,11 +2025,11 @@ export function GalleryPage() {
               <span className="text-syn-operator">|</span>{" "}
               <span className="text-syn-keyword">extend</span> total{" "}
               <span className="text-syn-operator">=</span>{" "}
-              <span className="text-syn-function">toreal</span>(price){" "}
+              <span className="text-syn-function">to_real</span>(price){" "}
               <span className="text-syn-operator">*</span>{" "}
               <span className="text-syn-number">1.2</span>, d{" "}
               <span className="text-syn-operator">=</span>{" "}
-              <span className="text-syn-function">totimespan</span>(
+              <span className="text-syn-function">to_timespan</span>(
               <span className="text-syn-string">&apos;1.02:00:00&apos;</span>){" "}
               <span className="text-syn-comment italic">
                 {"// :"}

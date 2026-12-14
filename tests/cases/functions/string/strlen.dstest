@@ -1,8 +1,8 @@
-# `strlen` counts Unicode scalar values, not bytes.
+# `length` counts Unicode scalar values, not bytes.
 mode: run
 ---- query
 from '../../../data/edge/unicode.csv'
-| project id, name, n = strlen(name)
+| project id, name, n = length(name)
 | sort by id asc
 ---- expected
 id   | name     | n

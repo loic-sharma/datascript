@@ -5,57 +5,57 @@ schema: 'orders.csv'(order_id: string, customer_id: string, amount: real, qty: l
 ---- query
 from 'orders.csv'
 | project
-    a = tostring(),
-    b = toint(amount, 2),
-    c = tolong(),
-    d = toreal(qty, 1),
-    e = tobool(),
-    f = todatetime()
+    a = to_string(),
+    b = to_int(amount, 2),
+    c = to_long(),
+    d = to_real(qty, 1),
+    e = to_bool(),
+    f = to_datetime()
 ---- expected
-error[DS2002]: `tostring` takes 1 argument, found 0
+error[DS2002]: `to_string` takes 1 argument, found 0
   --> query:3:9
   |
-3 |     a = tostring(),
-  |         ^^^^^^^^^^ missing `value`
+3 |     a = to_string(),
+  |         ^^^^^^^^^^^ missing `value`
   |
-  = note: signature: `tostring(value: any) -> string`
+  = note: signature: `to_string(value: any) -> string`
 
-error[DS2002]: `toint` takes 1 argument, found 2
-  --> query:4:23
+error[DS2002]: `to_int` takes 1 argument, found 2
+  --> query:4:24
   |
-4 |     b = toint(amount, 2),
-  |                       ^ this argument is not expected
+4 |     b = to_int(amount, 2),
+  |                        ^ this argument is not expected
   |
-  = note: signature: `toint(value: any) -> int`
+  = note: signature: `to_int(value: any) -> int`
 
-error[DS2002]: `tolong` takes 1 argument, found 0
+error[DS2002]: `to_long` takes 1 argument, found 0
   --> query:5:9
   |
-5 |     c = tolong(),
-  |         ^^^^^^^^ missing `value`
+5 |     c = to_long(),
+  |         ^^^^^^^^^ missing `value`
   |
-  = note: signature: `tolong(value: any) -> long`
+  = note: signature: `to_long(value: any) -> long`
 
-error[DS2002]: `toreal` takes 1 argument, found 2
-  --> query:6:21
+error[DS2002]: `to_real` takes 1 argument, found 2
+  --> query:6:22
   |
-6 |     d = toreal(qty, 1),
-  |                     ^ this argument is not expected
+6 |     d = to_real(qty, 1),
+  |                      ^ this argument is not expected
   |
-  = note: signature: `toreal(value: any) -> real`
+  = note: signature: `to_real(value: any) -> real`
 
-error[DS2002]: `tobool` takes 1 argument, found 0
+error[DS2002]: `to_bool` takes 1 argument, found 0
   --> query:7:9
   |
-7 |     e = tobool(),
-  |         ^^^^^^^^ missing `value`
+7 |     e = to_bool(),
+  |         ^^^^^^^^^ missing `value`
   |
-  = note: signature: `tobool(value: any) -> bool`
+  = note: signature: `to_bool(value: any) -> bool`
 
-error[DS2002]: `todatetime` takes 1 argument, found 0
+error[DS2002]: `to_datetime` takes 1 argument, found 0
   --> query:8:9
   |
-8 |     f = todatetime()
-  |         ^^^^^^^^^^^^ missing `value`
+8 |     f = to_datetime()
+  |         ^^^^^^^^^^^^^ missing `value`
   |
-  = note: signature: `todatetime(value: any) -> datetime`
+  = note: signature: `to_datetime(value: any) -> datetime`

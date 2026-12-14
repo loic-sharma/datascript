@@ -10,4 +10,4 @@ error[DS2003]: cannot add `string` and `long`
   │                  │
   │                  this is `string` (column `price` was read from products.csv)
   │
-  = help: if `price` holds numbers, convert it first: `toreal(price) + 1`
+  = help: if `price` holds numbers, convert it first: `to_real(price) + 1`

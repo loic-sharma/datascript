@@ -556,13 +556,13 @@ pub fn normalize_body(text: &str) -> String {
     lines.join("\n")
 }
 
-/// Parses `without: function strlen, join fullouter, format parquet, operator describe`.
+/// Parses `without: function length, join fullouter, format parquet, operator describe`.
 fn parse_without(value: &str) -> Result<Capabilities, String> {
     let mut caps = Capabilities::full();
     let catalog = FunctionCatalog::builtin();
     let entries = split_list(value, ',');
     if entries.is_empty() {
-        return Err("`without` needs at least one entry, such as `function strlen`".to_string());
+        return Err("`without` needs at least one entry, such as `function length`".to_string());
     }
     for entry in entries {
         let shape = || {

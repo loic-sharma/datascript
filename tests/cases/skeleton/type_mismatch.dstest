@@ -11,4 +11,4 @@ error[DS2003]: cannot compare `string` with `long`
   |                                      |
   |                                      this is `string` (column `order_id` was read from ../../data/orders.csv)
   |
-  = help: if `order_id` holds `long` values, convert it first: `tolong(order_id) > 100`
+  = help: if `order_id` holds `long` values, convert it first: `to_long(order_id) > 100`

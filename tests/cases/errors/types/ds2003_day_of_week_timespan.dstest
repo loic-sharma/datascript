@@ -1,0 +1,14 @@
+# D-084: `day_of_week` returns `long`, so comparing it with a `timespan` (`1d`) is DS2003.
+mode: check
+schema: 'orders.csv'(timestamp: datetime)
+---- query
+from 'orders.csv'
+| where day_of_week(timestamp) == 1d
+---- expected
+error[DS2003]: cannot compare `long` with `timespan`
+  --> query:2:9
+  |
+2 | | where day_of_week(timestamp) == 1d
+  |         ^^^^^^^^^^^^^^^^^^^^^^    -- this is `timespan`
+  |         |
+  |         this is `long`

@@ -2,12 +2,12 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| project p = datetime_part(strcat('fort', 'night'), timestamp)
+| project p = datetime_part(concat('fort', 'night'), timestamp)
 ---- expected
 error[DS4004]: `fortnight` is not a datetime part
   --> query:2:15
   |
-2 | | project p = datetime_part(strcat('fort', 'night'), timestamp)
+2 | | project p = datetime_part(concat('fort', 'night'), timestamp)
   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ in this call of `datetime_part`
   |
-  = note: the parts are "year", "quarter", "month", "week_of_year", "week", "day", "dayofyear", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"
+  = note: the parts are "year", "quarter", "month", "week_of_year", "week", "day", "day_of_year", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"

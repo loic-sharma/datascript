@@ -11,7 +11,7 @@ error[DS2003]: cannot negate `string`
 1 | from 'orders.csv' | where -order_id > 0;
   |                            ^^^^^^^^ this is `string` (column `order_id` was read from orders.csv)
   |
-  = help: if `order_id` holds numbers, convert it first: `-toreal(order_id)`
+  = help: if `order_id` holds numbers, convert it first: `-to_real(order_id)`
 
 error[DS2003]: `not` needs a `bool`, found `long`
   --> query:2:31

@@ -5,7 +5,7 @@
 mode: run
 ---- query
 from '../../../data/all_types.parquet'
-| extend small = toint(whole)
+| extend small = to_int(whole)
 | describe;
 
 from '../../../data/json/poly.ndjson'

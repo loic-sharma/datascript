@@ -1,8 +1,8 @@
-# `sumif` adds the values of the rows where the predicate is true.
+# `sum_if` adds the values of the rows where the predicate is true.
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| summarize big = sumif(amount, amount >= 250), cnt = sumif(1, amount >= 250), t = sumif(1h, amount >= 250)
+| summarize big = sum_if(amount, amount >= 250), cnt = sum_if(1, amount >= 250), t = sum_if(1h, amount >= 250)
 ---- expected
 big    | cnt  | t
 real   | long | timespan

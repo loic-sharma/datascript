@@ -1,10 +1,10 @@
 # A method with no arguments suggests a call on the base (M1-19).
 mode: syntax
 ---- query
-from T | extend n = name.tolower()
+from T | extend n = name.to_lower()
 ---- expected
-PROGRAM@0..35
-  PIPELINE@0..34
+PROGRAM@0..36
+  PIPELINE@0..35
     IDENT@0..4 "from"
     WHITESPACE@4..5 " "
     NAME_REF@5..6
@@ -12,31 +12,31 @@ PROGRAM@0..35
     WHITESPACE@6..7 " "
     PIPE@7..8 "|"
     WHITESPACE@8..9 " "
-    EXTEND_OP@9..34
+    EXTEND_OP@9..35
       IDENT@9..15 "extend"
       WHITESPACE@15..16 " "
-      NAMED_EXPR@16..34
+      NAMED_EXPR@16..35
         NAME@16..17
           IDENT@16..17 "n"
         WHITESPACE@17..18 " "
         EQ@18..19 "="
         WHITESPACE@19..20 " "
-        CALL_EXPR@20..34
-          FIELD_EXPR@20..32
+        CALL_EXPR@20..35
+          FIELD_EXPR@20..33
             NAME_REF@20..24
               IDENT@20..24 "name"
             DOT@24..25 "."
-            NAME_REF@25..32
-              IDENT@25..32 "tolower"
-          ARG_LIST@32..34
-            L_PAREN@32..33 "("
-            R_PAREN@33..34 ")"
-  WHITESPACE@34..35 "\n"
+            NAME_REF@25..33
+              IDENT@25..33 "to_lower"
+          ARG_LIST@33..35
+            L_PAREN@33..34 "("
+            R_PAREN@34..35 ")"
+  WHITESPACE@35..36 "\n"
 
 error[DS0113]: DataScript has no method calls
   --> query:1:25
   |
-1 | from T | extend n = name.tolower()
-  |                         ^^^^^^^^^ `tolower` is called like a method of `name`
+1 | from T | extend n = name.to_lower()
+  |                         ^^^^^^^^^^ `to_lower` is called like a method of `name`
   |
-  = help: call it as a function: `tolower(name)`
+  = help: call it as a function: `to_lower(name)`

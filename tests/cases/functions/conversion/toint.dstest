@@ -1,9 +1,9 @@
-# `toint` gives an `int`, null when the value does not fit 32 bits.
+# `to_int` gives an `int`, null when the value does not fit 32 bits.
 mode: run
 ---- query
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
-| project a = toint('2147483647'), b = toint('2147483648'), c = toint(3.99), d = toint(false), e = toint(5000000000)
+| project a = to_int('2147483647'), b = to_int('2147483648'), c = to_int(3.99), d = to_int(false), e = to_int(5000000000)
 ---- expected
 a          | b    | c   | d   | e
 int        | int  | int | int | int

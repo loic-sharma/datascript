@@ -36,7 +36,7 @@ pub enum DatetimePart {
     WeekOfYear,
     /// `day`
     Day,
-    /// `dayofyear`
+    /// `day_of_year` (also accepts `dayofyear`)
     DayOfYear,
     /// `hour`
     Hour,
@@ -60,7 +60,7 @@ pub const DATETIME_PARTS: &[&str] = &[
     "week_of_year",
     "week",
     "day",
-    "dayofyear",
+    "day_of_year",
     "hour",
     "minute",
     "second",
@@ -71,7 +71,7 @@ pub const DATETIME_PARTS: &[&str] = &[
 
 /// The part names, as listed in messages.
 pub const DATETIME_PART_NAMES: &str = "\"year\", \"quarter\", \"month\", \"week_of_year\", \
-     \"week\", \"day\", \"dayofyear\", \"hour\", \"minute\", \"second\", \"millisecond\", \
+     \"week\", \"day\", \"day_of_year\", \"hour\", \"minute\", \"second\", \"millisecond\", \
      \"microsecond\", \"nanosecond\"";
 
 impl DatetimePart {
@@ -83,7 +83,7 @@ impl DatetimePart {
             "month" => DatetimePart::Month,
             "week_of_year" | "week" => DatetimePart::WeekOfYear,
             "day" => DatetimePart::Day,
-            "dayofyear" => DatetimePart::DayOfYear,
+            "day_of_year" | "dayofyear" => DatetimePart::DayOfYear,
             "hour" => DatetimePart::Hour,
             "minute" => DatetimePart::Minute,
             "second" => DatetimePart::Second,
@@ -97,6 +97,33 @@ impl DatetimePart {
                 ));
             }
         })
+    }
+}
+
+/// Which day a week starts on, for `start_of_week` and `end_of_week` (D-084).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WeekStart {
+    /// ISO 8601 weeks: Monday to Sunday (default).
+    #[default]
+    Monday,
+    /// KQL / US weeks: Sunday to Saturday.
+    Sunday,
+}
+
+/// The week-start names, in the order messages list them.
+pub const WEEK_STARTS: &[&str] = &["monday", "sunday"];
+
+impl WeekStart {
+    /// Parses a week-start name (`"monday"` or `"sunday"`), case-insensitively.
+    pub fn parse(name: &str) -> Result<WeekStart, InvalidValue> {
+        match name.to_ascii_lowercase().as_str() {
+            "monday" => Ok(WeekStart::Monday),
+            "sunday" => Ok(WeekStart::Sunday),
+            _ => Err(InvalidValue::new(
+                format!("`{name}` is not a week start"),
+                "the week start must be \"monday\" or \"sunday\"",
+            )),
+        }
     }
 }
 
@@ -191,8 +218,25 @@ mod tests {
     #[test]
     fn parts_are_case_insensitive() {
         assert_eq!(DatetimePart::parse("Week"), Ok(DatetimePart::WeekOfYear));
+        assert_eq!(
+            DatetimePart::parse("day_of_year"),
+            Ok(DatetimePart::DayOfYear)
+        );
+        assert_eq!(
+            DatetimePart::parse("dayofyear"),
+            Ok(DatetimePart::DayOfYear)
+        );
         let e = DatetimePart::parse("fortnight").unwrap_err();
         assert_eq!(e.message, "`fortnight` is not a datetime part");
+    }
+
+    #[test]
+    fn week_starts_are_case_insensitive() {
+        assert_eq!(WeekStart::parse("monday"), Ok(WeekStart::Monday));
+        assert_eq!(WeekStart::parse("Sunday"), Ok(WeekStart::Sunday));
+        let e = WeekStart::parse("tuesday").unwrap_err();
+        assert_eq!(e.message, "`tuesday` is not a week start");
+        assert_eq!(e.note, "the week start must be \"monday\" or \"sunday\"");
     }
 
     #[test]

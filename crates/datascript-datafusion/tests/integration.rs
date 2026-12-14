@@ -458,15 +458,15 @@ fn several_partitions_give_the_same_results_as_one() {
         from 'orders.csv' | sort by amount desc, order_id asc | project order_id, amount;\n\
         from 'orders.csv' | join kind = leftanti 'customers.csv' on customer_id | sort by order_id asc;\n\
         from 'orders.csv' \
-            | extend cents = tolong(round(amount * 100.0)), age = timestamp - datetime(2024-01-01) \
+            | extend cents = to_long(round(amount * 100.0)), age = timestamp - datetime(2024-01-01) \
             | summarize \
                 sum_long = sum(cents), \
-                sumif_ts = sumif(age, amount >= 50.0), \
+                sum_if_ts = sum_if(age, amount >= 50.0), \
                 p50_long = percentile(cents, 50), \
                 p90_real = percentile(amount, 90), \
                 p50_dt = percentile(timestamp, 50), \
                 p50_ts = percentile(age, 50), \
-                dc = dcount(order_id), \
+                dc = count_distinct(order_id), \
                 avg_ts = avg(age), \
                 sd = stdev(amount), \
                 vr = variance(amount), \
@@ -475,13 +475,13 @@ fn several_partitions_give_the_same_results_as_one() {
             | extend sd = round(sd, 6), vr = round(vr, 6) \
             | sort by customer_id asc;\n\
         from 'orders.csv' \
-            | extend cents = tolong(round(amount * 100.0)), age = timestamp - datetime(2024-01-01) \
+            | extend cents = to_long(round(amount * 100.0)), age = timestamp - datetime(2024-01-01) \
             | summarize \
                 sum_long = sum(cents), \
-                sumif_ts = sumif(age, amount >= 50.0), \
+                sum_if_ts = sum_if(age, amount >= 50.0), \
                 p50_long = percentile(cents, 50), \
                 p90_real = percentile(amount, 90), \
-                dc = dcount(customer_id), \
+                dc = count_distinct(customer_id), \
                 avg_ts = avg(age), \
                 sd = stdev(amount), \
                 vr = variance(amount), \
@@ -863,12 +863,12 @@ fn describe_approx_unique_is_deterministic_across_runs_and_partitions() {
         }
     }
 
-    // Compare `approx_unique` with exact `dcount` on `orders.csv` (50 rows).
+    // Compare `approx_unique` with exact `count_distinct` on `orders.csv` (50 rows).
     let dcount_out = run(
         &session(),
         "from 'orders.csv' | summarize \
-         o = dcount(order_id), c = dcount(customer_id), \
-         a = dcount(amount), t = dcount(timestamp)",
+         o = count_distinct(order_id), c = count_distinct(customer_id), \
+         a = count_distinct(amount), t = count_distinct(timestamp)",
         &fixtures_ctx,
     );
     assert!(
@@ -888,7 +888,7 @@ fn describe_approx_unique_is_deterministic_across_runs_and_partitions() {
         let approx_val = approx_val.expect("typed column has approx_unique");
         assert_eq!(
             approx_val, *exact_val,
-            "orders.csv `{col_name}`: approx_unique={approx_val} vs dcount={exact_val}"
+            "orders.csv `{col_name}`: approx_unique={approx_val} vs count_distinct={exact_val}"
         );
     }
 

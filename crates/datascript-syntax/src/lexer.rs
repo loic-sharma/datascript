@@ -818,9 +818,9 @@ mod tests {
         // Not followed directly by `(`: an ordinary name, e.g. a column.
         assert_eq!(kinds("datetime"), [(IDENT, "datetime")]);
         assert_eq!(
-            kinds("todatetime(x)"),
+            kinds("to_datetime(x)"),
             [
-                (IDENT, "todatetime"),
+                (IDENT, "to_datetime"),
                 (L_PAREN, "("),
                 (IDENT, "x"),
                 (R_PAREN, ")")

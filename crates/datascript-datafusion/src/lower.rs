@@ -43,13 +43,13 @@ use crate::udf::{self, Kernel};
 pub(crate) const SUPPORTED: &[&str] = &[
     // Aggregates.
     "count",
-    "countif",
+    "count_if",
     "sum",
-    "sumif",
+    "sum_if",
     "avg",
     "min",
     "max",
-    "dcount",
+    "count_distinct",
     "percentile",
     "stdev",
     "variance",
@@ -58,42 +58,42 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "iff",
     "case",
     "coalesce",
-    "isnull",
-    "isnotnull",
-    "isempty",
-    "isnotempty",
+    "is_null",
+    "is_not_null",
+    "is_empty",
+    "is_not_empty",
     // Conversion.
-    "tostring",
-    "toint",
-    "tolong",
-    "toreal",
-    "tobool",
-    "todatetime",
-    "totimespan",
+    "to_string",
+    "to_int",
+    "to_long",
+    "to_real",
+    "to_bool",
+    "to_datetime",
+    "to_timespan",
     // String.
-    "strlen",
-    "tolower",
-    "toupper",
+    "length",
+    "to_lower",
+    "to_upper",
     "trim",
     "substring",
-    "strcat",
+    "concat",
     "replace_string",
-    "indexof",
+    "index_of",
     "extract",
     // Datetime.
     "now",
     "ago",
     "bin",
-    "startofday",
-    "startofweek",
-    "startofmonth",
-    "startofyear",
-    "endofday",
-    "endofweek",
-    "endofmonth",
-    "endofyear",
+    "start_of_day",
+    "start_of_week",
+    "start_of_month",
+    "start_of_year",
+    "end_of_day",
+    "end_of_week",
+    "end_of_month",
+    "end_of_year",
     "datetime_part",
-    "dayofweek",
+    "day_of_week",
     "format_datetime",
     "datetime_diff",
     // Math.
@@ -297,7 +297,7 @@ impl Lowering {
         let describe_udf = |name: &'static str, kernel: Kernel, ret: DataType, arg: DfExpr| {
             udf::udf(name, kernel, ret, span, "`describe`".to_string(), "").call(vec![arg])
         };
-        let to_str = |arg: DfExpr| describe_udf("tostring", udf::k_tostring, DataType::Utf8, arg);
+        let to_str = |arg: DfExpr| describe_udf("to_string", udf::k_to_string, DataType::Utf8, arg);
 
         // Classify each input column the same way `getschema` does (DS2008 columns have `None`).
         struct ColMeta {
@@ -929,7 +929,7 @@ impl Exprs {
     }
 
     fn lower_text(&self, e: &Expr, arg: DfExpr) -> DfExpr {
-        self.helper("tolower", udf::k_lower, Type::String, e, vec![arg])
+        self.helper("to_lower", udf::k_lower, Type::String, e, vec![arg])
     }
 
     pub(crate) fn expr(&self, e: &Expr) -> Result<DfExpr, Diagnostic> {
@@ -1163,60 +1163,62 @@ impl Exprs {
                     .map_err(|err| internal(e.span, &err.to_string()))?
             }
             "coalesce" => coalesce(lowered),
-            "isnull" => arg(0).is_null(),
-            "isnotnull" => arg(0).is_not_null(),
-            "isempty" if args[0].ty == Type::String => arg(0).is_null().or(arg(0).eq(lit(""))),
-            "isempty" if args[0].ty == Type::Dynamic => {
-                k("ds_dyn_isempty", dynamic::k_isempty, lowered)
+            "is_null" => arg(0).is_null(),
+            "is_not_null" => arg(0).is_not_null(),
+            "is_empty" if args[0].ty == Type::String => arg(0).is_null().or(arg(0).eq(lit(""))),
+            "is_empty" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_is_empty", dynamic::k_is_empty, lowered)
             }
-            "isempty" => arg(0).is_null(),
-            "isnotempty" if args[0].ty == Type::String => {
+            "is_empty" => arg(0).is_null(),
+            "is_not_empty" if args[0].ty == Type::String => {
                 arg(0).is_not_null().and(arg(0).not_eq(lit("")))
             }
-            "isnotempty" if args[0].ty == Type::Dynamic => {
-                DfExpr::Not(Box::new(k("ds_dyn_isempty", dynamic::k_isempty, lowered)))
+            "is_not_empty" if args[0].ty == Type::Dynamic => {
+                DfExpr::Not(Box::new(k("ds_dyn_is_empty", dynamic::k_is_empty, lowered)))
             }
-            "isnotempty" => arg(0).is_not_null(),
-            "tostring" if args[0].ty == Type::Dynamic => {
-                k("ds_dyn_tostring", dynamic::k_tostring, lowered)
+            "is_not_empty" => arg(0).is_not_null(),
+            "to_string" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_to_string", dynamic::k_to_string, lowered)
             }
-            "tostring" => k("tostring", udf::k_tostring, lowered),
-            "toint" if args[0].ty == Type::Dynamic => k("ds_dyn_toint", dynamic::k_toint, lowered),
-            "toint" => k("toint", udf::k_toint, lowered),
-            "tolong" if args[0].ty == Type::Dynamic => {
-                k("ds_dyn_tolong", dynamic::k_tolong, lowered)
+            "to_string" => k("to_string", udf::k_to_string, lowered),
+            "to_int" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_to_int", dynamic::k_to_int, lowered)
             }
-            "tolong" => k("tolong", udf::k_tolong, lowered),
-            "toreal" if args[0].ty == Type::Dynamic => {
-                k("ds_dyn_toreal", dynamic::k_toreal, lowered)
+            "to_int" => k("to_int", udf::k_to_int, lowered),
+            "to_long" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_to_long", dynamic::k_to_long, lowered)
             }
-            "toreal" => k("toreal", udf::k_toreal, lowered),
-            "tobool" if args[0].ty == Type::Dynamic => {
-                k("ds_dyn_tobool", dynamic::k_tobool, lowered)
+            "to_long" => k("to_long", udf::k_to_long, lowered),
+            "to_real" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_to_real", dynamic::k_to_real, lowered)
             }
-            "tobool" => k("tobool", udf::k_tobool, lowered),
-            "todatetime" if args[0].ty == Type::Dynamic => {
-                k("ds_dyn_todatetime", dynamic::k_todatetime, lowered)
+            "to_real" => k("to_real", udf::k_to_real, lowered),
+            "to_bool" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_to_bool", dynamic::k_to_bool, lowered)
             }
-            "todatetime" => k("todatetime", udf::k_todatetime, lowered),
-            "totimespan" if args[0].ty == Type::Dynamic => {
-                k("ds_dyn_totimespan", dynamic::k_totimespan, lowered)
+            "to_bool" => k("to_bool", udf::k_to_bool, lowered),
+            "to_datetime" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_to_datetime", dynamic::k_to_datetime, lowered)
             }
-            "totimespan" => k("totimespan", udf::k_totimespan, lowered),
-            "strlen" => k("strlen", udf::k_strlen, lowered),
-            "tolower" => k("tolower", udf::k_lower, lowered),
-            "toupper" => k("toupper", udf::k_upper, lowered),
+            "to_datetime" => k("to_datetime", udf::k_to_datetime, lowered),
+            "to_timespan" if args[0].ty == Type::Dynamic => {
+                k("ds_dyn_to_timespan", dynamic::k_to_timespan, lowered)
+            }
+            "to_timespan" => k("to_timespan", udf::k_to_timespan, lowered),
+            "length" => k("length", udf::k_length, lowered),
+            "to_lower" => k("to_lower", udf::k_lower, lowered),
+            "to_upper" => k("to_upper", udf::k_upper, lowered),
             "trim" => k("trim", udf::k_trim, lowered),
             "substring" => k("substring", udf::k_substring, lowered),
-            "strcat" => {
+            "concat" => {
                 let converted: Vec<DfExpr> = args
                     .iter()
                     .zip(lowered)
                     .map(|(a, df)| {
                         if a.ty == Type::Dynamic {
                             self.helper(
-                                "ds_dyn_tostring",
-                                dynamic::k_tostring,
+                                "ds_dyn_to_string",
+                                dynamic::k_to_string,
                                 Type::String,
                                 e,
                                 vec![df],
@@ -1226,25 +1228,25 @@ impl Exprs {
                         }
                     })
                     .collect();
-                k("strcat", udf::k_strcat, converted)
+                k("concat", udf::k_concat, converted)
             }
             "replace_string" => k("replace_string", udf::k_replace_string, lowered),
-            "indexof" => k("indexof", udf::k_indexof, lowered),
+            "index_of" => k("index_of", udf::k_index_of, lowered),
             "extract" => k("extract", udf::k_extract, lowered),
             "now" if lowered.is_empty() => now,
             "now" => k("ds_add", udf::k_add, vec![now, arg(0)]),
             "ago" => k("ds_sub", udf::k_sub, vec![now, arg(0)]),
             "bin" => k("bin", udf::k_bin, lowered),
-            "startofday" => k("startofday", udf::k_startofday, lowered),
-            "startofweek" => k("startofweek", udf::k_startofweek, lowered),
-            "startofmonth" => k("startofmonth", udf::k_startofmonth, lowered),
-            "startofyear" => k("startofyear", udf::k_startofyear, lowered),
-            "endofday" => k("endofday", udf::k_endofday, lowered),
-            "endofweek" => k("endofweek", udf::k_endofweek, lowered),
-            "endofmonth" => k("endofmonth", udf::k_endofmonth, lowered),
-            "endofyear" => k("endofyear", udf::k_endofyear, lowered),
+            "start_of_day" => k("start_of_day", udf::k_start_of_day, lowered),
+            "start_of_week" => k("start_of_week", udf::k_start_of_week, lowered),
+            "start_of_month" => k("start_of_month", udf::k_start_of_month, lowered),
+            "start_of_year" => k("start_of_year", udf::k_start_of_year, lowered),
+            "end_of_day" => k("end_of_day", udf::k_end_of_day, lowered),
+            "end_of_week" => k("end_of_week", udf::k_end_of_week, lowered),
+            "end_of_month" => k("end_of_month", udf::k_end_of_month, lowered),
+            "end_of_year" => k("end_of_year", udf::k_end_of_year, lowered),
             "datetime_part" => k("datetime_part", udf::k_datetime_part, lowered),
-            "dayofweek" => k("dayofweek", udf::k_dayofweek, lowered),
+            "day_of_week" => k("day_of_week", udf::k_day_of_week, lowered),
             "format_datetime" => k("format_datetime", udf::k_format_datetime, lowered),
             "datetime_diff" => k("datetime_diff", udf::k_datetime_diff, lowered),
             "abs" => k("abs", udf::k_abs, lowered),
@@ -1288,9 +1290,9 @@ impl Exprs {
         };
         Ok(match function.as_str() {
             "count" => agg::count(lit(1i64)),
-            "countif" => agg::count(when(arg(0), lit(1i64)).end().map_err(case_err)?),
+            "count_if" => agg::count(when(arg(0), lit(1i64)).end().map_err(case_err)?),
             "sum" => sum(arg(0)),
-            "sumif" => sum(when(arg(1), arg(0)).end().map_err(case_err)?),
+            "sum_if" => sum(when(arg(1), arg(0)).end().map_err(case_err)?),
             // The mean of a timespan truncates to whole µs.
             "avg" if e.ty == Type::TimeSpan => cast(
                 cast(
@@ -1302,7 +1304,7 @@ impl Exprs {
             "avg" => agg::avg(real(0)),
             "min" => agg::min(arg(0)),
             "max" => agg::max(arg(0)),
-            "dcount" => agg::count_distinct(arg(0)),
+            "count_distinct" => agg::count_distinct(arg(0)),
             "percentile" => {
                 udaf::percentile(to_arrow_type(e.ty), e.span).call(vec![arg(0), real(1)])
             }

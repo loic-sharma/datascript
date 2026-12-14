@@ -36,7 +36,7 @@ from '../../data/json/lines.json'
     arr_order = dynamic([1, 2]) == dynamic([2, 1]),
     no_coerce = dynamic("1") == 1 or dynamic(true) == 1,
     scalar_in_dyn = 1 in (dynamic(1.0), dynamic(2)),
-    int_in_dyn = toint(1) in (dynamic(1), dynamic(2)),
+    int_in_dyn = to_int(1) in (dynamic(1), dynamic(2)),
     dyn_in_dyn = dynamic({"b": 2, "a": 1}) in (dynamic({"a": 1, "b": 2}), dynamic(3)),
     dyn_null_eq = dynamic(null) == 1,
     dyn_null_in = dynamic(null) in (1, 2)

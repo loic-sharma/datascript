@@ -400,11 +400,11 @@ pub fn op_symbol(op: BinaryOp) -> String {
 /// The conversion function that turns a string into `ty`, if there is one.
 fn conversion_to(ty: Type) -> Option<&'static str> {
     Some(match ty {
-        Type::Bool => "tobool",
-        Type::Int | Type::Long => "tolong",
-        Type::Real => "toreal",
-        Type::DateTime => "todatetime",
-        Type::TimeSpan => "totimespan",
+        Type::Bool => "to_bool",
+        Type::Int | Type::Long => "to_long",
+        Type::Real => "to_real",
+        Type::DateTime => "to_datetime",
+        Type::TimeSpan => "to_timespan",
         _ => return None,
     })
 }
@@ -474,7 +474,7 @@ impl BinaryTypeError {
 
         if group == G::Add && l == Type::String && r == Type::String {
             return Some(format!(
-                "use `strcat` to join strings: `strcat({}, {})`",
+                "use `concat` to join strings: `concat({}, {})`",
                 left.text, right.text
             ));
         }
@@ -489,7 +489,7 @@ impl BinaryTypeError {
             if matches!(group, G::EqCi | G::NotEqCi | G::StringOp) {
                 if l == Type::Dynamic && r == Type::Dynamic {
                     return Some(format!(
-                        "convert both sides to strings first: `tostring({})` and `tostring({})`",
+                        "convert both sides to strings first: `to_string({})` and `to_string({})`",
                         left.text, right.text
                     ));
                 }
@@ -498,12 +498,12 @@ impl BinaryTypeError {
                 } else {
                     right.text
                 };
-                return Some(format!("convert it to a string first: `tostring({text})`"));
+                return Some(format!("convert it to a string first: `to_string({text})`"));
             }
             if matches!(group, G::And | G::Or) {
                 if l == Type::Dynamic && r == Type::Dynamic {
                     return Some(format!(
-                        "convert both `dynamic` values to `bool` first: `tobool({})` and `tobool({})`",
+                        "convert both `dynamic` values to `bool` first: `to_bool({})` and `to_bool({})`",
                         left.text, right.text
                     ));
                 }
@@ -513,22 +513,22 @@ impl BinaryTypeError {
                     right.text
                 };
                 return Some(format!(
-                    "convert the `dynamic` value to `bool` first: `tobool({text})`"
+                    "convert the `dynamic` value to `bool` first: `to_bool({text})`"
                 ));
             }
             if l == Type::Dynamic && r == Type::Dynamic {
                 if matches!(group, G::Lt | G::LtEq | G::Gt | G::GtEq) {
                     return Some(
                         "`dynamic` values have no order; convert both sides first, e.g. \
-                         `tolong(...)`, `toreal(...)` or `tostring(...)`"
+                         `to_long(...)`, `to_real(...)` or `to_string(...)`"
                             .to_string(),
                     );
                 }
                 if arithmetic {
                     let conv = if group == G::Mod {
-                        "`tolong(...)`"
+                        "`to_long(...)`"
                     } else {
-                        "`tolong(...)` or `toreal(...)`"
+                        "`to_long(...)` or `to_real(...)`"
                     };
                     return Some(format!(
                         "convert both `dynamic` values to numbers first, e.g. {conv}"
@@ -542,16 +542,16 @@ impl BinaryTypeError {
                 };
                 let conv = if arithmetic {
                     if group == G::Mod {
-                        other.is_integer().then_some("tolong")
+                        other.is_integer().then_some("to_long")
                     } else if other.is_integer() {
-                        Some("tolong")
+                        Some("to_long")
                     } else if other.is_numeric() {
-                        Some("toreal")
+                        Some("to_real")
                     } else {
                         None
                     }
                 } else if other == Type::String {
-                    Some("tostring")
+                    Some("to_string")
                 } else {
                     conversion_to(other)
                 };
@@ -574,7 +574,7 @@ impl BinaryTypeError {
             };
             return Some(format!(
                 "`decimal` values do not mix with other types yet; convert first: \
-                 `toreal({text})`"
+                 `to_real({text})`"
             ));
         }
         // One side is a string and the other a type a string converts to.
@@ -587,7 +587,11 @@ impl BinaryTypeError {
             && (arithmetic && other.is_numeric() || comparison)
         {
             let conversion = if arithmetic {
-                if group == G::Mod { "tolong" } else { "toreal" }
+                if group == G::Mod {
+                    "to_long"
+                } else {
+                    "to_real"
+                }
             } else {
                 conversion_to(other)?
             };
@@ -601,7 +605,7 @@ impl BinaryTypeError {
             if is_string_literal(text) {
                 return Some(format!(
                     "convert the string first, e.g. `{rewrite}`, or convert the other side with \
-                     `tostring()`"
+                     `to_string()`"
                 ));
             }
             let holds = if other.is_numeric() && arithmetic {
@@ -620,7 +624,7 @@ impl BinaryTypeError {
                 (right.text, r)
             };
             if ty != Type::String {
-                return Some(format!("convert it to a string first: `tostring({text})`"));
+                return Some(format!("convert it to a string first: `to_string({text})`"));
             }
         }
         if matches!(group, G::And | G::Or) {
@@ -644,17 +648,17 @@ impl UnaryTypeError {
             .primary(operand.span, format!("this is `{ty}`"));
         if self.op == PrefixOp::Neg && ty == Type::String && !is_string_literal(operand.text) {
             diagnostic = diagnostic.help(format!(
-                "if `{}` holds numbers, convert it first: `-toreal({})`",
+                "if `{}` holds numbers, convert it first: `-to_real({})`",
                 operand.text, operand.text
             ));
         } else if ty == Type::Dynamic {
             let help = match self.op {
                 PrefixOp::Neg => format!(
-                    "convert the `dynamic` value first, e.g. `-tolong({})` or `-toreal({})`",
+                    "convert the `dynamic` value first, e.g. `-to_long({})` or `-to_real({})`",
                     operand.text, operand.text
                 ),
                 PrefixOp::Not => format!(
-                    "convert the `dynamic` value first: `not tobool({})`",
+                    "convert the `dynamic` value first: `not to_bool({})`",
                     operand.text
                 ),
             };
@@ -1114,7 +1118,7 @@ mod tests {
         assert_eq!(d.secondary[0].message, "this is `long`");
         assert_eq!(
             d.help[0].message,
-            "if `price` holds numbers, convert it first: `toreal(price) + 1`"
+            "if `price` holds numbers, convert it first: `to_real(price) + 1`"
         );
     }
 
@@ -1125,7 +1129,7 @@ mod tests {
         assert_eq!(d.primary.unwrap().span.start, 4);
         assert_eq!(
             d.help[0].message,
-            "if `price` holds numbers, convert it first: `1 + toreal(price)`"
+            "if `price` holds numbers, convert it first: `1 + to_real(price)`"
         );
     }
 
@@ -1201,28 +1205,28 @@ mod tests {
         };
         assert_eq!(
             help(BinaryOp::Add, String, String, "a", "b").as_deref(),
-            Some("use `strcat` to join strings: `strcat(a, b)`")
+            Some("use `concat` to join strings: `concat(a, b)`")
         );
         assert_eq!(
             help(BinaryOp::Gt, String, DateTime, "ts", "cutoff").as_deref(),
-            Some("if `ts` holds `datetime` values, convert it first: `todatetime(ts) > cutoff`")
+            Some("if `ts` holds `datetime` values, convert it first: `to_datetime(ts) > cutoff`")
         );
         assert_eq!(
             help(BinaryOp::Add, String, Long, "\"1\"", "1").as_deref(),
             Some(
-                "convert the string first, e.g. `toreal(\"1\") + 1`, or convert the other side \
-                 with `tostring()`"
+                "convert the string first, e.g. `to_real(\"1\") + 1`, or convert the other side \
+                 with `to_string()`"
             )
         );
         assert_eq!(
             help(HAS, Long, String, "code", "\"x\"").as_deref(),
-            Some("convert it to a string first: `tostring(code)`")
+            Some("convert it to a string first: `to_string(code)`")
         );
         assert!(help(BinaryOp::Add, DateTime, DateTime, "a", "b").is_some());
         assert_eq!(
             help(BinaryOp::Lt, Real, Decimal, "a", "price").as_deref(),
             Some(
-                "`decimal` values do not mix with other types yet; convert first: `toreal(price)`"
+                "`decimal` values do not mix with other types yet; convert first: `to_real(price)`"
             )
         );
     }

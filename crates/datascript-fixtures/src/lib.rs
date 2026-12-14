@@ -813,7 +813,7 @@ fn parquet_nested_part1() -> Vec<u8> {
     labels_builder.append(false).expect("null map row 2");
     let labels_arr = labels_builder.finish();
 
-    // `int_map`: Map<Int64, Utf8> (non-string primitive keys stringified via tostring)
+    // `int_map`: Map<Int64, Utf8> (non-string primitive keys stringified via to_string)
     let mut int_map_builder = MapBuilder::new(None, Int64Builder::new(), StringBuilder::new());
     int_map_builder.keys().append_value(7);
     int_map_builder.values().append_value("seven");

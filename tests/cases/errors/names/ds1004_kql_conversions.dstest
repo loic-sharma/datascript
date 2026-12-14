@@ -1,0 +1,62 @@
+# Old KQL conversion function names give DS1004 with a machine-applicable fix (D-077).
+mode: check
+schema: 'orders.csv'(order_id: string, amount: real)
+---- query
+from 'orders.csv'
+| project a = tostring(amount), b = toint('1'), c = tolong('1'), d = toreal('1.5'), e = tobool('true'), f = todatetime('2024-01-01'), g = totimespan('1h')
+---- expected
+error[DS1004]: unknown function `tostring`
+  --> query:2:15
+  |
+2 | | project a = tostring(amount), b = toint('1'), c = tolong('1'), d = toreal('1.5'), e = tobool('true...
+  |               ^^^^^^^^ no function named `tostring`
+  |
+  = help: `tostring` is KQL's name; DataScript calls it `to_string`
+
+error[DS1004]: unknown function `toint`
+  --> query:2:37
+  |
+2 | | project a = tostring(amount), b = toint('1'), c = tolong('1'), d = toreal('1.5'), e = tobool('true...
+  |                                     ^^^^^ no function named `toint`
+  |
+  = help: `toint` is KQL's name; DataScript calls it `to_int`
+
+error[DS1004]: unknown function `tolong`
+  --> query:2:53
+  |
+2 | ...= tostring(amount), b = toint('1'), c = tolong('1'), d = toreal('1.5'), e = tobool('true'), f = toda...
+  |                                            ^^^^^^ no function named `tolong`
+  |
+  = help: `tolong` is KQL's name; DataScript calls it `to_long`
+
+error[DS1004]: unknown function `toreal`
+  --> query:2:70
+  |
+2 | ...), b = toint('1'), c = tolong('1'), d = toreal('1.5'), e = tobool('true'), f = todatetime('2024-01-0...
+  |                                            ^^^^^^ no function named `toreal`
+  |
+  = help: `toreal` is KQL's name; DataScript calls it `to_real`
+
+error[DS1004]: unknown function `tobool`
+  --> query:2:89
+  |
+2 | ...c = tolong('1'), d = toreal('1.5'), e = tobool('true'), f = todatetime('2024-01-01'), g = totimespan...
+  |                                            ^^^^^^ no function named `tobool`
+  |
+  = help: `tobool` is KQL's name; DataScript calls it `to_bool`
+
+error[DS1004]: unknown function `todatetime`
+  --> query:2:109
+  |
+2 | ...long('1'), d = toreal('1.5'), e = tobool('true'), f = todatetime('2024-01-01'), g = totimespan('1h')
+  |                                                          ^^^^^^^^^^ no function named `todatetime`
+  |
+  = help: `todatetime` is KQL's name; DataScript calls it `to_datetime`
+
+error[DS1004]: unknown function `totimespan`
+  --> query:2:139
+  |
+2 | ...long('1'), d = toreal('1.5'), e = tobool('true'), f = todatetime('2024-01-01'), g = totimespan('1h')
+  |                                                                                        ^^^^^^^^^^ no function named `totimespan`
+  |
+  = help: `totimespan` is KQL's name; DataScript calls it `to_timespan`

@@ -3,7 +3,7 @@ mode: run
 ---- query
 from '../../data/orders.csv'
 | where customer_id in ("c-007", "c-042")
-| summarize revenue = sum(amount) by customer_id, month = startofmonth(timestamp)
+| summarize revenue = sum(amount) by customer_id, month = start_of_month(timestamp)
 | sort by month asc, customer_id asc
 | render areachart
 ---- expected

@@ -2,7 +2,7 @@
 mode: run
 ---- query
 from '../../../data/edge/nulls.csv'
-| project id, size = case(value > 4, 'large', value > 2, 'medium', isnull(value), 'unknown', 'small')
+| project id, size = case(value > 4, 'large', value > 2, 'medium', is_null(value), 'unknown', 'small')
 | sort by id asc
 ---- expected
 id   | size

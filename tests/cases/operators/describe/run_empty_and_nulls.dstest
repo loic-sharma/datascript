@@ -9,7 +9,7 @@ from '../../../data/orders.csv' | take 0 | describe;
 
 from '../../../data/edge/nulls.csv' | describe;
 
-from '../../../data/orders.csv' | where isnull(amount) | project amount | describe;
+from '../../../data/orders.csv' | where is_null(amount) | project amount | describe;
 
 from '../../../data/orders.csv' | take 1 | project amount | describe
 ---- expected

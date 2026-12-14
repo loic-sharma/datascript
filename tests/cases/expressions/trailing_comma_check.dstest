@@ -7,7 +7,7 @@ let high = from read_csv('orders.csv', header = true,)
 | where customer_id in ('c-042', 'c-007',)
 | extend
     tier = case(amount > 150.0, 'high', 'std',),
-    tag = strcat(customer_id, '-', tier,),
+    tag = concat(customer_id, '-', tier,),
 | project-away timestamp,
 | project-rename cid = customer_id,;
 

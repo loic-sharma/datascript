@@ -4,32 +4,32 @@ mode: run
 from '../../data/json/dynamic_cases.ndjson'
 | project
     id,
-    s_val = tostring(val),
-    s_big = tostring(big),
-    s_cat = strcat("v=", val, ":", doc.user.name),
-    l_val = tolong(val),
-    l_big = tolong(big),
-    i_val = toint(val),
-    r_big = toreal(big),
-    b_val = tobool(val),
-    b_big = tobool(big),
-    dt = todatetime(ts),
-    sp = totimespan(dur),
-    emp = isempty(empty),
-    nemp = isnotempty(empty),
+    s_val = to_string(val),
+    s_big = to_string(big),
+    s_cat = concat("v=", val, ":", doc.user.name),
+    l_val = to_long(val),
+    l_big = to_long(big),
+    i_val = to_int(val),
+    r_big = to_real(big),
+    b_val = to_bool(val),
+    b_big = to_bool(big),
+    dt = to_datetime(ts),
+    sp = to_timespan(dur),
+    emp = is_empty(empty),
+    nemp = is_not_empty(empty),
     picked = coalesce(doc.nil, doc.user.name, dynamic("fallback"));
 
 from '../../data/json/lines.json'
 | take 1
 | project
-    exact_max = tolong(dynamic(9223372036854775807.0)),
-    exact_53 = tolong(dynamic(9007199254740993.5)),
-    int_over = toint(dynamic(3000000000)),
-    str_num = tostring(dynamic(2.0)),
-    str_neg0 = tostring(dynamic(-0.0)),
-    str_arr = tostring(dynamic([1, 2])),
-    bool_str = tobool(dynamic("TRUE")),
-    bool_arr = tobool(dynamic([])),
+    exact_max = to_long(dynamic(9223372036854775807.0)),
+    exact_53 = to_long(dynamic(9007199254740993.5)),
+    int_over = to_int(dynamic(3000000000)),
+    str_num = to_string(dynamic(2.0)),
+    str_neg0 = to_string(dynamic(-0.0)),
+    str_arr = to_string(dynamic([1, 2])),
+    bool_str = to_bool(dynamic("TRUE")),
+    bool_arr = to_bool(dynamic([])),
     iff_dyn = iff(true, dynamic({"k": 1}), dynamic({"k": 2})),
     case_dyn = case(false, dynamic(1), true, dynamic(2), dynamic(3));
 

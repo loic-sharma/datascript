@@ -11,7 +11,7 @@ error[DS2003]: `union` cannot combine column `x` of types `long` and `string`
 1 | from 'a.csv' | union 'b.csv' | where x > 1
   |                      ^^^^^^^ here `x` is `string`
   |
-  = help: convert it to one type before the `union`: `union (from 'b.csv' | extend x = tolong(x))`
+  = help: convert it to one type before the `union`: `union (from 'b.csv' | extend x = to_long(x))`
   = note: before this table, `x` is `long` (read from a.csv)
 
 query 1 columns:

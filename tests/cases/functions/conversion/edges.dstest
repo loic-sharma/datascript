@@ -4,33 +4,33 @@ mode: run
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
 | project
-    b_nan = tobool(0.0 / 0.0),
-    b_pinf = tobool(1.0 / 0.0),
-    b_ninf = tobool(-1.0 / 0.0),
-    b_nzero = tobool(-0.0),
-    b_dt = tobool(datetime(2024-01-01)),
-    b_ts = tobool(1h);
+    b_nan = to_bool(0.0 / 0.0),
+    b_pinf = to_bool(1.0 / 0.0),
+    b_ninf = to_bool(-1.0 / 0.0),
+    b_nzero = to_bool(-0.0),
+    b_dt = to_bool(datetime(2024-01-01)),
+    b_ts = to_bool(1h);
 
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
 | project
-    l_pos_lim = tolong(9223372036854775808.0),
-    l_neg_lim = tolong(-9223372036854775808.0),
-    l_nan = tolong(0.0 / 0.0),
-    l_pinf = tolong(1.0 / 0.0),
-    l_ninf = tolong(-1.0 / 0.0);
+    l_pos_lim = to_long(9223372036854775808.0),
+    l_neg_lim = to_long(-9223372036854775808.0),
+    l_nan = to_long(0.0 / 0.0),
+    l_pinf = to_long(1.0 / 0.0),
+    l_ninf = to_long(-1.0 / 0.0);
 
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
 | project
-    i_pos_lim = toint(9223372036854775808.0),
-    i_neg_lim = toint(-9223372036854775808.0),
-    i_nan = toint(0.0 / 0.0),
-    i_pinf = toint(1.0 / 0.0),
-    i_ninf = toint(-1.0 / 0.0),
-    r_nan = toreal('NaN'),
-    r_inf = toreal('inf'),
-    r_ninf = toreal('-inf')
+    i_pos_lim = to_int(9223372036854775808.0),
+    i_neg_lim = to_int(-9223372036854775808.0),
+    i_nan = to_int(0.0 / 0.0),
+    i_pinf = to_int(1.0 / 0.0),
+    i_ninf = to_int(-1.0 / 0.0),
+    r_nan = to_real('NaN'),
+    r_inf = to_real('inf'),
+    r_ninf = to_real('-inf')
 ---- expected
 b_nan | b_pinf | b_ninf | b_nzero | b_dt | b_ts
 bool  | bool   | bool   | bool    | bool | bool

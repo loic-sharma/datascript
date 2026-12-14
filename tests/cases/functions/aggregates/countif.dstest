@@ -1,8 +1,8 @@
-# `countif` counts the rows where the predicate is true; null counts as false.
+# `count_if` counts the rows where the predicate is true; null counts as false.
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| summarize big = countif(amount > 200), none = countif(amount > 1000000), nulls = countif(amount > 0 or isnull(amount))
+| summarize big = count_if(amount > 200), none = count_if(amount > 1000000), nulls = count_if(amount > 0 or is_null(amount))
 ---- expected
 big  | none | nulls
 long | long | long

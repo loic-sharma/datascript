@@ -22,11 +22,11 @@ import {
 
 describe("lspSnippetToCmSnippet & hasSnippetPlaceholders", () => {
   it("converts LSP tabstops and placeholders to CodeMirror 6 snippet format", () => {
-    expect(hasSnippetPlaceholders("strlen($0)")).toBe(true);
+    expect(hasSnippetPlaceholders("length($0)")).toBe(true);
     expect(hasSnippetPlaceholders("let ${1:name} = $0")).toBe(true);
     expect(hasSnippetPlaceholders("count()")).toBe(false);
 
-    expect(lspSnippetToCmSnippet("strlen($0)")).toBe("strlen(${0})");
+    expect(lspSnippetToCmSnippet("length($0)")).toBe("length(${0})");
     expect(lspSnippetToCmSnippet("let ${1:name} = $0")).toBe(
       "let ${1:name} = ${0}",
     );
@@ -73,7 +73,7 @@ describe("shouldTriggerAutoComplete", () => {
     expect(shouldTriggerAutoComplete("from 'orders.csv' | where amount > 10 ", false)).toBe(
       false,
     );
-    expect(shouldTriggerAutoComplete("from 'orders.csv' | extend x = strlen(", false)).toBe(
+    expect(shouldTriggerAutoComplete("from 'orders.csv' | extend x = length(", false)).toBe(
       false,
     );
   });
@@ -117,17 +117,17 @@ describe("shouldTriggerAutoComplete", () => {
 describe("isInsideOpenCall", () => {
   it("detects cursors inside function call argument lists and ignores strings, comments, and grouping parens", () => {
     expect(isInsideOpenCall("from t | extend x = substring(a, ", 33)).toBe(true);
-    expect(isInsideOpenCall("from t | extend x = strlen(substring(a, ))", 40)).toBe(
+    expect(isInsideOpenCall("from t | extend x = length(substring(a, ))", 40)).toBe(
       true,
     );
-    expect(isInsideOpenCall("from t | extend x = strlen(a)", 29)).toBe(false);
+    expect(isInsideOpenCall("from t | extend x = length(a)", 29)).toBe(false);
     expect(isInsideOpenCall("from t | where (a > 1", 21)).toBe(false);
-    expect(isInsideOpenCall("from t | where s == 'strlen(abc", 31)).toBe(false);
-    expect(isInsideOpenCall("from t | where s == @\"strlen(abc", 32)).toBe(
+    expect(isInsideOpenCall("from t | where s == 'length(abc", 31)).toBe(false);
+    expect(isInsideOpenCall("from t | where s == @\"length(abc", 32)).toBe(
       false,
     );
-    expect(isInsideOpenCall("// strlen(abc", 13)).toBe(false);
-    expect(isInsideOpenCall("/* strlen(abc */ from t", 23)).toBe(false);
+    expect(isInsideOpenCall("// length(abc", 13)).toBe(false);
+    expect(isInsideOpenCall("/* length(abc */ from t", 23)).toBe(false);
   });
 });
 

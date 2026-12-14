@@ -2,12 +2,12 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| project d = datetime_diff(strcat('fort', 'night'), timestamp, timestamp)
+| project d = datetime_diff(concat('fort', 'night'), timestamp, timestamp)
 ---- expected
 error[DS4004]: `fortnight` is not a datetime part
   --> query:2:15
   |
-2 | | project d = datetime_diff(strcat('fort', 'night'), timestamp, timestamp)
+2 | | project d = datetime_diff(concat('fort', 'night'), timestamp, timestamp)
   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ in this call of `datetime_diff`
   |
-  = note: the parts are "year", "quarter", "month", "week_of_year", "week", "day", "dayofyear", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"
+  = note: the parts are "year", "quarter", "month", "week_of_year", "week", "day", "day_of_year", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"

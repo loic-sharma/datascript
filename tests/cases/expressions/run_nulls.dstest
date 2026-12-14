@@ -3,7 +3,7 @@
 mode: run
 ---- query
 from '../../data/edge/nulls.csv'
-| project id, plus = value + 1, cmp = value > 2, both = value > 2 and isnotnull(name), either = value > 2 or id == 5
+| project id, plus = value + 1, cmp = value > 2, both = value > 2 and is_not_null(name), either = value > 2 or id == 5
 | sort by id asc
 ---- expected
 id   | plus   | cmp   | both  | either

@@ -1,14 +1,14 @@
-# `startofweek` overflowing the 64-bit microsecond datetime range is DS4003.
+# `start_of_week` overflowing the 64-bit microsecond datetime range is DS4003.
 mode: run
 ---- query
 from '../../../data/orders.csv'
 | take 1
-| project w = startofweek(timestamp, 20000000)
+| project w = start_of_week(timestamp, 20000000)
 ---- expected
-error[DS4003]: the result of `startofweek` does not fit in a `datetime`
+error[DS4003]: the result of `start_of_week` does not fit in a `datetime`
   --> query:3:15
   |
-3 | | project w = startofweek(timestamp, 20000000)
-  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this overflowed
+3 | | project w = start_of_week(timestamp, 20000000)
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this overflowed
   |
   = note: datetimes and timespans are counted in microseconds and hold about ±292,000 years

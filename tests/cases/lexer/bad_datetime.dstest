@@ -60,4 +60,4 @@ error[DS0003]: invalid datetime `now(`
   |                                                                        ^^^^ not a date
   |
   = help: write an ISO 8601 date: `datetime(2024-01-31)` or `datetime(2024-01-31T12:00:00Z)`
-  = help: to convert a value to a datetime, use `todatetime(...)`
+  = help: to convert a value to a datetime, use `to_datetime(...)`

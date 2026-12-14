@@ -1,9 +1,9 @@
-# `tobool`: `"true"`/`"false"` in any case, numbers (0 is false).
+# `to_bool`: `"true"`/`"false"` in any case, numbers (0 is false).
 mode: run
 ---- query
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
-| project a = tobool('TRUE'), b = tobool('false'), c = tobool('yes'), d = tobool(0), e = tobool(-3), f = tobool(0.0), g = tobool(true)
+| project a = to_bool('TRUE'), b = to_bool('false'), c = to_bool('yes'), d = to_bool(0), e = to_bool(-3), f = to_bool(0.0), g = to_bool(true)
 ---- expected
 a    | b     | c    | d     | e    | f     | g
 bool | bool  | bool | bool  | bool | bool  | bool

@@ -856,7 +856,7 @@ fn long_script() -> String {
     for i in 0..100 {
         script.push_str(&format!(
             "from 'orders.csv'\n| where amount > {i} and customer_id != 'c-{i}'\n\
-             | extend twice = amount * 2, label = strcat(customer_id, '-', tostring(order_id))\n\
+             | extend twice = amount * 2, label = concat(customer_id, '-', to_string(order_id))\n\
              | summarize total = sum(twice), n = count() by customer_id, label\n\
              | sort by total desc, customer_id asc;\n"
         ));
@@ -1457,7 +1457,7 @@ async fn completion_in_each_context() {
     // Columns in incomplete code, from the stage before the cursor.
     let l = complete(&mut client, "from 'orders.csv' | where am‸").await;
     assert_eq!(l[..3], columns);
-    assert_has(&l, &["strlen", "tolower"]);
+    assert_has(&l, &["length", "to_lower"]);
     assert_lacks(&l, &["sum"]);
     let l = complete(&mut client, "from 'orders.csv' | project amount | where ‸").await;
     assert_has(&l, &["amount"]);
@@ -1569,24 +1569,24 @@ async fn completion_items_edit_the_word_and_use_snippets() {
             "textDocument/completion",
             &uri,
             2,
-            "from 'orders.csv'\n| where str‸",
+            "from 'orders.csv'\n| where len‸",
         )
         .await;
-    let strlen = items
+    let length = items
         .as_array()
         .unwrap()
         .iter()
-        .find(|i| i["label"] == "strlen")
+        .find(|i| i["label"] == "length")
         .unwrap()
         .clone();
-    assert_eq!(strlen["kind"], 3, "function");
-    assert_eq!(strlen["insertTextFormat"], 2, "snippet");
-    assert_eq!(strlen["textEdit"]["newText"], "strlen($0)");
+    assert_eq!(length["kind"], 3, "function");
+    assert_eq!(length["insertTextFormat"], 2, "snippet");
+    assert_eq!(length["textEdit"]["newText"], "length($0)");
     assert_eq!(
-        strlen["textEdit"]["range"],
+        length["textEdit"]["range"],
         json!({ "start": { "line": 1, "character": 8 }, "end": { "line": 1, "character": 11 } })
     );
-    assert_eq!(strlen["detail"], "strlen(source: string) -> long");
+    assert_eq!(length["detail"], "length(source: string) -> long");
     let amount = items
         .as_array()
         .unwrap()
@@ -1628,11 +1628,11 @@ async fn hover_and_signature_help() {
             "textDocument/hover",
             &uri,
             3,
-            "from 'orders.csv' | extend n = strl‸en(order_id)",
+            "from 'orders.csv' | extend n = leng‸th(order_id)",
         )
         .await;
     let value = hover["contents"]["value"].as_str().unwrap();
-    assert!(value.contains("strlen(source: string) -> long"), "{value}");
+    assert!(value.contains("length(source: string) -> long"), "{value}");
     let hover = client
         .at_cursor(
             "textDocument/hover",
@@ -1688,7 +1688,7 @@ async fn syntax_only_completion_reads_no_files() {
     let l = client
         .complete(&uri, 2, "from 'orders.csv' | where am‸")
         .await;
-    assert_has(&l, &["strlen", "true"]);
+    assert_has(&l, &["length", "true"]);
     assert_lacks(&l, &["amount"]);
     let l = client.complete(&uri, 3, "from 'orders.csv' | ‸").await;
     assert_has(&l, &["where", "take"]);
@@ -1719,26 +1719,26 @@ async fn syntax_only_completion_reads_no_files() {
             "textDocument/hover",
             &uri,
             8,
-            "from 'orders.csv' | where strl‸en('a') > 1",
+            "from 'orders.csv' | where leng‸th('a') > 1",
         )
         .await;
     assert!(
         hover["contents"]["value"]
             .as_str()
             .unwrap()
-            .contains("strlen(")
+            .contains("length(")
     );
     let help = client
         .at_cursor(
             "textDocument/signatureHelp",
             &uri,
             9,
-            "from 'orders.csv' | where strlen(‸",
+            "from 'orders.csv' | where length(‸",
         )
         .await;
     assert_eq!(
         help["signatures"][0]["label"],
-        "strlen(source: string) -> long"
+        "length(source: string) -> long"
     );
     client.shutdown().await;
 }

@@ -1,9 +1,9 @@
-# `totimespan` reads `[-][d.]hh:mm[:ss[.f]]` and short forms such as `90m`.
+# `to_timespan` reads `[-][d.]hh:mm[:ss[.f]]` and short forms such as `90m`.
 mode: run
 ---- query
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
-| project a = totimespan('1.02:03:04'), b = totimespan('90m'), c = totimespan('-00:00:01.5'), d = totimespan('soon'), e = totimespan(1h), f = totimespan(60)
+| project a = to_timespan('1.02:03:04'), b = to_timespan('90m'), c = to_timespan('-00:00:01.5'), d = to_timespan('soon'), e = to_timespan(1h), f = to_timespan(60)
 ---- expected
 a          | b        | c           | d        | e        | f
 timespan   | timespan | timespan    | timespan | timespan | timespan

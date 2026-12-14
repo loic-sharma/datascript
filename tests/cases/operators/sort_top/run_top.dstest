@@ -5,7 +5,7 @@ from '../../../data/orders.csv'
 | top 3 by amount
 | project order_id, amount;
 from '../../../data/orders.csv'
-| top 2 by strcat('x', order_id) asc
+| top 2 by concat('x', order_id) asc
 | project order_id;
 from '../../../data/customers.csv'
 | order by name asc

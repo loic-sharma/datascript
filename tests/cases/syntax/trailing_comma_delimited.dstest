@@ -4,7 +4,7 @@ mode: syntax
 from read_csv('x.csv', delimiter = ';',)
 | where customer_id in ('c-001', 'c-042',)
 | extend
-    label = strcat(customer_id, 'a',),
+    label = concat(customer_id, 'a',),
     tier = case(amount > 100, 'high', 'low',),
 | render linechart with (title = "Sales",);
 from t | render linechart with (ycolumns = a, b,);
@@ -69,7 +69,7 @@ PROGRAM@0..341
         WHITESPACE@104..105 " "
         CALL_EXPR@105..130
           NAME_REF@105..111
-            IDENT@105..111 "strcat"
+            IDENT@105..111 "concat"
           ARG_LIST@111..130
             L_PAREN@111..112 "("
             NAME_REF@112..123

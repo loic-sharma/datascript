@@ -1,4 +1,4 @@
-# SQL's `IS NULL`: DS0105 with a fix to `isnull(...)`.
+# SQL's `IS NULL`: DS0105 with a fix to `is_null(...)`.
 mode: syntax
 ---- query
 from 'orders.csv' | where amount is null
@@ -30,8 +30,8 @@ error[DS0105]: `is null` is SQL, not DataScript
 1 | from 'orders.csv' | where amount is null
   |                                  ^^^^^^^ this is SQL's null test
   |
-  = help: test for null with `isnull(...)`: `isnull(amount)`
+  = help: test for null with `is_null(...)`: `is_null(amount)`
 
 with the machine-applicable fixes applied:
-    from 'orders.csv' | where isnull(amount)
+    from 'orders.csv' | where is_null(amount)
 which parses without errors

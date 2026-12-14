@@ -4,7 +4,7 @@ mode: run
 ---- query
 let left_t = from '../../../data/edge/nulls.csv'
     | where id <= 3
-    | project k = toint(id), a = name;
+    | project k = to_int(id), a = name;
 let right_t = from '../../../data/edge/nulls.csv'
     | where id >= 2 and id <= 4
     | project k = id, b = value;

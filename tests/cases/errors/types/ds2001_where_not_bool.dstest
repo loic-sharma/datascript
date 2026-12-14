@@ -20,7 +20,7 @@ error[DS2001]: `where` needs a `bool` condition, found `string`
 2 | from 'orders.csv' | where order_id;
   |                           ^^^^^^^^ this is `string` (column `order_id` was read from orders.csv)
   |
-  = help: to keep the rows where it is not empty, use `isnotempty(order_id)`
+  = help: to keep the rows where it is not empty, use `is_not_empty(order_id)`
 
 error[DS2001]: `where` needs a `bool` condition, found `datetime`
   --> query:3:27

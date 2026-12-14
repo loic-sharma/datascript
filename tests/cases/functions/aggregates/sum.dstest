@@ -3,7 +3,7 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| summarize r = sum(amount), l = sum(tolong(amount)), t = sum(30m), none = sumif(amount, isnull(amount))
+| summarize r = sum(amount), l = sum(to_long(amount)), t = sum(30m), none = sum_if(amount, is_null(amount))
 ---- expected
 r      | l    | t          | none
 real   | long | timespan   | real

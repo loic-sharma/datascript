@@ -120,8 +120,8 @@ mod tests {
             .primary(Span::new(f, price, price + 5), "this is `string`")
             .secondary(Span::new(f, one, one + 1), "this is `long`")
             .help_with(
-                "convert it first: `toreal(price) + 1`",
-                Suggestion::replace(Span::new(f, price, price + 5), "toreal(price)"),
+                "convert it first: `to_real(price) + 1`",
+                Suggestion::replace(Span::new(f, price, price + 5), "to_real(price)"),
             )
             .note("columns available at this point: price");
         let lsp = to_lsp(&d, &file, &uri());
@@ -137,7 +137,7 @@ mod tests {
         assert_eq!(
             lsp.message,
             "cannot add `string` and `long`\n\
-             help: convert it first: `toreal(price) + 1`\n\
+             help: convert it first: `to_real(price) + 1`\n\
              note: columns available at this point: price"
         );
         let related = lsp.related_information.unwrap();

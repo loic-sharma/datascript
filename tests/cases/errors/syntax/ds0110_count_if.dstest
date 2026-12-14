@@ -1,0 +1,148 @@
+# Both `count_if`/`sum_if` and old KQL `countif`/`sumif` catch `=` as a mistyped comparison (DS0110).
+mode: syntax
+---- query
+from T | summarize a = count_if(x = 1), b = countif(x = 1), c = sum_if(y, x = 1), d = sumif(y, x = 1)
+---- expected
+PROGRAM@0..102
+  PIPELINE@0..101
+    IDENT@0..4 "from"
+    WHITESPACE@4..5 " "
+    NAME_REF@5..6
+      IDENT@5..6 "T"
+    WHITESPACE@6..7 " "
+    PIPE@7..8 "|"
+    WHITESPACE@8..9 " "
+    SUMMARIZE_OP@9..101
+      IDENT@9..18 "summarize"
+      WHITESPACE@18..19 " "
+      NAMED_EXPR@19..38
+        NAME@19..20
+          IDENT@19..20 "a"
+        WHITESPACE@20..21 " "
+        EQ@21..22 "="
+        WHITESPACE@22..23 " "
+        CALL_EXPR@23..38
+          NAME_REF@23..31
+            IDENT@23..31 "count_if"
+          ARG_LIST@31..38
+            L_PAREN@31..32 "("
+            BIN_EXPR@32..37
+              NAME_REF@32..33
+                IDENT@32..33 "x"
+              WHITESPACE@33..34 " "
+              EQ@34..35 "="
+              WHITESPACE@35..36 " "
+              LITERAL@36..37
+                LONG@36..37 "1"
+            R_PAREN@37..38 ")"
+      COMMA@38..39 ","
+      WHITESPACE@39..40 " "
+      NAMED_EXPR@40..58
+        NAME@40..41
+          IDENT@40..41 "b"
+        WHITESPACE@41..42 " "
+        EQ@42..43 "="
+        WHITESPACE@43..44 " "
+        CALL_EXPR@44..58
+          NAME_REF@44..51
+            IDENT@44..51 "countif"
+          ARG_LIST@51..58
+            L_PAREN@51..52 "("
+            BIN_EXPR@52..57
+              NAME_REF@52..53
+                IDENT@52..53 "x"
+              WHITESPACE@53..54 " "
+              EQ@54..55 "="
+              WHITESPACE@55..56 " "
+              LITERAL@56..57
+                LONG@56..57 "1"
+            R_PAREN@57..58 ")"
+      COMMA@58..59 ","
+      WHITESPACE@59..60 " "
+      NAMED_EXPR@60..80
+        NAME@60..61
+          IDENT@60..61 "c"
+        WHITESPACE@61..62 " "
+        EQ@62..63 "="
+        WHITESPACE@63..64 " "
+        CALL_EXPR@64..80
+          NAME_REF@64..70
+            IDENT@64..70 "sum_if"
+          ARG_LIST@70..80
+            L_PAREN@70..71 "("
+            NAME_REF@71..72
+              IDENT@71..72 "y"
+            COMMA@72..73 ","
+            WHITESPACE@73..74 " "
+            BIN_EXPR@74..79
+              NAME_REF@74..75
+                IDENT@74..75 "x"
+              WHITESPACE@75..76 " "
+              EQ@76..77 "="
+              WHITESPACE@77..78 " "
+              LITERAL@78..79
+                LONG@78..79 "1"
+            R_PAREN@79..80 ")"
+      COMMA@80..81 ","
+      WHITESPACE@81..82 " "
+      NAMED_EXPR@82..101
+        NAME@82..83
+          IDENT@82..83 "d"
+        WHITESPACE@83..84 " "
+        EQ@84..85 "="
+        WHITESPACE@85..86 " "
+        CALL_EXPR@86..101
+          NAME_REF@86..91
+            IDENT@86..91 "sumif"
+          ARG_LIST@91..101
+            L_PAREN@91..92 "("
+            NAME_REF@92..93
+              IDENT@92..93 "y"
+            COMMA@93..94 ","
+            WHITESPACE@94..95 " "
+            BIN_EXPR@95..100
+              NAME_REF@95..96
+                IDENT@95..96 "x"
+              WHITESPACE@96..97 " "
+              EQ@97..98 "="
+              WHITESPACE@98..99 " "
+              LITERAL@99..100
+                LONG@99..100 "1"
+            R_PAREN@100..101 ")"
+  WHITESPACE@101..102 "\n"
+
+error[DS0110]: `=` is assignment, not comparison
+  --> query:1:35
+  |
+1 | from T | summarize a = count_if(x = 1), b = countif(x = 1), c = sum_if(y, x = 1), d = sumif(y, x = 1)
+  |                                   ^ assignment is not allowed here
+  |
+  = help: use `==` to compare values: `x == 1`
+
+error[DS0110]: `=` is assignment, not comparison
+  --> query:1:55
+  |
+1 | from T | summarize a = count_if(x = 1), b = countif(x = 1), c = sum_if(y, x = 1), d = sumif(y, x = 1)
+  |                                                       ^ assignment is not allowed here
+  |
+  = help: use `==` to compare values: `x == 1`
+
+error[DS0110]: `=` is assignment, not comparison
+  --> query:1:77
+  |
+1 | from T | summarize a = count_if(x = 1), b = countif(x = 1), c = sum_if(y, x = 1), d = sumif(y, x = 1)
+  |                                                                             ^ assignment is not allowed here
+  |
+  = help: use `==` to compare values: `x == 1`
+
+error[DS0110]: `=` is assignment, not comparison
+  --> query:1:98
+  |
+1 | from T | summarize a = count_if(x = 1), b = countif(x = 1), c = sum_if(y, x = 1), d = sumif(y, x = 1)
+  |                                                                                                  ^ assignment is not allowed here
+  |
+  = help: use `==` to compare values: `x == 1`
+
+with the machine-applicable fixes applied:
+    from T | summarize a = count_if(x == 1), b = countif(x == 1), c = sum_if(y, x == 1), d = sumif(y, x == 1)
+which parses without errors

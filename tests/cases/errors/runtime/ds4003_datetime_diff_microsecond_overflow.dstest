@@ -3,12 +3,12 @@ mode: run
 ---- query
 from '../../../data/orders.csv'
 | take 1
-| project d = datetime_diff('microsecond', startofyear(datetime(2000-01-01), 200000), startofyear(datetime(2000-01-01), -200000))
+| project d = datetime_diff('microsecond', start_of_year(datetime(2000-01-01), 200000), start_of_year(datetime(2000-01-01), -200000))
 ---- expected
 error[DS4003]: the result of `datetime_diff` does not fit in a `long`
   --> query:3:15
   |
-3 | | project d = datetime_diff('microsecond', startofyear(datetime(2000-01-01), 200000), startofyear(datetime(2000-01-01), -200000))
-  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this overflowed
+3 | | project d = datetime_diff('microsecond', start_of_year(datetime(2000-01-01), 200000), start_of_year(datetime(2000-01-01), -200000))
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this overflowed
   |
   = note: a `long` holds whole numbers from -9223372036854775808 to 9223372036854775807

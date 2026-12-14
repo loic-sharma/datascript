@@ -8,16 +8,16 @@ from 'orders.csv'
     a = ago(1),
     b = now('1d'),
     c = bin(timestamp),
-    d = startofday('2024-01-01'),
-    e = startofweek(qty),
-    f = startofmonth(),
-    g = startofyear(amount),
-    h = endofday(customer_id),
-    i = endofweek(),
-    j = endofmonth(qty),
-    k = endofyear(1d),
+    d = start_of_day('2024-01-01'),
+    e = start_of_week(qty),
+    f = start_of_month(),
+    g = start_of_year(amount),
+    h = end_of_day(customer_id),
+    i = end_of_week(),
+    j = end_of_month(qty),
+    k = end_of_year(1d),
     l = datetime_part(timestamp, 'year'),
-    m = dayofweek(customer_id),
+    m = day_of_week(customer_id),
     n = format_datetime('yyyy', timestamp),
     o = datetime_diff('day', timestamp)
 ---- expected
@@ -36,7 +36,7 @@ error[DS2006]: argument `offset` of `now` must be `timespan`, found `string`
 4 |     b = now('1d'),
   |             ^^^^ this is `string`
   |
-  = help: convert it first if that is what you meant: `totimespan('1d')`
+  = help: convert it first if that is what you meant: `to_timespan('1d')`
   = note: signature: `now([offset: timespan]) -> datetime`
 
 error[DS2002]: `bin` takes 2 arguments, found 1
@@ -47,71 +47,71 @@ error[DS2002]: `bin` takes 2 arguments, found 1
   |
   = note: `bin` has these forms: `bin(value: T, size: T) -> long or real`, where T is a number; `bin(value: datetime, size: timespan) -> datetime`; `bin(value: timespan, size: timespan) -> timespan`
 
-error[DS2006]: argument `date` of `startofday` must be `datetime`, found `string`
-  --> query:6:20
+error[DS2006]: argument `date` of `start_of_day` must be `datetime`, found `string`
+  --> query:6:22
   |
-6 |     d = startofday('2024-01-01'),
-  |                    ^^^^^^^^^^^^ this is `string`
+6 |     d = start_of_day('2024-01-01'),
+  |                      ^^^^^^^^^^^^ this is `string`
   |
-  = help: convert it first if that is what you meant: `todatetime('2024-01-01')`
-  = note: signature: `startofday(date: datetime[, offset: integer]) -> datetime`
+  = help: convert it first if that is what you meant: `to_datetime('2024-01-01')`
+  = note: signature: `start_of_day(date: datetime[, offset: integer]) -> datetime`
 
-error[DS2006]: argument `date` of `startofweek` must be `datetime`, found `long`
-  --> query:7:21
+error[DS2006]: argument `date` of `start_of_week` must be `datetime`, found `long`
+  --> query:7:23
   |
-7 |     e = startofweek(qty),
-  |                     ^^^ this is `long` (column `qty` was read from orders.csv)
+7 |     e = start_of_week(qty),
+  |                       ^^^ this is `long` (column `qty` was read from orders.csv)
   |
-  = note: signature: `startofweek(date: datetime[, offset: integer]) -> datetime`
+  = note: `start_of_week` has these forms: `start_of_week(date: datetime[, offset: integer]) -> datetime`; `start_of_week(date: datetime, week_start: string) -> datetime`; `start_of_week(date: datetime, offset: integer, week_start: string) -> datetime`
 
-error[DS2002]: `startofmonth` takes 1 or 2 arguments, found 0
+error[DS2002]: `start_of_month` takes 1 or 2 arguments, found 0
   --> query:8:9
   |
-8 |     f = startofmonth(),
-  |         ^^^^^^^^^^^^^^ missing `date`
+8 |     f = start_of_month(),
+  |         ^^^^^^^^^^^^^^^^ missing `date`
   |
-  = note: signature: `startofmonth(date: datetime[, offset: integer]) -> datetime`
+  = note: signature: `start_of_month(date: datetime[, offset: integer]) -> datetime`
 
-error[DS2006]: argument `date` of `startofyear` must be `datetime`, found `real`
-  --> query:9:21
+error[DS2006]: argument `date` of `start_of_year` must be `datetime`, found `real`
+  --> query:9:23
   |
-9 |     g = startofyear(amount),
-  |                     ^^^^^^ this is `real` (column `amount` was read from orders.csv)
+9 |     g = start_of_year(amount),
+  |                       ^^^^^^ this is `real` (column `amount` was read from orders.csv)
   |
-  = note: signature: `startofyear(date: datetime[, offset: integer]) -> datetime`
+  = note: signature: `start_of_year(date: datetime[, offset: integer]) -> datetime`
 
-error[DS2006]: argument `date` of `endofday` must be `datetime`, found `string`
-   --> query:10:18
+error[DS2006]: argument `date` of `end_of_day` must be `datetime`, found `string`
+   --> query:10:20
    |
-10 |     h = endofday(customer_id),
-   |                  ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
+10 |     h = end_of_day(customer_id),
+   |                    ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
    |
-   = help: convert it first if that is what you meant: `todatetime(customer_id)`
-   = note: signature: `endofday(date: datetime[, offset: integer]) -> datetime`
+   = help: convert it first if that is what you meant: `to_datetime(customer_id)`
+   = note: signature: `end_of_day(date: datetime[, offset: integer]) -> datetime`
 
-error[DS2002]: `endofweek` takes 1 or 2 arguments, found 0
+error[DS2002]: `end_of_week` takes 1 to 3 arguments, found 0
    --> query:11:9
    |
-11 |     i = endofweek(),
-   |         ^^^^^^^^^^^ missing `date`
+11 |     i = end_of_week(),
+   |         ^^^^^^^^^^^^^ missing `date`
    |
-   = note: signature: `endofweek(date: datetime[, offset: integer]) -> datetime`
+   = note: `end_of_week` has these forms: `end_of_week(date: datetime[, offset: integer]) -> datetime`; `end_of_week(date: datetime, week_start: string) -> datetime`; `end_of_week(date: datetime, offset: integer, week_start: string) -> datetime`
 
-error[DS2006]: argument `date` of `endofmonth` must be `datetime`, found `long`
-   --> query:12:20
+error[DS2006]: argument `date` of `end_of_month` must be `datetime`, found `long`
+   --> query:12:22
    |
-12 |     j = endofmonth(qty),
-   |                    ^^^ this is `long` (column `qty` was read from orders.csv)
+12 |     j = end_of_month(qty),
+   |                      ^^^ this is `long` (column `qty` was read from orders.csv)
    |
-   = note: signature: `endofmonth(date: datetime[, offset: integer]) -> datetime`
+   = note: signature: `end_of_month(date: datetime[, offset: integer]) -> datetime`
 
-error[DS2006]: argument `date` of `endofyear` must be `datetime`, found `timespan`
-   --> query:13:19
+error[DS2006]: argument `date` of `end_of_year` must be `datetime`, found `timespan`
+   --> query:13:21
    |
-13 |     k = endofyear(1d),
-   |                   ^^ this is `timespan`
+13 |     k = end_of_year(1d),
+   |                     ^^ this is `timespan`
    |
-   = note: signature: `endofyear(date: datetime[, offset: integer]) -> datetime`
+   = note: signature: `end_of_year(date: datetime[, offset: integer]) -> datetime`
 
 error[DS2006]: argument `part` of `datetime_part` must be `string`, found `datetime`
    --> query:14:23
@@ -122,14 +122,14 @@ error[DS2006]: argument `part` of `datetime_part` must be `string`, found `datet
    = help: the arguments may be in the wrong order: `datetime_part('year', timestamp)`
    = note: signature: `datetime_part(part: string, date: datetime) -> long`
 
-error[DS2006]: argument `date` of `dayofweek` must be `datetime`, found `string`
-   --> query:15:19
+error[DS2006]: argument `date` of `day_of_week` must be `datetime`, found `string`
+   --> query:15:21
    |
-15 |     m = dayofweek(customer_id),
-   |                   ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
+15 |     m = day_of_week(customer_id),
+   |                     ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
    |
-   = help: convert it first if that is what you meant: `todatetime(customer_id)`
-   = note: signature: `dayofweek(date: datetime) -> timespan`
+   = help: convert it first if that is what you meant: `to_datetime(customer_id)`
+   = note: signature: `day_of_week(date: datetime) -> long`
 
 error[DS2006]: argument `date` of `format_datetime` must be `datetime`, found `string`
    --> query:16:25

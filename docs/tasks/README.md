@@ -109,7 +109,7 @@ Two shared files are touched by many tasks:
 | [M2-39](M2-39-snake-case-docs-editor-web.md) | snake_case in docs, catalog examples, editor and web content | M2-37, M2-38 | done |
 | [M2-40](M2-40-categorical-chart-datetime-x.md) | Categorical charts (`columnchart`, `barchart`, `piechart`) fall back to non-`string` typed x-axis columns | M1-10, M4-03 | done |
 | [M2-41](M2-41-dynamic-generated-names.md) | Generated names for `dynamic` member and index access | M2-03 | todo |
-| [M2-42](M2-42-snake-case-function-names.md) | snake_case function names, method flags and source-first `trim` (D-077) | M1-13, M2-13 | todo |
+| [M2-42](M2-42-snake-case-function-names.md) | snake_case function names, method flags and source-first `trim` (D-077) | M1-13, M2-13 | done |
 | [M2-43](M2-43-operator-names.md) | Operator names: snake_case string operators (`starts_with`), `get-schema`; pipe operators keep hyphens (D-079) | M2-42 | todo |
 | [M2-44](M2-44-method-calls.md) | Method calls `a.f(x)`: syntax and binding (both forms accepted) | M2-43 | todo |
 | [M2-45](M2-45-method-call-ide.md) | IDE support for method calls | M2-54 | todo |

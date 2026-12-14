@@ -13,7 +13,7 @@ let top_customers = from orders
 
 from orders
 | join kind = inner top_customers on customer_id
-| summarize revenue = sum(amount) by customer_id, month = startofmonth(timestamp)
+| summarize revenue = sum(amount) by customer_id, month = start_of_month(timestamp)
 | render timechart
 ```
 

@@ -9,7 +9,7 @@ from '../../data/json/dynamic_cases.ndjson'
     id,
     uname = doc.user.name,
     first_role = doc.user.roles[0],
-    int_role = doc.user.roles[toint(0)],
+    int_role = doc.user.roles[to_int(0)],
     last_role = doc.user.roles[-1],
     oob_pos = doc.user.roles[5],
     oob_neg = doc.user.roles[-5],

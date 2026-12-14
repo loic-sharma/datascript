@@ -116,8 +116,8 @@ pub(crate) fn k_neq_scalar(arrays: &[ArrayRef], _ret: &DataType) -> Result<Array
     dyn_scalar_cmp(arrays, true)
 }
 
-/// `isempty(dynamic)`: true iff Arrow null, JSON `null`, or JSON empty string `""`.
-pub(crate) fn k_isempty(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef> {
+/// `is_empty(dynamic)`: true iff Arrow null, JSON `null`, or JSON empty string `""`.
+pub(crate) fn k_is_empty(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef> {
     let arr = as_utf8(&arrays[0])?;
     let out: Vec<Option<bool>> = (0..arr.len())
         .map(|i| {
@@ -131,8 +131,8 @@ pub(crate) fn k_isempty(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef
     Ok(Arc::new(BooleanArray::from(out)))
 }
 
-/// `tostring(dynamic)`.
-pub(crate) fn k_tostring(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef> {
+/// `to_string(dynamic)`.
+pub(crate) fn k_to_string(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef> {
     let arr = as_utf8(&arrays[0])?;
     let out: Vec<Option<String>> = (0..arr.len())
         .map(|i| {
@@ -146,8 +146,8 @@ pub(crate) fn k_tostring(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRe
     Ok(Arc::new(StringArray::from(out)))
 }
 
-/// `tolong(dynamic)`.
-pub(crate) fn k_tolong(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef> {
+/// `to_long(dynamic)`.
+pub(crate) fn k_to_long(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef> {
     let arr = as_utf8(&arrays[0])?;
     let out: Vec<Option<i64>> = (0..arr.len())
         .map(|i| {
@@ -161,8 +161,8 @@ pub(crate) fn k_tolong(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef>
     Ok(Arc::new(Int64Array::from(out)))
 }
 
-/// `toint(dynamic)`.
-pub(crate) fn k_toint(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef> {
+/// `to_int(dynamic)`.
+pub(crate) fn k_to_int(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef> {
     let arr = as_utf8(&arrays[0])?;
     let out: Vec<Option<i32>> = (0..arr.len())
         .map(|i| {
@@ -176,8 +176,8 @@ pub(crate) fn k_toint(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef> 
     Ok(Arc::new(Int32Array::from(out)))
 }
 
-/// `toreal(dynamic)`.
-pub(crate) fn k_toreal(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef> {
+/// `to_real(dynamic)`.
+pub(crate) fn k_to_real(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef> {
     let arr = as_utf8(&arrays[0])?;
     let out: Vec<Option<f64>> = (0..arr.len())
         .map(|i| {
@@ -191,8 +191,8 @@ pub(crate) fn k_toreal(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef>
     Ok(Arc::new(Float64Array::from(out)))
 }
 
-/// `tobool(dynamic)`.
-pub(crate) fn k_tobool(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef> {
+/// `to_bool(dynamic)`.
+pub(crate) fn k_to_bool(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef> {
     let arr = as_utf8(&arrays[0])?;
     let out: Vec<Option<bool>> = (0..arr.len())
         .map(|i| {
@@ -206,8 +206,8 @@ pub(crate) fn k_tobool(arrays: &[ArrayRef], _ret: &DataType) -> Result<ArrayRef>
     Ok(Arc::new(BooleanArray::from(out)))
 }
 
-/// `todatetime(dynamic)`.
-pub(crate) fn k_todatetime(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
+/// `to_datetime(dynamic)`.
+pub(crate) fn k_to_datetime(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
     let arr = as_utf8(&arrays[0])?;
     let out: Vec<Option<i64>> = (0..arr.len())
         .map(|i| {
@@ -222,8 +222,8 @@ pub(crate) fn k_todatetime(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayR
     cast(&ints, ret).map_err(DataFusionError::from)
 }
 
-/// `totimespan(dynamic)`.
-pub(crate) fn k_totimespan(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
+/// `to_timespan(dynamic)`.
+pub(crate) fn k_to_timespan(arrays: &[ArrayRef], ret: &DataType) -> Result<ArrayRef> {
     let arr = as_utf8(&arrays[0])?;
     let out: Vec<Option<i64>> = (0..arr.len())
         .map(|i| {
@@ -1523,7 +1523,7 @@ fn dyn_to_string(raw: &str) -> Option<String> {
     }
 }
 
-/// Formats a JSON number the way §7 `tostring` does: `2.0` -> `"2"`, `-0.0` -> `"0"`, exact
+/// Formats a JSON number the way §7 `to_string` does: `2.0` -> `"2"`, `-0.0` -> `"0"`, exact
 /// digits for integers fitting in `i64`, and raw spelling for out-of-range numbers like
 /// `18446744073709551615` or `1e400` (D-075).
 fn format_json_number_as_string(raw: &str) -> String {
@@ -1863,7 +1863,7 @@ fn write_arrow_value(out: &mut String, array: &dyn Array, field: &Field, row: us
     Ok(())
 }
 
-/// Stringifies a primitive Arrow `Map` key using §7 `tostring` rules (D-074), returning `None`
+/// Stringifies a primitive Arrow `Map` key using §7 `to_string` rules (D-074), returning `None`
 /// for a logical dictionary null (valid key pointing at a null dictionary value).
 fn arrow_map_key_to_string(array: &dyn Array, field: &Field, row: usize) -> Result<Option<String>> {
     if let DataType::Dictionary(_, _) = field.data_type() {

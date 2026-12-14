@@ -303,7 +303,7 @@ fn startup_max_rows_flag_sets_initial_limit() {
 fn runtime_error_points_at_its_input_and_keeps_session() {
     repl(
         "let a = 10;\n\
-         let b = 20; from 'orders.csv' | take 1 | extend z = 1 / (tolong(amount) - tolong(amount));\n\
+         let b = 20; from 'orders.csv' | take 1 | extend z = 1 / (to_long(amount) - to_long(amount));\n\
          from 'orders.csv' | take 1 | project order_id, total = a + b;\n",
     )
     .code(1)

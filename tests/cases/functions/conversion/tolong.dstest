@@ -1,9 +1,9 @@
-# `tolong`: integer strings, reals truncated toward zero, bools; anything else is null.
+# `to_long`: integer strings, reals truncated toward zero, bools; anything else is null.
 mode: run
 ---- query
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
-| project a = tolong(' 42 '), b = tolong('4.2'), c = tolong(-2.9), d = tolong(true), e = tolong('x'), f = tolong(1e30), g = tolong(timestamp), h = tolong(toint(7))
+| project a = to_long(' 42 '), b = to_long('4.2'), c = to_long(-2.9), d = to_long(true), e = to_long('x'), f = to_long(1e30), g = to_long(timestamp), h = to_long(to_int(7))
 ---- expected
 a    | b    | c    | d    | e    | f    | g    | h
 long | long | long | long | long | long | long | long

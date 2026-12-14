@@ -1,9 +1,9 @@
 //! Calendar arithmetic on microseconds since the Unix epoch, in UTC (LANGUAGE.md §7).
 //!
-//! Hand-written rather than through chrono so the rules are visible: weeks start on Sunday
-//! (D-014), `week_of_year` is the ISO 8601 week, and every result is checked for overflow.
+//! Hand-written rather than through chrono so the rules are visible: weeks start on Monday by
+//! default (D-084), `week_of_year` is the ISO 8601 week, and every result is checked for overflow.
 
-use datascript_compiler::arg_values::unknown_format_specifier;
+use datascript_compiler::arg_values::{WeekStart, unknown_format_specifier};
 
 use crate::errors::Fail;
 
@@ -60,16 +60,24 @@ pub(crate) fn parts(us: i64) -> Parts {
     }
 }
 
-/// 0 for Sunday … 6 for Saturday. 1970-01-01 was a Thursday.
-pub(crate) fn weekday(days: i64) -> i64 {
-    (days + 4).rem_euclid(7)
+/// Days since the start of the week (`0..=6`). 1970-01-01 was a Thursday.
+fn days_since_week_start(days: i64, start: WeekStart) -> i64 {
+    match start {
+        WeekStart::Monday => (days + 3).rem_euclid(7),
+        WeekStart::Sunday => (days + 4).rem_euclid(7),
+    }
+}
+
+/// ISO 8601 day of week: 1 for Monday … 7 for Sunday (D-084).
+pub(crate) fn day_of_week(days: i64) -> i64 {
+    days_since_week_start(days, WeekStart::Monday) + 1
 }
 
 fn at_midnight(days: i64) -> Result<i64, Fail> {
     days.checked_mul(MICROS_PER_DAY).ok_or(Fail::Overflow)
 }
 
-/// A period that `startof*`/`endof*` round to.
+/// A period that `start_of_*`/`end_of_*` round to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Period {
     Day,
@@ -78,14 +86,33 @@ pub(crate) enum Period {
     Year,
 }
 
+/// The start of the week containing `us`, moved by `offset` weeks, starting on `start` (D-084).
+pub(crate) fn start_of_week(us: i64, offset: i64, start: WeekStart) -> Result<i64, Fail> {
+    let p = parts(us);
+    let days = offset
+        .checked_mul(7)
+        .and_then(|o| (p.days - days_since_week_start(p.days, start)).checked_add(o))
+        .ok_or(Fail::Overflow)?;
+    at_midnight(days)
+}
+
+/// The last microsecond of the week containing `us`, moved by `offset` weeks, starting on `start`.
+pub(crate) fn end_of_week(us: i64, offset: i64, start: WeekStart) -> Result<i64, Fail> {
+    let next = offset.checked_add(1).ok_or(Fail::Overflow)?;
+    start_of_week(us, next, start)?
+        .checked_sub(1)
+        .ok_or(Fail::Overflow)
+}
+
 /// The start of the period containing `us`, moved by `offset` periods.
 pub(crate) fn start_of(period: Period, us: i64, offset: i64) -> Result<i64, Fail> {
+    if period == Period::Week {
+        return start_of_week(us, offset, WeekStart::Monday);
+    }
     let p = parts(us);
     let days = match period {
         Period::Day => p.days.checked_add(offset),
-        Period::Week => offset
-            .checked_mul(7)
-            .and_then(|o| (p.days - weekday(p.days)).checked_add(o)),
+        Period::Week => unreachable!(),
         Period::Month => {
             let month0 = p.month - 1;
             let total = p.year.checked_mul(12).and_then(|y| y.checked_add(month0));
@@ -151,8 +178,7 @@ pub(crate) fn part_of(part: Part, us: i64) -> i64 {
 
 /// The ISO 8601 week number (weeks start on Monday; week 1 holds the year's first Thursday).
 fn iso_week(days: i64) -> i64 {
-    // ISO weekday: Monday 0 … Sunday 6.
-    let iso_wd = (weekday(days) + 6) % 7;
+    let iso_wd = days_since_week_start(days, WeekStart::Monday);
     let thursday = days - iso_wd + 3;
     let (year, _, _) = civil_from_days(thursday);
     (thursday - days_from_civil(year, 1, 1)) / 7 + 1
@@ -166,8 +192,12 @@ pub(crate) fn diff(part: Part, a: i64, b: i64) -> Result<i64, Fail> {
         Part::Year => pa.year - pb.year,
         Part::Quarter => (pa.year * 4 + (pa.month - 1) / 3) - (pb.year * 4 + (pb.month - 1) / 3),
         Part::Month => (pa.year * 12 + pa.month) - (pb.year * 12 + pb.month),
-        // Weeks start on Sunday, like `startofweek`.
-        Part::WeekOfYear => ((pa.days - weekday(pa.days)) - (pb.days - weekday(pb.days))) / 7,
+        // Weeks start on Monday, like `start_of_week` and `week_of_year` (D-084).
+        Part::WeekOfYear => {
+            let sa = pa.days - days_since_week_start(pa.days, WeekStart::Monday);
+            let sb = pb.days - days_since_week_start(pb.days, WeekStart::Monday);
+            (sa - sb) / 7
+        }
         Part::Day | Part::DayOfYear => pa.days - pb.days,
         Part::Hour => floor_diff(MICROS_PER_HOUR),
         Part::Minute => floor_diff(MICROS_PER_MINUTE),
@@ -279,11 +309,25 @@ mod tests {
     }
 
     #[test]
-    fn weeks_start_on_sunday() {
-        // 2024-02-29 is a Thursday; its week starts on Sunday 2024-02-25.
+    fn weeks_start_on_monday_by_default_and_sunday_when_requested() {
+        // 2024-02-29 is a Thursday; Monday-start week is 2024-02-26..2024-03-03.
         let t = us(2024, 2, 29) + 5 * MICROS_PER_HOUR;
-        assert_eq!(start_of(Period::Week, t, 0), Ok(us(2024, 2, 25)));
-        assert_eq!(end_of(Period::Week, t, 0), Ok(us(2024, 3, 3) - 1));
+        assert_eq!(start_of(Period::Week, t, 0), Ok(us(2024, 2, 26)));
+        assert_eq!(end_of(Period::Week, t, 0), Ok(us(2024, 3, 4) - 1));
+        assert_eq!(start_of_week(t, 0, WeekStart::Sunday), Ok(us(2024, 2, 25)));
+        assert_eq!(end_of_week(t, 0, WeekStart::Sunday), Ok(us(2024, 3, 3) - 1));
+        // 2024-02-25 is a Sunday: belongs to Monday-start week 2024-02-19..2024-02-25.
+        let sun = us(2024, 2, 25) + 12 * MICROS_PER_HOUR;
+        assert_eq!(day_of_week(days_from_civil(2024, 2, 25)), 7);
+        assert_eq!(day_of_week(days_from_civil(2024, 2, 26)), 1);
+        assert_eq!(start_of(Period::Week, sun, 0), Ok(us(2024, 2, 19)));
+        assert_eq!(end_of(Period::Week, sun, 0), Ok(us(2024, 2, 26) - 1));
+        assert_eq!(
+            start_of_week(sun, 0, WeekStart::Sunday),
+            Ok(us(2024, 2, 25))
+        );
+        assert_eq!(diff(Part::WeekOfYear, us(2024, 2, 26), sun), Ok(1));
+        assert_eq!(diff(Part::WeekOfYear, sun, us(2024, 2, 24)), Ok(0));
         assert_eq!(start_of(Period::Month, t, -2), Ok(us(2023, 12, 1)));
     }
 
@@ -361,8 +405,8 @@ mod tests {
         assert_eq!(year_range(-400_000), Ok(()));
         assert_eq!(year_range(400_000), Ok(()));
 
-        // Year 0 with offset i64::MIN lands directly on year i64::MIN in startofyear;
-        // year -1 with offset i64::MIN lands on year i64::MIN via endofyear (offset + 1).
+        // Year 0 with offset i64::MIN lands directly on year i64::MIN in start_of_year;
+        // year -1 with offset i64::MIN lands on year i64::MIN via end_of_year (offset + 1).
         assert_eq!(
             start_of(Period::Year, us(0, 1, 1), i64::MIN),
             Err(Fail::Overflow)

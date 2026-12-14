@@ -1,8 +1,8 @@
-# `isempty` is true for null and, for strings, the empty string; `isnotempty` the opposite.
+# `is_empty` is true for null and, for strings, the empty string; `is_not_empty` the opposite.
 mode: run
 ---- query
 from '../../../data/edge/nulls.csv'
-| project id, a = isempty(name), b = isnotempty(name), c = isempty(value), d = isempty(''), e = isnotempty(' ')
+| project id, a = is_empty(name), b = is_not_empty(name), c = is_empty(value), d = is_empty(''), e = is_not_empty(' ')
 | sort by id asc
 ---- expected
 id   | a     | b     | c     | d    | e

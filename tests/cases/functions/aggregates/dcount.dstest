@@ -1,8 +1,8 @@
-# `dcount` is exact (≠ KQL) and ignores nulls.
+# `count_distinct` is exact (≠ KQL) and ignores nulls.
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| summarize customers = dcount(customer_id), amounts = dcount(amount), all = count()
+| summarize customers = count_distinct(customer_id), amounts = count_distinct(amount), all = count()
 ---- expected
 customers | amounts | all
 long      | long    | long

@@ -1,0 +1,38 @@
+# Old KQL null and empty predicate names give DS1004 with a machine-applicable fix (D-077).
+mode: check
+schema: 'orders.csv'(customer_id: string)
+---- query
+from 'orders.csv'
+| project a = isnull(customer_id), b = isnotnull(customer_id), c = isempty(customer_id), d = isnotempty(customer_id)
+---- expected
+error[DS1004]: unknown function `isnull`
+  --> query:2:15
+  |
+2 | | project a = isnull(customer_id), b = isnotnull(customer_id), c = isempty(customer_id), d = isnotempty(customer_id)
+  |               ^^^^^^ no function named `isnull`
+  |
+  = help: `isnull` is KQL's name; DataScript calls it `is_null`
+
+error[DS1004]: unknown function `isnotnull`
+  --> query:2:40
+  |
+2 | | project a = isnull(customer_id), b = isnotnull(customer_id), c = isempty(customer_id), d = isnotempty(customer_id)
+  |                                        ^^^^^^^^^ no function named `isnotnull`
+  |
+  = help: `isnotnull` is KQL's name; DataScript calls it `is_not_null`
+
+error[DS1004]: unknown function `isempty`
+  --> query:2:68
+  |
+2 | | project a = isnull(customer_id), b = isnotnull(customer_id), c = isempty(customer_id), d = isnotempty(customer_id)
+  |                                                                    ^^^^^^^ no function named `isempty`
+  |
+  = help: `isempty` is KQL's name; DataScript calls it `is_empty`
+
+error[DS1004]: unknown function `isnotempty`
+  --> query:2:94
+  |
+2 | | project a = isnull(customer_id), b = isnotnull(customer_id), c = isempty(customer_id), d = isnotempty(customer_id)
+  |                                                                                              ^^^^^^^^^^ no function named `isnotempty`
+  |
+  = help: `isnotempty` is KQL's name; DataScript calls it `is_not_empty`

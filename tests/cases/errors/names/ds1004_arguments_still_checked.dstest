@@ -9,8 +9,6 @@ error[DS1004]: unknown function `strln`
   |
 1 | from 'orders.csv' | where strln(ordr_id) > 1
   |                           ^^^^^ no function named `strln`
-  |
-  = help: a function with a similar name exists: `strlen`
 
 error[DS1001]: unknown column `ordr_id`
   --> query:1:33

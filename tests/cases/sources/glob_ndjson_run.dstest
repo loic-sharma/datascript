@@ -6,7 +6,7 @@ from '../../data/events/*.ndjson'
 | project ts, user, event, duration_ms, country
 | sort by ts asc;
 from '../../data/events/*.ndjson'
-| summarize events = count(), with_country = countif(isnotnull(country)), with_duration = countif(isnotnull(duration_ms));
+| summarize events = count(), with_country = count_if(is_not_null(country)), with_duration = count_if(is_not_null(duration_ms));
 from '../../data/**/2024-0?.ndjson'
 | count
 ---- expected

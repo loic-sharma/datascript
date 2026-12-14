@@ -29,7 +29,7 @@ error[DS2006]: argument `digits` of `round` must be an integer (`int` or `long`)
 4 |     b = round(amount, 1.5),
   |                       ^^^ this is `real`
   |
-  = help: convert it first if that is what you meant: `tolong(1.5)`
+  = help: convert it first if that is what you meant: `to_long(1.5)`
   = note: signature: `round(x: T[, digits: integer]) -> long or real`, where T is a number
 
 error[DS2006]: argument `x` of `floor` must be a number, found `datetime`
@@ -54,7 +54,7 @@ error[DS2006]: argument `x` of `sqrt` must be a number, found `string`
 7 |     e = sqrt(customer_id),
   |              ^^^^^^^^^^^ this is `string` (column `customer_id` was read from orders.csv)
   |
-  = help: convert it first if that is what you meant: `toreal(customer_id)`
+  = help: convert it first if that is what you meant: `to_real(customer_id)`
   = note: signature: `sqrt(x: number) -> real`
 
 error[DS2002]: `pow` takes 2 arguments, found 1
