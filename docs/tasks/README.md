@@ -6,27 +6,17 @@ One file per unit of work. Each task should fit in a single focused agent sessio
 
 1. Pick a `todo` task whose dependencies are all `done`.
 2. Set it to `in-progress` here *and* in the task file. Work on branch `task/<id>-<slug>`.
-3. When finished, set it to `done` with a one-line summary in the task file. Copy every follow-up
-   that another task should do into that task's "Carried over" section (`- [ ] (from <id>) …`).
-   The "Carried over" items in your own task file are part of your scope.
+3. When finished, set it to `done` here *and* in the task file (with a one-line summary in the task
+   file). Hand every follow-up to an owner: either add `- [ ] (from <id>) …` to the owning task's
+   "Carried over" section, or create a new task file with an index row. The "Carried over" items in
+   your own task file are part of your scope.
 4. Found extra work? Add a new task file with the next free id in that milestone and a row below.
    Don't grow the current task.
 
 Statuses: `todo` · `in-progress` · `done` · `blocked` (say why in the task file).
 
-Tasks within a milestone that share no dependency edge can run in parallel sessions. They must not
-edit the same files. The "Parallel with" hints below list safe pairs.
-
-M1 starts with a walking skeleton (M1-15): one query runs through every layer before any layer is
-built out, so interface mistakes show up early. Later M1 tasks extend that code.
-M1-16 and M1-17 both edit the binder; they run in parallel only if each keeps to its own modules
-(operators and joins vs. sources and capabilities).
-M1-18…M1-23 came out of a review of M1-01…M1-04. M1-18, M1-19, M1-21 and M1-22 all edit the
-parser in `datascript-syntax`. M1-19 and M1-21 run in parallel only if each keeps to its own code
-(grammar and recovery vs. fixes in `targeted.rs`).
-M1-24 (require `from`) changes the grammar the binder reads, so M1-05 waits for it. M1-25 (the
-diagnostics and statement-start rule that follow from `from`) touches only the parser, so it runs in
-parallel with M1-05 and later binder tasks.
+Tasks that share no dependency edge can run in parallel sessions as long as they do not edit the
+same files; check the active conflict notes below.
 
 Two shared files are touched by many tasks:
 - **This index.** Status-only conflicts in the table are expected when parallel branches merge.
@@ -264,17 +254,11 @@ Two shared files are touched by many tasks:
 | [M8-16](M8-16-desktop-menus.md) | Desktop: native menus and shortcuts | M8-06, M8-14, M4-05 | todo |
 | [M8-17](M8-17-desktop-auto-update.md) | Desktop: auto-update | M8-10, M8-14, M8-16, M6-02 | todo |
 
-The desktop app (D-080) is a Tauri 2 shell that runs `datascript-server` in-process and loads the
-existing `web/` UI through `ServerRuntime` (Phase 1). A full IPC `TauriRuntime` (M8-12) is optional
-and comes later only if the loopback port is judged unacceptable. M8-01 (spike) and M8-02 (server
-refactor) can run in parallel; M8-02 and M8-15 (its second half) must not run alongside other
-tasks that edit `datascript-server` handlers or `ws.rs` (today M4-07, M4-37 and M3-11; within M8, M8-03, M8-06 and M8-07 also change the server). M8-05 and M8-07 both route windows and files, so run
-them one after the other (M8-07 also waits for M8-06's open-file event). M8-06, M8-07, M8-14 (the close-requested hook) and M8-16 edit `web/` wiring (`WorkspaceShell.tsx`), so run
-them one at a time and not alongside M4 UI tasks that edit the same file. macOS and Windows come first; Linux packaging
-(M8-09) is lower priority, and signing (M8-10) and auto-update (M8-17) are deliberately last.
+### Web, server, and desktop guardrails
 
-**Guardrails that keep a later switch to IPC cheap** (every M8 task, and any `web/` or
-`datascript-server` task, follows these):
+Every M8 task, and any `web/` or `datascript-server` task, follows these guardrails (keeping a later
+switch to IPC cheap):
+
 1. The UI talks to the engine only through `Runtime` (`web/src/runtime/`). No `fetch` or
    `WebSocket` elsewhere.
 2. Native features go through the optional `runtime.host` bridge, never through desktop-only HTTP
@@ -283,170 +267,49 @@ them one at a time and not alongside M4 UI tasks that edit the same file. macOS 
    server prefs or OS config/cache storage.
 4. New server features put their logic outside the axum handlers (in M8-02's service layer once it
    exists), so handlers stay thin.
+5. UI changes follow [M4-22's design checklist](M4-22-web-design-system.md#design-checklist).
 
-The editor (M3) and the local web UI (M4) are being done before language breadth (M2). Where an M2
-task adds something the editor or web UI must show, its "Carried over" section says so.
+## Active sequencing and conflict notes
 
-After M1, milestones M2–M8 are largely independent tracks (language, editor, web, wasm, desktop) that can
-proceed in parallel. Keep wasm32 compatibility (checked in CI) intact on every track so M5 doesn't
-turn into a big-bang port.
-
-M2-22, M2-24…M2-28, M2-33, M2-46, M2-47, M7-01 and M7-02 all touch source resolution or the reader and writer
-catalogs (`source::READERS`, `is_glob`, `SourceRef::for_path` and the DataFusion source code); run
-them one at a time, or keep each to its own modules. M2-33 also changes how JSON sources are
-resolved and read (`sources.rs` gives each JSON source one schema, so `lower.rs::scan` reads it
-with one table), which M2-12 (per-file error attribution) and M2-09 (reader schema overrides;
-M2-33 leaves it a carried-over item) also change, so run M2-12 and M2-09 one at a time with M2-33. M2-33 also edits M5-01's carried-over
-`is_json_array` item. M2-34 waits for M2-33, and M2-33, M2-34 and M2-12 all edit
-`crates/datascript-datafusion/src/errors.rs`, so run them one at a time. M2-25
-(`output`) and M2-47 (writer column-list syntax) edit `datascript-syntax`, so none of them should
-run in parallel with M2-01, M2-02, M2-03, M2-04, M2-05, M2-06, M2-07, M2-09, M2-36, M2-44, M2-48,
-M2-49, M2-52, M2-53, M2-54 or each other. M2-09 (the `name: type` list) also edits the parser, so
-do not run it alongside those tasks either. M7-03 and M7-04 both
-need M7-05 (in-memory host tables) first; once M7-04 is unblocked, the two can run in parallel.
-
-Within M2, M2-19 edits `list()` in `datascript-syntax` (`grammar.rs`) and should not run in parallel
-with M2-01, M2-03, M2-04 or M2-05 (prefer landing M2-19 first).
-
-M2-03 was split into M2-03 (the type), M2-35 (functions) and M2-36 (`mv-expand`). M2-35 and
-M2-36 both wait for M2-03 and can run in parallel with each other: M2-35 touches the catalog and
-DataFusion UDFs, M2-36 the parser, binder operators, plan and lowering. M2-03 also edits
-`sources.rs` (`Merged`), so run it one at a time with the reader tasks listed above.
-
-M4-01 was split into M4-01 (the server, sign-in, CSP, preferences, `POST /api/check` and
-`GET /api/schema`) and M4-20 (the workspace files API: `/api/files` and `/api/file` with atomic,
-lossless saves). M4-01 no longer waits for M4-13; M4-20 waits for M4-01 and M4-13. M4-10 and
-M4-02 wait for M4-20 (the watcher ignores the server's own saves; the UI opens and auto-saves
-files), and M4-16 reuses M4-20's path checks.
-
-M4-02 was split into M4-21 (the `web/` scaffold, `Runtime`, `ServerRuntime` and the save queue),
-M4-22 (design direction and design system) and M4-02 (the workspace shell built on both). They run
-in order M4-21 → M4-22 → M4-02. M4-22 starts with a written design spec and a static HTML mock that
-the user must approve before any components are built; those first steps touch no code, so the user
-may assign them before M4-21 is done. Every later UI task carries M4-22's design checklist. M4-10
-can still run in parallel with all three.
-
-M4-25…M4-29 change what clicking a file in the File Explorer does (planned 2026-11-29). M4-25
-touches only `datascript-server` (plus wire types in `web/src/runtime/types.ts`), so it can run in
-parallel with M4-15. M4-26, M4-27 and M4-28 all edit `useOpenTabs.ts` (plus `WorkspaceShell.tsx`
-for wiring) and `FileTreePane.tsx`, as do M4-15, M4-32, M4-09 and M4-16 (which also edits
-`useWorkspaceTree.ts`), so run them one at a time with each other and with those. M4-36 (File
-Explorer keyboard navigation, planned 2026-12-08) also edits `FileTreePane.tsx`, `TreeRow.tsx`,
-`WorkspaceShell.tsx`, `useGlobalShortcuts.ts` and `useOpenTabs.ts`, so run it one at a time with M4-26, M4-27 and
-M4-28. M4-25 and M4-28
-both record a decision; whichever lands second takes the next free D-number.
-
-M4-15 was split (2026-11-29) into M4-15 (the reusable Markdown viewer/editor, drag-and-drop
-reordering, cell-kind switching, keyboard-accessible cells and dividers, and the `useOpenTabs.ts`
-hook split carried over from M4-24) and M4-32 (DataScript highlighting and whole-notebook live
-checking with diagnostic cards and **Apply fix**, widened to `.ds` files and Scratchpads with
-stale-revision guards). They run in order M4-15 → M4-32 → M4-09. M4-27
-needs only M4-15 (and M4-26), not M4-32.
-
-M2-37…M2-39 move DataScript to snake_case names (planned 2026-11-29): generated column names
-(M2-37, ≠ KQL), the test fixture columns and examples (M2-38), then docs, catalog examples,
-editor and web content (M2-39, after both). M2-37 and M2-38 can run in parallel, but both
-re-bless `.dstest` files and many cases use both a generated name and a fixture column; whichever
-lands second rebases and re-runs `DS_BLESS=1`. Both also edit
-`editors/vscode/test/e2e/suite/trusted.test.ts`. M2-38 rewrites roughly 280 files that name
-`orderId` or `customerId`, so any open branch that adds golden cases over the fixtures must apply
-the same rename when it rebases; prefer landing M2-38 between other test-heavy tasks. M2-37 and
-M2-38 can run alongside M4 web work (they touch no `web/` code); M2-39 edits
-`web/e2e/workspace.spec.ts`, so run it one at a time with M4 tasks that edit that spec.
-
-M2-42…M2-45 and M2-54 carry out D-077 (closes Q-010), amended by D-079: snake_case function names
-(M2-42), operator names (M2-43; pipe operators keep hyphens), method calls (M2-44 for the syntax,
-M2-54 for one form per function and the migration) and their IDE support (M2-45). They run one
-after another, in the order M2-42, M2-43, M2-44, M2-54, M2-45. M2-42, M2-43 and M2-54 each rewrite
-most golden files (M2-44 adds cases and rewrites only the `DS0113` cases it retires), and nothing
-else that adds or edits many `.dstest` cases should run alongside them; an open branch that adds golden cases
-applies the same rewrite when it rebases. Every task that adds or changes functions or operators
-(M2-01, M2-04, M2-05, M2-06, M2-10, M2-20, M2-35, M2-36, M2-49, M2-52, M2-53, and through M2-06
-also M2-50 and M2-51) waits for M2-54, so none runs alongside a rewrite and each writes its code in
-the final form (snake_case names, method calls).
-
-Eight tasks were split on 2026-12-11 so each fits in one session (the original task keeps its id
-and the first part):
-- M2-44 was split into M2-44 (method-call syntax and binding, both forms accepted, the `dynamic`
-  lint), then M2-54 (one form per function, the `DS1004` fixes and the repo-wide migration).
-  M2-54 is now the rewrite the tasks above wait for; M2-44 rewrites only its retired `DS0113`
-  cases.
-- M2-25 was split into M2-25 (`output` syntax, writers, CLI, sandbox, IDE), then M2-46 (cache
-  clearing, REPL, VS Code, the in-memory engine). M2-26 and M2-27 do not wait for M2-46, but M2-46
-  and M2-27 both touch `datascript-engine`'s run path; prefer one at a time.
-- M2-26 was split into M2-26 (writer catalog, options, compression), then M2-47 (`force_quote`,
-  `timestamp_format`, streaming JSON arrays).
-- M2-07 was split into M2-07 (formatter engine, pipeline layout, spacing, comments, `ds fmt`, LSP
-  formatting), then M2-48 (width-driven wrapping inside a stage).
-- M2-06 was split into M2-06 (aggregates, `arg_max(x, *)`, the unsupported-function table), then
-  M2-50 (string functions) and M2-51 (datetime and math functions), which can run in parallel with
-  each other (both edit `builtins.rs` and `catalog.rs`; whichever lands second rebases); and M2-49
-  (infix string operators), which edits the lexer and parser, not the catalog, and needs only
-  M2-54.
-- M2-01 was split into M2-01 (`lookup`, `as`, `sample`, `project-reorder`), M2-52 (row
-  generators) and M2-53 (`union withsource`). All three edit the parser, so run them one at a
-  time.
-- M2-04 was split into M2-04 (the operator and its `RenderSpec`), then M2-55 (drawing it in `web/`
-  and VS Code).
-- M2-05 was split into M2-05 (the language feature), then M2-56 (IDE support).
-
-A review of DataScript against DuckDB (2026-12-12, D-083…D-093) changed several M2 tasks before they
-started: where the spec is silent, behaviour now follows what SQL and DuckDB users expect (D-083,
-amending D-014). M2-06 replaces the `_if` aggregates with aggregate filters, `agg(...) where pred`
-(D-088). M2-42 also makes `day_of_week` a number and starts weeks on Monday (D-084); M2-49 was
-rescoped to one case rule for string operators (D-085); M2-01 drops `lookup` and `as` (D-093); M2-50
-and M2-51 have revised candidate lists, and M2-51 hands formats and literals to M2-61 and time zones
-to M2-62 (D-086, D-087). New tasks: M2-57 (runtime conversion errors, D-089), M2-58 (window
-functions, D-090), M2-59, M2-63 and M2-64 (native nested types in three parts, D-091; M2-35 and
-M2-36 wait for M2-63), M2-60 (`date`, D-092), and M2-65 (integer and float widths), `blocked` on
-Q-012. M2-59 touches every user of `Type`, and M2-63 and M2-60 change how files are read and
-re-bless many golden files: run these one at a time, and not alongside M2-42, M2-43 or M2-54. M2-61
-and M2-62 both edit `builtins.rs` and `catalog.rs`, like M2-50; the one that lands second rebases.
-
-M2-52 (`datatable`), M2-09 (`schema = (…)`) and M2-05 (tabular parameter schemas) all need a
-`name: type` list in the parser. M2-09 builds it (it is unblocked first); M2-52 and M2-05 wait for
-M2-09 and reuse it.
-
-M2-07 and M2-48 (the formatter) each add many formatter `.dstest` cases that name functions and
-operators: do not run them alongside M2-42, M2-43, M2-44 or M2-54, and when one lands after a
-rename, apply the same rewrite to its cases.
-
-M2-29, M2-31, M2-32 and M3-10 can run in parallel: they touch `datascript-datafusion`/
-`datascript-engine` tests; `datascript-cli`; `datascript-compiler`/`datascript-diagnostics` (and
-one test in `datascript-syntax`); and `datascript-lsp`/`lsp_run.rs`/`editors/vscode`. M2-30 waits
-for M2-32, because verifying compiler fixes in the golden harness fails on M2-32's unquoted
-did-you-mean edits. M2-31 and M3-10 both edit `crates/datascript-cli` (`main.rs` and `Cargo.toml`
-respectively); coordinate if both run at once.
-
-M4-04 was split (2026-11-30) into M4-04 (the collapsible right-hand Contextual Inspector:
-client-side Result Profiler over Arrow batches and Source Schema viewer with Insert, Preview and
-Describe, `web/` only, depending on M4-09) and M4-33 (IDE completion, hover and signature help:
-host-table support in `datascript_compiler::ide::complete` and the CLI REPL, `POST /api/complete`,
-`/api/hover` and `/api/signature-help` in `datascript-server`, and CodeMirror 6 wiring in `web/`,
-depending on M4-32, M3-02 and M2-13). M4-04 and M4-33 have no dependency on each other and can run
-in either order or in parallel: they touch mostly disjoint files (`InspectorPane.tsx` and profiler
-modules vs. `datascript-compiler`, `datascript-cli`, `datascript-server`, `web/src/runtime/` and
-`web/src/editor/`), with only minor shared wiring in `WorkspaceShell.tsx` and `NotebookCanvas.tsx`
-if both run at once. M4-17 needs only M4-04 (not M4-33); M4-05 and M5-03 depend on both M4-04 and
-M4-33.
-
-M2-66…M2-69, M3-13, M3-14, M4-38…M4-40 and M5-05 came out of the December 2026 test-gap audit.
-They are scoped along crate and directory boundaries so most can run in parallel:
-- M2-66 (frontend crates + golden cases), M2-67 (`datascript-datafusion` UDF/UDAF/runtime + golden
-  cases), M2-68 (`datascript-engine` + `datascript-datafusion` storage/sandbox/sources/json), and
-  M2-69 (`datascript-cli`) have disjoint code ownership except that M2-67 and M2-68 both append to
-  `crates/datascript-datafusion/tests/integration.rs`, and M2-69 and M3-13 both append to
-  `crates/datascript-cli/tests/lsp_run.rs` (rebase cleanly or run those pairs one at a time).
-- M3-13 (`datascript-lsp`), M3-14 (`editors/vscode` + `web/src/vscode/`), M4-38
-  (`datascript-server`), M4-39 (`web/e2e/` + CI), M4-40 (`web/src/**/__tests__/` outside
-  `web/src/vscode/`), and M5-05 (`datascript-wasm-*` + CI) are disjoint except that M4-39 and
-  M5-05 both touch `.github/workflows/ci.yml`.
-- Cross-task overlaps with earlier `todo` tasks: avoid running M2-67 alongside M2-12/M2-34 (all
-  edit `crates/datascript-datafusion/src/errors.rs`; if M2-67 lands first, M2-12 will update its
-  multi-source `DS3008` test); avoid running M3-14 alongside M3-12 (both edit
-  `editors/vscode/test/e2e/suite/trusted.test.ts` and `web/src/vscode/__tests__/ResultsWebviewApp.test.tsx`);
-  and avoid running M4-38 alongside M8-02/M8-15 (M4-38 adds `#[cfg(test)]` tests inside
-  `crates/datascript-server/src/*.rs`).
-- M2-66 and M2-67 (and M2-68 if optional fixture/`.dstest` cases are used for compressed formats)
-  add `.dstest` golden cases and edit frontend/runtime code, so avoid running them alongside the
-  repo-wide M2-42/M2-43/M2-54 rename tasks (prefer landing them first).
+- **Parallel tracks:** Milestones M2–M8 are largely independent tracks (language, editor, web, wasm,
+  desktop) that can run in parallel. Keep `wasm32` compatibility (checked in CI) intact on every
+  track. M3 and M4 landed ahead of M2: where an M2 task adds something the editor or web UI must
+  show, its "Carried over" section says so. Where the language spec is silent, behaviour follows
+  SQL/DuckDB expectations (D-083, amending D-014).
+- **M2 renames & method calls (`M2-42`–`M2-45`, `M2-54`):** Carry out D-077/D-079 in strict order:
+  `M2-42` (snake_case functions, `day_of_week` per D-084) → `M2-43` (operator names; pipe operators
+  keep hyphens) → `M2-44` (method-call syntax/binding, both forms accepted; rewrites only retired
+  `DS0113` cases) → `M2-54` (one form per function and repo-wide migration) → `M2-45` (IDE support).
+  `M2-42`, `M2-43`, and `M2-54` each rewrite most `.dstest` files; do not run tasks that add/edit
+  many golden cases alongside them (including `M2-07`/`M2-48`, `M2-59`, `M2-60`, `M2-63`). Tasks
+  adding or changing functions/operators (`M2-01`, `M2-04`–`M2-06`, `M2-10`, `M2-20`, `M2-35`,
+  `M2-36`, `M2-49`, `M2-52`, `M2-53`, and through `M2-06` also `M2-50`/`M2-51`) wait for `M2-54`.
+- **Parser & `Type` overlaps:**
+  - `M2-01`, `M2-02`, `M2-04`–`M2-07`, `M2-09`, `M2-25`, `M2-36`, `M2-44`, `M2-47`–`M2-49`,
+    `M2-52`–`M2-54` all edit `datascript-syntax` — run them one at a time.
+  - `M2-09` builds the shared `name: type` parser list; `M2-05` and `M2-52` wait for it and reuse it.
+  - `M2-59` touches every user of `Type`, and `M2-60` and `M2-63` change how files are read and
+    re-bless many golden files: run one at a time and not alongside `M2-42`, `M2-43`, or `M2-54`.
+    (`M2-65` is `blocked` on Q-012.)
+- **Sources, readers, writers & DataFusion errors:**
+  - `M2-09`, `M2-12`, `M2-22`, `M2-24`–`M2-28`, `M2-46`, `M2-47`, `M7-01`, and `M7-02` touch source
+    resolution or reader/writer catalogs (`source::READERS`, `is_glob`, `SourceRef::for_path`,
+    DataFusion sources) — run one at a time or keep each to its own modules.
+  - `M2-12` and `M2-34` both edit `crates/datascript-datafusion/src/errors.rs` — run one at a time.
+  - `M2-46` and `M2-27` both touch `datascript-engine`'s run path — prefer one at a time.
+- **M2 safe parallel pairs:**
+  - `M2-35` (catalog + DataFusion UDFs) and `M2-36` (parser, binder, plan, lowering) can run in
+    parallel once `M2-54` and `M2-63` land.
+  - `M2-50`, `M2-51`, `M2-61`, and `M2-62` can run in parallel (each edits `builtins.rs` and
+    `catalog.rs`; whichever lands second rebases).
+  - `M2-49` edits the lexer/parser (not the catalog) and waits only on `M2-54`.
+- **M7 embedding:** `M7-03` and `M7-04` both wait for `M7-05` (in-memory host tables); once `M7-04`
+  is unblocked, `M7-03` and `M7-04` can run in parallel.
+- **M8 desktop & server:** Phase 1 is a Tauri 2 shell running `datascript-server` in-process with
+  the existing `web/` UI over `ServerRuntime` (D-080); IPC `TauriRuntime` (`M8-12`) is optional.
+  `M8-02` and `M8-15` must not run alongside other tasks editing `datascript-server` handlers or
+  `ws.rs` (`M3-11`, `M8-03`, `M8-06`, `M8-07`). Run `M8-05` before `M8-07` (both route windows/files;
+  `M8-07` also waits on `M8-06`). `M8-06`, `M8-07`, `M8-14`, and `M8-16` edit `web/` wiring
+  (`WorkspaceShell.tsx`), so run them one at a time and not alongside other `web/` tasks editing the
+  same file. macOS and Windows come first; Linux packaging (`M8-09`) is lower priority; signing
+  (`M8-10`) and auto-update (`M8-17`) are last.
