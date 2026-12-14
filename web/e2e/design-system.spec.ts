@@ -228,7 +228,7 @@ test.describe("dev-only /__gallery interactive & visual-regression baselines", (
       await page
         .getByTestId("gallery-danger-button")
         .evaluate((el) => getComputedStyle(el).color),
-    ).toBe("rgb(240, 122, 113)");
+    ).toBe("rgb(248, 145, 137)");
     expect(
       await page
         .getByTestId("gallery-running-badge")
@@ -250,7 +250,7 @@ test.describe("dev-only /__gallery interactive & visual-regression baselines", (
     );
     await expect(page.getByTestId("gallery-danger-button")).toHaveCSS(
       "color",
-      "rgb(192, 57, 47)",
+      "rgb(173, 44, 35)",
     );
     await page.getByTestId("gallery-theme-toggle").click();
     await expect(page.getByTestId("design-gallery")).toHaveAttribute(
@@ -369,21 +369,12 @@ test.describe("dev-only /__gallery interactive & visual-regression baselines", (
         theme,
       );
 
-      const builder = new AxeBuilder({ page })
+      const axeResults = await new AxeBuilder({ page })
         .include('[data-testid="design-gallery"]')
         // The `--text-disabled` token swatch intentionally previews disabled-text contrast
         // (WCAG 1.4.3 exempts inactive/disabled UI text).
         .exclude('[data-testid="swatch-chip-text-disabled"]')
-        // Tracked in M4-41 (requires updating tokens + regenerating Linux visual baselines):
-        // danger active-state preview (4.12:1 dark / 4.06:1 light).
-        .exclude('[data-preview="active"].text-error');
-      if (theme === "light") {
-        // Tracked in M4-41: light `--text-tertiary` on tinted hover/selected rows (4.46:1).
-        builder
-          .exclude('[data-dim="true"]')
-          .exclude('[data-preview="hover"] .text-text-tertiary');
-      }
-      const axeResults = await builder.analyze();
+        .analyze();
       expect(axeResults.violations).toEqual([]);
     });
   }

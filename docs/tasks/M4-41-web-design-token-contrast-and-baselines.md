@@ -1,6 +1,6 @@
 # M4-41 — Web UI WCAG AA color-contrast polish & Linux visual baselines
 
-**Status:** todo
+**Status:** in-progress
 **Depends on:** M4-39
 **Crates:** `web/` (`web/src/styles/tokens.css`, `web/e2e/`)
 **Diagnostic codes:** none.
