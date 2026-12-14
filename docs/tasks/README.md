@@ -164,7 +164,7 @@ Two shared files are touched by many tasks:
 | [M3-10](M3-10-lsp-vscode-test-improvements.md) | LSP and VS Code test improvements | M3-08, M3-09 | done |
 | [M3-11](M3-11-shared-arrow-column-helper.md) | Shared Arrow schema column-mapping helper across LSP and server | M3-06, M4-10 | todo |
 | [M3-12](M3-12-vscode-panel-sort-export.md) | VS Code results panel: Sort in query and Export full result (D-066) | M3-06, M4-14 | todo |
-| [M3-13](M3-13-lsp-protocol-and-concurrency-tests.md) | LSP Arrow runner, concurrency, and handler resilience test gaps | M3-10 | todo |
+| [M3-13](M3-13-lsp-protocol-and-concurrency-tests.md) | LSP Arrow runner, concurrency, and handler resilience test gaps | M3-10 | done |
 | [M3-14](M3-14-vscode-webview-trust-and-grammar-tests.md) | VS Code extension security, webview bridge, unit suite, and grammar tests | M3-06, M3-10 | done |
 
 ## M4 — Local web UI

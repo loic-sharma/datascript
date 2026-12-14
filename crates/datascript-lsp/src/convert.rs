@@ -175,4 +175,19 @@ mod tests {
             Some(DiagnosticSeverity::INFORMATION)
         );
     }
+
+    #[test]
+    fn empty_secondary_label_falls_back_to_related_to_this() {
+        let file = SourceFile::new("q.ds", "let a = 1; let a = 2;");
+        let f = FileId(0);
+        let d = Diagnostic::error(codes::DS1003, "name `a` is already defined")
+            .primary(Span::new(f, 15, 16), "")
+            .secondary(Span::new(f, 4, 5), "");
+        let lsp = to_lsp(&d, &file, &uri());
+        let related = lsp.related_information.unwrap();
+        assert_eq!(related.len(), 1);
+        assert_eq!(related[0].message, "related to this");
+        assert_eq!(related[0].location.range.start, pos(0, 4));
+        assert_eq!(related[0].location.range.end, pos(0, 5));
+    }
 }

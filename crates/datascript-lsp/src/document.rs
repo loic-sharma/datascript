@@ -296,4 +296,39 @@ mod tests {
         );
         assert_eq!(text, "x");
     }
+
+    #[test]
+    fn incremental_changes_across_and_after_surrogate_pairs_and_inverted_ranges() {
+        let edit = |start, end, new: &str| TextDocumentContentChangeEvent {
+            range: Some(Range { start, end }),
+            range_length: None,
+            text: new.into(),
+        };
+
+        // Edit after a surrogate pair (`😀` is 2 UTF-16 units): `a` = 0..1, `😀` = 1..3, `b` = 3..4.
+        let mut text = String::from("a😀bc");
+        apply_changes(&mut text, vec![edit(pos(0, 3), pos(0, 4), "B")]);
+        assert_eq!(text, "a😀Bc");
+
+        // Edit across a surrogate pair (replacing `😀B` at UTF-16 1..4).
+        apply_changes(&mut text, vec![edit(pos(0, 1), pos(0, 4), "XY")]);
+        assert_eq!(text, "aXYc");
+
+        // Edit whose start or end lands inside a surrogate pair clamps back to its start boundary
+        // without splitting UTF-8 bytes or panicking.
+        let mut emoji = String::from("x😀y");
+        apply_changes(&mut emoji, vec![edit(pos(0, 2), pos(0, 3), "!")]);
+        assert_eq!(emoji, "x!y");
+        let mut emoji_end = String::from("x😀y");
+        apply_changes(&mut emoji_end, vec![edit(pos(0, 1), pos(0, 2), "!")]);
+        assert_eq!(emoji_end, "x!😀y");
+
+        // Inverted range (`range.start > range.end`) on the same line and across lines clamps
+        // `end` to `start`, inserting at `start` without panicking.
+        let mut multi = String::from("first\nsecond");
+        apply_changes(&mut multi, vec![edit(pos(0, 5), pos(0, 2), "!")]);
+        assert_eq!(multi, "first!\nsecond");
+        apply_changes(&mut multi, vec![edit(pos(1, 3), pos(0, 1), "_")]);
+        assert_eq!(multi, "first!\nsec_ond");
+    }
 }

@@ -527,4 +527,54 @@ mod tests {
             assert_eq!(base64_encode(input), expected, "input: {input:?}");
         }
     }
+
+    #[test]
+    fn run_result_omits_empty_results_on_wire_and_deserializes_default() {
+        let empty = RunResult {
+            row_limit: Some(DEFAULT_PANEL_MAX_ROWS),
+            duration_ms: Some(1),
+            now_micros: Some(0),
+            diagnostics_version: Some(JSON_VERSION),
+            ..RunResult::default()
+        };
+        let wire = serde_json::to_value(&empty).unwrap();
+        assert!(
+            wire.get("results").is_none(),
+            "empty results must be omitted on the wire: {wire}"
+        );
+        assert!(
+            wire.get("diagnostics").is_none(),
+            "empty diagnostics must be omitted on the wire: {wire}"
+        );
+        let round_trip: RunResult = serde_json::from_value(wire).unwrap();
+        assert!(!round_trip.failed);
+        assert!(round_trip.results.is_empty());
+        assert!(round_trip.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn columns_from_arrow_schema_marks_projection_only_columns() {
+        use arrow_schema::{DataType, Field, Schema};
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("bin", DataType::Binary, true),
+        ]));
+        let cols = columns_from_arrow_schema(&schema);
+        assert_eq!(
+            cols,
+            vec![
+                ArrowColumn {
+                    name: "id".into(),
+                    ty: "long".into(),
+                    arrow_type: None,
+                },
+                ArrowColumn {
+                    name: "bin".into(),
+                    ty: "Binary".into(),
+                    arrow_type: Some("Binary".into()),
+                },
+            ]
+        );
+    }
 }
