@@ -17,6 +17,7 @@ jobs:
   fmt:
     name: rustfmt
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -27,6 +28,7 @@ jobs:
   clippy:
     name: clippy
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -38,6 +40,7 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -54,6 +57,7 @@ jobs:
   vscode:
     name: VS Code extension
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: editors/vscode
@@ -76,8 +80,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run test:grammar
       - run: npm run test:unit
-      # VS Code needs a display.
-      - run: xvfb-run -a npm run test:e2e
+      # VS Code needs a 24-bit desktop-sized display so side-by-side webviews/ECharts render cleanly.
+      - run: xvfb-run -a -e /dev/stderr -s "-screen 0 1280x1024x24" npm run test:e2e
       - run: npm run package
       - uses: actions/upload-artifact@v4
         with:
@@ -87,6 +91,7 @@ jobs:
   web:
     name: Web UI
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: web
@@ -122,6 +127,7 @@ jobs:
   wasm:
     name: wasm32 check (core crates)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -135,6 +141,7 @@ jobs:
   wasm-datafusion:
     name: wasm32 check (datascript-datafusion)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       # zstd-sys and liblzma-sys compile C; Apple's clang has no wasm32 backend, but the runner's
       # clang does (docs/spikes/datafusion-wasm.md).
@@ -150,7 +157,9 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       # The `llvm` package provides the unversioned `llvm-ar`.
-      - run: sudo apt-get update && sudo apt-get install -y clang llvm
+      - run: >-
+          sudo apt-get -o Acquire::Retries=3 update &&
+          sudo apt-get -o Acquire::Retries=3 install -y clang llvm
       - run: >-
           cargo check -p datascript-datafusion --no-default-features --features wasm
           --target wasm32-unknown-unknown
@@ -158,6 +167,7 @@ jobs:
   wasm-modules:
     name: wasm32 build, size & browser tests
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       CC_wasm32_unknown_unknown: clang
       AR_wasm32_unknown_unknown: llvm-ar
@@ -174,7 +184,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: sudo apt-get update && sudo apt-get install -y clang llvm brotli
+      - run: >-
+          sudo apt-get -o Acquire::Retries=3 update &&
+          sudo apt-get -o Acquire::Retries=3 install -y clang llvm brotli
       # Ubuntu 24.04's apt `binaryen` is 108 (2022), too old for Rust 1.94 / wasm-bindgen output.
       - name: Install Binaryen (wasm-opt)
         shell: bash
@@ -183,7 +195,8 @@ jobs:
           BINARYEN_VERSION="version_133"
           BINARYEN_SHA256="2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489"
           tarball="${RUNNER_TEMP}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz"
-          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 15 \
+            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
             -o "$tarball"
           echo "${BINARYEN_SHA256}  ${tarball}" | sha256sum -c -
           tar -xzf "$tarball" -C "${RUNNER_TEMP}"

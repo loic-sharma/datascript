@@ -19,8 +19,72 @@ const extensionRoot = path.resolve(__dirname, '../../..');
 const repoRoot = path.resolve(extensionRoot, '../..');
 
 const RETRY_DELAYS_MS = [2_000, 5_000];
+const DEFAULT_LAUNCH_TIMEOUT_MS = 5 * 60 * 1000;
 
 export type Mode = 'trusted' | 'untrusted';
+
+export interface LaunchSpec {
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  shell: boolean;
+}
+
+export function buildLaunchSpec(
+  executable: string,
+  mode: Mode,
+  workspace: string,
+  userData: string,
+  extensions: string,
+  platform: NodeJS.Platform = process.platform,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): LaunchSpec {
+  const rawArgs = [
+    workspace,
+    '--no-sandbox',
+    '--disable-gpu-sandbox',
+    '--disable-updates',
+    '--skip-welcome',
+    '--skip-release-notes',
+    '--no-cached-data',
+    '--disable-extensions',
+    ...(platform === 'linux' ? ['--disable-dev-shm-usage'] : []),
+    ...(mode === 'trusted' ? ['--disable-workspace-trust'] : []),
+    `--user-data-dir=${userData}`,
+    `--extensions-dir=${extensions}`,
+    `--extensionDevelopmentPath=${extensionRoot}`,
+    `--extensionTestsPath=${path.join(__dirname, 'suite', 'index.js')}`,
+  ];
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (key.toUpperCase() === 'ELECTRON_RUN_AS_NODE') {
+      continue;
+    }
+    env[key] = value;
+  }
+  env.DS_E2E_MODE = mode;
+
+  // On Windows (Node 20.12+/22), spawning a `.cmd` wrapper requires `shell: true` and quoted args.
+  const shell = platform === 'win32' && /\.cmd$/i.test(executable);
+  if (shell) {
+    return {
+      command: `"${executable}"`,
+      args: rawArgs.map((arg) => `"${arg}"`),
+      env,
+      shell: true,
+    };
+  }
+  return { command: executable, args: rawArgs, env, shell: false };
+}
+
+function launchTimeoutMs(): number {
+  const raw = process.env.DS_E2E_TIMEOUT_MS;
+  if (!raw) {
+    return DEFAULT_LAUNCH_TIMEOUT_MS;
+  }
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_LAUNCH_TIMEOUT_MS;
+}
 
 export async function downloadVSCodeWithRetry(
   download: () => Promise<string> = () => {
@@ -122,28 +186,41 @@ function launch(
   userData: string,
   extensions: string,
 ): Promise<number> {
-  const args = [
-    workspace,
-    '--no-sandbox',
-    '--disable-gpu-sandbox',
-    '--disable-updates',
-    '--skip-welcome',
-    '--skip-release-notes',
-    '--disable-extensions',
-    ...(mode === 'trusted' ? ['--disable-workspace-trust'] : []),
-    `--user-data-dir=${userData}`,
-    `--extensions-dir=${extensions}`,
-    `--extensionDevelopmentPath=${extensionRoot}`,
-    `--extensionTestsPath=${path.join(__dirname, 'suite', 'index.js')}`,
-  ];
+  const spec = buildLaunchSpec(executable, mode, workspace, userData, extensions);
   console.log(`\n=== ${mode} workspace: ${workspace}`);
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, {
-      env: { ...process.env, DS_E2E_MODE: mode, ELECTRON_RUN_AS_NODE: undefined },
+    const child = spawn(spec.command, spec.args, {
+      env: spec.env,
+      shell: spec.shell,
       stdio: 'inherit',
     });
-    child.on('error', reject);
-    child.on('exit', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
+    let settled = false;
+    const timeoutMs = launchTimeoutMs();
+    const watchdog = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      console.error(
+        `VS Code (${mode} suite) did not exit within ${timeoutMs}ms; terminating child process`,
+      );
+      child.kill('SIGTERM');
+      const forceKill = setTimeout(() => {
+        if (!settled) {
+          child.kill('SIGKILL');
+        }
+      }, 5_000);
+      forceKill.unref();
+    }, timeoutMs);
+    const finish = (cb: () => void) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(watchdog);
+      cb();
+    };
+    child.on('error', (err) => finish(() => reject(err)));
+    child.on('exit', (code, signal) => finish(() => resolve(code ?? (signal ? 1 : 0))));
   });
 }
 

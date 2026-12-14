@@ -98,7 +98,7 @@ export function activate(context: vscode.ExtensionContext): DataScriptApi {
   return {
     client: () => client,
     initializationOptions: () => options,
-    ready: () => queue,
+    ready: waitUntilReady,
     lastRun: () => run.lastRun(),
     isPanelOpen: () => run.isPanelOpen(),
     waitForPanelRender: (runId, predicate, timeoutMs) =>
@@ -109,6 +109,15 @@ export function activate(context: vscode.ExtensionContext): DataScriptApi {
 
 export function deactivate(): Promise<void> {
   return enqueue(stop);
+}
+
+/** Drains `queue` until no further start/restart/stop has been enqueued behind it. */
+async function waitUntilReady(): Promise<void> {
+  let pending: Promise<void>;
+  do {
+    pending = queue;
+    await pending;
+  } while (pending !== queue);
 }
 
 function restart(): Promise<void> {
