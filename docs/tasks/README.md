@@ -281,12 +281,17 @@ switch to IPC cheap):
   keep hyphens) → `M2-44` (method-call syntax/binding, both forms accepted; rewrites only retired
   `DS0113` cases) → `M2-54` (one form per function and repo-wide migration) → `M2-45` (IDE support).
   `M2-42`, `M2-43`, and `M2-54` each rewrite most `.dstest` files; do not run tasks that add/edit
-  many golden cases alongside them (including `M2-07`/`M2-48`, `M2-59`, `M2-60`, `M2-63`). Tasks
+  many golden cases alongside them (including `M2-07`/`M2-48`, `M2-59`, `M2-60`, `M2-63`; `M2-07`
+  and `M2-48` also should not run alongside `M2-44`). Any open branch that adds `.dstest` cases
+  (including `M2-07`/`M2-48` formatter cases) must apply the same rewrite when it rebases. Tasks
   adding or changing functions/operators (`M2-01`, `M2-04`–`M2-06`, `M2-10`, `M2-20`, `M2-35`,
   `M2-36`, `M2-49`, `M2-52`, `M2-53`, and through `M2-06` also `M2-50`/`M2-51`) wait for `M2-54`.
 - **Parser & `Type` overlaps:**
   - `M2-01`, `M2-02`, `M2-04`–`M2-07`, `M2-09`, `M2-25`, `M2-36`, `M2-44`, `M2-47`–`M2-49`,
-    `M2-52`–`M2-54`, `M2-61` all edit `datascript-syntax` — run them one at a time.
+    `M2-52`–`M2-54`, `M2-61` all touch `datascript-syntax` — run them one at a time (`M2-49` edits
+    only the lexer/parser, not the catalog, so it waits only on `M2-54` and can run alongside
+    catalog-only tasks like `M2-50`/`M2-51`; `M2-07`/`M2-48` add a formatter module over
+    `SyntaxKind` rather than editing `grammar.rs`).
   - `M2-09` builds the shared `name: type` parser list; `M2-05` and `M2-52` wait for it and reuse it.
   - `M2-59` touches every user of `Type`, and `M2-60` and `M2-63` change how files are read and
     re-bless many golden files: run one at a time and not alongside `M2-42`, `M2-43`, or `M2-54`.
@@ -303,7 +308,6 @@ switch to IPC cheap):
   - `M2-50` and `M2-51` can run in parallel once `M2-06` lands; after `M2-51` lands, `M2-61` and
     `M2-62` can run in parallel with each other (and with `M2-50`) — each edits `builtins.rs` and
     `catalog.rs`, so whichever lands second rebases.
-  - `M2-49` edits the lexer/parser (not the catalog) and waits only on `M2-54`.
 - **M7 embedding:** `M7-03` and `M7-04` both wait for `M7-05` (in-memory host tables); once `M7-04`
   is unblocked, `M7-03` and `M7-04` can run in parallel.
 - **M8 desktop & server:** Phase 1 is a Tauri 2 shell running `datascript-server` in-process with

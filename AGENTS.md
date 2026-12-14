@@ -7,11 +7,12 @@ Read [README.md](README.md) for the vision. This file explains how to work in th
 ## Before you start a session
 
 1. Read [docs/tasks/README.md](docs/tasks/README.md). Pick a task whose status is `todo` and whose
-   dependencies are all `done`, unless the user assigned one (if blocked, set `blocked` and say why).
+   dependencies are all `done`, unless the user assigned one.
 2. Read the task file and the docs it links. At minimum skim [ARCHITECTURE.md](docs/ARCHITECTURE.md),
    [DIAGNOSTICS.md](docs/DIAGNOSTICS.md), and [TESTING.md](docs/TESTING.md) (plus
    [web/README.md](web/README.md) or [editors/vscode/README.md](editors/vscode/README.md) if working there).
-3. Set the task's status to `in-progress` in both the task file and the index table.
+3. Set the task's status to `in-progress` in both the task file and the index table (if you hit a
+   blocker, set `blocked` in both and explain why in the task file).
 4. Work on a branch named `task/<id>-<slug>`, e.g. `task/M1-02-parser`.
 
 ## While working
@@ -45,9 +46,9 @@ Run the CI checks for every area you touched ([.github/workflows/ci.yml](.github
 - **`wasm32-unknown-unknown`:**
   `cargo check --target wasm32-unknown-unknown -p datascript-diagnostics -p datascript-syntax -p datascript-compiler -p datascript-engine`
   and `cargo check -p datascript-datafusion --no-default-features --features wasm --target wasm32-unknown-unknown`
-  (on macOS set `CC_wasm32_unknown_unknown`/`AR_wasm32_unknown_unknown` per `ci.yml`; if touching
-  WASM crates, also run `wasm-pack test --headless --chrome` on `crates/datascript-wasm-{compiler,engine}`
-  and check the `wasm-release` size/smoke gates in `ci.yml`).
+  (on macOS, set `CC_wasm32_unknown_unknown`/`AR_wasm32_unknown_unknown` per `ci.yml`).
+- **WASM crates (`datascript-wasm-*`):** run `wasm-pack test --headless --chrome` on
+  `crates/datascript-wasm-{compiler,engine}` and check the `wasm-release` size/smoke gates in `ci.yml`.
 - **`web/`** ([web/README.md](web/README.md)): rebuild `ds` (`cargo build -p datascript-cli`) if
   Rust changed, then run `npm run typecheck`, `npm run build:vscode`, `npm run test:unit`,
   `npm run test:e2e`, and `DS_SKIP_WEB_BUILD=1 npm run test:e2e:firefox`.
