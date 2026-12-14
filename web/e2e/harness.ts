@@ -502,7 +502,9 @@ export async function startViteDev(
     let stderrBuf = "";
     let stdoutBuf = "";
 
-    const child = spawn(viteBin, [], {
+    // Pass `--bypass-lock` so parallel Playwright workers (or an active `npm run dev`)
+    // do not trip Vite 8's `vite:command-lock` single-process guard.
+    const child = spawn(viteBin, ["--bypass-lock"], {
       cwd: WEB_DIR,
       stdio: ["ignore", "pipe", "pipe"],
       shell: isWin,

@@ -176,6 +176,7 @@ test.describe("M4-36 File Explorer keyboard navigation & accessibility", () => {
     });
 
     try {
+      await page.clock.install();
       const monitor = await attachCspMonitor(page);
       await page.setViewportSize({ width: 1280, height: 600 });
       await signIn(page, instance);
@@ -255,7 +256,8 @@ test.describe("M4-36 File Explorer keyboard navigation & accessibility", () => {
       // 6. Plain text file (M4-26): Space opens it and keeps focus on the row; Enter moves focus into editor.
       await page.keyboard.type("notes");
       await expect(page.getByTestId("tree-row-notes.txt")).toBeFocused();
-      await page.waitForTimeout(550); // let type-ahead expire before pressing Space
+      // Deterministically advance the browser clock past TYPEAHEAD_TIMEOUT_MS (500ms) before pressing Space.
+      await page.clock.fastForward(600);
       await page.keyboard.press("Space");
       await expect(
         page.locator('[data-testid="open-tab"][data-tab-path="notes.txt"]'),
@@ -272,7 +274,7 @@ test.describe("M4-36 File Explorer keyboard navigation & accessibility", () => {
       await page.keyboard.press(`${modKey}+Shift+KeyE`);
       await page.keyboard.type("readme");
       await expect(page.getByTestId("tree-row-readme.md")).toBeFocused();
-      await page.waitForTimeout(550);
+      await page.clock.fastForward(600);
       await page.keyboard.press("Space");
       await expect(
         page.locator('[data-testid="open-tab"][data-tab-path="readme.md"]'),

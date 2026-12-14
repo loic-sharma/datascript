@@ -547,7 +547,15 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       expect(
         await page.evaluate(() => document.documentElement.dataset.theme),
       ).toBe("dark");
-      await page.getByTestId("theme-toggle-button").click();
+      const [themePrefsResp] = await Promise.all([
+        page.waitForResponse(
+          (resp) =>
+            resp.request().method() === "PATCH" &&
+            new URL(resp.url()).pathname === "/api/prefs",
+        ),
+        page.getByTestId("theme-toggle-button").click(),
+      ]);
+      expect(themePrefsResp.status()).toBe(200);
       await expect
         .poll(() =>
           page.evaluate(() => document.documentElement.dataset.theme),
@@ -841,16 +849,35 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
         .getByTestId("notebook-cell")
         .first()
         .locator(".cm-content");
-      await conflictEditor.click();
-      await page.keyboard.press("End");
-      await page.keyboard.type(" // unsaved-window");
 
-      const unsavedBeforeUnloadPrevented = await page.evaluate(() => {
-        const ev = new Event("beforeunload", { cancelable: true });
-        window.dispatchEvent(ev);
-        return ev.defaultPrevented;
+      // Hold PUT /api/file so the edit cannot finish auto-saving before `beforeunload` fires
+      // even if typing stalls past the 500ms debounce window.
+      let releaseBeforeUnloadPut!: () => void;
+      const beforeUnloadPutGate = new Promise<void>((resolve) => {
+        releaseBeforeUnloadPut = resolve;
       });
-      expect(unsavedBeforeUnloadPrevented).toBe(true);
+      await page.route("**/api/file", async (route) => {
+        if (route.request().method() === "PUT") {
+          await beforeUnloadPutGate;
+        }
+        await route.continue();
+      });
+
+      try {
+        await conflictEditor.click();
+        await page.keyboard.press("End");
+        await page.keyboard.type(" // unsaved-window");
+
+        const unsavedBeforeUnloadPrevented = await page.evaluate(() => {
+          const ev = new Event("beforeunload", { cancelable: true });
+          window.dispatchEvent(ev);
+          return ev.defaultPrevented;
+        });
+        expect(unsavedBeforeUnloadPrevented).toBe(true);
+      } finally {
+        releaseBeforeUnloadPut();
+        await page.unroute("**/api/file");
+      }
 
       // Wait for the flush triggered by `beforeunload` (or debounce) to finish cleanly.
       const conflictTab = page
@@ -912,6 +939,7 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
     });
 
     try {
+      await page.clock.install();
       const monitor = await attachCspMonitor(page);
       await signIn(page, instance);
 
@@ -1067,24 +1095,45 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
 
       // 5. Closing a tab within the 500ms debounce when disk changed externally hits 409 and
       // keeps the tab open with the conflict banner and preserved local edits.
-      await reportEditor.click();
-      await page.keyboard.press("End");
-      await page.keyboard.type(" // keep-me-on-close");
+      // Pause the browser clock so the 500ms auto-save debounce cannot fire before Close, and
+      // mutate the file on disk right as the close-triggered PUT arrives so the FS watcher cannot
+      // race ahead of the close click.
+      await page.clock.pauseAt(Date.now());
+      let mutatedForCloseConflict = false;
+      await page.route("**/api/file", async (route) => {
+        if (route.request().method() === "PUT" && !mutatedForCloseConflict) {
+          mutatedForCloseConflict = true;
+          fs.writeFileSync(
+            path.join(instance.workspaceDir, "report.dsnb"),
+            "```ds\nfrom 'data/orders.csv' | take 999\n```\n",
+            "utf8",
+          );
+        }
+        await route.continue();
+      });
+      try {
+        await reportEditor.click();
+        await page.keyboard.press("End");
+        await page.keyboard.type(" // keep-me-on-close");
 
-      // Externally modify on disk BEFORE closing within the 500ms debounce window.
-      fs.writeFileSync(
-        path.join(instance.workspaceDir, "report.dsnb"),
-        "```ds\nfrom 'data/orders.csv' | take 999\n```\n",
-        "utf8",
-      );
+        const closePutRespPromise = page.waitForResponse(
+          (resp) =>
+            resp.request().method() === "PUT" &&
+            new URL(resp.url()).pathname === "/api/file",
+        );
+        await page.getByRole("button", { name: "Close report.dsnb" }).click();
+        const closePutResp = await closePutRespPromise;
+        expect(closePutResp.status()).toBe(409);
 
-      await page.getByRole("button", { name: "Close report.dsnb" }).click();
-
-      // Tab must remain open with conflict banner and local edit intact.
-      await expect(reportTab).toBeVisible();
-      await expect(reportTab).toHaveAttribute("data-save-status", "conflict");
-      await expect(page.getByTestId("conflict-banner")).toBeVisible();
-      await expect(reportEditor).toContainText("// keep-me-on-close");
+        // Tab must remain open with conflict banner and local edit intact.
+        await expect(reportTab).toBeVisible();
+        await expect(reportTab).toHaveAttribute("data-save-status", "conflict");
+        await expect(page.getByTestId("conflict-banner")).toBeVisible();
+        await expect(reportEditor).toContainText("// keep-me-on-close");
+      } finally {
+        await page.unroute("**/api/file");
+        await page.clock.resume();
+      }
 
       expect(await monitor.getViolations()).toEqual([]);
       expect(monitor.pageErrors).toEqual([]);

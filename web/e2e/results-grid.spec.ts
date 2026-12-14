@@ -1314,9 +1314,12 @@ test.describe("M4-09 visual-regression baselines (both themes @ 1280 & 1440)", (
                 if (
                   node.childElementCount === 0 &&
                   node.textContent &&
-                  /\b\d+ms\b/.test(node.textContent)
+                  (/\b\d+ms\b/.test(node.textContent) ||
+                    /\b\d+\.\d+s\b/.test(node.textContent))
                 ) {
-                  node.textContent = node.textContent.replace(/\b\d+ms\b/g, "4ms");
+                  node.textContent = node.textContent
+                    .replace(/\b\d+ms\b/g, "4ms")
+                    .replace(/\b\d+\.\d+s\b/g, "4ms");
                 }
               }
             }

@@ -413,12 +413,12 @@ test.describe("M4-14 streaming full-result export (real ds ui)", () => {
                 if (
                   node.childElementCount === 0 &&
                   node.textContent &&
-                  /\b\d+ms\b/.test(node.textContent)
+                  (/\b\d+ms\b/.test(node.textContent) ||
+                    /\b\d+\.\d+s\b/.test(node.textContent))
                 ) {
-                  node.textContent = node.textContent.replace(
-                    /\b\d+ms\b/g,
-                    "12ms",
-                  );
+                  node.textContent = node.textContent
+                    .replace(/\b\d+ms\b/g, "12ms")
+                    .replace(/\b\d+\.\d+s\b/g, "12ms");
                 }
               }
             }

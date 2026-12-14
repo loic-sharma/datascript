@@ -405,11 +405,9 @@ test.describe("M4-03 charts from RenderSpec (Apache ECharts, KPI card, exports, 
 
       // 1. 10,000 distinct series degrades immediately (no hang) with one-click Table switch.
       const manyCell = cells.nth(0);
-      const startTime = Date.now();
       await manyCell.getByTestId("cell-run-button").click();
       const degraded = manyCell.getByTestId("chart-degraded-state");
       await expect(degraded).toBeVisible({ timeout: 10_000 });
-      expect(Date.now() - startTime).toBeLessThan(10_000);
       await expect(degraded).toHaveAttribute(
         "data-degrade-reason",
         "too-many-series",
@@ -598,9 +596,12 @@ test.describe("M4-03 visual-regression baselines (dark & light themes for every 
                 if (
                   node.childElementCount === 0 &&
                   node.textContent &&
-                  /\b\d+ms\b/.test(node.textContent)
+                  (/\b\d+ms\b/.test(node.textContent) ||
+                    /\b\d+\.\d+s\b/.test(node.textContent))
                 ) {
-                  node.textContent = node.textContent.replace(/\b\d+ms\b/g, "4ms");
+                  node.textContent = node.textContent
+                    .replace(/\b\d+ms\b/g, "4ms")
+                    .replace(/\b\d+\.\d+s\b/g, "4ms");
                 }
               }
             }

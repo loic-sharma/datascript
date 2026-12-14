@@ -243,6 +243,14 @@ describe("runPickerFolderScan", () => {
     let maxActive = 0;
     const listed: string[] = [];
 
+    // Deterministic barrier: hold the first `concurrency` subdir calls in flight until all 3 are
+    // simultaneously active so concurrency is proven without wall-clock sleeps.
+    let releaseTreeBatch!: () => void;
+    const treeBatchGate = new Promise<void>((resolve) => {
+      releaseTreeBatch = resolve;
+    });
+    let treeHoldCount = 0;
+
     const listFiles = vi.fn(async (dir: string): Promise<FileEntry[]> => {
       listed.push(dir);
       if (dir === "") {
@@ -250,7 +258,13 @@ describe("runPickerFolderScan", () => {
       }
       active += 1;
       maxActive = Math.max(maxActive, active);
-      await new Promise((r) => setTimeout(r, 15));
+      treeHoldCount += 1;
+      if (treeHoldCount <= 3) {
+        if (treeHoldCount === 3) {
+          releaseTreeBatch();
+        }
+        await treeBatchGate;
+      }
       active -= 1;
       return [dirEntry(`${dir}/child`)];
     });
@@ -269,18 +283,29 @@ describe("runPickerFolderScan", () => {
     expect(scanned).not.toBeNull();
     expect(Object.keys(scanned!)).toHaveLength(7);
     expect(listed).toHaveLength(7);
-    expect(maxActive).toBeGreaterThan(1);
-    expect(maxActive).toBeLessThanOrEqual(3);
+    expect(maxActive).toBe(3);
 
     // 2. Picker folder scan picks up remaining unloaded directories concurrently with cap = 2.
     active = 0;
     maxActive = 0;
     const pickerListed: string[] = [];
+    let releasePickerBatch!: () => void;
+    const pickerBatchGate = new Promise<void>((resolve) => {
+      releasePickerBatch = resolve;
+    });
+    let pickerHoldCount = 0;
+
     const pickerListFiles = vi.fn(async (dir: string): Promise<FileEntry[]> => {
       pickerListed.push(dir);
       active += 1;
       maxActive = Math.max(maxActive, active);
-      await new Promise((r) => setTimeout(r, 15));
+      pickerHoldCount += 1;
+      if (pickerHoldCount <= 2) {
+        if (pickerHoldCount === 2) {
+          releasePickerBatch();
+        }
+        await pickerBatchGate;
+      }
       active -= 1;
       return [];
     });

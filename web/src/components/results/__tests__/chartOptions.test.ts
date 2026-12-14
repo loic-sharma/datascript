@@ -13,7 +13,7 @@ import {
   tableToIPC,
   vectorFromArray,
 } from "apache-arrow";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { RenderSpec, SchemaColumn } from "../../../runtime/types.ts";
 import {
   appendArrowIpcBatch,
@@ -45,6 +45,53 @@ function buildStoreFromVectors(
   const table = new Table(ordered);
   const ipc = tableToIPC(table, "stream");
   return appendArrowIpcBatch(createEmptyArrowStore(columns), ipc);
+}
+
+/**
+ * Wraps an `ArrowResultStore` so tests can observe the highest logical row index accessed during
+ * chart building, proving cardinality caps short-circuit early without relying on wall-clock timing.
+ */
+function instrumentStoreRowReads(store: ArrowResultStore): {
+  store: ArrowResultStore;
+  getMaxRowRead: () => number;
+} {
+  let maxRowRead = -1;
+  const wrappedChunks = store.chunks.map((chunk) => {
+    const wrappedBatch = new Proxy(chunk.batch, {
+      get(target, prop, receiver) {
+        if (prop === "getChildAt") {
+          return (colIndex: number) => {
+            const vec = target.getChildAt(colIndex);
+            if (!vec) {
+              return vec;
+            }
+            return new Proxy(vec, {
+              get(vTarget, vProp, vReceiver) {
+                if (vProp === "get") {
+                  return (localRow: number) => {
+                    const globalRow = chunk.rowOffset + localRow;
+                    if (globalRow > maxRowRead) {
+                      maxRowRead = globalRow;
+                    }
+                    return vTarget.get(localRow);
+                  };
+                }
+                const val = Reflect.get(vTarget, vProp, vReceiver);
+                return typeof val === "function" ? val.bind(vTarget) : val;
+              },
+            });
+          };
+        }
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    });
+    return { ...chunk, batch: wrappedBatch };
+  });
+  return {
+    store: { ...store, chunks: wrappedChunks },
+    getMaxRowRead: () => maxRowRead,
+  };
 }
 
 describe("chartTheme — matches tokens.css", () => {
@@ -650,13 +697,13 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
       },
     );
 
-    const t0 = performance.now();
+    const { store: instrumented, getMaxRowRead } =
+      instrumentStoreRowReads(store);
     const res = buildChartFromRenderSpec(
       { kind: "timechart", x: "ts", y: ["val"], series: ["key"] },
-      store,
+      instrumented,
       DARK_CHART_PALETTE,
     );
-    const elapsedMs = performance.now() - t0;
 
     expect(res.kind).toBe("degraded");
     if (res.kind === "degraded") {
@@ -664,8 +711,9 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
       expect(res.title).toBe("Too many series to chart.");
       expect(res.description).toContain(String(MAX_CHART_SERIES));
     }
-    // Must short-circuit well under 250ms (typically <5ms).
-    expect(elapsedMs).toBeLessThan(250);
+    // Must short-circuit as soon as the (MAX_CHART_SERIES + 1)-th series appears rather than
+    // scanning all 10,000 rows.
+    expect(getMaxRowRead()).toBe(MAX_CHART_SERIES);
   });
 
   it("short-circuits immediately on >500 pie slices", () => {
@@ -807,19 +855,20 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
         v: makeVector(makeData({ type: new Float64(), data: bigVals })),
       },
     );
-    const t0 = performance.now();
+    const { store: instrumentedBig, getMaxRowRead: getBigMaxRowRead } =
+      instrumentStoreRowReads(bigStore);
     const bigBar = buildChartFromRenderSpec(
       { kind: "barchart", x: "cat", y: ["v"], xtitle: "Row" },
-      bigStore,
+      instrumentedBig,
       DARK_CHART_PALETTE,
     );
-    const elapsedMs = performance.now() - t0;
     expect(bigBar.kind).toBe("degraded");
     if (bigBar.kind === "degraded") {
       expect(bigBar.reason).toBe("too-many-categories");
       expect(bigBar.description).toContain(String(MAX_CHART_CATEGORIES));
     }
-    expect(elapsedMs).toBeLessThan(250);
+    // Must short-circuit as soon as the (MAX_CHART_CATEGORIES + 1)-th category appears.
+    expect(getBigMaxRowRead()).toBe(MAX_CHART_CATEGORIES);
 
     // Repeated categories without `series` sum consistently with the `series` path and stay within cap.
     const dupStore = buildStoreFromVectors(
@@ -974,19 +1023,27 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
       },
     );
 
-    const t0 = performance.now();
-    const res = buildChartFromRenderSpec(
-      {
-        kind: "areachart",
-        x: "x",
-        y: ["v"],
-        series: ["g"],
-        stacking: "stacked",
-      },
-      store,
-      DARK_CHART_PALETTE,
-    );
-    const elapsedMs = performance.now() - t0;
+    const setAddSpy = vi.spyOn(Set.prototype, "add");
+    let res: ReturnType<typeof buildChartFromRenderSpec>;
+    let numericXAdds = 0;
+    try {
+      res = buildChartFromRenderSpec(
+        {
+          kind: "areachart",
+          x: "x",
+          y: ["v"],
+          series: ["g"],
+          stacking: "stacked",
+        },
+        store,
+        DARK_CHART_PALETTE,
+      );
+      numericXAdds = setAddSpy.mock.calls.filter(
+        ([v]) => typeof v === "number",
+      ).length;
+    } finally {
+      setAddSpy.mockRestore();
+    }
 
     expect(res.kind).toBe("degraded");
     if (res.kind === "degraded") {
@@ -995,7 +1052,10 @@ describe("buildChartFromRenderSpec — graceful degradation & performance guards
         MAX_CHART_MATRIX_POINTS.toLocaleString("en-US"),
       );
     }
-    expect(elapsedMs).toBeLessThan(250);
+    // Must short-circuit once distinct x values exceed `floor(MAX_CHART_MATRIX_POINTS / 400)` (250)
+    // instead of scanning all 20,000 points or allocating the 8,000,000-cell matrix.
+    const maxDistinctX = Math.floor(MAX_CHART_MATRIX_POINTS / 400);
+    expect(numericXAdds).toBe(maxDistinctX + 1);
   });
 
   it("short-circuits bar/column chart when series × categories exceeds MAX_CHART_MATRIX_POINTS", () => {
