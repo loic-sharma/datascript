@@ -314,7 +314,7 @@ function VirtualizedGridBody({
           {/* Sticky top-left row-index corner */}
           <div
             role="columnheader"
-            aria-label="Row number"
+            aria-colindex={1}
             style={{
               position: "sticky",
               left: 0,
@@ -323,7 +323,9 @@ function VirtualizedGridBody({
               height: `${HEADER_HEIGHT}px`,
             }}
             className="bg-surface-grid-header border-r border-border-subtle"
-          />
+          >
+            <span className="sr-only">Row number</span>
+          </div>
 
           {/* Virtualized column headers */}
           {virtualCols.map((vCol) => {
@@ -546,6 +548,8 @@ function VirtualizedGridBody({
             >
               {/* Sticky left row index gutter (opaque backing prevents horizontally scrolled cells bleeding through) */}
               <div
+                role="rowheader"
+                aria-colindex={1}
                 style={{
                   position: "sticky",
                   left: 0,

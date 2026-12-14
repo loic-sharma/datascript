@@ -103,9 +103,11 @@ jobs:
         working-directory: .
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run build:vscode
       - run: npm run test:unit
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium firefox
       - run: npm run test:e2e
+      - run: DS_SKIP_WEB_BUILD=1 npm run test:e2e:firefox
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

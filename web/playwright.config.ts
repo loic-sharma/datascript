@@ -24,5 +24,11 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
     },
+    {
+      name: "firefox-smoke",
+      use: { ...devices["Desktop Firefox"] },
+      testMatch: ["smoke.spec.ts", "results-grid.spec.ts", "export.spec.ts"],
+      grepInvert: /\bvisual\b/i,
+    },
   ],
 });

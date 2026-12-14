@@ -28,7 +28,7 @@ jobs:
         working-directory: .
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test --update-snapshots
+      - run: npx playwright test --project=chromium --update-snapshots
       - uses: actions/upload-artifact@v4
         with:
           name: web-snapshots

@@ -742,13 +742,21 @@ test.describe("M4-02 workspace shell, tabs & auto-save (real ds ui)", () => {
       await page.getByTestId("save-scratchpad-submit").click();
       await createInFlight;
 
-      // Mutate the underlying CodeMirror editor text while `POST /api/file` is still in flight.
+      // Mutate the underlying CodeMirror editor text while `POST /api/file` is still in flight,
+      // then wait a frame so CodeMirror's DOMObserver flushes the edit into React state before
+      // releasing the in-flight create.
       await scratchEditor.evaluate((el) => {
         const textNode = el.querySelector(".cm-line");
         if (textNode) {
           textNode.textContent = `${textNode.textContent ?? ""} // typed-during-save`;
         }
       });
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
 
       releaseCreate!();
       await expect(page.getByTestId("save-scratchpad-dialog")).toBeHidden();

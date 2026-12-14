@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   attachCspMonitor,
   expect,
+  flushWatcherRoundTrip,
   signIn,
   startDsUi,
   test,
@@ -119,8 +120,8 @@ test.describe("M4-16 Safe file & folder management", () => {
         page.getByTestId("tree-row-notebooks/sales.dsnb"),
       ).toHaveCount(0);
 
-      // Wait past watcher coalesce window and verify no conflict banner appears.
-      await page.waitForTimeout(400);
+      // Flush one full watcher cycle and verify no conflict banner appears.
+      await flushWatcherRoundTrip(page, instance.workspaceDir, "rename_file");
       await expect(page.getByTestId("conflict-banner")).toHaveCount(0);
 
       // Editing the renamed notebook auto-saves cleanly to `notebooks/revenue.dsnb`.
@@ -156,7 +157,7 @@ test.describe("M4-16 Safe file & folder management", () => {
       await expect(
         page.getByTestId("tree-row-analyses/revenue.dsnb"),
       ).toBeVisible();
-      await page.waitForTimeout(400);
+      await flushWatcherRoundTrip(page, instance.workspaceDir, "rename_dir");
       await expect(page.getByTestId("conflict-banner")).toHaveCount(0);
 
       // 7. Delete the open notebook from the file tree -> focuses Cancel by default, deletes cleanly & closes tab!
@@ -183,7 +184,7 @@ test.describe("M4-16 Safe file & folder management", () => {
           path.join(instance.workspaceDir, "analyses/revenue.dsnb"),
         ),
       ).toBe(false);
-      await page.waitForTimeout(400);
+      await flushWatcherRoundTrip(page, instance.workspaceDir, "delete_file");
       await expect(page.getByTestId("conflict-banner")).toHaveCount(0);
 
       // 8. Attempting to delete a folder containing a hidden data file refuses and names the file.

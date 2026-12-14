@@ -154,7 +154,11 @@ test.describe("M4-14 streaming full-result export (real ds ui)", () => {
       // 5. Delete the source file on disk -> POST /api/export returns DS3001 diagnostic rendered
       //    in the cell footer without navigating away, and can be dismissed.
       fs.unlinkSync(path.join(instance.workspaceDir, "orders.csv"));
+      await expect(page.getByTestId("tree-row-orders.csv")).toHaveCount(0, {
+        timeout: 10_000,
+      });
       await exportBtn.click();
+      await expect(page.getByTestId("export-format-csv")).toBeVisible();
       await page.getByTestId("export-format-csv").click();
 
       const errorFooter = queryCell.getByTestId("export-error-footer");
@@ -164,6 +168,89 @@ test.describe("M4-14 streaming full-result export (real ds ui)", () => {
       // detected the deleted file against the cached schema.
       await expect(errorFooter).toContainText(/DS3001|DS3008/);
       await expect(errorFooter.getByTestId("diagnostic-card")).toHaveCount(1);
+
+      await errorFooter.getByTestId("dismiss-export-error").click();
+      await expect(errorFooter).toHaveCount(0);
+
+      expect(await monitor.getViolations()).toEqual([]);
+      expect(monitor.pageErrors).toEqual([]);
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test("surfaces mid-stream DS4003 export failure via WS exportFailed with download failure and dismissible DiagnosticCard", async ({
+    page,
+  }) => {
+    // 20,000 rows: default row_limit is 10,000 and DataFusion processes 8,192-row batches.
+    // Putting denom=0 at row 20,000 (in batch 3, past 2*8192 = 16,384) ensures:
+    // - Cell Run (capped at 10,000 rows) succeeds cleanly and truncates before batch 3.
+    // - Export CSV streams `200 OK` headers + initial rows, then hits DS4003 mid-stream on batch 3,
+    //   aborting the HTTP download and broadcasting WS `exportFailed`.
+    const lines = ["id,denom"];
+    for (let i = 1; i <= 20_000; i += 1) {
+      lines.push(`${i},${i === 20_000 ? 0 : 1}`);
+    }
+    const divZeroCsv = `${lines.join("\n")}\n`;
+    const notebook = [
+      "# Mid-stream export failure",
+      "",
+      "```ds",
+      "from 'divzero.csv' | extend ratio = 100 / denom",
+      "```",
+      "",
+    ].join("\n");
+
+    const instance = await startDsUi({
+      rootName: "export-midstream-fail",
+      files: {
+        "divzero.csv": divZeroCsv,
+        "fail.dsnb": notebook,
+      },
+    });
+
+    try {
+      const monitor = await attachCspMonitor(page);
+      await signIn(page, instance);
+
+      await page.getByTestId("tree-row-fail.dsnb").click();
+      const queryCell = page.getByTestId("notebook-cell").nth(1);
+
+      // Run query -> succeeds truncated at 10,000 rows (never evaluates row 20,000).
+      await queryCell.getByTestId("cell-run-button").click();
+      await expect(queryCell.getByTestId("truncation-notice")).toContainText(
+        "Showing first 10,000 rows",
+      );
+
+      // Trigger full CSV export -> POST /api/export returns 200 OK, GET /api/export/<ticket> starts
+      // streaming with 200 OK, then aborts mid-stream with DS4003 delivered over WS `exportFailed`.
+      await queryCell.getByTestId("export-result-button").click();
+      const postExportPromise = page.waitForResponse(
+        (resp) =>
+          resp.request().method() === "POST" &&
+          new URL(resp.url()).pathname === "/api/export",
+      );
+      const downloadPromise = page.waitForEvent("download");
+      await page.getByTestId("export-format-csv").click();
+
+      const [postExportResp, download] = await Promise.all([
+        postExportPromise,
+        downloadPromise,
+      ]);
+      expect(postExportResp.status()).toBe(200);
+      expect(download.suggestedFilename()).toBe("fail.csv");
+
+      // Aborted chunked HTTP stream causes the browser download to fail rather than complete.
+      const downloadFailure = await download.failure();
+      expect(downloadFailure).toBeTruthy();
+
+      // Cell footer renders the DS4003 DiagnosticCard from WS `exportFailed` and dismisses cleanly.
+      const errorFooter = queryCell.getByTestId("export-error-footer");
+      await expect(errorFooter).toBeVisible();
+      await expect(errorFooter).toContainText("Export failed (CSV)");
+      const card = errorFooter.getByTestId("diagnostic-card");
+      await expect(card).toHaveCount(1);
+      await expect(card).toHaveAttribute("data-diagnostic-code", "DS4003");
 
       await errorFooter.getByTestId("dismiss-export-error").click();
       await expect(errorFooter).toHaveCount(0);
