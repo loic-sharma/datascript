@@ -240,7 +240,7 @@ data-viz series are non-text graphics and need 3:1. Disabled text is exempt.
 ### 2.3 Contrast rules the tokens rely on
 
 - `--text-tertiary` passes on every surface, but **not** on `--fill-selected` over a raised surface
-  (3.8:1 in dark). Dim text inside a selected row (extension label, null %, shortcut in a
+  (4.15:1 in dark). Dim text inside a selected row (extension label, null %, shortcut in a
   highlighted menu item) steps up to `--text-secondary`. The mock does this with one CSS rule.
 - The accent is 4.1–5.1:1 in dark and 5.8–6.5:1 in light. That is enough for rings, bars and
   icons; it is still not used for text, so links use `--text-primary` with an underline in
