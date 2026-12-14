@@ -250,19 +250,21 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
       ),
     };
 
-    vi.useFakeTimers();
     const host = document.createElement("div");
-    document.body.appendChild(host);
-    const view = new EditorView({
-      state: EditorState.create({
-        doc: "from t | extend r = round(amount",
-        selection: { anchor: 32 },
-        extensions: [createDsIdeExtensions({ current: provider })],
-      }),
-      parent: host,
-    });
+    let view: EditorView | undefined;
+    vi.useFakeTimers();
 
     try {
+      document.body.appendChild(host);
+      view = new EditorView({
+        state: EditorState.create({
+          doc: "from t | extend r = round(amount",
+          selection: { anchor: 32 },
+          extensions: [createDsIdeExtensions({ current: provider })],
+        }),
+        parent: host,
+      });
+
       view.focus();
       view.dispatch({
         changes: { from: 32, to: 32, insert: "," },
@@ -443,7 +445,7 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
         host.querySelector('[data-testid="cm-signature-help"]'),
       ).not.toBeNull();
     } finally {
-      view.destroy();
+      view?.destroy();
       host.remove();
       vi.useRealTimers();
     }

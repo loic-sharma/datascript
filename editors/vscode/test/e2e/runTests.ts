@@ -195,6 +195,7 @@ function launch(
       stdio: 'inherit',
     });
     let settled = false;
+    let forceKill: ReturnType<typeof setTimeout> | undefined;
     const timeoutMs = launchTimeoutMs();
     const watchdog = setTimeout(() => {
       if (settled) {
@@ -204,7 +205,7 @@ function launch(
         `VS Code (${mode} suite) did not exit within ${timeoutMs}ms; terminating child process`,
       );
       child.kill('SIGTERM');
-      const forceKill = setTimeout(() => {
+      forceKill = setTimeout(() => {
         if (!settled) {
           child.kill('SIGKILL');
         }
@@ -217,6 +218,9 @@ function launch(
       }
       settled = true;
       clearTimeout(watchdog);
+      if (forceKill) {
+        clearTimeout(forceKill);
+      }
       cb();
     };
     child.on('error', (err) => finish(() => reject(err)));
