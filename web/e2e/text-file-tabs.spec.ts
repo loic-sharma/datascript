@@ -189,6 +189,7 @@ test.describe("M4-26 plain text file tabs (real ds ui)", () => {
     });
 
     try {
+      await page.clock.install();
       const monitor = await attachCspMonitor(page);
       await signIn(page, instance);
       const modKey = await getBrowserModKey(page);
@@ -217,37 +218,56 @@ test.describe("M4-26 plain text file tabs (real ds ui)", () => {
       await expect(notesTab).toHaveAttribute("data-save-status", "saved");
 
       // 2. Cmd/Ctrl+S flushes immediately before the 500ms debounce.
-      await editor.click();
-      await page.keyboard.press(`${EDITOR_MOD_KEY}+ArrowDown`);
-      await page.keyboard.press("End");
-      await page.keyboard.type("\nImmediate save");
-      const putPromise = page.waitForRequest(
-        (req) => req.url().includes("/api/file") && req.method() === "PUT",
-      );
-      const t0 = Date.now();
-      await page.keyboard.press(`${modKey}+s`);
-      await putPromise;
-      const elapsed = Date.now() - t0;
-      expect(elapsed).toBeLessThan(400);
-      await expect
-        .poll(() => fs.readFileSync(notesPath, "utf8"))
-        .toContain("Immediate save");
+      // Pause the browser clock so the 500ms auto-save debounce cannot fire on its own;
+      // the only way PUT /api/file can fire is via Cmd/Ctrl+S flushing immediately.
+      await page.clock.pauseAt(Date.now());
+      let putCountWhilePaused = 0;
+      const onPausedPut = (req: { url(): string; method(): string }) => {
+        if (req.url().includes("/api/file") && req.method() === "PUT") {
+          putCountWhilePaused += 1;
+        }
+      };
+      page.on("request", onPausedPut);
+      try {
+        await editor.click();
+        await page.keyboard.press(`${EDITOR_MOD_KEY}+ArrowDown`);
+        await page.keyboard.press("End");
+        await page.keyboard.type("\nImmediate save");
+        expect(putCountWhilePaused).toBe(0);
 
-      // 3. Editing a file and closing its tab before the debounce fires still saves the edit.
-      await page.getByTestId("tree-row-flush-close.txt").click();
-      const closeEditor = page.getByTestId("cm-editor").locator(".cm-content");
-      await closeEditor.click();
-      await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
-      await page.keyboard.type("saved on close before debounce");
-      const closeTab = page.locator(
-        '[data-testid="open-tab"][data-tab-path="flush-close.txt"]',
-      );
-      await closeTab.getByTestId("tab-close-button").click();
+        const putPromise = page.waitForRequest(
+          (req) => req.url().includes("/api/file") && req.method() === "PUT",
+        );
+        await page.keyboard.press(`${modKey}+s`);
+        await putPromise;
+        await expect
+          .poll(() => fs.readFileSync(notesPath, "utf8"))
+          .toContain("Immediate save");
 
-      await expect(closeTab).toHaveCount(0);
-      expect(fs.readFileSync(flushClosePath, "utf8")).toBe(
-        "saved on close before debounce",
-      );
+        // 3. Editing a file and closing its tab before the debounce fires still saves the edit.
+        // Clock remains paused so debounce cannot fire before the close click.
+        putCountWhilePaused = 0;
+        await page.getByTestId("tree-row-flush-close.txt").click();
+        const closeEditor = page.getByTestId("cm-editor").locator(".cm-content");
+        await closeEditor.click();
+        await page.keyboard.press(`${EDITOR_MOD_KEY}+a`);
+        await page.keyboard.type("saved on close before debounce");
+        expect(putCountWhilePaused).toBe(0);
+
+        const closeTab = page.locator(
+          '[data-testid="open-tab"][data-tab-path="flush-close.txt"]',
+        );
+        await closeTab.getByTestId("tab-close-button").click();
+
+        await expect(closeTab).toHaveCount(0);
+        expect(putCountWhilePaused).toBe(1);
+        expect(fs.readFileSync(flushClosePath, "utf8")).toBe(
+          "saved on close before debounce",
+        );
+      } finally {
+        page.off("request", onPausedPut);
+        await page.clock.resume();
+      }
 
       // 4. Editing a CRLF file preserves CRLF (`\r\n`) on disk.
       await page.getByTestId("tree-row-windows.txt").click();
@@ -365,6 +385,7 @@ test.describe("M4-26 plain text file tabs (real ds ui)", () => {
     }
 
     try {
+      await page.clock.install();
       const monitor = await attachCspMonitor(page);
       const fileRequests: string[] = [];
       page.on("request", (req) => {
@@ -445,8 +466,9 @@ test.describe("M4-26 plain text file tabs (real ds ui)", () => {
       await page.keyboard.type("MUTATED=1");
       const modKey = await getBrowserModKey(page);
       await page.keyboard.press(`${modKey}+s`);
-      // Debounce wait (> FileSaveQueue's 500ms debounce) to confirm no delayed PUT fires.
-      await page.waitForTimeout(600);
+      // Deterministically advance the browser clock past FileSaveQueue's 500ms debounce
+      // to confirm no delayed PUT fires for a read-only hidden file.
+      await page.clock.fastForward(600);
 
       await expect(envEditor).toHaveText("API_KEY=do-not-edit");
       expect(
@@ -483,8 +505,9 @@ test.describe("M4-26 plain text file tabs (real ds ui)", () => {
         await execEditor.click();
         await page.keyboard.type("MUTATED");
         await page.keyboard.press(`${modKey}+s`);
-        // Debounce wait (> FileSaveQueue's 500ms debounce) to confirm no delayed PUT fires.
-        await page.waitForTimeout(600);
+        // Deterministically advance the browser clock past FileSaveQueue's 500ms debounce
+        // to confirm no delayed PUT fires for an executable read-only file.
+        await page.clock.fastForward(600);
         expect(fs.readFileSync(execPath, "utf8")).toBe(
           "#!/bin/sh\necho deploy\n",
         );

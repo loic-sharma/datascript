@@ -166,6 +166,17 @@ impl Client {
         writer.flush().await.unwrap();
     }
 
+    async fn send_batch(&self, messages: Vec<Value>) {
+        let mut buf = String::new();
+        for message in messages {
+            let body = message.to_string();
+            buf.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+        }
+        let mut writer = self.writer.lock().await;
+        writer.write_all(buf.as_bytes()).await.unwrap();
+        writer.flush().await.unwrap();
+    }
+
     async fn notify(&self, method: &str, params: Value) {
         self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }))
             .await;
@@ -563,61 +574,42 @@ async fn a_burst_of_changes_is_checked_once() {
     client.open(&uri, "from 'orders.csv' | take 1\n").await;
     assert_eq!(client.diagnostics(&uri).await.codes(), Vec::<&str>::new());
 
-    // Typing `| where x` one character at a time: every intermediate text but the last is
-    // superseded before the debounce ends, so only the final one is published.
+    // Typing `| where x` one character at a time: frame the whole burst in one write so client
+    // scheduling pauses cannot exceed the debounce between keystrokes, while the server still
+    // receives 10 separate `didChange` notifications and supersedes every intermediate check.
     let typed = " | where x";
-    for (i, c) in typed.chars().enumerate() {
-        let column = 26 + i as u32;
-        client
-            .edit(&uri, 2 + i as i32, (0, column), (0, column), &c.to_string())
-            .await;
-    }
+    let burst = typed
+        .chars()
+        .enumerate()
+        .map(|(i, c)| {
+            let column = 26 + i as u32;
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": { "uri": uri, "version": 2 + i as i32 },
+                    "contentChanges": [{
+                        "range": {
+                            "start": { "line": 0, "character": column },
+                            "end": { "line": 0, "character": column }
+                        },
+                        "text": c.to_string()
+                    }]
+                }
+            })
+        })
+        .collect();
+    client.send_batch(burst).await;
     let published = client.diagnostics(&uri).await;
     assert_eq!(published.version, Some(1 + typed.len() as i64));
     assert_eq!(published.codes(), ["DS1001"]);
     client.shutdown().await;
 }
 
-/// An engine whose schema reads are slow, like a large file or a slow disk.
-#[derive(Debug)]
-struct SlowSchemas(DataFusionEngine);
-
-#[async_trait::async_trait]
-impl Engine for SlowSchemas {
-    fn name(&self) -> &str {
-        self.0.name()
-    }
-
-    fn capabilities(&self) -> &Capabilities {
-        self.0.capabilities()
-    }
-
-    async fn schema_of(
-        &self,
-        source: &SourceRef,
-        ctx: &ExecContext,
-    ) -> Result<SchemaRef, SourceError> {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        self.0.schema_of(source, ctx).await
-    }
-
-    async fn execute(
-        &self,
-        plan: &QueryPlan,
-        ctx: &ExecContext,
-    ) -> Result<ResultStream, Diagnostic> {
-        self.0.execute(plan, ctx).await
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn syntax_errors_show_before_schemas_resolve() {
-    let config = Config {
-        debounce: Duration::from_millis(10),
-        syntax_grace: Duration::from_millis(20),
-    };
-    let engine = Arc::new(SlowSchemas(DataFusionEngine::default()));
-    let mut client = Client::start(engine, config, false).await;
+    let gate = Gate::default();
+    let mut client = Client::start(Gated::engine(&gate), short_grace(), false).await;
     client.write("orders.csv", ORDERS);
     let uri = client.uri("query.ds");
     client
@@ -626,10 +618,14 @@ async fn syntax_errors_show_before_schemas_resolve() {
             "from 'orders.csv' | where amount = 1 | project amout\n",
         )
         .await;
-    // The schema read takes 300 ms: the syntax error comes first, on its own...
+    // Hold the first schema read on the gate until the grace period expires: the syntax error
+    // arrives first, on its own...
+    wait_for(&gate.entered, "the first check reads the schema").await;
     let first = client.diagnostics(&uri).await;
     assert_eq!(first.codes(), ["DS0110"]);
-    // ...then the full set once the schema is known.
+    // ...then release the schema read and receive the full set once the schema is known.
+    gate.release.notify_one();
+    wait_for(&gate.left, "the first check finishes reading the schema").await;
     let second = client.diagnostics(&uri).await;
     assert_eq!(second.codes(), ["DS0110", "DS1001"]);
     assert_eq!(second.version, Some(1));
@@ -1081,10 +1077,14 @@ struct Endless {
     inner: DataFusionEngine,
     started: Arc<tokio::sync::Notify>,
     dropped: Arc<std::sync::atomic::AtomicBool>,
+    dropped_notify: Arc<tokio::sync::Notify>,
 }
 
-/// A stream that never yields, and sets a flag when it is dropped.
-struct NeverEnds(Arc<std::sync::atomic::AtomicBool>);
+/// A stream that never yields, and sets a flag + notifies when it is dropped.
+struct NeverEnds {
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+    dropped_notify: Arc<tokio::sync::Notify>,
+}
 
 impl futures::Stream for NeverEnds {
     type Item = Result<arrow_array::RecordBatch, Diagnostic>;
@@ -1099,7 +1099,9 @@ impl futures::Stream for NeverEnds {
 
 impl Drop for NeverEnds {
     fn drop(&mut self) {
-        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.dropped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.dropped_notify.notify_one();
     }
 }
 
@@ -1130,7 +1132,10 @@ impl Engine for Endless {
         self.started.notify_one();
         Ok(ResultStream {
             schema: real.schema,
-            batches: Box::pin(NeverEnds(Arc::clone(&self.dropped))),
+            batches: Box::pin(NeverEnds {
+                dropped: Arc::clone(&self.dropped),
+                dropped_notify: Arc::clone(&self.dropped_notify),
+            }),
         })
     }
 }
@@ -1139,10 +1144,12 @@ impl Engine for Endless {
 async fn cancelling_a_run_stops_the_query() {
     let started = Arc::new(tokio::sync::Notify::new());
     let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dropped_notify = Arc::new(tokio::sync::Notify::new());
     let engine = Arc::new(Endless {
         inner: DataFusionEngine::default(),
         started: Arc::clone(&started),
         dropped: Arc::clone(&dropped),
+        dropped_notify: Arc::clone(&dropped_notify),
     });
     let mut client = Client::start(engine, one_publish(20), false).await;
     client.write("orders.csv", ORDERS);
@@ -1161,11 +1168,8 @@ async fn cancelling_a_run_stops_the_query() {
     let response = client.response(id).await;
     assert_eq!(response["error"]["code"], -32800, "{response}");
     // The query itself was dropped, not just the reply.
-    let deadline = Instant::now() + TIMEOUT;
-    while !dropped.load(std::sync::atomic::Ordering::SeqCst) {
-        assert!(Instant::now() < deadline, "the query kept running");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_for(&dropped_notify, "the query is dropped").await;
+    assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
     client.shutdown().await;
 }
 
@@ -1298,13 +1302,20 @@ async fn untitled_documents_without_a_folder_run_in_the_working_directory() {
     client.shutdown().await;
 }
 
-/// An engine whose queries compute for a long time without yielding, like a large aggregation
-/// between two polls.
+/// An engine whose queries block their worker thread without yielding until released, like a large
+/// aggregation computing between two polls.
 #[derive(Debug)]
-struct Busy(DataFusionEngine);
+struct Busy {
+    inner: DataFusionEngine,
+    entered: Arc<tokio::sync::Notify>,
+    release: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
 
-/// Blocks its thread for two seconds on the first poll, then never ends.
-struct BusyStream(bool);
+/// Blocks its thread on `release.recv()` on the first poll, then never ends.
+struct BusyStream {
+    entered: Arc<tokio::sync::Notify>,
+    release: Option<std::sync::mpsc::Receiver<()>>,
+}
 
 impl futures::Stream for BusyStream {
     type Item = Result<arrow_array::RecordBatch, Diagnostic>;
@@ -1313,9 +1324,9 @@ impl futures::Stream for BusyStream {
         mut self: std::pin::Pin<&mut Self>,
         _: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        if !self.0 {
-            self.0 = true;
-            std::thread::sleep(Duration::from_secs(2));
+        if let Some(rx) = self.release.take() {
+            self.entered.notify_one();
+            let _ = rx.recv();
         }
         std::task::Poll::Pending
     }
@@ -1324,11 +1335,11 @@ impl futures::Stream for BusyStream {
 #[async_trait::async_trait]
 impl Engine for Busy {
     fn name(&self) -> &str {
-        self.0.name()
+        self.inner.name()
     }
 
     fn capabilities(&self) -> &Capabilities {
-        self.0.capabilities()
+        self.inner.capabilities()
     }
 
     async fn schema_of(
@@ -1336,7 +1347,7 @@ impl Engine for Busy {
         source: &SourceRef,
         ctx: &ExecContext,
     ) -> Result<SchemaRef, SourceError> {
-        self.0.schema_of(source, ctx).await
+        self.inner.schema_of(source, ctx).await
     }
 
     async fn execute(
@@ -1344,20 +1355,40 @@ impl Engine for Busy {
         plan: &QueryPlan,
         ctx: &ExecContext,
     ) -> Result<ResultStream, Diagnostic> {
-        let real = self.0.execute(plan, ctx).await?;
+        let real = self.inner.execute(plan, ctx).await?;
+        let release = self.release.lock().unwrap().take();
         Ok(ResultStream {
             schema: real.schema,
-            batches: Box::pin(BusyStream(false)),
+            batches: Box::pin(BusyStream {
+                entered: Arc::clone(&self.entered),
+                release,
+            }),
         })
     }
 }
 
 /// The server keeps reading messages while a query computes, so a cancellation is answered at
 /// once instead of after the query's next yield.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_server_answers_while_a_query_computes() {
+    struct ReleaseOnDrop(Option<std::sync::mpsc::Sender<()>>);
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_guard = ReleaseOnDrop(Some(release_tx));
     let mut client = Client::start(
-        Arc::new(Busy(DataFusionEngine::default())),
+        Arc::new(Busy {
+            inner: DataFusionEngine::default(),
+            entered: Arc::clone(&entered),
+            release: std::sync::Mutex::new(Some(release_rx)),
+        }),
         one_publish(20),
         false,
     )
@@ -1369,16 +1400,14 @@ async fn the_server_answers_while_a_query_computes() {
     let id = client
         .send_request("datascript/run", json!({ "textDocument": { "uri": uri } }))
         .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let start = Instant::now();
+    wait_for(&entered, "the busy query enters blocking poll_next").await;
+    // `BusyStream::poll_next` is now blocked on `release_rx.recv()` and will not yield until
+    // `release_guard` drops. Receiving `-32800` before dropping `release_guard` proves the server
+    // answered cancellation without waiting for the query poll to yield.
     client.notify("$/cancelRequest", json!({ "id": id })).await;
     let response = client.response(id).await;
     assert_eq!(response["error"]["code"], -32800, "{response}");
-    assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "the cancellation waited {:?} for the query",
-        start.elapsed()
-    );
+    drop(release_guard);
     client.shutdown().await;
 }
 
@@ -3186,12 +3215,18 @@ async fn closing_a_document_during_a_check_suppresses_its_late_publishes() {
         "a closed document got diagnostics: {late:?}"
     );
 
-    // Opening it again checks it afresh.
+    // Opening it again checks it afresh. Under `short_grace()`, a slow check may emit an empty
+    // syntax-only publish for version 1 before the full semantic diagnostics arrive.
     client
         .open(&uri, "from 'orders.csv' | project amout\n")
         .await;
-    let published = client.diagnostics(&uri).await;
-    assert_eq!(published.version, Some(1));
+    let published = loop {
+        let p = client.diagnostics(&uri).await;
+        assert_eq!(p.version, Some(1));
+        if !p.diagnostics.is_empty() {
+            break p;
+        }
+    };
     assert_eq!(published.codes(), ["DS1001"]);
     client.shutdown().await;
 }
@@ -4310,10 +4345,12 @@ async fn run_arrow_reports_compile_runtime_errors_notebooks_and_respects_syntax_
 async fn cancelling_an_arrow_run_stops_the_query() {
     let started = Arc::new(tokio::sync::Notify::new());
     let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dropped_notify = Arc::new(tokio::sync::Notify::new());
     let engine = Arc::new(Endless {
         inner: DataFusionEngine::default(),
         started: Arc::clone(&started),
         dropped: Arc::clone(&dropped),
+        dropped_notify: Arc::clone(&dropped_notify),
     });
     let mut client = Client::start(engine, one_publish(20), false).await;
     client.write("orders.csv", ORDERS);
@@ -4334,11 +4371,8 @@ async fn cancelling_an_arrow_run_stops_the_query() {
     client.notify("$/cancelRequest", json!({ "id": id })).await;
     let response = client.response(id).await;
     assert_eq!(response["error"]["code"], -32800, "{response}");
-    let deadline = Instant::now() + TIMEOUT;
-    while !dropped.load(std::sync::atomic::Ordering::SeqCst) {
-        assert!(Instant::now() < deadline, "the arrow query kept running");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_for(&dropped_notify, "the arrow query is dropped").await;
+    assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
     client.shutdown().await;
 }
 

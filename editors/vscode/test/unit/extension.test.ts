@@ -208,4 +208,24 @@ describe('extension', () => {
       assert.equal(mockState.outputChannels[0].showCount, 1);
     });
   });
+
+  describe('api.ready() drains overlapping restarts', () => {
+    it('waits until a follow-up restart enqueued while ready() is pending has settled', async () => {
+      const api = activateTracked();
+      const readyPromise = api.ready();
+
+      // Trigger a config-change restart while the initial start is still in flight.
+      mockState.configChangeEmitter.fire({
+        affectsConfiguration: (section) => section === 'datascript.server',
+      });
+
+      await readyPromise;
+
+      assert.equal(mockState.createdClients.length, 2);
+      assert.equal(mockState.createdClients[0].disposed, true);
+      assert.equal(mockState.createdClients[1].started, true);
+      assert.equal(api.client(), mockState.createdClients[1]);
+      assert.deepEqual(mockState.clientLifecycleEvents, ['start:0', 'dispose:0', 'start:1']);
+    });
+  });
 });

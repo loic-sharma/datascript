@@ -2,7 +2,7 @@
 //! (M4-10 acceptance criteria).
 
 use std::io::Cursor;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -220,6 +220,85 @@ async fn recv_frame(ws: &mut WsConn, wait: Duration) -> Frame {
             Frame::Batch { header, batches }
         }
         other => panic!("unexpected WS frame: {other:?}"),
+    }
+}
+
+/// Receives the next non-`WorkspaceChanged` frame within `wait`, skipping asynchronous OS watcher
+/// notifications (e.g., macOS FSEvents replays of workspace setup files).
+async fn recv_non_watcher_frame(ws: &mut WsConn, wait: Duration) -> Frame {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for non-watcher WS frame"
+        );
+        match recv_frame(ws, remaining).await {
+            Frame::Json(WsServerMessage::WorkspaceChanged(_)) => continue,
+            other => return other,
+        }
+    }
+}
+
+/// Synchronizes with the OS file watcher on startup by writing and removing a probe file in `root`,
+/// waiting until every connected WebSocket observes both its creation and removal. Proves the
+/// watcher is live and drains pre-watch setup events without arbitrary startup sleeps.
+async fn wait_for_watcher_ready(root: &Path, sockets: &mut [&mut WsConn]) {
+    const PROBE_NAME: &str = "_ds_watcher_ready_probe.txt";
+    let probe = root.join(PROBE_NAME);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut attempt = 0u32;
+
+    loop {
+        attempt += 1;
+        std::fs::write(&probe, format!("probe-{attempt}\n")).unwrap();
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for OS watcher readiness probe"
+        );
+        let step_deadline = tokio::time::Instant::now() + remaining.min(Duration::from_millis(250));
+        let mut saw_probe = false;
+        loop {
+            let rem = step_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(rem, sockets[0].next()).await {
+                Ok(Some(Ok(WsMsg::Text(txt)))) => {
+                    if let Ok(WsServerMessage::WorkspaceChanged(ev)) =
+                        serde_json::from_str::<WsServerMessage>(&txt)
+                        && ev.changes.iter().any(|c| c.path == PROBE_NAME)
+                    {
+                        saw_probe = true;
+                        break;
+                    }
+                }
+                Ok(Some(Ok(_))) => continue,
+                Ok(other) => panic!("unexpected WS state during watcher probe: {other:?}"),
+                Err(_) => break,
+            }
+        }
+        if saw_probe {
+            break;
+        }
+    }
+
+    for ws in sockets.iter_mut().skip(1) {
+        recv_workspace_change_matching(ws, Duration::from_secs(5), |ev| {
+            ev.changes.iter().any(|c| c.path == PROBE_NAME)
+        })
+        .await;
+    }
+
+    std::fs::remove_file(&probe).unwrap();
+    for ws in sockets.iter_mut() {
+        recv_workspace_change_matching(ws, Duration::from_secs(5), |ev| {
+            ev.changes
+                .iter()
+                .any(|c| c.path == PROBE_NAME && c.kind == FileChangeKind::Removed)
+        })
+        .await;
     }
 }
 
@@ -1184,10 +1263,14 @@ async fn ds1085_propagation_statement_vs_cell_mode_bindings_and_ds0004_suppressi
     server.stop().await;
 }
 
-struct DropNotifier(Arc<AtomicBool>);
+struct DropNotifier {
+    dropped: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+}
 impl Drop for DropNotifier {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.dropped.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
     }
 }
 
@@ -1197,6 +1280,7 @@ struct SlowStreamEngine {
     executions: AtomicUsize,
     first_batch_sent: Arc<Notify>,
     stream_dropped: Arc<AtomicBool>,
+    stream_dropped_notify: Arc<Notify>,
 }
 
 impl SlowStreamEngine {
@@ -1206,7 +1290,24 @@ impl SlowStreamEngine {
             executions: AtomicUsize::new(0),
             first_batch_sent: Arc::new(Notify::new()),
             stream_dropped: Arc::new(AtomicBool::new(false)),
+            stream_dropped_notify: Arc::new(Notify::new()),
         }
+    }
+
+    async fn wait_for_stream_drop(&self, timeout: Duration, msg: &str) {
+        tokio::time::timeout(timeout, async {
+            loop {
+                let notified = self.stream_dropped_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.stream_dropped.load(Ordering::SeqCst) {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect(msg);
     }
 
     fn schema() -> SchemaRef {
@@ -1260,7 +1361,10 @@ impl Engine for SlowStreamEngine {
         .unwrap();
 
         let sent = self.first_batch_sent.clone();
-        let drop_guard = DropNotifier(self.stream_dropped.clone());
+        let drop_guard = DropNotifier {
+            dropped: self.stream_dropped.clone(),
+            notify: self.stream_dropped_notify.clone(),
+        };
         let stream = futures::stream::unfold(
             (0usize, drop_guard, batch, sent),
             |(idx, guard, batch, sent)| async move {
@@ -1400,12 +1504,7 @@ async fn cancel_and_disconnect_drop_run_stream_immediately_and_check_only_never_
         },
     )
     .await;
-    let cancelled = loop {
-        match recv_frame(&mut ws, Duration::from_secs(5)).await {
-            Frame::Json(WsServerMessage::WorkspaceChanged(_)) => continue,
-            other => break other,
-        }
-    };
+    let cancelled = recv_non_watcher_frame(&mut ws, Duration::from_secs(5)).await;
     assert!(
         matches!(
             cancelled,
@@ -1447,15 +1546,13 @@ async fn cancel_and_disconnect_drop_run_stream_immediately_and_check_only_never_
     assert!(!engine.stream_dropped.load(Ordering::SeqCst));
     drop(ws);
 
-    // Wait briefly for the server socket loop to observe disconnect and abort the run task.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while !engine.stream_dropped.load(Ordering::SeqCst) {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "stream was not dropped after WS disconnect"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // Wait for the server socket loop to observe disconnect and abort the run task.
+    engine
+        .wait_for_stream_drop(
+            Duration::from_secs(3),
+            "stream was not dropped after WS disconnect",
+        )
+        .await;
 
     server.stop().await;
 }
@@ -1502,8 +1599,8 @@ async fn file_watcher_invalidates_schema_cache_and_suppresses_server_own_saves()
         .await
         .unwrap();
 
-    // Give the OS watcher a brief moment to settle after initial setup.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Prove the OS watcher is live and drain any pre-watch setup events before assertions.
+    wait_for_watcher_ready(&root, &mut [&mut ws]).await;
 
     // 1. Schema cache invalidation: query a missing file first so `DS3001` is cached.
     send_client(
@@ -1877,8 +1974,8 @@ async fn workspace_watcher_filters_venv_and_skips_hashing_readonly_text_files() 
         .await
         .unwrap();
 
-    // Give the OS watcher a brief moment to settle after initial workspace setup.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Prove the OS watcher is live and drain any pre-watch setup events before assertions.
+    wait_for_watcher_ready(&root, &mut [&mut ws]).await;
 
     // 1. Writing into `.venv/` and `venv/` (with `pyvenv.cfg`) must be filtered out while a
     //    control write at the same nesting depth (`.venv2/lib/site-packages/pkg.py`) IS broadcast.
@@ -2110,7 +2207,7 @@ async fn runtime_error_and_protocol_validation_errors_are_reported_cleanly() {
 
     // 2. Malformed JSON -> Error with runId: None.
     ws.send(WsMsg::Text("{not json".into())).await.unwrap();
-    let err_frame = recv_frame(&mut ws, Duration::from_secs(5)).await;
+    let err_frame = recv_non_watcher_frame(&mut ws, Duration::from_secs(5)).await;
     assert!(matches!(
         err_frame,
         Frame::Json(WsServerMessage::Error { run_id: None, .. })
@@ -2118,7 +2215,7 @@ async fn runtime_error_and_protocol_validation_errors_are_reported_cleanly() {
 
     // 3. Unexpected client binary frame -> Error with runId: None.
     ws.send(WsMsg::Binary(vec![1, 2, 3].into())).await.unwrap();
-    let err_frame = recv_frame(&mut ws, Duration::from_secs(5)).await;
+    let err_frame = recv_non_watcher_frame(&mut ws, Duration::from_secs(5)).await;
     assert!(matches!(
         err_frame,
         Frame::Json(WsServerMessage::Error { run_id: None, .. })
@@ -2454,12 +2551,7 @@ async fn multiplexed_runs_duplicate_run_id_and_query_start_error() {
         }),
     )
     .await;
-    let dup_err = loop {
-        match recv_frame(&mut ws, Duration::from_secs(5)).await {
-            Frame::Json(WsServerMessage::WorkspaceChanged(_)) => continue,
-            other => break other,
-        }
-    };
+    let dup_err = recv_non_watcher_frame(&mut ws, Duration::from_secs(5)).await;
     assert!(
         matches!(
             dup_err,
@@ -2532,12 +2624,7 @@ async fn multiplexed_runs_duplicate_run_id_and_query_start_error() {
     all_ids.extend(extra_ids);
     for id in all_ids {
         send_client(&mut ws, &WsClientMessage::Cancel { run_id: id.clone() }).await;
-        let frame = loop {
-            match recv_frame(&mut ws, Duration::from_secs(5)).await {
-                Frame::Json(WsServerMessage::WorkspaceChanged(_)) => continue,
-                other => break other,
-            }
-        };
+        let frame = recv_non_watcher_frame(&mut ws, Duration::from_secs(5)).await;
         assert!(matches!(
             frame,
             Frame::Json(WsServerMessage::Cancelled { ref run_id }) if run_id == &id
@@ -2600,8 +2687,8 @@ async fn m4_16_watcher_suppresses_server_dir_rename_and_delete_but_reports_exter
         .await
         .expect("connect ws");
 
-    // Allow the OS recursive watcher a brief moment to settle before mutations.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Prove the OS recursive watcher is live and drain any pre-watch setup events.
+    wait_for_watcher_ready(&root, &mut [&mut ws]).await;
 
     // 1. Server creates a folder, creates a notebook inside it, renames the file, renames the
     //    folder, and deletes the folder — none of these own mutations should be broadcast.
@@ -2717,8 +2804,8 @@ async fn m4_35_multi_window_broadcasts_mutations_to_other_clients_only() {
         .await
         .expect("connect ws_b");
 
-    // Allow the OS recursive watcher a brief moment to settle before mutations.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Prove the OS recursive watcher is live on both sockets before mutations.
+    wait_for_watcher_ready(&root, &mut [&mut ws_a, &mut ws_b]).await;
 
     // 1. Window A creates a folder -> Window B receives `created` for `shared_dir`.
     let mk_dir = client
@@ -3047,6 +3134,9 @@ async fn m4_37_patch_file_emits_rename_provenance_for_nested_and_large_folder_re
         .await
         .expect("connect ws_b");
 
+    // Prove the OS watcher is live and drain any pre-watch setup events (including `big_dir`).
+    wait_for_watcher_ready(&root, &mut [&mut ws_a, &mut ws_b]).await;
+
     // 1. Nested folder rename emits `renamedFrom` on the folder, nested subfolder, and editable file.
     let mv_nested = client
         .patch(server.url("/api/file"))
@@ -3141,23 +3231,28 @@ async fn m4_37_patch_file_emits_rename_provenance_for_nested_and_large_folder_re
         ]
     );
 
-    // Verify originating client `ws_a` stays suppressed for its own large folder rename.
-    let mut saw_own = false;
-    while let Ok(Some(Ok(msg))) =
-        tokio::time::timeout(Duration::from_millis(250), ws_a.next()).await
-    {
-        if let tokio_tungstenite::tungstenite::Message::Text(txt) = msg
-            && let Ok(WsServerMessage::WorkspaceChanged(ev)) = serde_json::from_str(&txt)
-            && ev.changes.iter().any(|c| {
-                c.path == "archive_reports" || c.path == "renamed_big_dir" || c.path == "big_dir"
-            })
-        {
-            saw_own = true;
-        }
-    }
+    // Verify originating client `ws_a` stays suppressed for its own folder renames by writing an
+    // external sentinel file in `root` and inspecting every `workspaceChanged` delivered up to it.
+    std::fs::write(root.join("m4_37_sentinel.txt"), "fence\n").unwrap();
+    let seen_a = recv_workspace_change_matching(&mut ws_a, Duration::from_secs(5), |ev| {
+        ev.changes.iter().any(|c| c.path == "m4_37_sentinel.txt")
+    })
+    .await;
+    let leaked_own: Vec<_> = seen_a
+        .iter()
+        .flat_map(|e| &e.changes)
+        .filter(|c| {
+            c.path == "archive_reports"
+                || c.path.starts_with("archive_reports/")
+                || c.path == "renamed_big_dir"
+                || c.path.starts_with("renamed_big_dir/")
+                || c.path == "big_dir"
+                || c.path.starts_with("big_dir/")
+        })
+        .collect();
     assert!(
-        !saw_own,
-        "originating client ws_a must not receive its own folder renames"
+        leaked_own.is_empty(),
+        "originating client ws_a must not receive its own folder renames; saw: {leaked_own:?}"
     );
 
     server.stop().await;
@@ -3226,7 +3321,12 @@ async fn ws_zero_row_query_validation_malformed_client_id_ping_pong_and_arrow_ty
     .await
     .pop()
     .unwrap();
-    assert_eq!(ev.changes[0].kind, FileChangeKind::Created);
+    let created = ev
+        .changes
+        .iter()
+        .find(|c| c.path == "malformed_cid_dir")
+        .unwrap();
+    assert_eq!(created.kind, FileChangeKind::Created);
 
     // 3. 0-row query (`where false`) -> `ResultStarted` with columns, 0 binary batch frames,
     //    `ResultDone { rows: 0, truncated: false, diagnostics: [] }`, `Done { ok: true }`.
@@ -3575,19 +3675,28 @@ async fn partial_folder_delete_returns_409_envelope_and_broadcasts_partial_remov
     // - Unix: remove write bit on `sub_b` (`0o555`, readable & searchable, not unlinked).
     // - Windows: hold an open file handle on `sub_b/b.dsnb` without `FILE_SHARE_DELETE`.
     #[cfg(unix)]
-    let sub_b_dir = root.join("partial_target/sub_b");
+    struct RestoreDirMode(PathBuf);
     #[cfg(unix)]
-    {
+    impl Drop for RestoreDirMode {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    #[cfg(unix)]
+    let _restore_sub_b = {
         use std::os::unix::fs::PermissionsExt;
+        let sub_b_dir = root.join("partial_target/sub_b");
         std::fs::set_permissions(&sub_b_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let guard = RestoreDirMode(sub_b_dir.clone());
         // Skip cleanly if running as root where mode 0o555 still permits unlink.
         let probe = sub_b_dir.join(".root_probe");
         if std::fs::write(&probe, b"").is_ok() {
             let _ = std::fs::remove_file(&probe);
-            std::fs::set_permissions(&sub_b_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
             return;
         }
-    }
+        guard
+    };
     #[cfg(windows)]
     let lock_handle = {
         use std::os::windows::fs::OpenOptionsExt;
@@ -3673,10 +3782,7 @@ async fn partial_folder_delete_returns_409_envelope_and_broadcasts_partial_remov
     server.stop().await;
 
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&sub_b_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    drop(_restore_sub_b);
     #[cfg(windows)]
     drop(lock_handle);
 }

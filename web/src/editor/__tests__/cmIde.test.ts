@@ -251,25 +251,27 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
     };
 
     const host = document.createElement("div");
-    document.body.appendChild(host);
-    const view = new EditorView({
-      state: EditorState.create({
-        doc: "from t | extend r = round(amount",
-        selection: { anchor: 32 },
-        extensions: [createDsIdeExtensions({ current: provider })],
-      }),
-      parent: host,
-    });
+    let view: EditorView | undefined;
+    vi.useFakeTimers();
 
     try {
+      document.body.appendChild(host);
+      view = new EditorView({
+        state: EditorState.create({
+          doc: "from t | extend r = round(amount",
+          selection: { anchor: 32 },
+          extensions: [createDsIdeExtensions({ current: provider })],
+        }),
+        parent: host,
+      });
+
       view.focus();
       view.dispatch({
         changes: { from: 32, to: 32, insert: "," },
         selection: { anchor: 33 },
       });
-      await vi.waitFor(() => {
-        expect(provider.signatureHelp).toHaveBeenCalledTimes(1);
-      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(provider.signatureHelp).toHaveBeenCalledTimes(1);
 
       // Resolve first response so the tooltip opens, then trigger a second in-flight request.
       resolveInFlight!({
@@ -286,20 +288,18 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
         activeSignature: 0,
         activeParameter: 1,
       });
-      await vi.waitFor(() => {
-        expect(
-          host.querySelector('[data-testid="cm-signature-help"]'),
-        ).not.toBeNull();
-      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        host.querySelector('[data-testid="cm-signature-help"]'),
+      ).not.toBeNull();
 
       // Trigger a second in-flight request (e.g. typing a space), then press Escape before it resolves.
       view.dispatch({
         changes: { from: 33, to: 33, insert: " " },
         selection: { anchor: 34 },
       });
-      await vi.waitFor(() => {
-        expect(provider.signatureHelp).toHaveBeenCalledTimes(2);
-      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(provider.signatureHelp).toHaveBeenCalledTimes(2);
       expect(receivedSignal?.aborted).toBe(false);
 
       view.contentDOM.dispatchEvent(
@@ -320,7 +320,7 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
         ],
         activeSignature: 0,
       });
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.advanceTimersByTimeAsync(50);
       expect(
         host.querySelector('[data-testid="cm-signature-help"]'),
       ).toBeNull();
@@ -330,7 +330,7 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
         changes: { from: 34, to: 34, insert: "2" },
         selection: { anchor: 35 },
       });
-      await new Promise((r) => setTimeout(r, 120));
+      await vi.advanceTimersByTimeAsync(200);
       expect(provider.signatureHelp).toHaveBeenCalledTimes(2);
       expect(
         host.querySelector('[data-testid="cm-signature-help"]'),
@@ -341,7 +341,7 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
         changes: { from: 33, to: 35, insert: "" },
         selection: { anchor: 33 },
       });
-      await new Promise((r) => setTimeout(r, 120));
+      await vi.advanceTimersByTimeAsync(200);
       expect(provider.signatureHelp).toHaveBeenCalledTimes(2);
       expect(
         host.querySelector('[data-testid="cm-signature-help"]'),
@@ -357,9 +357,8 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
           bubbles: true,
         }),
       );
-      await vi.waitFor(() => {
-        expect(provider.signatureHelp).toHaveBeenCalledTimes(3);
-      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(provider.signatureHelp).toHaveBeenCalledTimes(3);
       resolveInFlight!({
         signatures: [
           {
@@ -373,11 +372,10 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
         activeSignature: 0,
         activeParameter: 1,
       });
-      await vi.waitFor(() => {
-        expect(
-          host.querySelector('[data-testid="cm-signature-help"]'),
-        ).not.toBeNull();
-      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        host.querySelector('[data-testid="cm-signature-help"]'),
+      ).not.toBeNull();
 
       // Dismiss, then leave the call in its own transaction (typing ` 2)`) so `!isInsideOpenCall`
       // clears `dismissed`, then move cursor back inside the call without typing `(` or `,`.
@@ -395,9 +393,8 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
       view.dispatch({
         selection: { anchor: 35 }, // move back inside `round(amount, 2|)`
       });
-      await vi.waitFor(() => {
-        expect(provider.signatureHelp).toHaveBeenCalledTimes(4);
-      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(provider.signatureHelp).toHaveBeenCalledTimes(4);
       resolveInFlight!({
         signatures: [
           {
@@ -411,11 +408,10 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
         activeSignature: 0,
         activeParameter: 1,
       });
-      await vi.waitFor(() => {
-        expect(
-          host.querySelector('[data-testid="cm-signature-help"]'),
-        ).not.toBeNull();
-      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        host.querySelector('[data-testid="cm-signature-help"]'),
+      ).not.toBeNull();
 
       // Dismiss again, then insert `,` inside the call -> explicitly clears `dismissed` and reopens.
       view.contentDOM.dispatchEvent(
@@ -429,9 +425,8 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
         changes: { from: 35, to: 35, insert: "," },
         selection: { anchor: 36 },
       });
-      await vi.waitFor(() => {
-        expect(provider.signatureHelp).toHaveBeenCalledTimes(5);
-      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(provider.signatureHelp).toHaveBeenCalledTimes(5);
       resolveInFlight!({
         signatures: [
           {
@@ -445,14 +440,14 @@ describe("createDsIdeExtensions — signature help lifecycle", () => {
         activeSignature: 0,
         activeParameter: 1,
       });
-      await vi.waitFor(() => {
-        expect(
-          host.querySelector('[data-testid="cm-signature-help"]'),
-        ).not.toBeNull();
-      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        host.querySelector('[data-testid="cm-signature-help"]'),
+      ).not.toBeNull();
     } finally {
-      view.destroy();
+      view?.destroy();
       host.remove();
+      vi.useRealTimers();
     }
   });
 });
@@ -586,15 +581,16 @@ describe("createDsIdeExtensions — resilience, retrigger, snippets, sanitizatio
       expect(host.querySelector('[data-testid="cm-signature-help"]')).toBeNull();
 
       // 4. Hover survives 500 / timeout / abort rejections without rendering a tooltip.
-      triggerHoverAt(view, 5);
-      await vi.waitFor(
-        () => {
-          expect(provider.hover).toHaveBeenCalledTimes(1);
-        },
-        { timeout: 1_500 },
-      );
-      await new Promise((r) => setTimeout(r, 20));
-      expect(host.querySelector('[data-testid="cm-hover-tooltip"]')).toBeNull();
+      vi.useFakeTimers();
+      try {
+        triggerHoverAt(view, 5);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(provider.hover).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(50);
+        expect(host.querySelector('[data-testid="cm-hover-tooltip"]')).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
     } finally {
       view.destroy();
       host.remove();
@@ -890,12 +886,17 @@ describe("createDsIdeExtensions — resilience, retrigger, snippets, sanitizatio
       vi.mocked(provider.signatureHelp).mockClear();
 
       // Typing DataScript triggers in Markdown (inert) mode must not invoke any IDE provider.
-      view.dispatch({
-        changes: { from: 26, to: 26, insert: "a, " },
-        selection: { anchor: 29 },
-      });
-      startCompletion(view);
-      await new Promise((r) => setTimeout(r, 120));
+      vi.useFakeTimers();
+      try {
+        view.dispatch({
+          changes: { from: 26, to: 26, insert: "a, " },
+          selection: { anchor: 29 },
+        });
+        startCompletion(view);
+        await vi.advanceTimersByTimeAsync(200);
+      } finally {
+        vi.useRealTimers();
+      }
 
       expect(provider.complete).not.toHaveBeenCalled();
       expect(provider.signatureHelp).not.toHaveBeenCalled();

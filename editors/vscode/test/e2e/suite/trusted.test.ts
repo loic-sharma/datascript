@@ -9,11 +9,14 @@ import {
   activate,
   captureMessages,
   codeLenses,
+  focusTerminal,
   open,
-  sleep,
+  startRunAndWaitUntilDispatched,
   terminalNamed,
   updateServerSetting,
   waitForCodes,
+  waitForFileWatcherRegistered,
+  waitForTerminalClosed,
   write,
 } from './helpers';
 
@@ -40,11 +43,6 @@ describe('in a trusted workspace', () => {
     const mdDoc = await vscode.workspace.openTextDocument(mdUri);
     await vscode.window.showTextDocument(mdDoc);
     assert.equal(mdDoc.languageId, 'markdown');
-    await sleep(600);
-    assert.deepEqual(
-      vscode.languages.getDiagnostics(mdDoc.uri).filter((d) => d.source === 'datascript'),
-      [],
-    );
 
     // A `.dsnb` file opens as `datascript-notebook`, gets live diagnostics at exact `.dsnb` lines,
     // completion, hover, highlighting across cells, and Run CodeLenses inside `ds` fences.
@@ -69,7 +67,13 @@ describe('in a trusted workspace', () => {
     const editor = await vscode.window.showTextDocument(nbDoc);
     assert.equal(nbDoc.languageId, 'datascript-notebook');
 
+    // Waiting for `.dsnb` diagnostics also acts as an LSP round-trip barrier proving `readme.md`
+    // (opened earlier) received no DataScript diagnostics.
     const [diag] = await waitForCodes(nbDoc.uri, ['DS1001']);
+    assert.deepEqual(
+      vscode.languages.getDiagnostics(mdDoc.uri).filter((d) => d.source === 'datascript'),
+      [],
+    );
     assert.equal(diag.range.start.line, 9);
     assert.equal(diag.range.start.character, 19);
 
@@ -261,7 +265,8 @@ describe('in a trusted workspace', () => {
   });
 
   it('checks again when a data file changes on disk', async () => {
-    // The server registers a file watcher with the client (dynamic registration, D-052).
+    // The server registers a file watcher with the client asynchronously in `initialized` (D-052).
+    await waitForFileWatcherRegistered(api);
     const document = await open('watch.ds', "from 'regions.csv' | project region\n");
     await waitForCodes(document.uri, ['DS3001']);
     write('regions.csv', 'id,region\n1,eu\n');
@@ -515,8 +520,9 @@ describe('in a trusted workspace', () => {
 
         it('cancels a panel run via datascript.cancelRun', async () => {
           const document = await open('panel-cancel.ds', slow);
-          const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
-          await sleep(200);
+          const { run: running } = await startRunAndWaitUntilDispatched(api, document.uri, () =>
+            vscode.commands.executeCommand('datascript.runFile', document.uri.toString()),
+          );
           await vscode.commands.executeCommand('datascript.cancelRun');
           const record = (await running) as RunRecord;
           assert.equal(record.outcome, 'cancelled');
@@ -526,8 +532,9 @@ describe('in a trusted workspace', () => {
 
         it('cancels a panel run when the results panel is closed and reopens cleanly later', async () => {
           const document = await open('panel-close.ds', slow);
-          const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
-          await sleep(200);
+          const { run: running } = await startRunAndWaitUntilDispatched(api, document.uri, () =>
+            vscode.commands.executeCommand('datascript.runFile', document.uri.toString()),
+          );
           api.closePanel();
           const record = (await running) as RunRecord;
           assert.equal(record.outcome, 'cancelled');
@@ -546,8 +553,9 @@ describe('in a trusted workspace', () => {
 
         it('cancels the previous panel run of a document when it runs again', async () => {
           const document = await open('panel-again.ds', slow);
-          const first = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
-          await sleep(200);
+          const { run: first } = await startRunAndWaitUntilDispatched(api, document.uri, () =>
+            vscode.commands.executeCommand('datascript.runFile', document.uri.toString()),
+          );
           const second = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
           assert.equal(((await first) as RunRecord).outcome, 'cancelled');
           const secondRecord = (await second) as RunRecord;
@@ -779,9 +787,11 @@ describe('in a trusted workspace', () => {
 
         it('stops a run when the user presses Ctrl+C in the terminal', async () => {
           const document = await open('cancel.ds', slow);
-          const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          const { run: running } = await startRunAndWaitUntilDispatched(api, document.uri, () =>
+            vscode.commands.executeCommand('datascript.runFile', document.uri.toString()),
+          );
           const terminal = await terminalNamed('DataScript');
-          await sleep(200);
+          await terminal.processId;
           terminal.sendText('\x03', false);
           const record = (await running) as RunRecord;
           assert.equal(record.outcome, 'cancelled', record.terminalText);
@@ -790,9 +800,10 @@ describe('in a trusted workspace', () => {
 
         it('cancels a terminal run via datascript.cancelRun', async () => {
           const document = await open('cancel-cmd.ds', slow);
-          const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          const { run: running } = await startRunAndWaitUntilDispatched(api, document.uri, () =>
+            vscode.commands.executeCommand('datascript.runFile', document.uri.toString()),
+          );
           await terminalNamed('DataScript');
-          await sleep(200);
           await vscode.commands.executeCommand('datascript.cancelRun');
           const record = (await running) as RunRecord;
           assert.equal(record.outcome, 'cancelled', record.terminalText);
@@ -801,8 +812,9 @@ describe('in a trusted workspace', () => {
 
         it('cancels the previous run of a document when it runs again', async () => {
           const document = await open('again.ds', slow);
-          const first = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
-          await sleep(200);
+          const { run: first } = await startRunAndWaitUntilDispatched(api, document.uri, () =>
+            vscode.commands.executeCommand('datascript.runFile', document.uri.toString()),
+          );
           const second = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
           const firstRecord = (await first) as RunRecord;
           assert.equal(firstRecord.outcome, 'cancelled', firstRecord.terminalText);
@@ -811,14 +823,17 @@ describe('in a trusted workspace', () => {
 
         it('cancels a run when the user closes the DataScript terminal', async () => {
           const document = await open('close-terminal.ds', slow);
-          const running = vscode.commands.executeCommand('datascript.runFile', document.uri.toString());
+          const { run: running } = await startRunAndWaitUntilDispatched(api, document.uri, () =>
+            vscode.commands.executeCommand('datascript.runFile', document.uri.toString()),
+          );
           const terminal = await terminalNamed('DataScript');
-          await sleep(200);
-          terminal.show(false);
+          await focusTerminal(terminal);
+          const closed = waitForTerminalClosed(terminal);
           await vscode.commands.executeCommand('workbench.action.terminal.kill');
           const record = (await running) as RunRecord;
           assert.equal(record.outcome, 'cancelled', record.terminalText);
           assert.match(record.terminalText, /Cancelled after/);
+          await closed;
 
           // A later run opens a fresh DataScript terminal and succeeds.
           const followUp = await open('after-close.ds', "from 'orders.csv' | count\n");

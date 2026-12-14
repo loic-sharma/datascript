@@ -9,6 +9,7 @@ import {
   captureMessages,
   codeLenses,
   codes,
+  isFileWatcherRegistered,
   open,
   sleep,
   waitForCodes,
@@ -101,18 +102,19 @@ describe('in an untrusted workspace', () => {
     );
     await vscode.window.showTextDocument(mdDoc);
     assert.equal(mdDoc.languageId, 'markdown');
-    await sleep(600);
-    assert.deepEqual(
-      vscode.languages.getDiagnostics(mdDoc.uri).filter((d) => d.source === 'datascript'),
-      [],
-    );
 
     const nbDoc = await vscode.workspace.openTextDocument(
       write('untrusted.dsnb', "# Restricted\n\n```ds\nfrom 'orders.csv' | where amount = 1 | project amout\n```\n"),
     );
     await vscode.window.showTextDocument(nbDoc);
     assert.equal(nbDoc.languageId, 'datascript-notebook');
+    // Waiting for `.dsnb` diagnostics acts as an LSP round-trip barrier proving `notes.md`
+    // (opened earlier) received no DataScript diagnostics.
     const [diag] = await waitForCodes(nbDoc.uri, ['DS0110']);
+    assert.deepEqual(
+      vscode.languages.getDiagnostics(mdDoc.uri).filter((d) => d.source === 'datascript'),
+      [],
+    );
     assert.equal(diag.range.start.line, 3);
     assert.deepEqual(await codeLenses(nbDoc.uri), []);
     // No schema check follows later either.
@@ -131,6 +133,7 @@ describe('in an untrusted workspace', () => {
   it('ignores changed data files', async () => {
     const document = await open('watch.ds', "from 'regions.csv' | project region\n");
     await waitForCodes(document.uri, []);
+    assert.equal(isFileWatcherRegistered(api.client()!), false);
     write('regions.csv', 'id,area\n1,eu\n');
     await sleep(1_500);
     assert.deepEqual(codes(document.uri), []);
