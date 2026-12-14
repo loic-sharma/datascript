@@ -344,7 +344,7 @@ impl Binder<'_> {
             r.name,
             origin(r)
         ));
-        let convert = format!("to{lt}");
+        let convert = format!("to_{lt}");
         if self.catalog.lookup(&convert).is_ok() {
             let condition = &self.text[span.range()];
             let right = paren_pipeline(right_text, &format!("extend {0} = {convert}({0})", r.name));

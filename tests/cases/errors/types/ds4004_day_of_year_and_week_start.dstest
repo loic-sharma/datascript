@@ -1,0 +1,35 @@
+# DS4004: misspelled `day_of_year` suggests `day_of_year`; bad week start in `start_of_week`/`end_of_week` is rejected at check time.
+mode: check
+schema: 'orders.csv'(timestamp: datetime)
+---- query
+from 'orders.csv'
+| project
+    a = datetime_part('day_of_yar', timestamp),
+    b = start_of_week(timestamp, 'friday'),
+    c = end_of_week(timestamp, -1, 'sundya')
+---- expected
+error[DS4004]: `day_of_yar` is not a datetime part
+  --> query:3:23
+  |
+3 |     a = datetime_part('day_of_yar', timestamp),
+  |                       ^^^^^^^^^^^^ not one of the parts
+  |
+  = help: did you mean `'day_of_year'`?
+  = note: the parts are "year", "quarter", "month", "week_of_year", "week", "day", "day_of_year", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"
+
+error[DS4004]: `friday` is not a week start
+  --> query:4:34
+  |
+4 |     b = start_of_week(timestamp, 'friday'),
+  |                                  ^^^^^^^^ not a valid week start
+  |
+  = note: the week start must be "monday" or "sunday"
+
+error[DS4004]: `sundya` is not a week start
+  --> query:5:36
+  |
+5 |     c = end_of_week(timestamp, -1, 'sundya')
+  |                                    ^^^^^^^^ not a valid week start
+  |
+  = help: did you mean `'sunday'`?
+  = note: the week start must be "monday" or "sunday"

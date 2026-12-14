@@ -807,7 +807,7 @@ impl Binder<'_> {
         d = d.note(format!(
             "before this table, `{name}` is `{was}`{before_from}"
         ));
-        let convert = format!("to{was}");
+        let convert = format!("to_{was}");
         if self.catalog.lookup(&convert).is_ok() {
             let table = &self.text[span.range()];
             let inner = paren_pipeline(table, &format!("extend {name} = {convert}({name})"));
@@ -815,7 +815,7 @@ impl Binder<'_> {
                 "convert it to one type before the `union`: `union {inner}`"
             ));
         } else if was == Type::Dynamic {
-            let from_dyn = format!("to{is}");
+            let from_dyn = format!("to_{is}");
             if self.catalog.lookup(&from_dyn).is_ok() {
                 d = d.help(format!(
                     "convert `{name}` to `{is}` before the `union`: `| extend {name} = {from_dyn}({name})`"

@@ -1,0 +1,14 @@
+# Old KQL `dayofweek` gives DS1004 with a machine-applicable fix and notes the ISO 1..7 return (D-077, D-084).
+mode: check
+schema: 'orders.csv'(timestamp: datetime)
+---- query
+from 'orders.csv'
+| project d = dayofweek(timestamp)
+---- expected
+error[DS1004]: unknown function `dayofweek`
+  --> query:2:15
+  |
+2 | | project d = dayofweek(timestamp)
+  |               ^^^^^^^^^ no function named `dayofweek`
+  |
+  = help: `dayofweek` is KQL's name; DataScript calls it `day_of_week`, which returns a number from 1 (Monday) to 7 (Sunday)

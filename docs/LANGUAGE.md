@@ -4,11 +4,11 @@ Status: **draft**. This is the contract that parser, binder, and tests are writt
 Change it deliberately, in the same change as the code, and log notable decisions in
 [DECISIONS.md](DECISIONS.md).
 
-DataScript is *KQL-like, free to diverge*. It keeps KQL's feel, operator names, and function names.
-It departs from KQL where KQL is surprising or where a change gives clearer errors. Each divergence
-is marked **≠ KQL**. Where this document and the function catalog are silent, behaviour follows
-what an analyst coming from SQL or DuckDB would expect, and the difference from KQL is marked
-(D-083, amending D-014).
+DataScript is *KQL-like, free to diverge*. It keeps KQL's feel and pipe-based model, while using
+snake_case function names (D-077) and departing from KQL where KQL is surprising or where a change
+gives clearer errors. Each divergence is marked **≠ KQL**. Where this document and the function
+catalog are silent, behaviour follows what an analyst coming from SQL or DuckDB would expect, and
+the difference from KQL is marked (D-083, amending D-014).
 
 ## 1. Lexical structure
 
@@ -224,7 +224,7 @@ A pipeline without `from` (`orders | take 5`) is `DS0150`, with a fix that inser
 
 DuckDB-style path sources are the main way to read files. A constant string after `from` (a
 literal, or the name of a scalar `let` bound to one) is always a source, never a scalar (D-020).
-A string that is not constant there (`from strcat(dir, '/x.csv') | take 1`) is `DS3006`. As
+A string that is not constant there (`from concat(dir, '/x.csv') | take 1`) is `DS3006`. As
 everywhere in a table position, the parser accepts any expression after `from` and the binder
 rejects the ones that are not tables (D-029).
 
@@ -302,7 +302,7 @@ Implemented operators are marked ●, planned M2 operators ○.
 | ● `union` | `union t2, t3` | By column name, columns in order of first appearance. Missing columns become null. Type conflicts widen per §4.2 or give `DS2003` |
 | ● `render` | `render timechart [with (title = "...")]` | Must be last (`DS0120`), and only in a query statement (`DS5008`). Passes its input columns through. See §6 |
 | ● `getschema` | `getschema` | Returns the table `column_name: string, column_ordinal: long, data_type: string` (**≠ KQL**, D-072: KQL uses PascalCase here). Ordinals start at 0; a column with no DataScript type shows its Arrow type (D-042). Reads metadata only, never data |
-| ● `describe` | `describe` | ≠ KQL (D-062). Summarizes every input column in input-column order: `column_name: string, column_type: string` (as `getschema`'s `data_type`), `count: long, null_percentage: real, approx_unique: long, min: string, max: string, avg: real, std: real, q25: string, q50: string, q75: string`. `q25`–`q75` are continuous interpolated quartiles (exact up to 2,048 non-null values, t-digest above); numeric quartiles (including for integer columns) are interpolated reals formatted with `tostring`. Reads every row; use `getschema` for column names and types without reading data. Takes no arguments (`DS0290`). Columns with no DataScript type (`DS2008`) and `dynamic` columns (§5.2) report only `count` and `null_percentage` |
+| ● `describe` | `describe` | ≠ KQL (D-062). Summarizes every input column in input-column order: `column_name: string, column_type: string` (as `getschema`'s `data_type`), `count: long, null_percentage: real, approx_unique: long, min: string, max: string, avg: real, std: real, q25: string, q50: string, q75: string`. `q25`–`q75` are continuous interpolated quartiles (exact up to 2,048 non-null values, t-digest above); numeric quartiles (including for integer columns) are interpolated reals formatted with `to_string`. Reads every row; use `getschema` for column names and types without reading data. Takes no arguments (`DS0290`). Columns with no DataScript type (`DS2008`) and `dynamic` columns (§5.2) report only `count` and `null_percentage` |
 | ○ `mv-expand` | `mv-expand tags` | Needs `dynamic` |
 | ○ `parse` | `parse msg with "user=" user " id=" id:long` | |
 | ○ `make-series` | `make-series sum(x) on ts step 1h` | Open: gap filling may use `densify` instead (Q-011) |
@@ -460,15 +460,15 @@ zero follows IEEE 754 (`inf`, `nan`).
 - `null` takes the type its context needs (`iff(p, null, 1)` is `long`). Next to a number class
   it is `long`: in `wait * null` it scales the `timespan` by a `long`. Where there is no
   context (`extend x = null`), `DS2009` asks for a typed null: `long(null)`, `string(null)`, ….
-- No other implicit conversions. `"1" + 1` is a type error suggesting `toreal()` (`tolong()` for
-  `%`, which takes integers) or `tostring()`.
+- No other implicit conversions. `"1" + 1` is a type error suggesting `to_real()` (`to_long()` for
+  `%`, which takes integers) or `to_string()`.
 
 ## 5. Types
 
 | DataScript type | Canonical Arrow type | Notes |
 |---|---|---|
 | `bool` | Boolean | |
-| `int` | Int32 | Only from `toint()` and `int(null)`. Source columns and arithmetic use `long` (D-021) |
+| `int` | Int32 | Only from `to_int()` and `int(null)`. Source columns and arithmetic use `long` (D-021) |
 | `long` | Int64 | default integer |
 | `real` | Float64 | |
 | `decimal` | Decimal128(38, 18) | M2 |
@@ -502,7 +502,7 @@ Source columns are widened to a DataScript type at the scan (D-012):
 | Null (a column with no values, such as a CSV column that is empty in every row) | `string` (CSV/Parquet); none in M1, `dynamic` from M2 for JSON/NDJSON | Stored as `Utf8` + `arrow.json` for JSON/NDJSON; in a glob it takes the type the other files have (D-044, D-061) |
 | FixedSizeBinary(16) with extension type `arrow.uuid` | none in M1; `guid` from M2 (M2-10) | Without the extension type: none |
 | Utf8 with extension type `arrow.json` | none in M1; `dynamic` from M2 (M2-03) | Used by the JSON/NDJSON reader for nested objects/arrays, mixed-type columns, out-of-`i64` integers, `f64`-overflowing numbers, and all-`null` columns (D-061) |
-| Struct, List, LargeList, Map | none in M1; `dynamic` from M2 (M2-03) | Converted to `arrow.json` at the scan (D-074): nested leaves follow §5.1 (`UInt64` emits exact JSON integer digits without `DS4003`; `Decimal*` widens to `real`; `Timestamp`/`Date`/`Duration` format via `tostring`; non-finite leaf floats `NaN`/`inf`/`-inf` become JSON `null`; nested `arrow.json` embeds as JSON). Primitive `Map` keys (§5.1 non-nested scalar types other than `Null` and `arrow.json`, with non-finite float keys formatted via `tostring` as `"NaN"`/`"inf"`/`"-inf"`) stringify via `tostring`, duplicate keys resolve last-wins, and null keys are skipped. `FixedSizeList`, `ListView`, `LargeListView`, and nested columns containing `Binary`/unmappable Arrow types or non-primitive `Map` keys stay unsupported (`DS2008`) |
+| Struct, List, LargeList, Map | none in M1; `dynamic` from M2 (M2-03) | Converted to `arrow.json` at the scan (D-074): nested leaves follow §5.1 (`UInt64` emits exact JSON integer digits without `DS4003`; `Decimal*` widens to `real`; `Timestamp`/`Date`/`Duration` format via `to_string`; non-finite leaf floats `NaN`/`inf`/`-inf` become JSON `null`; nested `arrow.json` embeds as JSON). Primitive `Map` keys (§5.1 non-nested scalar types other than `Null` and `arrow.json`, with non-finite float keys formatted via `to_string` as `"NaN"`/`"inf"`/`"-inf"`) stringify via `to_string`, duplicate keys resolve last-wins, and null keys are skipped. `FixedSizeList`, `ListView`, `LargeListView`, and nested columns containing `Binary`/unmappable Arrow types or non-primitive `Map` keys stay unsupported (`DS2008`) |
 | Anything else (Binary, Time32/64, Interval, …) | none | |
 
 Columns with no DataScript type are readable but can only be projected (`project`, `project-away`,
@@ -517,8 +517,8 @@ nested nulls), stored as Arrow `Utf8` carrying compact JSON text with extension 
 
 - **Top-level `null` normalization.** Top-level JSON `null` always normalizes to DataScript/Arrow
   `null` (matching KQL and D-061's top-level JSON decoding): there is no distinct non-null "JSON
-  null" at the top level of a `dynamic` value (`isnull(dynamic(null))` and
-  `isnull(dynamic({"a": null}).a)` are both `true`). Inside objects and arrays, JSON `null` is
+  null" at the top level of a `dynamic` value (`is_null(dynamic(null))` and
+  `is_null(dynamic({"a": null}).a)` are both `true`). Inside objects and arrays, JSON `null` is
   preserved (`dynamic({"a": null})` is non-null and `!= dynamic({})`, and
   `dynamic([null]) == dynamic([null])` is `true`).
 - **Literals (`dynamic(...)`).** The body accepts **literals only** — no columns, `let`s, function
@@ -547,8 +547,8 @@ nested nulls), stored as Arrow `Utf8` carrying compact JSON text with extension 
     `null` base or index, or an accessed JSON `null` all evaluate to DataScript `null` (no runtime
     error).
   - Index expressions must be integer (`int`/`long`) or `string`; any other index type (including
-    `real`, `bool`, or `dynamic`) is a compile-time error (`DS223x`) suggesting `tolong()` or
-    `tostring()`. An untyped `d[null]` is `DS2009`. Accessing a non-`dynamic` base is `DS2012`.
+    `real`, `bool`, or `dynamic`) is a compile-time error (`DS223x`) suggesting `to_long()` or
+    `to_string()`. An untyped `d[null]` is `DS2009`. Accessing a non-`dynamic` base is `DS2012`.
 - **Canonical equality (`==`, `!=` on two `dynamic` values; ≠ KQL).** KQL rejects `==`/`!=`
   between two `dynamic` values; DataScript compares parsed values rather than raw text (D-061):
   - Strings compare by decoded Unicode scalar values (`"\u00e9" == "é"`).
@@ -572,17 +572,17 @@ nested nulls), stored as Arrow `Utf8` carrying compact JSON text with extension 
     mixed `d in (1, dynamic(2))` and `"a" in (d1, "b")` are `DS2003`), and SQL three-valued null
     semantics apply (`dynamic(2) in (1, null)` and `dynamic(2) !in (1, null)` are `null`).
   - `datetime` and `timespan` are not JSON-native: comparing them with `dynamic` is `DS2003`
-    suggesting `todatetime(...)` or `totimespan(...)`.
+    suggesting `to_datetime(...)` or `to_timespan(...)`.
   - Ordering (`<`, `<=`, `>`, `>=`, `between`, `!between`) rejects `dynamic` with `DS2003` and
-    conversion help (`tolong(...)`, `toreal(...)`, `tostring(...)`).
+    conversion help (`to_long(...)`, `to_real(...)`, `to_string(...)`).
   - String operators (`=~`, `!~`, `in~`, `!in~`, `contains`, `has`, `startswith`, `endswith`,
     `matches regex`, and their `_cs` and negated `!` forms such as `!has`, `!contains`) also
-    reject `dynamic` with `DS2003` suggesting `tostring(...)` (**≠ KQL**, which supports `has` on
+    reject `dynamic` with `DS2003` suggesting `to_string(...)` (**≠ KQL**, which supports `has` on
     `dynamic`).
 - **Where `dynamic` is allowed.**
   - **Rejected** (following KQL, with conversion help): `sort by`, `top`, `summarize by`,
     `distinct` (including `distinct *` when the input has a `dynamic` column), `join on` (all
-    `DS223x`), `min`, `max`, `dcount` (`DS2006`), and `render` chart axes and `series` (`DS5002`).
+    `DS223x`), `min`, `max`, `count_distinct` (`DS2006`), and `render` chart axes and `series` (`DS5002`).
   - **No implicit widening:** `dynamic` does not widen with any scalar type (§4.2). `iff`, `case`,
     and `coalesce` (`DS2006`, matching KQL) and `union` (`DS2003`, following DataScript's `union`
     rule §3.2) accept `dynamic` with `dynamic` (and `null`) and reject mixing `dynamic` with a
@@ -591,26 +591,26 @@ nested nulls), stored as Arrow `Utf8` carrying compact JSON text with extension 
     `count`, `take_any`, `getschema` (`data_type` is `"dynamic"`), `describe` (`column_type` is
     `"dynamic"`, `count` and `null_percentage` populated, other stats `null`), `render table`, and
     `render card`.
-- **Conversions and `isempty`.** Null input always returns `null`. For non-null `dynamic` values,
+- **Conversions and `is_empty`.** Null input always returns `null`. For non-null `dynamic` values,
   JSON scalars unwrap and follow §7's existing scalar conversion rules:
-  - `tostring`: JSON string → unwrapped text without quotes; JSON bool → `"true"`/`"false"`; JSON
+  - `to_string`: JSON string → unwrapped text without quotes; JSON bool → `"true"`/`"false"`; JSON
     number → string form per §7 (`2.0` → `"2"`, `-0.0` → `"0"`, raw JSON spelling preserved for
     out-of-range JSON numbers such as `18446744073709551615` and `1e400`); JSON array/object →
-    stored compact JSON text (`[1,2]`, `{"a":1}`) without re-sorting keys. `strcat` formats
+    stored compact JSON text (`[1,2]`, `{"a":1}`) without re-sorting keys. `concat` formats
     `dynamic` arguments the same way (skipping nulls).
-  - `tolong` / `toint`: truncate exact JSON decimals toward zero (so `9223372036854775807.0` →
+  - `to_long` / `to_int`: truncate exact JSON decimals toward zero (so `9223372036854775807.0` →
     `9223372036854775807`, `9007199254740993.5` → `9007199254740993`), parse integer-syntax JSON
     strings, map JSON bools to `1`/`0`. Out-of-range numbers (`u64` > `i64::MAX`, `1e400`, or
-    outside `i32` for `toint`), arrays, and objects → `null`.
-  - `toreal`: JSON numbers that fit in finite `f64` (rounding `u64` > `i64::MAX` to finite `f64`;
-    `f64`-overflowing numbers like `1e400` → `null`), JSON strings parsed per §7's `toreal`, JSON
+    outside `i32` for `to_int`), arrays, and objects → `null`.
+  - `to_real`: JSON numbers that fit in finite `f64` (rounding `u64` > `i64::MAX` to finite `f64`;
+    `f64`-overflowing numbers like `1e400` → `null`), JSON strings parsed per §7's `to_real`, JSON
     bools (`1.0`/`0.0`). Arrays and objects → `null`.
-  - `tobool`: JSON bool; JSON number by exact decimal zero vs. non-zero (`0`, `0.0`, `-0.0` →
+  - `to_bool`: JSON bool; JSON number by exact decimal zero vs. non-zero (`0`, `0.0`, `-0.0` →
     `false`; any non-zero JSON number including `1e400`, `1e-400`, and `18446744073709551615` →
     `true`); `"true"`/`"false"` JSON string (case-insensitive). Arrays and objects → `null`.
-  - `todatetime` / `totimespan`: JSON string parsed with §1 literal syntax; all other kinds →
+  - `to_datetime` / `to_timespan`: JSON string parsed with §1 literal syntax; all other kinds →
     `null`.
-  - `isempty` / `isnotempty`: `true` for `null` and JSON empty string `""`; `false` for `[]` and
+  - `is_empty` / `is_not_empty`: `true` for `null` and JSON empty string `""`; `false` for `[]` and
     `{}` (matching KQL).
 - **Output.** CLI tables print `dynamic` values as their stored compact JSON text; JSON/NDJSON
   outputs emit them directly as raw JSON values (preserving exact numbers such as `1e400` and key
@@ -682,7 +682,7 @@ Defaults look at columns in output order.
 Type classes: **numeric** is `int`, `long`, `real`, `decimal`. `timespan` is not numeric for
 charts in M1. Columns with no DataScript type (§5.1) fill no role. `dynamic` columns are accepted
 by `table` and `card`, and rejected for chart axes (`xcolumn`, `ycolumns`) and `series` (suggesting
-`tostring(...)`, §5.2).
+`to_string(...)`, §5.2).
 
 | Kind | x: accepts / default | y: accepts / default | series: default |
 |---|---|---|---|
@@ -738,44 +738,55 @@ expect, and differences from KQL are marked ≠ KQL (D-083, amending D-014). Exi
 describe KQL's behaviour until the tasks that change them land (D-084…D-092). All datetime
 functions work in UTC.
 
-A bad value for an argument the language restricts (a regular expression, a datetime part, a
-format, a percentage) is `DS4004`. When the argument is a constant (a literal, or a scalar `let`
-bound to one) `ds check` reports it; a computed one is reported when the query runs (D-049).
+A bad value for an argument the language restricts (a regular expression, a datetime part, a week
+start, a format, a percentage) is `DS4004`. When the argument is a constant (a literal, or a scalar
+`let` bound to one) `ds check` reports it; a computed one is reported when the query runs (D-049).
 
-- **Aggregates** (`sum` and `sumif` of integers return `long`, of reals `real`, of timespans
+Function names are snake_case (**≠ KQL**, D-077); old KQL spellings are `DS1004` errors with a
+machine-applicable fix to the DataScript name.
+
+- **Aggregates** (`sum` and `sum_if` of integers return `long`, of reals `real`, of timespans
   `timespan`; `avg` returns `real`, or `timespan` for timespans, truncated to whole µs; `stdev`
-  and `variance` return `real`): `count()`, `countif(p)`, `sum(x)`, `sumif(x, p)`, `avg(x)`, `min(x)`, `max(x)` (reject `dynamic`, §5.2),
-  `dcount(x)` (exact in M1, ≠ KQL which estimates; rejects `dynamic`, §5.2), `make_list(x)` (M2), `make_set(x)` (M2),
+  and `variance` return `real`): `count()`, `count_if(p)`, `sum(x)`, `sum_if(x, p)`, `avg(x)`, `min(x)`, `max(x)` (reject `dynamic`, §5.2),
+  `count_distinct(x)` (exact in M1, ≠ KQL which estimates; rejects `dynamic`, §5.2), `make_list(x)` (M2), `make_set(x)` (M2),
   `percentile(x, p)` (exact, nearest-rank: the value at rank ⌈p/100 · n⌉ of the sorted values, the
   smallest for `p = 0`; `p` outside 0–100 is `DS4004`; ≠ KQL which estimates), `stdev(x)`,
   `variance(x)` (sample: null for one value), `arg_max(x, *)`/`arg_min(x, *)` (M2), `take_any(x)`.
   Aggregates ignore nulls; `sum` of no non-null values is null, `count()` counts rows. `sum` of
   integers overflows with `DS4003`, like integer arithmetic.
 - **Conditional**: `iff(p, a, b)`, `case(p1, v1, p2, v2, ..., else)`, `coalesce(a, b, ...)`,
-  `isnull(x)`, `isnotnull(x)`, `isempty(x)`, `isnotempty(x)` (on `dynamic`, empty means `null` or
+  `is_null(x)`, `is_not_null(x)`, `is_empty(x)`, `is_not_empty(x)` (on `dynamic`, empty means `null` or
   JSON `""`, §5.2).
-- **Conversion**: `tostring`, `toint`, `tolong`, `toreal`, `tobool`, `todatetime`, `totimespan`.
-  A value that does not convert becomes null (as in KQL). `tolong`/`toint` read strings in integer
-  syntax and truncate reals toward zero; `toint` is null outside 32 bits. Converting a `datetime` or
-  `timespan` to a number is null (≠ KQL, which gives 100 ns ticks). `todatetime` and `totimespan`
-  read the `datetime(...)`/`timespan(...)` literal bodies of §1. `tostring` prints values as result
-  tables do, except that reals have no forced `.0` (`tostring(2.0)` is `"2"`); `tostring(null)` is
-  null. For `dynamic` values, JSON scalars unwrap and apply these same rules, while `tostring`
+- **Conversion**: `to_string`, `to_int`, `to_long`, `to_real`, `to_bool`, `to_datetime`, `to_timespan`.
+  A value that does not convert becomes null (as in KQL). `to_long`/`to_int` read strings in integer
+  syntax and truncate reals toward zero; `to_int` is null outside 32 bits. Converting a `datetime` or
+  `timespan` to a number is null (≠ KQL, which gives 100 ns ticks). `to_datetime` and `to_timespan`
+  read the `datetime(...)`/`timespan(...)` literal bodies of §1. `to_string` prints values as result
+  tables do, except that reals have no forced `.0` (`to_string(2.0)` is `"2"`); `to_string(null)` is
+  null. For `dynamic` values, JSON scalars unwrap and apply these same rules, while `to_string`
   unquotes JSON strings and prints arrays/objects as compact JSON (§5.2).
-- **String**: `strlen` (in Unicode scalar values), `tolower`, `toupper`, `trim(regex, s)` (as in KQL, D-031),
+- **String**: `length` (in Unicode scalar values), `to_lower`, `to_upper`, `trim(s [, regex])`
+  (removes leading and trailing whitespace, or matches of `regex` when given; **≠ KQL**, where
+  `regex` comes first, D-077; calling `trim` with a constant first argument and non-constant second
+  argument warns with `DS2104`),
   `substring(s, start [, len])` (0-based in characters; a negative `start` counts from the end),
-  `strcat(...)` (a null argument adds nothing; formats `dynamic` via `tostring`, §5.2), `replace_string(s, find, repl)` (an empty `find`
-  changes nothing), `split(s, sep)` (M2, returns dynamic), `indexof` (0-based in characters, -1 if
+  `concat(...)` (a null argument adds nothing; formats `dynamic` via `to_string`, §5.2), `replace_string(s, find, repl)` (an empty `find`
+  changes nothing), `split(s, sep)` (M2, returns dynamic), `index_of` (0-based in characters, -1 if
   absent; a `length` below -1 or an `occurrence` below 1 gives null), `extract(regex, group, s)`
   (null when there is no match or no such group).
 - **Datetime**: `now()`, `ago(ts)`, `bin(x, size)` (also numbers; rounds toward negative
   infinity, bins datetimes from the Unix epoch; a `size` that is not positive gives null),
-  `startofday`, `startofweek` (Sunday), `startofmonth`, `startofyear`, `endof*` (the last µs of the
-  period), `datetime_part(part, dt)` (part names are case-insensitive; `week_of_year` is the ISO
-  8601 week), `dayofweek` (timespan since Sunday, as in KQL), `format_datetime(dt, fmt)` (KQL
+  `start_of_day`, `start_of_week(dt [, offset] [, week_start])` (Monday by default, matching ISO
+  8601, **≠ KQL** which uses Sunday; optional `"monday"`/`"sunday"` week start, case-insensitive,
+  D-084), `start_of_month`, `start_of_year`, `end_of_*` (the last µs of the
+  period; `end_of_week` takes the same optional `offset` and `week_start`), `datetime_part(part, dt)`
+  (part names are case-insensitive; `week_of_year` is the ISO 8601 week; `"day_of_year"` is the
+  documented name, and `"dayofyear"` is also accepted), `day_of_week(dt)` (ISO 8601 `long` from 1
+  for Monday to 7 for Sunday, **≠ KQL** which returns a `timespan` since Sunday, D-084),
+  `format_datetime(dt, fmt)` (KQL
   format specifiers: `yyyy`, `yy`, `MM`, `M`, `dd`, `d`, `HH`, `H`, `hh`, `h`, `mm`, `m`, `ss`,
   `s`, `f`…`fffffff`, `F`…`FFFFFFF`, `tt`; other non-letters are copied), `datetime_diff` (weeks
-  start on Sunday). An unknown part name or format specifier is `DS4004`.
+  start on Monday, **≠ KQL**, D-084). An unknown part name, week start, or format specifier is `DS4004`.
 - **Math**: `abs`, `round(x [, digits])` (half away from zero; negative `digits` round integers to
   tens, hundreds, …), `floor`, `ceiling`, `sqrt`, `pow`, `log` (natural), `log10`, `exp`. `abs`,
   `round`, `floor`, `ceiling` and `bin` of an integer return `long`, like integer arithmetic
@@ -842,8 +853,8 @@ it, so pasted KQL is easy to fix):
 
 - `lookup`: use `join kind = leftouter`, which already keeps one key column (D-019, D-093).
 - `as`: use `let` (D-093).
-- `countif`, `sumif` and the other `_if` aggregates: to be replaced by a filter after any
-  aggregate, `count() where amount > 100` (D-088; until M2-06 lands, `countif` and `sumif` work as
+- `count_if`, `sum_if` and the other `_if` aggregates: to be replaced by a filter after any
+  aggregate, `count() where amount > 100` (D-088; until M2-06 lands, `count_if` and `sum_if` work as
   §7 describes).
 - `serialize` and the row functions `prev`, `next`, `row_cumsum`, `row_rank_dense`,
   `row_rank_min` and `row_window_session`: use window functions, `lag(x) over (by … sort by …)`

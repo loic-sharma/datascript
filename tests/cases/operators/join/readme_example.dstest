@@ -12,7 +12,7 @@ from 'orders.csv'
 
 from 'orders.csv'
 | join kind = inner top_customers on customer_id
-| summarize revenue = sum(amount) by customer_id, month = startofmonth(timestamp)
+| summarize revenue = sum(amount) by customer_id, month = start_of_month(timestamp)
 ---- expected
 query 1 columns:
   order_id: string

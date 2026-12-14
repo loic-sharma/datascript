@@ -477,21 +477,21 @@ mod tests {
 
     #[test]
     fn clients_without_snippets_get_plain_names() {
-        let text = "from t | where str";
+        let text = "from t | where len";
         let doc = PreparedDoc::whole("q.ds".into(), text.into(), false);
         let (src, file) = doc.program_source();
         let analysis = check(src, file, &NoSchemas, &Capabilities::full());
         let completions = ide::complete(src, &analysis, text.len());
         let items = completion_items(&doc, completions, false, None);
-        let strlen = items.iter().find(|i| i.label == "strlen").unwrap();
+        let length = items.iter().find(|i| i.label == "length").unwrap();
         assert_eq!(
-            strlen.insert_text_format,
+            length.insert_text_format,
             Some(InsertTextFormat::PLAIN_TEXT)
         );
-        let Some(CompletionTextEdit::Edit(edit)) = &strlen.text_edit else {
+        let Some(CompletionTextEdit::Edit(edit)) = &length.text_edit else {
             panic!("a text edit");
         };
-        assert_eq!(edit.new_text, "strlen");
+        assert_eq!(edit.new_text, "length");
     }
 
     #[test]

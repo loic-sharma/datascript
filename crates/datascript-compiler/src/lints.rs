@@ -2,11 +2,12 @@
 //!
 //! Lints run on the bound [`Hir`] after the binder, so they see resolved names and types. Every
 //! lint is a row of [`LINTS`], which holds its code and default severity; a new lint adds a row
-//! and a check function. The walk visits every pipeline once: queries, tabular `let`s where they
-//! are defined, subqueries, and the right side of `join` and `union`. A node with an error is
-//! [`Op::Error`] or [`ExprKind::Error`], which no lint matches, so a lint never adds to an error.
+//! and a stage or expression check function. The walk visits every pipeline and scalar `let` once:
+//! queries, tabular and scalar `let`s where they are defined, subqueries, and the right side of
+//! `join` and `union`. A node with an error is [`Op::Error`] or [`ExprKind::Error`], which no lint
+//! matches, so a lint never adds to an error.
 
-use datascript_diagnostics::codes::{DS2102, DS2103};
+use datascript_diagnostics::codes::{DS2102, DS2103, DS2104};
 use datascript_diagnostics::{
     Applicability, Code, Diagnostic, FileId, Severity, Span, Suggestion, TextEdit,
 };
@@ -21,7 +22,8 @@ pub struct Lint {
     pub code: Code,
     /// The severity it is reported with unless configured otherwise.
     pub default_severity: Severity,
-    check: fn(&LintCx<'_>, &Stage, &mut Vec<Diagnostic>),
+    check_stage: Option<fn(&LintCx<'_>, &Stage, &mut Vec<Diagnostic>)>,
+    check_expr: Option<fn(&LintCx<'_>, &Expr, &mut Vec<Diagnostic>)>,
 }
 
 /// Every lint, in code order.
@@ -29,16 +31,24 @@ pub const LINTS: &[Lint] = &[
     Lint {
         code: DS2102,
         default_severity: Severity::Warning,
-        check: constant_predicate,
+        check_stage: Some(constant_predicate),
+        check_expr: None,
     },
     Lint {
         code: DS2103,
         default_severity: Severity::Warning,
-        check: sort_without_direction,
+        check_stage: Some(sort_without_direction),
+        check_expr: None,
+    },
+    Lint {
+        code: DS2104,
+        default_severity: Severity::Warning,
+        check_stage: None,
+        check_expr: Some(trim_argument_order),
     },
 ];
 
-/// What a lint's check function gets besides the stage.
+/// What a lint's check function gets besides the stage or expression.
 struct LintCx<'a> {
     lint: &'a Lint,
     file: FileId,
@@ -64,11 +74,15 @@ pub(crate) fn run(hir: &Hir, file: FileId, text: &str) -> Vec<Diagnostic> {
         for statement in &hir.statements {
             match statement {
                 Statement::Query(query) => visit_pipeline(&cx, &query.pipeline, &mut out),
-                Statement::Let(binding) => {
-                    if let LetValue::Table(pipeline) = &binding.value {
-                        visit_pipeline(&cx, pipeline, &mut out);
+                Statement::Let(binding) => match &binding.value {
+                    LetValue::Table(pipeline) => visit_pipeline(&cx, pipeline, &mut out),
+                    LetValue::Scalar(expr) => {
+                        if cx.lint.check_expr.is_some() {
+                            visit_expr(&cx, expr, &mut out);
+                        }
                     }
-                }
+                    LetValue::Error => {}
+                },
             }
         }
     }
@@ -78,7 +92,12 @@ pub(crate) fn run(hir: &Hir, file: FileId, text: &str) -> Vec<Diagnostic> {
 fn visit_pipeline(cx: &LintCx<'_>, pipeline: &Pipeline, out: &mut Vec<Diagnostic>) {
     visit_source(cx, &pipeline.source, out);
     for stage in &pipeline.stages {
-        (cx.lint.check)(cx, stage, out);
+        if let Some(check) = cx.lint.check_stage {
+            check(cx, stage, out);
+        }
+        if cx.lint.check_expr.is_some() {
+            visit_stage_exprs(cx, stage, out);
+        }
         match &stage.op {
             Op::Join(join) => visit_source(cx, &join.right, out),
             Op::Union(sources) => {
@@ -87,6 +106,49 @@ fn visit_pipeline(cx: &LintCx<'_>, pipeline: &Pipeline, out: &mut Vec<Diagnostic
                 }
             }
             _ => {}
+        }
+    }
+}
+
+fn visit_stage_exprs(cx: &LintCx<'_>, stage: &Stage, out: &mut Vec<Diagnostic>) {
+    match &stage.op {
+        Op::Where(expr) => visit_expr(cx, expr, out),
+        Op::Project(items) | Op::Extend(items) => {
+            for item in items {
+                visit_expr(cx, &item.expr, out);
+            }
+        }
+        Op::Summarize { keys, aggregates } => {
+            for item in keys.iter().chain(aggregates) {
+                visit_expr(cx, &item.expr, out);
+            }
+        }
+        Op::Sort(keys) => {
+            for key in keys {
+                visit_expr(cx, &key.expr, out);
+            }
+        }
+        Op::Top { key, .. } => visit_expr(cx, &key.expr, out),
+        Op::Take(_)
+        | Op::Count
+        | Op::Distinct(_)
+        | Op::Join(_)
+        | Op::Union(_)
+        | Op::GetSchema
+        | Op::Describe
+        | Op::Render(_)
+        | Op::Error => {}
+    }
+}
+
+fn visit_expr(cx: &LintCx<'_>, expr: &Expr, out: &mut Vec<Diagnostic>) {
+    if let Some(check) = cx.lint.check_expr {
+        check(cx, expr, out);
+    }
+    // A scalar `let` is linted once, where it is defined.
+    if !matches!(expr.kind, ExprKind::Let { .. }) {
+        for child in expr.children() {
+            visit_expr(cx, child, out);
         }
     }
 }
@@ -265,6 +327,74 @@ fn sort_without_direction(cx: &LintCx<'_>, stage: &Stage, out: &mut Vec<Diagnost
     ));
 }
 
+// --- DS2104: `trim(regex, source)` in KQL order ---
+
+fn is_const_string(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Literal(Value::String(_)) => true,
+        ExprKind::Let { value, .. } => is_const_string(value),
+        _ => false,
+    }
+}
+
+fn is_constant(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Literal(_) => true,
+        ExprKind::Cast(inner) => is_constant(inner),
+        ExprKind::Let { value, .. } => is_constant(value),
+        _ => false,
+    }
+}
+
+fn trim_argument_order(cx: &LintCx<'_>, expr: &Expr, out: &mut Vec<Diagnostic>) {
+    let ExprKind::Call {
+        function: "trim",
+        args,
+    } = &expr.kind
+    else {
+        return;
+    };
+    let [first, second] = args.as_slice() else {
+        return;
+    };
+    if matches!(first.kind, ExprKind::Error)
+        || matches!(second.kind, ExprKind::Error)
+        || !is_const_string(first)
+        || is_constant(second)
+    {
+        return;
+    }
+    let first_text = cx.text(first.span);
+    let second_text = cx.text(second.span);
+    let help = if first_text.contains('\n')
+        || second_text.contains('\n')
+        || first_text.len() + second_text.len() > 60
+    {
+        "`trim` takes the text first; swap the arguments if the second one is the text to trim"
+            .to_string()
+    } else {
+        format!("`trim` takes the text first: swap them to `trim({second_text}, {first_text})`")
+    };
+    out.push(
+        cx.diagnostic("`trim` takes the text first")
+            .primary(
+                first.span,
+                "this is a constant; in DataScript, `trim` takes `trim(source, regex)`, unlike KQL",
+            )
+            .secondary(second.span, "this is not a constant")
+            .help_with(
+                help,
+                Suggestion::new(
+                    vec![
+                        TextEdit::new(first.span, second_text),
+                        TextEdit::new(second.span, first_text),
+                    ],
+                    Applicability::MaybeIncorrect,
+                ),
+            ),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use datascript_diagnostics::codes::{CodeStatus, lookup};
@@ -360,5 +490,71 @@ mod tests {
             d.help[0].message,
             "write the direction: add `asc` after the key, or `desc` for largest first"
         );
+    }
+
+    #[test]
+    fn ds2104_scalar_let_once_and_edge_cases() {
+        use std::sync::Arc;
+
+        use arrow_schema::{DataType, Field, Schema};
+        use datascript_diagnostics::SourceFile;
+
+        use crate::{Capabilities, SchemaLookup, SchemaProvider, SourceRef, check};
+
+        struct T;
+        impl SchemaProvider for T {
+            fn schema_of(&self, _: &SourceRef) -> SchemaLookup {
+                SchemaLookup::Ready(Arc::new(Schema::new(vec![Field::new(
+                    "name",
+                    DataType::Utf8,
+                    true,
+                )])))
+            }
+        }
+
+        let count_ds2104 = |q: &str| {
+            check(
+                &SourceFile::new("q", q),
+                FileId(0),
+                &T,
+                &Capabilities::full(),
+            )
+            .diagnostics
+            .into_iter()
+            .filter(|d| d.code == DS2104)
+            .collect::<Vec<_>>()
+        };
+
+        // Scalar `let` referenced twice only warns once (where it is defined), with MaybeIncorrect.
+        let ds = count_ds2104(
+            "let t = trim(@\"\\s+\", to_string(now())); from t | project a = t, b = t",
+        );
+        assert_eq!(ds.len(), 1);
+        assert_eq!(
+            ds[0].help[0]
+                .suggestion
+                .as_ref()
+                .expect("swap suggestion")
+                .applicability,
+            Applicability::MaybeIncorrect
+        );
+
+        // A `let` bound to a constant pattern used as arg 0 still warns.
+        let ds = count_ds2104("let pat = @\"\\s+\"; from t | extend x = trim(pat, name)");
+        assert_eq!(ds.len(), 1);
+
+        // Non-warning cases: 1-arg trim, source first, both constant, null args.
+        for ok in [
+            "from t | extend x = trim(name)",
+            "from t | extend x = trim(name, @\"\\s+\")",
+            "from t | extend x = trim(\"  x  \", @\"\\s+\")",
+            "from t | extend x = trim(null, name)",
+            "from t | extend x = trim(@\"\\s+\", null)",
+            "from t | extend x = trim(string(null), name)",
+            "from t | extend x = trim(@\"\\s+\", string(null))",
+        ] {
+            let ds = count_ds2104(ok);
+            assert!(ds.is_empty(), "unexpected DS2104 for `{ok}`: {ds:?}");
+        }
     }
 }

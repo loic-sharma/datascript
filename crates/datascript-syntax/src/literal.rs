@@ -150,7 +150,7 @@ fn bad_timespan_body(body: &str, range: Range<usize>, span: Span) -> Diagnostic 
         d.primary(at, "not a timespan")
     };
     d.help("write a timespan like `timespan(1.02:03:04)` (days.hours:minutes:seconds) or `90m`")
-        .help("to convert a value to a timespan, use `totimespan(...)`")
+        .help("to convert a value to a timespan, use `to_timespan(...)`")
 }
 
 /// Splits `datetime(` / `timespan(` bodies: everything up to the closing `)`, trimmed.
@@ -422,7 +422,7 @@ pub fn datetime(text: &str, span: Span) -> LiteralResult<Option<i64>> {
         };
         return Err(vec![
             d.help("write an ISO 8601 date: `datetime(2024-01-31)` or `datetime(2024-01-31T12:00:00Z)`")
-                .help("to convert a value to a datetime, use `todatetime(...)`"),
+                .help("to convert a value to a datetime, use `to_datetime(...)`"),
         ]);
     }
     DateTimeParser {
@@ -1000,7 +1000,7 @@ mod tests {
         let d = ts_err("timespan(1.25:00:00)");
         assert_eq!(d.primary.unwrap().message, "hours must be 0 to 23");
         let d = ts_err("timespan(x)");
-        assert!(d.help[1].message.contains("totimespan"));
+        assert!(d.help[1].message.contains("to_timespan"));
         let d = ts_err("timespan(1:00");
         assert_eq!(d.message, "`timespan(` is never closed");
     }
@@ -1043,7 +1043,7 @@ mod tests {
         let text = "datetime(2024-01-31x)";
         assert_eq!(&text[primary(&dt_err(text))], "x");
         let d = dt_err("datetime(now())");
-        assert!(d.help[1].message.contains("todatetime"));
+        assert!(d.help[1].message.contains("to_datetime"));
         let d = dt_err("datetime(2024-01");
         assert_eq!(d.message, "`datetime(` is never closed");
     }

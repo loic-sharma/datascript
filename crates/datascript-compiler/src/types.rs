@@ -16,7 +16,7 @@ use std::fmt;
 pub enum Type {
     /// `bool`
     Bool,
-    /// `int`: 32-bit integer. Only from `toint()` and `int(null)` (D-021).
+    /// `int`: 32-bit integer. Only from `to_int()` and `int(null)` (D-021).
     Int,
     /// `long`: 64-bit integer, the default integer type.
     Long,
@@ -158,7 +158,7 @@ pub enum TypeClass {
     Comparable,
     /// JSON-native scalar types: `bool`, `int`, `long`, `real`, `string` (D-075).
     JsonNative,
-    /// Any scalar type other than `dynamic` (for `dcount`, D-075).
+    /// Any scalar type other than `dynamic` (for `count_distinct`, D-075).
     Scalar,
     /// Any type a user can name.
     Any,

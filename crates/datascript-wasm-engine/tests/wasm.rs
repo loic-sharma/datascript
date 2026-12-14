@@ -644,9 +644,9 @@ async fn core_semantics_parity_on_wasm32() {
             "from 'json/dynamic_cases.ndjson' \
              | sort by id asc \
              | project id, doc, \
-                 name = tostring(doc.user.name), \
-                 role0 = tostring(doc.user.roles[0]), \
-                 order_id = tolong(doc['order id'])",
+                 name = to_string(doc.user.name), \
+                 role0 = to_string(doc.user.roles[0]), \
+                 order_id = to_long(doc['order id'])",
             0.0,
             None,
         )
@@ -825,9 +825,9 @@ async fn core_semantics_parity_on_wasm32() {
             "from 'data/customers.csv' \
              | where name startswith 'Ana' and name matches regex @'^Ana\\s+S' \
              | project \
-                 lo = tolower(name), \
-                 up = toupper(country), \
-                 len = strlen(name), \
+                 lo = to_lower(name), \
+                 up = to_upper(country), \
+                 len = length(name), \
                  sub = substring(name, 0, 3), \
                  rep = replace_string(name, 'Silva', 'Souza'), \
                  ext = extract(@'(\\w+)$', 1, name), \

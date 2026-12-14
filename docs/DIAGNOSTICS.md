@@ -36,7 +36,7 @@ error[DS2003]: cannot add `string` and `long`
   │                  │
   │                  this is `string` (column `price` was read from products.csv)
   │
-  = help: if `price` holds numbers, convert it first: `toreal(price) + 1`
+  = help: if `price` holds numbers, convert it first: `to_real(price) + 1`
 ```
 
 (From M2-09 on, a second help also suggests declaring the type:
@@ -76,7 +76,7 @@ error[DS2003]: cannot add `string` and `long`
 The M1-13 review read every golden diagnostic against the rules above. What came up more than
 once, and is now the house style:
 
-- **Only suggest a fix that works.** A conversion help must produce a value: `toreal(timestamp)`
+- **Only suggest a fix that works.** A conversion help must produce a value: `to_real(timestamp)`
   is null (LANGUAGE.md §7), so it is never offered. When the real problem is likely something
   else, say that instead: swapped arguments (`datetime_part(ts, 'year')`), a number used as a
   condition (`x != 0`), a bare number where a `timespan` is needed (`1d`).
@@ -240,7 +240,7 @@ design decision and implemented by the task named in the allocation table.
 | DS1001 | error | unknown column |
 | DS1002 | error | unknown name (let/table) |
 | DS1003 | error | name already defined |
-| DS1004 | error | unknown function |
+| DS1004 | error | unknown function (including old KQL names, with a fix to the DataScript name, D-077) |
 | DS1005 | error | duplicate output column name |
 | DS1006 | error | a table name used where a value is expected (`let alias = orders;`) |
 | DS1007 | info | `join` renamed colliding non-key columns (says how to rename explicitly; `on key` columns are merged, D-019) |
@@ -269,6 +269,7 @@ design decision and implemented by the task named in the allocation table.
 | DS2101 | — | *retired, never implemented* (was: `take`/`limit` before `sort`, D-050) |
 | DS2102 | warning | `where` condition that is always true or always false after folding literals (D-051) |
 | DS2103 | warning | `sort` key without `asc`/`desc` (default is asc, ≠ KQL); machine-applicable fix inserts `asc` (D-005) |
+| DS2104 | warning | `trim` called with a constant first argument and non-constant second argument (source comes first, ≠ KQL); `MaybeIncorrect` fix swaps them (D-077) |
 | DS2230 | error | `dynamic` index is not an integer or `string` |
 | DS2231 | error | `dynamic` value used in `sort by`, `top`, `summarize by`, `distinct`, or `join on` |
 | DS3001 | error | file not found (with did-you-mean over nearby files) |
@@ -283,7 +284,7 @@ design decision and implemented by the task named in the allocation table.
 | DS4001 | error | function, `join` kind or file format not supported by this engine (reported by `check`, from the engine's capabilities) |
 | DS4002 | error | engine runtime error |
 | DS4003 | error | arithmetic error: integer division by zero, overflow, or out-of-range value (D-014) |
-| DS4004 | error | invalid argument value: a regular expression that does not compile, an unknown datetime part or format, a percentile outside 0–100 (reported by `check` when the argument is a constant, D-049) |
+| DS4004 | error | invalid argument value: a regular expression that does not compile, an unknown datetime part, week start, or format, a percentile outside 0–100 (reported by `check` when the argument is a constant, D-049) |
 | DS4060 | info | query result truncated at the UI row limit (D-066) |
 | DS5001 | info | chart not drawn in this runtime (once per program run, not for `render table`) |
 | DS5002 | error | chart role cannot be filled: no column of the type the kind needs, or an explicit column of the wrong type (names the role and lists the result's columns) |

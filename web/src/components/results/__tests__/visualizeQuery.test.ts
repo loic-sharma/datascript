@@ -163,7 +163,7 @@ describe("rewriteQueryWithRender", () => {
   it("appends `| render <kind>` on a new line matching indentation for multi-line queries", () => {
     const src = [
       "from orders",
-      "  | summarize revenue = sum(amount) by month = startofmonth(timestamp)",
+      "  | summarize revenue = sum(amount) by month = start_of_month(timestamp)",
       "  | sort by month asc",
     ].join("\n");
     const res = rewriteQueryWithRender(src, "timechart");

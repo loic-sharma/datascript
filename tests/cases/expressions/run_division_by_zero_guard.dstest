@@ -9,8 +9,8 @@ from '../../data/all_types.parquet'
     div_ne = iff(whole != 0, 35 / whole, null),
     rem = iff(whole == 0, null, 35 % whole),
     ts_long = iff(whole == 0, null, 1m / whole),
-    ts_real = iff(toreal(whole) == 0, null, 1m / toreal(whole)),
-    ts_neg_zero = iff(-toreal(whole) == 0, null, 1m / -toreal(whole))
+    ts_real = iff(to_real(whole) == 0, null, 1m / to_real(whole)),
+    ts_neg_zero = iff(-to_real(whole) == 0, null, 1m / -to_real(whole))
 | sort by whole asc nulls last;
 
 from '../../data/all_types.parquet'
@@ -20,8 +20,8 @@ from '../../data/all_types.parquet'
     div_ne = iff(whole != 0, 35 / whole, null),
     rem = iff(whole == 0, null, 35 % whole),
     ts_long = iff(whole == 0, null, 1m / whole),
-    ts_real = iff(toreal(whole) == 0, null, 1m / toreal(whole)),
-    ts_neg_zero = iff(-toreal(whole) == 0, null, 1m / -toreal(whole))
+    ts_real = iff(to_real(whole) == 0, null, 1m / to_real(whole)),
+    ts_neg_zero = iff(-to_real(whole) == 0, null, 1m / -to_real(whole))
 | sort by whole asc;
 
 from '../../data/all_types.parquet'

@@ -15,7 +15,7 @@ error[DS2003]: cannot add `string` and `long`
   |                           |
   |                           this is `string` (column `order_id` was read from orders.csv)
   |
-  = help: if `order_id` holds numbers, convert it first: `toreal(order_id) + 1`
+  = help: if `order_id` holds numbers, convert it first: `to_real(order_id) + 1`
 
 error[DS2003]: cannot multiply `long` by `string`
   --> query:3:33
@@ -25,7 +25,7 @@ error[DS2003]: cannot multiply `long` by `string`
   |                           |
   |                           this is `long` (column `qty` was read from orders.csv)
   |
-  = help: if `label` holds numbers, convert it first: `qty * toreal(label)`
+  = help: if `label` holds numbers, convert it first: `qty * to_real(label)`
 
 error[DS2003]: `and` needs two `bool` values, found `long` and `bool`
   --> query:4:27

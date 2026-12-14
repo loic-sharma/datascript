@@ -135,7 +135,7 @@ pub const DS1001: Code = Code::new(1001);
 pub const DS1002: Code = Code::new(1002);
 /// name already defined
 pub const DS1003: Code = Code::new(1003);
-/// unknown function
+/// unknown function (including old KQL names, with a fix to the DataScript name, D-077)
 pub const DS1004: Code = Code::new(1004);
 /// duplicate output column name
 pub const DS1005: Code = Code::new(1005);
@@ -189,6 +189,8 @@ pub const DS2050: Code = Code::new(2050);
 pub const DS2102: Code = Code::new(2102);
 /// `sort` key without `asc`/`desc` (default is asc, ≠ KQL); machine-applicable fix inserts `asc` (D-005)
 pub const DS2103: Code = Code::new(2103);
+/// `trim` called with a constant first argument and non-constant second argument (source comes first, ≠ KQL); `MaybeIncorrect` fix swaps them (D-077)
+pub const DS2104: Code = Code::new(2104);
 /// `dynamic` index is not an integer or `string`
 pub const DS2230: Code = Code::new(2230);
 /// `dynamic` value used in `sort by`, `top`, `summarize by`, `distinct`, or `join on`
@@ -217,7 +219,7 @@ pub const DS4001: Code = Code::new(4001);
 pub const DS4002: Code = Code::new(4002);
 /// arithmetic error: integer division by zero, overflow, or out-of-range value (D-014)
 pub const DS4003: Code = Code::new(4003);
-/// invalid argument value: a regular expression that does not compile, an unknown datetime part or format, a percentile outside 0–100 (reported by `check` when the argument is a constant, D-049)
+/// invalid argument value: a regular expression that does not compile, an unknown datetime part, week start, or format, a percentile outside 0–100 (reported by `check` when the argument is a constant, D-049)
 pub const DS4004: Code = Code::new(4004);
 /// query result truncated at the UI row limit (D-066)
 pub const DS4060: Code = Code::new(4060);
@@ -509,7 +511,7 @@ pub const REGISTRY: &[CodeInfo] = &[
     CodeInfo {
         code: DS1004,
         severity: Some(Severity::Error),
-        summary: "unknown function",
+        summary: "unknown function (including old KQL names, with a fix to the DataScript name, D-077)",
         status: CodeStatus::Active,
     },
     CodeInfo {
@@ -681,6 +683,12 @@ pub const REGISTRY: &[CodeInfo] = &[
         status: CodeStatus::Active,
     },
     CodeInfo {
+        code: DS2104,
+        severity: Some(Severity::Warning),
+        summary: "`trim` called with a constant first argument and non-constant second argument (source comes first, ≠ KQL); `MaybeIncorrect` fix swaps them (D-077)",
+        status: CodeStatus::Active,
+    },
+    CodeInfo {
         code: DS2230,
         severity: Some(Severity::Error),
         summary: "`dynamic` index is not an integer or `string`",
@@ -767,7 +775,7 @@ pub const REGISTRY: &[CodeInfo] = &[
     CodeInfo {
         code: DS4004,
         severity: Some(Severity::Error),
-        summary: "invalid argument value: a regular expression that does not compile, an unknown datetime part or format, a percentile outside 0–100 (reported by `check` when the argument is a constant, D-049)",
+        summary: "invalid argument value: a regular expression that does not compile, an unknown datetime part, week start, or format, a percentile outside 0–100 (reported by `check` when the argument is a constant, D-049)",
         status: CodeStatus::Active,
     },
     CodeInfo {

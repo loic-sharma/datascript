@@ -62,7 +62,7 @@ pub enum ReturnRule {
     /// The type of argument `n` (0-based) after conversion, which for a `T` parameter is `T`.
     SameAsArg(usize),
     /// Like [`ReturnRule::SameAsArg`], but an integer becomes `long`, as integer arithmetic does
-    /// (D-021): `sum` and `abs` of an `int` are `long`, so `abs(toint(-2147483648))` does not
+    /// (D-021): `sum` and `abs` of an `int` are `long`, so `abs(to_int(-2147483648))` does not
     /// overflow.
     IntegerAsLong(usize),
 }
@@ -223,6 +223,8 @@ pub struct FunctionDef {
     pub name: &'static str,
     /// Scalar or aggregate.
     pub kind: FunctionKind,
+    /// Whether this function takes a receiver as a method `a.f(x)` (D-077).
+    pub method: bool,
     /// The forms, in order of preference: the first that accepts the arguments wins.
     pub signatures: Vec<Signature>,
     /// What the function does, in a sentence or two (shown on hover and in the reference).
@@ -586,7 +588,7 @@ impl ArityError {
                     let arg = call.args[0].text;
                     diagnostic = diagnostic.help(format!(
                         "`count()` counts rows; to count the rows where `{arg}` is not null, \
-                         use `countif(isnotnull({arg}))`"
+                         use `count_if(is_not_null({arg}))`"
                     ));
                 }
                 diagnostic
@@ -638,7 +640,7 @@ impl ArgTypeError {
         names.all(|name| name == first).then_some(first)
     }
 
-    /// How argument `index` is named in a message: "argument `source` of `strlen`" or "the 2nd
+    /// How argument `index` is named in a message: "argument `source` of `length`" or "the 2nd
     /// argument of `coalesce`".
     fn describe_arg(function: &FunctionDef, index: usize, n: usize) -> String {
         let repeated = function.signatures.iter().any(|s| s.repeat.is_some());
@@ -713,8 +715,8 @@ impl ArgTypeError {
         {
             let text = arg.text;
             return Some(format!(
-                "convert the `dynamic` value to a scalar first, e.g. `tostring({text})`, \
-                 `tolong({text})` or `toreal({text})`"
+                "convert the `dynamic` value to a scalar first, e.g. `to_string({text})`, \
+                 `to_long({text})` or `to_real({text})`"
             ));
         }
         if let Expected::SameAs {
@@ -724,12 +726,12 @@ impl ArgTypeError {
             && let Some(dyn_arg) = call.args.get(*index)
         {
             let conv = match self.found {
-                Type::String => Some("tostring"),
-                Type::Bool => Some("tobool"),
-                Type::Int | Type::Long => Some("tolong"),
-                Type::Real => Some("toreal"),
-                Type::DateTime => Some("todatetime"),
-                Type::TimeSpan => Some("totimespan"),
+                Type::String => Some("to_string"),
+                Type::Bool => Some("to_bool"),
+                Type::Int | Type::Long => Some("to_long"),
+                Type::Real => Some("to_real"),
+                Type::DateTime => Some("to_datetime"),
+                Type::TimeSpan => Some("to_timespan"),
                 _ => None,
             };
             if let Some(conv) = conv {
@@ -760,17 +762,17 @@ impl ArgTypeError {
         // a number is null, and only strings and `dynamic` convert to a `datetime` or `timespan`
         // (§7).
         let conversion = match (target, found) {
-            (Type::String, _) => "tostring",
+            (Type::String, _) => "to_string",
             (Type::Bool, ty) if ty.is_numeric() => {
                 return Some(format!(
                     "to test whether it is not zero, compare it: `{text} != 0`"
                 ));
             }
-            (Type::Bool, Type::String | Type::Dynamic) => "tobool",
-            (Type::Int | Type::Long, ty) if converts_to_number(ty) => "tolong",
-            (Type::Real, ty) if converts_to_number(ty) => "toreal",
-            (Type::DateTime, Type::String | Type::Dynamic) => "todatetime",
-            (Type::TimeSpan, Type::String | Type::Dynamic) => "totimespan",
+            (Type::Bool, Type::String | Type::Dynamic) => "to_bool",
+            (Type::Int | Type::Long, ty) if converts_to_number(ty) => "to_long",
+            (Type::Real, ty) if converts_to_number(ty) => "to_real",
+            (Type::DateTime, Type::String | Type::Dynamic) => "to_datetime",
+            (Type::TimeSpan, Type::String | Type::Dynamic) => "to_timespan",
             (Type::TimeSpan, ty) if ty.is_numeric() => {
                 return Some(
                     "write a timespan with its unit, such as `1d`, `2h`, `30m` or `10s`"
@@ -785,7 +787,7 @@ impl ArgTypeError {
     }
 }
 
-/// Whether `tolong`/`toreal` of a value of this type can give a number.
+/// Whether `to_long`/`to_real` of a value of this type can give a number.
 fn converts_to_number(ty: Type) -> bool {
     ty.is_numeric()
         || matches!(
@@ -799,10 +801,11 @@ fn converts_to_number(ty: Type) -> bool {
 pub struct UnknownFunction {
     /// Close names in the catalog.
     pub suggestions: Suggestions,
-    /// The DataScript function for a name from SQL, Python, Excel or another language
-    /// (`len` → `strlen`), if known (DIAGNOSTICS.md rule 7). KQL names need no entry: the
-    /// built-in functions use them.
+    /// The DataScript function for a name from KQL, SQL, Python, Excel or another language
+    /// (`tolower` → `to_lower`, `len` → `length`), if known (DIAGNOSTICS.md rule 7, D-077).
     pub equivalent: Option<&'static str>,
+    /// Whether `equivalent` came from an old KQL function name (D-077).
+    pub is_kql_name: bool,
     /// The milestone that adds this function, if it is in LANGUAGE.md §7 but not built yet
     /// ([`PLANNED`]).
     pub planned: Option<&'static str>,
@@ -824,36 +827,61 @@ pub struct FunctionCatalog {
     functions: BTreeMap<&'static str, FunctionDef>,
 }
 
-/// Names users bring from SQL, Python or Excel, and the DataScript function to use instead.
-/// KQL names are the catalog's own names (D-014).
-const FOREIGN_NAMES: &[(&str, &str)] = &[
-    ("any_value", "take_any"),
-    ("ceil", "ceiling"),
-    ("char_length", "strlen"),
-    ("concat", "strcat"),
-    ("count_distinct", "dcount"),
-    ("countdistinct", "dcount"),
-    ("current_timestamp", "now"),
-    ("date_part", "datetime_part"),
-    ("date_trunc", "bin"),
-    ("datediff", "datetime_diff"),
-    ("datepart", "datetime_part"),
-    ("getdate", "now"),
-    ("if", "iff"),
-    ("ifnull", "coalesce"),
-    ("len", "strlen"),
-    ("length", "strlen"),
-    ("ln", "log"),
-    ("lower", "tolower"),
-    ("mean", "avg"),
-    ("nvl", "coalesce"),
-    ("power", "pow"),
-    ("replace", "replace_string"),
-    ("stddev", "stdev"),
-    ("substr", "substring"),
-    ("todouble", "toreal"),
-    ("upper", "toupper"),
-    ("var", "variance"),
+/// Names users bring from KQL (D-077), SQL, Python or Excel, and the DataScript function to use
+/// instead. The boolean is `true` for renamed KQL names.
+const FOREIGN_NAMES: &[(&str, &str, bool)] = &[
+    ("any_value", "take_any", false),
+    ("ceil", "ceiling", false),
+    ("char_length", "length", false),
+    ("countdistinct", "count_distinct", false),
+    ("countif", "count_if", true),
+    ("current_timestamp", "now", false),
+    ("date_part", "datetime_part", false),
+    ("date_trunc", "bin", false),
+    ("datediff", "datetime_diff", false),
+    ("datepart", "datetime_part", false),
+    ("dayofweek", "day_of_week", true),
+    ("dcount", "count_distinct", true),
+    ("endofday", "end_of_day", true),
+    ("endofmonth", "end_of_month", true),
+    ("endofweek", "end_of_week", true),
+    ("endofyear", "end_of_year", true),
+    ("getdate", "now", false),
+    ("if", "iff", false),
+    ("ifnull", "coalesce", false),
+    ("indexof", "index_of", true),
+    ("isempty", "is_empty", true),
+    ("isnotempty", "is_not_empty", true),
+    ("isnotnull", "is_not_null", true),
+    ("isnull", "is_null", true),
+    ("len", "length", false),
+    ("ln", "log", false),
+    ("lower", "to_lower", false),
+    ("mean", "avg", false),
+    ("nvl", "coalesce", false),
+    ("power", "pow", false),
+    ("replace", "replace_string", false),
+    ("startofday", "start_of_day", true),
+    ("startofmonth", "start_of_month", true),
+    ("startofweek", "start_of_week", true),
+    ("startofyear", "start_of_year", true),
+    ("strcat", "concat", true),
+    ("stddev", "stdev", false),
+    ("strlen", "length", true),
+    ("substr", "substring", false),
+    ("sumif", "sum_if", true),
+    ("tobool", "to_bool", true),
+    ("todatetime", "to_datetime", true),
+    ("todouble", "to_real", false),
+    ("toint", "to_int", true),
+    ("tolong", "to_long", true),
+    ("tolower", "to_lower", true),
+    ("toreal", "to_real", true),
+    ("tostring", "to_string", true),
+    ("totimespan", "to_timespan", true),
+    ("toupper", "to_upper", true),
+    ("upper", "to_upper", false),
+    ("var", "variance", false),
 ];
 
 impl FunctionCatalog {
@@ -883,11 +911,12 @@ impl FunctionCatalog {
             return Ok(def);
         }
         let lowered = name.to_ascii_lowercase();
-        let equivalent = FOREIGN_NAMES
+        let foreign = FOREIGN_NAMES
             .iter()
-            .find(|(foreign, _)| *foreign == lowered)
-            .map(|&(_, ours)| ours)
-            .filter(|ours| self.functions.contains_key(ours));
+            .find(|(foreign, _, _)| *foreign == lowered)
+            .filter(|(_, ours, _)| self.functions.contains_key(ours));
+        let equivalent = foreign.map(|&(_, ours, _)| ours);
+        let is_kql_name = foreign.is_some_and(|&(_, _, kql)| kql);
         let planned = PLANNED
             .iter()
             .find(|(planned, _)| *planned == name)
@@ -895,6 +924,7 @@ impl FunctionCatalog {
         Err(UnknownFunction {
             suggestions: did_you_mean(name, self.functions.keys().copied()),
             equivalent,
+            is_kql_name,
             planned,
         })
     }

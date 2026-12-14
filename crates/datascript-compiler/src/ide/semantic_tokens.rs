@@ -30,7 +30,7 @@ pub enum SemanticTokenKind {
     /// Boolean/null literal (`true`, `false`, `null`), chart kind (`barchart`), join kind
     /// (`inner`), or render option word (`stacked`, `hidden`).
     EnumMember,
-    /// Function call callee (`sum`, `strlen`, `read_csv`, …).
+    /// Function call callee (`sum`, `length`, `read_csv`, …).
     Function,
     /// Type name in a typed null (`long(null)`, `string(null)`, …).
     Type,

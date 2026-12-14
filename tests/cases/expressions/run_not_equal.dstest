@@ -4,7 +4,7 @@ mode: run
 ---- query
 from '../../data/edge/nulls.csv'
 | project id,
-    ne_int = toint(id) != 2,
+    ne_int = to_int(id) != 2,
     ne_real = value != 2.5,
     ne_str_case = name != 'ALPHA',
     ne_str = name != 'alpha',

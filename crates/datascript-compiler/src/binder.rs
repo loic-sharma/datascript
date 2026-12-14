@@ -33,7 +33,7 @@ use datascript_syntax::ast::{self, AstNode, LiteralKind, Operator, PrefixOp, Stm
 use datascript_syntax::{SyntaxKind, SyntaxNode, display_name, literal};
 
 use crate::Type;
-use crate::arg_values::{self, DatetimePart};
+use crate::arg_values::{self, DatetimePart, WeekStart};
 use crate::arrow::to_arrow;
 use crate::catalog::{CallSite, FunctionCatalog, FunctionKind, ResolveError};
 use crate::hir::{
@@ -49,6 +49,7 @@ mod ops;
 enum ConstArg {
     DatetimePart,
     DatetimeFormat,
+    WeekStart,
     Regex,
     Percentage,
 }
@@ -543,7 +544,11 @@ impl<'a> Binder<'a> {
         let checks: &[(usize, ConstArg)] = match function {
             "datetime_part" | "datetime_diff" => &[(0, ConstArg::DatetimePart)],
             "format_datetime" => &[(1, ConstArg::DatetimeFormat)],
-            "trim" | "extract" => &[(0, ConstArg::Regex)],
+            "start_of_week" | "end_of_week" => {
+                &[(1, ConstArg::WeekStart), (2, ConstArg::WeekStart)]
+            }
+            "trim" => &[(1, ConstArg::Regex)],
+            "extract" => &[(0, ConstArg::Regex)],
             "percentile" => &[(1, ConstArg::Percentage)],
             _ => &[],
         };
@@ -568,6 +573,10 @@ impl<'a> Binder<'a> {
                 Some(s) => (arg_values::check_datetime_format(s), "in this format"),
                 None => return,
             },
+            ConstArg::WeekStart => match string() {
+                Some(s) => (WeekStart::parse(s).map(|_| ()), "not a valid week start"),
+                None => return,
+            },
             ConstArg::Regex => match string() {
                 Some(s) => (arg_values::check_regex(s), "this pattern does not compile"),
                 None => return,
@@ -583,14 +592,20 @@ impl<'a> Binder<'a> {
         };
         if let Err(e) = result {
             let mut d = Diagnostic::error(DS4004, e.message).primary(arg.span, label);
-            if let (ConstArg::DatetimePart, ExprKind::Literal(Value::String(s))) = (kind, &arg.kind)
-                && let Some(best) =
-                    did_you_mean(s, arg_values::DATETIME_PARTS.iter().copied()).single()
-            {
-                d = d.help_with(
-                    format!("did you mean `'{best}'`?"),
-                    Suggestion::replace(arg.span, format!("'{best}'")),
-                );
+            if let ExprKind::Literal(Value::String(s)) = &arg.kind {
+                let candidates = match kind {
+                    ConstArg::DatetimePart => Some(arg_values::DATETIME_PARTS),
+                    ConstArg::WeekStart => Some(arg_values::WEEK_STARTS),
+                    _ => None,
+                };
+                if let Some(candidates) = candidates
+                    && let Some(best) = did_you_mean(s, candidates.iter().copied()).single()
+                {
+                    d = d.help_with(
+                        format!("did you mean `'{best}'`?"),
+                        Suggestion::replace(arg.span, format!("'{best}'")),
+                    );
+                }
             }
             self.diagnostics.push(d.note(e.note));
         }
@@ -646,11 +661,11 @@ impl<'a> Binder<'a> {
                     ));
                 } else if ty == Type::String {
                     d = d.help(format!(
-                        "to keep the rows where it is not empty, use `isnotempty({text})`"
+                        "to keep the rows where it is not empty, use `is_not_empty({text})`"
                     ));
                 } else if ty == Type::Dynamic {
                     d = d.help(format!(
-                        "convert it to `bool` with `tobool({text})`, or compare it, e.g. `{text} == true`"
+                        "convert it to `bool` with `to_bool({text})`, or compare it, e.g. `{text} == true`"
                     ));
                 }
                 self.annotate(&mut d, &expr, cx);
@@ -889,8 +904,8 @@ impl<'a> Binder<'a> {
             Diagnostic::error(DS2231, format!("cannot use a `dynamic` value in {place}"))
                 .primary(span, "this is `dynamic`")
                 .help(format!(
-                    "convert it to a scalar first, e.g. `tostring({text})`, `tolong({text})` or \
-                     `toreal({text})`"
+                    "convert it to a scalar first, e.g. `to_string({text})`, `to_long({text})` or \
+                     `to_real({text})`"
                 )),
         );
     }
@@ -960,12 +975,12 @@ impl<'a> Binder<'a> {
             );
             d = if matches!(key.ty, Type::Real | Type::Decimal | Type::Dynamic) {
                 d.help(format!(
-                    "convert the index first: `tolong({key_text})` for an array, or \
-                     `tostring({key_text})` for an object"
+                    "convert the index first: `to_long({key_text})` for an array, or \
+                     `to_string({key_text})` for an object"
                 ))
             } else {
                 d.help(format!(
-                    "convert the index to a string for an object key: `tostring({key_text})`"
+                    "convert the index to a string for an object key: `to_string({key_text})`"
                 ))
             };
             self.diagnostics.push(d);
@@ -1298,6 +1313,20 @@ impl<'a> Binder<'a> {
         let function = match self.catalog.lookup(&name) {
             Ok(function) => function,
             Err(unknown) => {
+                let arg_cx = match (cx.agg, unknown.equivalent) {
+                    (Agg::Aggregates, Some(ours))
+                        if self
+                            .catalog
+                            .lookup(ours)
+                            .is_ok_and(|f| f.kind == FunctionKind::Aggregate) =>
+                    {
+                        Cx {
+                            cols: cx.cols,
+                            agg: Agg::Inside(ours),
+                        }
+                    }
+                    _ => *cx,
+                };
                 // Check the arguments anyway: their mistakes are independent.
                 for arg in call.args() {
                     let expr = match arg {
@@ -1305,7 +1334,7 @@ impl<'a> Binder<'a> {
                         ast::Arg::Named(named) => named.expr(),
                     };
                     if let Some(expr) = expr {
-                        self.expr(&expr, cx);
+                        self.expr(&expr, &arg_cx);
                     }
                 }
                 self.unknown_function(callee_span, &name, &unknown);
@@ -1808,10 +1837,17 @@ impl<'a> Binder<'a> {
         let mut d = Diagnostic::error(DS1004, format!("unknown function `{name}`"))
             .primary(span, format!("no function named `{name}`"));
         if let Some(ours) = unknown.equivalent {
-            d = d.help_with(
-                format!("DataScript calls this function `{ours}`"),
-                Suggestion::replace(span, ours),
-            );
+            let help = if unknown.is_kql_name && ours == "day_of_week" {
+                format!(
+                    "`{name}` is KQL's name; DataScript calls it `{ours}`, which returns a number \
+                     from 1 (Monday) to 7 (Sunday)"
+                )
+            } else if unknown.is_kql_name {
+                format!("`{name}` is KQL's name; DataScript calls it `{ours}`")
+            } else {
+                format!("DataScript calls this function `{ours}`")
+            };
+            d = d.help_with(help, Suggestion::replace(span, ours));
         } else if let Some(best) = unknown.suggestions.single() {
             d = d.help_with(
                 format!("a function with a similar name exists: `{best}`"),

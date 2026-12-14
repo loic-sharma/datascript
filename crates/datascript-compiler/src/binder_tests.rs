@@ -118,7 +118,7 @@ fn generated_names_are_snake_case() {
             &["column_1"],
         ),
         (
-            "from 'orders.csv' | summarize count() by strcat(order_id, customer_id)",
+            "from 'orders.csv' | summarize count() by concat(order_id, customer_id)",
             &["column_1", "count_"],
         ),
         ("from 'orders.csv' | count", &["count"]),

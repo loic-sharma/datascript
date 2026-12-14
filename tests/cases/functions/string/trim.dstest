@@ -1,11 +1,11 @@
-# `trim(regex, source)` removes leading and trailing matches of the regex (as in KQL).
+# `trim(source [, regex])` removes leading and trailing whitespace, or matches of `regex` (≠ KQL).
 mode: run
 ---- query
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
-| project a = trim(@'\s+', '  hi there  '), b = trim('-', '--x-y--'), c = trim('ab', 'ababcab'), d = trim(@'\d', '12a34')
+| project ws = trim('  hi there  '), a = trim('  hi there  ', @'\s+'), b = trim('--_x-y_--', @'[-_]+'), c = trim('ababcab', 'ab'), d = trim('12a34', @'\d')
 ---- expected
-a        | b      | c      | d
-string   | string | string | string
----------+--------+--------+-------
-hi there | x-y    | c      | a
+ws       | a        | b      | c      | d
+string   | string   | string | string | string
+---------+----------+--------+--------+-------
+hi there | hi there | x-y    | c      | a

@@ -631,8 +631,8 @@ async fn server_ide_matches_lsp_over_shared_vectors() {
         "from 'orders.csv' | extend x = substring(order_id, 0, ‸",
         "from 'orders.csv' | extend x = coalesce(1, 2, ‸",
         "from 'orders.csv' | extend x = round(amount, ‸",
-        "from 'orders.csv' | extend x = strlen(substring(order_id, ‸))",
-        "from 'orders.csv' | extend x = strlen(order_id)‸",
+        "from 'orders.csv' | extend x = length(substring(order_id, ‸))",
+        "from 'orders.csv' | extend x = length(order_id)‸",
     ];
 
     for vector in sig_vectors {

@@ -788,7 +788,7 @@ body.clean .mockbar { display: none; }
               <div class="ln cur"><span class="no">4</span><span class="code"><span class="o">|</span> <span class="k">lookup</span> <span class="s">'../data/régions_ventes_2026.csv'</span> <span class="k">on</span> region</span></div>
               <div class="ln"><span class="no">5</span><span class="code"><span class="o">|</span> <span class="k">summarize</span> revenue <span class="o">=</span> <span class="f">sum</span>(amount), orders <span class="o">=</span> <span class="f">count</span>(), avg_order <span class="o">=</span> <span class="f">avg</span>(amount),</span></div>
               <div class="ln"><span class="no">6</span><span class="code">    top_product <span class="o">=</span> <span class="f">arg_max</span>(amount, product), return_rate <span class="o">=</span> <span class="f">avg</span>(returned)</span></div>
-              <div class="ln"><span class="no">7</span><span class="code">    <span class="k">by</span> region, segment, month <span class="o">=</span> <span class="f">startofmonth</span>(timestamp)</span></div>
+              <div class="ln"><span class="no">7</span><span class="code">    <span class="k">by</span> region, segment, month <span class="o">=</span> <span class="f">start_of_month</span>(timestamp)</span></div>
               <div class="ln"><span class="no">8</span><span class="code"><span class="o">|</span> <span class="k">sort</span> <span class="k">by</span> revenue <span class="k">desc</span></span></div>
             </div>
             <div class="output">
@@ -847,7 +847,7 @@ body.clean .mockbar { display: none; }
             <div class="editor" style="position:relative">
               <div class="ln"><span class="no">1</span><span class="code"><span class="k">let</span> regional <span class="o">=</span> <span class="k">from</span> orders</span></div>
               <div class="ln"><span class="no">2</span><span class="code"><span class="o">|</span> <span class="k">where</span> timestamp <span class="o">&gt;=</span> since</span></div>
-              <div class="ln cur"><span class="no">3</span><span class="code"><span class="o">|</span> <span class="k">summarize</span> revenue <span class="o">=</span> <span class="f">sum</span>(<span class="squig">amout</span>), orders <span class="o">=</span> <span class="f">count</span>() <span class="k">by</span> region, month <span class="o">=</span> <span class="f">startofmonth</span>(timestamp);</span></div>
+              <div class="ln cur"><span class="no">3</span><span class="code"><span class="o">|</span> <span class="k">summarize</span> revenue <span class="o">=</span> <span class="f">sum</span>(<span class="squig">amout</span>), orders <span class="o">=</span> <span class="f">count</span>() <span class="k">by</span> region, month <span class="o">=</span> <span class="f">start_of_month</span>(timestamp);</span></div>
               <div class="ln"><span class="no">4</span><span class="code"><span class="k">from</span> regional <span class="o">|</span> <span class="k">sort</span> <span class="k">by</span> revenue <span class="k">desc</span></span></div>
             </div>
             <div class="diag">
@@ -882,7 +882,7 @@ body.clean .mockbar { display: none; }
             </div>
             <div class="editor">
               <div class="ln"><span class="no">1</span><span class="code"><span class="k">from</span> orders</span></div>
-              <div class="ln"><span class="no">2</span><span class="code"><span class="o">|</span> <span class="k">summarize</span> revenue <span class="o">=</span> <span class="f">sum</span>(amount) <span class="k">by</span> month <span class="o">=</span> <span class="f">startofmonth</span>(timestamp), region</span></div>
+              <div class="ln"><span class="no">2</span><span class="code"><span class="o">|</span> <span class="k">summarize</span> revenue <span class="o">=</span> <span class="f">sum</span>(amount) <span class="k">by</span> month <span class="o">=</span> <span class="f">start_of_month</span>(timestamp), region</span></div>
               <div class="ln"><span class="no">3</span><span class="code"><span class="o">|</span> <span class="k">render</span> timechart <span class="k">with</span> (title <span class="o">=</span> <span class="s">"Revenue by region"</span>)</span></div>
             </div>
             <div class="blocked only-diagnostics">
@@ -1338,8 +1338,8 @@ body.clean .mockbar { display: none; }
   <div class="card editor" style="padding:12px 0">
     <div class="ln"><span class="no">1</span><span class="code"><span class="c">// top customers by month</span></span></div>
     <div class="ln"><span class="no">2</span><span class="code"><span class="k">let</span> threshold <span class="o">=</span> <span class="n">100</span>;</span></div>
-    <div class="ln"><span class="no">3</span><span class="code"><span class="k">from</span> <span class="s">'data/orders.parquet'</span> <span class="o">|</span> <span class="k">where</span> amount <span class="o">&gt;</span> threshold <span class="k">and</span> <span class="f">isnotnull</span>(region)</span></div>
-    <div class="ln"><span class="no">4</span><span class="code"><span class="o">|</span> <span class="k">extend</span> total <span class="o">=</span> <span class="f">toreal</span>(price) <span class="o">*</span> <span class="n">1.2</span>, d <span class="o">=</span> <span class="f">totimespan</span>(<span class="s">'1.02:00:00'</span>) <span class="c">// :<span class="ty">timespan</span></span></span></div>
+    <div class="ln"><span class="no">3</span><span class="code"><span class="k">from</span> <span class="s">'data/orders.parquet'</span> <span class="o">|</span> <span class="k">where</span> amount <span class="o">&gt;</span> threshold <span class="k">and</span> <span class="f">is_not_null</span>(region)</span></div>
+    <div class="ln"><span class="no">4</span><span class="code"><span class="o">|</span> <span class="k">extend</span> total <span class="o">=</span> <span class="f">to_real</span>(price) <span class="o">*</span> <span class="n">1.2</span>, d <span class="o">=</span> <span class="f">to_timespan</span>(<span class="s">'1.02:00:00'</span>) <span class="c">// :<span class="ty">timespan</span></span></span></div>
     <div class="ln"><span class="no">5</span><span class="code"><span class="o">|</span> <span class="k">summarize</span> revenue <span class="o">=</span> <span class="f">sum</span>(<span class="squig">amout</span>) <span class="k">by</span> region <span class="o">|</span> <span class="k">take</span> <span class="squig squig-warn">10</span></span></div>
   </div>
 

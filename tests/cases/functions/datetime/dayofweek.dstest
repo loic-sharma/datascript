@@ -1,11 +1,11 @@
-# `dayofweek` is the timespan since Sunday (as in KQL).
+# `day_of_week` is the ISO 8601 day of the week: 1 (Monday) to 7 (Sunday) (D-084, ≠ KQL).
 mode: run
 ---- query
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
-| project sun = dayofweek(datetime(2024-03-03)), thu = dayofweek(datetime(2024-02-29T23:00:00Z)), sat = dayofweek(datetime(1969-12-27))
+| project mon = day_of_week(datetime(2024-03-04)), sun = day_of_week(datetime(2024-03-03)), thu = day_of_week(datetime(2024-02-29T23:00:00Z)), sat = day_of_week(datetime(1969-12-27))
 ---- expected
-sun      | thu        | sat
-timespan | timespan   | timespan
----------+------------+-----------
-00:00:00 | 4.00:00:00 | 6.00:00:00
+mon  | sun  | thu  | sat
+long | long | long | long
+-----+------+------+-----
+   1 |    7 |    4 |    6

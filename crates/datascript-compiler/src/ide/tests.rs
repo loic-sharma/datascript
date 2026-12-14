@@ -133,15 +133,15 @@ fn columns_in_incomplete_code() {
     let amount = c.items.iter().find(|i| i.label == "amount").unwrap();
     assert_eq!(amount.detail.as_deref(), Some("real"));
     let functions = labels_of(&c, CompletionKind::Function);
-    assert!(functions.contains(&"strlen"));
+    assert!(functions.contains(&"length"));
     assert!(!functions.contains(&"sum"), "no aggregates in `where`");
     assert!(!functions.contains(&"read_csv"), "readers are tables");
-    let strlen = c.items.iter().find(|i| i.label == "strlen").unwrap();
-    assert!(strlen.snippet);
-    assert_eq!(strlen.insert, "strlen($0)");
+    let length = c.items.iter().find(|i| i.label == "length").unwrap();
+    assert!(length.snippet);
+    assert_eq!(length.insert, "length($0)");
     assert_eq!(
-        strlen.detail.as_deref(),
-        Some("strlen(source: string) -> long")
+        length.detail.as_deref(),
+        Some("length(source: string) -> long")
     );
 
     // Columns come from the stage before the cursor's operator.
@@ -169,7 +169,7 @@ fn columns_in_incomplete_code() {
 fn aggregates_only_where_allowed() {
     let c = completions("from 'orders.csv' | summarize ‸");
     let functions = labels_of(&c, CompletionKind::Function);
-    assert!(functions.contains(&"sum") && functions.contains(&"strlen"));
+    assert!(functions.contains(&"sum") && functions.contains(&"length"));
     assert_eq!(labels_of(&c, CompletionKind::Column), COLUMNS);
     let c = completions("from 'orders.csv' | summarize count() by ‸");
     assert!(!labels_of(&c, CompletionKind::Function).contains(&"sum"));
@@ -186,7 +186,7 @@ fn aggregates_only_where_allowed() {
 fn keywords_after_a_complete_expression() {
     let l = labels("from 'orders.csv' | where amount > 1 an‸");
     assert_has(&l, &["and", "or", "has", "contains", "between", "in"]);
-    assert_lacks(&l, &["amount", "strlen"]);
+    assert_lacks(&l, &["amount", "length"]);
     assert_has(&labels("from 'orders.csv' | summarize count() ‸"), &["by"]);
     assert_eq!(labels("from 'orders.csv' | sort ‸"), ["by"]);
     assert_eq!(
@@ -415,7 +415,7 @@ fn column_only_operators() {
 #[test]
 fn let_values_and_scalar_lets() {
     let l = labels("let x = ‸");
-    assert_has(&l, &["from", "strlen", "true"]);
+    assert_has(&l, &["from", "length", "true"]);
     let c = completions("let a = 1;\nlet b = a + ‸");
     assert_eq!(labels_of(&c, CompletionKind::Variable), ["a"]);
     let c = completions(
@@ -433,7 +433,7 @@ fn let_values_and_scalar_lets() {
 fn unknown_schemas_give_no_columns() {
     let c = completions_with("from 'orders.csv' | where ‸", &NoSchemas);
     assert!(labels_of(&c, CompletionKind::Column).is_empty());
-    assert!(labels_of(&c, CompletionKind::Function).contains(&"strlen"));
+    assert!(labels_of(&c, CompletionKind::Function).contains(&"length"));
 }
 
 // --- Hover ---
@@ -454,10 +454,10 @@ fn hover_shows_columns_lets_functions_and_operators() {
         hover_at("from 'orders.csv' | project ['order date'‸]").as_deref(),
         Some("```ds\n['order date']: string\n```\ncolumn")
     );
-    let strlen = hover_at("from 'orders.csv' | extend n = str‸len(order_id)").unwrap();
+    let length = hover_at("from 'orders.csv' | extend n = len‸gth(order_id)").unwrap();
     assert!(
-        strlen.starts_with("```ds\nstrlen(source: string) -> long\n```\n"),
-        "{strlen}"
+        length.starts_with("```ds\nlength(source: string) -> long\n```\n"),
+        "{length}"
     );
     assert_eq!(
         hover_at("let n = 5;\nfrom 'orders.csv' | take n‸").as_deref(),
@@ -493,10 +493,10 @@ fn signature_at(marked: &str) -> Option<SignatureHelp> {
 
 #[test]
 fn signature_help_tracks_the_argument() {
-    let help = signature_at("from 'orders.csv' | where strlen(‸").unwrap();
+    let help = signature_at("from 'orders.csv' | where length(‸").unwrap();
     assert_eq!(help.active_argument, 0);
     let sig = &help.signatures[help.active_signature];
-    assert_eq!(sig.label, "strlen(source: string) -> long");
+    assert_eq!(sig.label, "length(source: string) -> long");
     assert_eq!(
         &sig.label[sig.parameters[0].0..sig.parameters[0].1],
         "source: string"
@@ -510,15 +510,15 @@ fn signature_help_tracks_the_argument() {
     assert_eq!(&sig.label[p.0..p.1], "length: integer");
 
     // The innermost open call wins; a closed one before the cursor does not count.
-    let help = signature_at("from 'orders.csv' | where strlen(tolower(order_id‸))").unwrap();
-    assert!(help.signatures[0].label.starts_with("tolower("));
-    let help = signature_at("from 'orders.csv' | where strlen(tolower(order_id), ‸").unwrap();
-    assert!(help.signatures[0].label.starts_with("strlen("));
+    let help = signature_at("from 'orders.csv' | where length(to_lower(order_id‸))").unwrap();
+    assert!(help.signatures[0].label.starts_with("to_lower("));
+    let help = signature_at("from 'orders.csv' | where length(to_lower(order_id), ‸").unwrap();
+    assert!(help.signatures[0].label.starts_with("length("));
     assert_eq!(
         help.signatures[0].active_parameter, None,
-        "strlen takes one argument"
+        "length takes one argument"
     );
-    assert!(signature_at("from 'orders.csv' | where strlen(order_id)‸ > 1").is_none());
+    assert!(signature_at("from 'orders.csv' | where length(order_id)‸ > 1").is_none());
     assert!(signature_at("from 'orders.csv' | where nothing(‸").is_none());
     assert!(signature_at("from 'orders.csv' | where amount in (1, ‸").is_none());
 }
@@ -540,13 +540,13 @@ fn signature_help_with_trailing_comma() {
     assert_eq!(&sig.label[p.0..p.1], "digits: integer");
 
     // A 1-arg function still highlights parameter 0 before a trailing comma, and none after it.
-    let help = signature_at("from 'orders.csv' | extend n = strlen(ord‸er_id,)").unwrap();
+    let help = signature_at("from 'orders.csv' | extend n = length(ord‸er_id,)").unwrap();
     assert_eq!(help.active_argument, 0);
     assert_eq!(
         help.signatures[help.active_signature].active_parameter,
         Some(0)
     );
-    let help = signature_at("from 'orders.csv' | extend n = strlen(order_id, ‸)").unwrap();
+    let help = signature_at("from 'orders.csv' | extend n = length(order_id, ‸)").unwrap();
     assert_eq!(help.active_argument, 1);
     assert_eq!(
         help.signatures[help.active_signature].active_parameter,
@@ -567,9 +567,9 @@ fn completions_after_trailing_commas() {
     let prelude = "let big = from 'orders.csv';\n";
 
     // Function and reader calls with a trailing comma before `)`.
-    let c = completions("from 'orders.csv' | extend s = strcat(order_id, ‸)");
+    let c = completions("from 'orders.csv' | extend s = concat(order_id, ‸)");
     assert_eq!(labels_of(&c, CompletionKind::Column), COLUMNS);
-    assert!(labels_of(&c, CompletionKind::Function).contains(&"tolower"));
+    assert!(labels_of(&c, CompletionKind::Function).contains(&"to_lower"));
     let l = labels("from read_csv('orders.csv', delimiter = ',', ‸)");
     assert_has(&l, &["header", "compression", "infer_rows"]);
 
@@ -673,7 +673,7 @@ fn signature_help_positional_and_multi_signature() {
         Some(1)
     );
 
-    // `repeat.min > 0` wraparound and `trailing` (`case`, `strcat`).
+    // `repeat.min > 0` wraparound and `trailing` (`case`, `concat`).
     let help = signature_at("from 'orders.csv' | extend s = case(amount > 1, 'a', amount > 0, ‸)")
         .unwrap();
     assert_eq!(help.active_argument, 3);
@@ -698,22 +698,22 @@ fn signature_help_positional_and_multi_signature() {
         Some(2)
     );
     let help =
-        signature_at("from 'orders.csv' | extend s = strcat(order_id, customer_id, ‸)").unwrap();
+        signature_at("from 'orders.csv' | extend s = concat(order_id, customer_id, ‸)").unwrap();
     assert_eq!(help.active_argument, 2);
     assert_eq!(
         help.signatures[help.active_signature].active_parameter,
         Some(0)
     );
 
-    // Multi-signature builtins: `sumif` and `percentile`.
-    let help = signature_at("from 'orders.csv' | summarize sumif(‸)").unwrap();
+    // Multi-signature builtins: `sum_if` and `percentile`.
+    let help = signature_at("from 'orders.csv' | summarize sum_if(‸)").unwrap();
     assert_eq!(help.signatures.len(), 2);
     assert_eq!(help.active_argument, 0);
     for sig in &help.signatures {
         assert_eq!(sig.active_parameter, Some(0));
     }
 
-    let help = signature_at("from 'orders.csv' | summarize sumif(amount, ‸)").unwrap();
+    let help = signature_at("from 'orders.csv' | summarize sum_if(amount, ‸)").unwrap();
     assert_eq!(help.active_argument, 1);
     for sig in &help.signatures {
         assert_eq!(sig.active_parameter, Some(1));
@@ -721,7 +721,7 @@ fn signature_help_positional_and_multi_signature() {
         assert_eq!(&sig.label[p.0..p.1], "predicate: bool");
     }
 
-    let help = signature_at("from 'orders.csv' | summarize sumif(amount, amount > 0, ‸)").unwrap();
+    let help = signature_at("from 'orders.csv' | summarize sum_if(amount, amount > 0, ‸)").unwrap();
     assert_eq!(help.active_argument, 2);
     for sig in &help.signatures {
         assert_eq!(sig.active_parameter, None);
@@ -910,7 +910,7 @@ fn extend_sees_columns_from_earlier_items() {
     );
 
     // Replacing an input column updates its type in place without duplicating it.
-    let c = completions("from 'orders.csv' | extend amount = tostring(amount), x = ‸");
+    let c = completions("from 'orders.csv' | extend amount = to_string(amount), x = ‸");
     assert_eq!(labels_of(&c, CompletionKind::Column), COLUMNS);
     assert_eq!(
         c.items

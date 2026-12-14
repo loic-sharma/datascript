@@ -1046,7 +1046,7 @@ mod tests {
         let out = block_on(session.run(
             &SourceFile::new(
                 "query.ds",
-                "from 'nested.parquet' | extend label = tostring(meta.k), val = tolong(meta.v) | project id, label, val | sort by id asc",
+                "from 'nested.parquet' | extend label = to_string(meta.k), val = to_long(meta.v) | project id, label, val | sort by id asc",
             ),
             FileId(0),
             &ctx,

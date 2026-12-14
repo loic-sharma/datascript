@@ -1395,7 +1395,7 @@ fn write_ui_probe_fixture(ws: &Path) {
         "",
         "```ds",
         "from 'big.csv'",
-        "| summarize revenue = sum(amount) by month = startofmonth(timestamp), region",
+        "| summarize revenue = sum(amount) by month = start_of_month(timestamp), region",
         "| sort by month asc, region asc",
         "| render timechart with (title = 'Monthly revenue by region', xtitle = 'Month', ytitle = 'Revenue')",
         "```",

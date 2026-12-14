@@ -64,6 +64,7 @@ const FIRST_AS_LONG: ReturnRule = ReturnRule::IntegerAsLong(0);
 struct Def {
     name: &'static str,
     kind: FunctionKind,
+    method: bool,
     doc: &'static str,
     examples: Vec<&'static str>,
     signatures: Vec<Signature>,
@@ -73,6 +74,7 @@ fn scalar(name: &'static str, doc: &'static str) -> Def {
     Def {
         name,
         kind: FunctionKind::Scalar,
+        method: false,
         doc,
         examples: Vec::new(),
         signatures: Vec::new(),
@@ -87,6 +89,11 @@ fn aggregate(name: &'static str, doc: &'static str) -> Def {
 }
 
 impl Def {
+    fn method(mut self) -> Self {
+        self.method = true;
+        self
+    }
+
     fn sig(mut self, signature: Signature) -> Self {
         self.signatures.push(signature);
         self
@@ -97,6 +104,7 @@ impl Def {
         FunctionDef {
             name: self.name,
             kind: self.kind,
+            method: self.method,
             signatures: self.signatures,
             doc: self.doc,
             examples: self.examples,
@@ -105,14 +113,39 @@ impl Def {
 }
 
 /// One-argument `datetime` → `datetime` functions with KQL's optional offset in units of the
-/// period (`startofmonth(dt, -1)` is the start of the previous month).
+/// period (`start_of_month(dt, -1)` is the start of the previous month).
 fn period(name: &'static str, doc: &'static str, example: &'static str) -> FunctionDef {
     scalar(name, doc)
+        .method()
         .sig(
             sig(vec![p("date", DATETIME)], fixed(Type::DateTime))
                 .optional(vec![p("offset", INTEGER)]),
         )
         .examples(&[example])
+}
+
+/// Week-period `datetime` → `datetime` functions: optional integer offset in weeks, optional
+/// `"monday"`/`"sunday"` week start (D-084).
+fn week_period(name: &'static str, doc: &'static str, examples: &[&'static str]) -> FunctionDef {
+    scalar(name, doc)
+        .method()
+        .sig(
+            sig(vec![p("date", DATETIME)], fixed(Type::DateTime))
+                .optional(vec![p("offset", INTEGER)]),
+        )
+        .sig(sig(
+            vec![p("date", DATETIME), p("week_start", STRING)],
+            fixed(Type::DateTime),
+        ))
+        .sig(sig(
+            vec![
+                p("date", DATETIME),
+                p("offset", INTEGER),
+                p("week_start", STRING),
+            ],
+            fixed(Type::DateTime),
+        ))
+        .examples(examples)
 }
 
 fn conversion(
@@ -122,12 +155,14 @@ fn conversion(
     example: &'static str,
 ) -> FunctionDef {
     scalar(name, doc)
+        .method()
         .sig(sig(vec![p("value", ANY)], fixed(to)))
         .examples(&[example])
 }
 
 fn real_math(name: &'static str, doc: &'static str, example: &'static str) -> FunctionDef {
     scalar(name, doc)
+        .method()
         .sig(sig(vec![p("x", NUMBER)], fixed(Type::Real)))
         .examples(&[example])
 }
@@ -139,9 +174,12 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
         aggregate("count", "Counts the rows in each group.")
             .sig(sig(vec![], fixed(Type::Long)))
             .examples(&["count()"]),
-        aggregate("countif", "Counts the rows in each group for which `predicate` is true.")
-            .sig(sig(vec![p("predicate", BOOL)], fixed(Type::Long)))
-            .examples(&["countif(amount > 100)"]),
+        aggregate(
+            "count_if",
+            "Counts the rows in each group for which `predicate` is true.",
+        )
+        .sig(sig(vec![p("predicate", BOOL)], fixed(Type::Long)))
+        .examples(&["count_if(amount > 100)"]),
         aggregate(
             "sum",
             "Adds up the non-null values in each group. The sum of integers is `long`; of reals, \
@@ -151,7 +189,7 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
         .sig(sig(vec![p("x", TIMESPAN)], fixed(Type::TimeSpan)))
         .examples(&["sum(amount)"]),
         aggregate(
-            "sumif",
+            "sum_if",
             "Adds up the non-null values in each group for the rows where `predicate` is true.",
         )
         .sig(sig(vec![p("x", T_NUM), p("predicate", BOOL)], FIRST_AS_LONG))
@@ -159,7 +197,7 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
             vec![p("x", TIMESPAN), p("predicate", BOOL)],
             fixed(Type::TimeSpan),
         ))
-        .examples(&["sumif(amount, status == \"shipped\")"]),
+        .examples(&["sum_if(amount, status == \"shipped\")"]),
         aggregate(
             "avg",
             "The mean of the non-null values in each group: a `real` for numbers, a `timespan` \
@@ -167,7 +205,7 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
         )
         .sig(sig(vec![p("x", NUMBER)], fixed(Type::Real)))
         .sig(sig(vec![p("x", TIMESPAN)], fixed(Type::TimeSpan)))
-            .examples(&["avg(amount)"]),
+        .examples(&["avg(amount)"]),
         aggregate("min", "The smallest non-null value in each group.")
             .sig(sig(vec![p("x", T_CMP)], SAME_AS_FIRST))
             .examples(&["min(timestamp)"]),
@@ -175,11 +213,11 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
             .sig(sig(vec![p("x", T_CMP)], SAME_AS_FIRST))
             .examples(&["max(amount)"]),
         aggregate(
-            "dcount",
+            "count_distinct",
             "The number of distinct non-null values in each group. Exact (≠ KQL, which estimates).",
         )
         .sig(sig(vec![p("x", SCALAR)], fixed(Type::Long)))
-        .examples(&["dcount(customer_id)"]),
+        .examples(&["count_distinct(customer_id)"]),
         aggregate(
             "percentile",
             "The value below which `percentage` percent of the values in each group fall, by the \
@@ -230,87 +268,97 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
                     .repeat(vec![p("value", T_ANY)], 0),
             )
             .examples(&["coalesce(nickname, name, \"anonymous\")"]),
-        scalar("isnull", "Whether `value` is null.")
+        scalar("is_null", "Whether `value` is null.")
+            .method()
             .sig(sig(vec![p("value", ANY)], fixed(Type::Bool)))
-            .examples(&["isnull(shipped_at)"]),
-        scalar("isnotnull", "Whether `value` is not null.")
+            .examples(&["is_null(shipped_at)"]),
+        scalar("is_not_null", "Whether `value` is not null.")
+            .method()
             .sig(sig(vec![p("value", ANY)], fixed(Type::Bool)))
-            .examples(&["isnotnull(shipped_at)"]),
-        scalar("isempty", "Whether `value` is null or an empty string.")
+            .examples(&["is_not_null(shipped_at)"]),
+        scalar("is_empty", "Whether `value` is null or an empty string.")
+            .method()
             .sig(sig(vec![p("value", ANY)], fixed(Type::Bool)))
-            .examples(&["isempty(comment)"]),
-        scalar("isnotempty", "Whether `value` is neither null nor an empty string.")
+            .examples(&["is_empty(comment)"]),
+        scalar("is_not_empty", "Whether `value` is neither null nor an empty string.")
+            .method()
             .sig(sig(vec![p("value", ANY)], fixed(Type::Bool)))
-            .examples(&["isnotempty(comment)"]),
+            .examples(&["is_not_empty(comment)"]),
         // Conversion. A value that does not convert becomes null.
         conversion(
-            "tostring",
+            "to_string",
             Type::String,
             "Converts a value to its string form.",
-            "tostring(order_id)",
+            "to_string(order_id)",
         ),
         conversion(
-            "toint",
+            "to_int",
             Type::Int,
             "Converts a value to a 32-bit `int`, or null if it does not convert.",
-            "toint(\"42\")",
+            "to_int(\"42\")",
         ),
         conversion(
-            "tolong",
+            "to_long",
             Type::Long,
             "Converts a value to a `long`, or null if it does not convert.",
-            "tolong(\"42\")",
+            "to_long(\"42\")",
         ),
         conversion(
-            "toreal",
+            "to_real",
             Type::Real,
             "Converts a value to a `real`, or null if it does not convert.",
-            "toreal(price)",
+            "to_real(price)",
         ),
         conversion(
-            "tobool",
+            "to_bool",
             Type::Bool,
             "Converts a value to a `bool` (`\"true\"`, `\"false\"`, or a number: 0 is false), or \
              null if it does not convert.",
-            "tobool(\"true\")",
+            "to_bool(\"true\")",
         ),
         conversion(
-            "todatetime",
+            "to_datetime",
             Type::DateTime,
             "Converts a value to a `datetime` (ISO 8601 strings, UTC unless an offset is given), \
              or null if it does not convert.",
-            "todatetime(\"2024-01-31T12:00:00Z\")",
+            "to_datetime(\"2024-01-31T12:00:00Z\")",
         ),
         conversion(
-            "totimespan",
+            "to_timespan",
             Type::TimeSpan,
             "Converts a value to a `timespan` (`\"1.02:03:04\"` or `\"90m\"`), or null if it does \
              not convert.",
-            "totimespan(\"00:30:00\")",
+            "to_timespan(\"00:30:00\")",
         ),
         // String.
-        scalar("strlen", "The length of a string in Unicode scalar values.")
+        scalar("length", "The length of a string in Unicode scalar values.")
+            .method()
             .sig(sig(vec![p("source", STRING)], fixed(Type::Long)))
-            .examples(&["strlen(name)"]),
-        scalar("tolower", "The string in lower case.")
+            .examples(&["length(name)"]),
+        scalar("to_lower", "The string in lower case.")
+            .method()
             .sig(sig(vec![p("source", STRING)], fixed(Type::String)))
-            .examples(&["tolower(email)"]),
-        scalar("toupper", "The string in upper case.")
+            .examples(&["to_lower(email)"]),
+        scalar("to_upper", "The string in upper case.")
+            .method()
             .sig(sig(vec![p("source", STRING)], fixed(Type::String)))
-            .examples(&["toupper(country)"]),
+            .examples(&["to_upper(country)"]),
         scalar(
             "trim",
-            "Removes leading and trailing matches of `regex` from `source` (as in KQL).",
+            "Removes leading and trailing whitespace, or matches of `regex` when given, from \
+             `source` (≠ KQL, where `regex` comes first).",
         )
-        .sig(sig(
-            vec![p("regex", STRING), p("source", STRING)],
-            fixed(Type::String),
-        ))
-        .examples(&["trim(@\"\\s+\", name)"]),
+        .method()
+        .sig(
+            sig(vec![p("source", STRING)], fixed(Type::String))
+                .optional(vec![p("regex", STRING)]),
+        )
+        .examples(&["trim(name)", "trim(name, @\"[-_]+\")"]),
         scalar(
             "substring",
             "Part of a string: from position `start` (0-based), `length` characters or to the end.",
         )
+        .method()
         .sig(
             sig(
                 vec![p("source", STRING), p("start", INTEGER)],
@@ -319,13 +367,14 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
             .optional(vec![p("length", INTEGER)]),
         )
         .examples(&["substring(order_id, 0, 3)", "substring(name, 2)"]),
-        scalar("strcat", "Joins the string forms of its arguments.")
+        scalar("concat", "Joins the string forms of its arguments.")
             .sig(sig(vec![], fixed(Type::String)).repeat(vec![p("value", ANY)], 1))
-            .examples(&["strcat(first_name, \" \", last_name)"]),
+            .examples(&["concat(first_name, \" \", last_name)"]),
         scalar(
             "replace_string",
             "Replaces every occurrence of `lookup` in `source` with `rewrite`.",
         )
+        .method()
         .sig(sig(
             vec![
                 p("source", STRING),
@@ -336,10 +385,11 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
         ))
         .examples(&["replace_string(path, \"\\\\\", \"/\")"]),
         scalar(
-            "indexof",
+            "index_of",
             "The 0-based position of the `occurrence`-th match of `lookup` in `source`, searching \
              `length` characters from `start`, or -1 if it is absent.",
         )
+        .method()
         .sig(
             sig(
                 vec![p("source", STRING), p("lookup", STRING)],
@@ -351,7 +401,7 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
                 p("occurrence", INTEGER),
             ]),
         )
-        .examples(&["indexof(email, \"@\")"]),
+        .examples(&["index_of(email, \"@\")"]),
         scalar(
             "extract",
             "The text matched by capture group `group` of `regex` in `source` (0 is the whole \
@@ -377,6 +427,7 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
             "Rounds `value` down to a multiple of `size`. Datetimes are binned from the Unix epoch; \
              integers give a `long`.",
         )
+        .method()
         .sig(sig(vec![p("value", T_NUM), p("size", T_NUM)], FIRST_AS_LONG))
         .sig(sig(
             vec![p("value", DATETIME), p("size", TIMESPAN)],
@@ -387,30 +438,32 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
             fixed(Type::TimeSpan),
         ))
         .examples(&["bin(timestamp, 1h)", "bin(amount, 100)"]),
-        period("startofday", "The start of the day.", "startofday(timestamp)"),
-        period(
-            "startofweek",
-            "The start of the week (Sunday, as in KQL).",
-            "startofweek(timestamp)",
+        period("start_of_day", "The start of the day.", "start_of_day(timestamp)"),
+        week_period(
+            "start_of_week",
+            "The start of the week: Monday by default (≠ KQL, which uses Sunday), or `\"sunday\"` \
+             when `week_start` is given.",
+            &["start_of_week(timestamp)", "start_of_week(timestamp, \"sunday\")"],
         ),
-        period("startofmonth", "The start of the month.", "startofmonth(timestamp)"),
-        period("startofyear", "The start of the year.", "startofyear(timestamp)"),
+        period("start_of_month", "The start of the month.", "start_of_month(timestamp)"),
+        period("start_of_year", "The start of the year.", "start_of_year(timestamp)"),
         period(
-            "endofday",
+            "end_of_day",
             "The last moment (1 µs before midnight) of the day.",
-            "endofday(timestamp)",
+            "end_of_day(timestamp)",
         ),
-        period(
-            "endofweek",
-            "The last moment of the week (Saturday, as in KQL).",
-            "endofweek(timestamp)",
+        week_period(
+            "end_of_week",
+            "The last moment (1 µs before midnight) of the week: Sunday by default (Monday-start \
+             weeks, ≠ KQL), or Saturday when `week_start` is `\"sunday\"`.",
+            &["end_of_week(timestamp)", "end_of_week(timestamp, \"sunday\")"],
         ),
-        period("endofmonth", "The last moment of the month.", "endofmonth(timestamp)"),
-        period("endofyear", "The last moment of the year.", "endofyear(timestamp)"),
+        period("end_of_month", "The last moment of the month.", "end_of_month(timestamp)"),
+        period("end_of_year", "The last moment of the year.", "end_of_year(timestamp)"),
         scalar(
             "datetime_part",
             "One part of a datetime as a number: `\"year\"`, `\"quarter\"`, `\"month\"`, \
-             `\"week_of_year\"`, `\"day\"`, `\"dayofyear\"`, `\"hour\"`, `\"minute\"`, \
+             `\"week_of_year\"`, `\"day\"`, `\"day_of_year\"`, `\"hour\"`, `\"minute\"`, \
              `\"second\"`, `\"millisecond\"`, `\"microsecond\"`.",
         )
         .sig(sig(
@@ -419,16 +472,18 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
         ))
         .examples(&["datetime_part(\"hour\", timestamp)"]),
         scalar(
-            "dayofweek",
-            "The time since the start of the week (Sunday): `0d` for Sunday, `1d` for Monday, … (as \
-             in KQL).",
+            "day_of_week",
+            "The day of the week as a number from 1 (Monday) to 7 (Sunday) (ISO 8601; ≠ KQL, \
+             which returns a `timespan` since Sunday).",
         )
-        .sig(sig(vec![p("date", DATETIME)], fixed(Type::TimeSpan)))
-        .examples(&["dayofweek(timestamp)"]),
+        .method()
+        .sig(sig(vec![p("date", DATETIME)], fixed(Type::Long)))
+        .examples(&["day_of_week(timestamp)"]),
         scalar(
             "format_datetime",
             "Formats a datetime with KQL format specifiers such as `yyyy-MM-dd HH:mm:ss`.",
         )
+        .method()
         .sig(sig(
             vec![p("date", DATETIME), p("format", STRING)],
             fixed(Type::String),
@@ -436,8 +491,8 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
         .examples(&["format_datetime(timestamp, \"yyyy-MM-dd\")"]),
         scalar(
             "datetime_diff",
-            "The number of `part` boundaries (`\"day\"`, `\"hour\"`, …, as in `datetime_part`) \
-             between `date2` and `date1`.",
+            "The number of `part` boundaries (`\"day\"`, `\"week\"` starting on Monday, `\"day_of_year\"`, \
+             `\"hour\"`, …, as in `datetime_part`) between `date2` and `date1`.",
         )
         .sig(sig(
             vec![p("part", STRING), p("date1", DATETIME), p("date2", DATETIME)],
@@ -446,6 +501,7 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
         .examples(&["datetime_diff(\"day\", shipped_at, ordered_at)"]),
         // Math.
         scalar("abs", "The absolute value. Of an integer, a `long`.")
+            .method()
             .sig(sig(vec![p("x", T_NUM)], FIRST_AS_LONG))
             .sig(sig(vec![p("x", TIMESPAN)], fixed(Type::TimeSpan)))
             .examples(&["abs(delta)"]),
@@ -454,16 +510,20 @@ pub(crate) fn functions() -> Vec<FunctionDef> {
             "Rounds to `digits` decimal places (default 0), halves away from zero. Of an integer, \
              a `long`.",
         )
+        .method()
         .sig(sig(vec![p("x", T_NUM)], FIRST_AS_LONG).optional(vec![p("digits", INTEGER)]))
         .examples(&["round(amount, 2)"]),
         scalar("floor", "The largest whole number not greater than `x`. Of an integer, a `long`.")
+            .method()
             .sig(sig(vec![p("x", T_NUM)], FIRST_AS_LONG))
             .examples(&["floor(amount)"]),
         scalar("ceiling", "The smallest whole number not less than `x`. Of an integer, a `long`.")
+            .method()
             .sig(sig(vec![p("x", T_NUM)], FIRST_AS_LONG))
             .examples(&["ceiling(amount)"]),
         real_math("sqrt", "The square root.", "sqrt(area)"),
         scalar("pow", "`base` raised to the power `exponent`.")
+            .method()
             .sig(sig(
                 vec![p("base", NUMBER), p("exponent", NUMBER)],
                 fixed(Type::Real),

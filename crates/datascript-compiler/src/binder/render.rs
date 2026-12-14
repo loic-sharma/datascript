@@ -918,11 +918,11 @@ impl Binder<'_> {
                     let help = match role {
                         Role::Y => format!(
                             "convert `{col}` to a number with `extend` before `render`, e.g. \
-                             `tolong({col})` or `toreal({col})`"
+                             `to_long({col})` or `to_real({col})`"
                         ),
                         Role::X | Role::Series => format!(
                             "convert `{col}` to a scalar with `extend` before `render`, e.g. \
-                             `tostring({col})`"
+                             `to_string({col})`"
                         ),
                     };
                     d = d.help(help);
@@ -1024,7 +1024,7 @@ impl Binder<'_> {
                     x_needs(kind)
                 };
                 let help = if categorical && has_dynamic {
-                    "convert a `dynamic` column with `extend` (e.g. `tostring(...)`), or add a column before `render`"
+                    "convert a `dynamic` column with `extend` (e.g. `to_string(...)`), or add a column before `render`"
                 } else if categorical {
                     "add a column with `extend` or `summarize` before `render`"
                 } else {

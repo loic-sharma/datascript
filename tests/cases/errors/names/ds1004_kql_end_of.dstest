@@ -1,0 +1,38 @@
+# Old KQL `endof*` function names give DS1004 with a machine-applicable fix (D-077).
+mode: check
+schema: 'orders.csv'(timestamp: datetime)
+---- query
+from 'orders.csv'
+| project a = endofday(timestamp), b = endofweek(timestamp), c = endofmonth(timestamp), d = endofyear(timestamp)
+---- expected
+error[DS1004]: unknown function `endofday`
+  --> query:2:15
+  |
+2 | | project a = endofday(timestamp), b = endofweek(timestamp), c = endofmonth(timestamp), d = endofyear(timestamp)
+  |               ^^^^^^^^ no function named `endofday`
+  |
+  = help: `endofday` is KQL's name; DataScript calls it `end_of_day`
+
+error[DS1004]: unknown function `endofweek`
+  --> query:2:40
+  |
+2 | | project a = endofday(timestamp), b = endofweek(timestamp), c = endofmonth(timestamp), d = endofyear(timestamp)
+  |                                        ^^^^^^^^^ no function named `endofweek`
+  |
+  = help: `endofweek` is KQL's name; DataScript calls it `end_of_week`
+
+error[DS1004]: unknown function `endofmonth`
+  --> query:2:66
+  |
+2 | | project a = endofday(timestamp), b = endofweek(timestamp), c = endofmonth(timestamp), d = endofyear(timestamp)
+  |                                                                  ^^^^^^^^^^ no function named `endofmonth`
+  |
+  = help: `endofmonth` is KQL's name; DataScript calls it `end_of_month`
+
+error[DS1004]: unknown function `endofyear`
+  --> query:2:93
+  |
+2 | | project a = endofday(timestamp), b = endofweek(timestamp), c = endofmonth(timestamp), d = endofyear(timestamp)
+  |                                                                                             ^^^^^^^^^ no function named `endofyear`
+  |
+  = help: `endofyear` is KQL's name; DataScript calls it `end_of_year`

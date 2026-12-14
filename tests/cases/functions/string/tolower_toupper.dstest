@@ -1,9 +1,9 @@
-# `tolower` and `toupper` use Unicode case mapping.
+# `to_lower` and `to_upper` use Unicode case mapping.
 mode: run
 ---- query
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
-| project l = tolower('ÄBC Straße'), u = toupper('äbc straße'), n = tolower(string(null))
+| project l = to_lower('ÄBC Straße'), u = to_upper('äbc straße'), n = to_lower(string(null))
 ---- expected
 l          | u           | n
 string     | string      | string

@@ -1,0 +1,31 @@
+# DS2104: `trim` with a constant first argument and non-constant second argument warns, including in scalar `let`s.
+mode: check
+schema: 'orders.csv'(customer_id: string)
+---- query
+let t = trim(@"\s+", to_string(now()));
+from 'orders.csv'
+| extend
+    bad = trim(@"\s+", customer_id),
+    ok_ws = trim(customer_id),
+    ok_re = trim(customer_id, @"\s+"),
+    ok_both_const = trim("  hi  ", @"\s+")
+---- expected
+warning[DS2104]: `trim` takes the text first
+  --> query:1:14
+  |
+1 | let t = trim(@"\s+", to_string(now()));
+  |              ^^^^^^  ---------------- this is not a constant
+  |              |
+  |              this is a constant; in DataScript, `trim` takes `trim(source, regex)`, unlike KQL
+  |
+  = help: `trim` takes the text first: swap them to `trim(to_string(now()), @"\s+")`
+
+warning[DS2104]: `trim` takes the text first
+  --> query:4:16
+  |
+4 |     bad = trim(@"\s+", customer_id),
+  |                ^^^^^^  ----------- this is not a constant
+  |                |
+  |                this is a constant; in DataScript, `trim` takes `trim(source, regex)`, unlike KQL
+  |
+  = help: `trim` takes the text first: swap them to `trim(customer_id, @"\s+")`

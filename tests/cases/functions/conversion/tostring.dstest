@@ -1,9 +1,9 @@
-# `tostring` of every type; null stays null.
+# `to_string` of every type; null stays null.
 mode: run
 ---- query
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
-| project b = tostring(true), l = tostring(-42), r = tostring(2.50), r2 = tostring(1e21), s = tostring('x'), dt = tostring(timestamp), ts = tostring(-1.5h), ts2 = tostring(1d + 1ms), n = tostring(long(null))
+| project b = to_string(true), l = to_string(-42), r = to_string(2.50), r2 = to_string(1e21), s = to_string('x'), dt = to_string(timestamp), ts = to_string(-1.5h), ts2 = to_string(1d + 1ms), n = to_string(long(null))
 ---- expected
 b      | l      | r      | r2                     | s      | dt                   | ts        | ts2            | n
 string | string | string | string                 | string | string               | string    | string         | string

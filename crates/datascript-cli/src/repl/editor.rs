@@ -690,10 +690,10 @@ mod tests {
 
         // Functions insert plain names (no `$0` snippets) without trailing whitespace,
         // and aggregates only appear inside `summarize`.
-        let line = "from orders | extend y = strl";
+        let line = "from orders | extend y = leng";
         let items = suggestions_at(&repl, &rt, line, line.len());
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].value, "strlen");
+        assert_eq!(items[0].value, "length");
         assert!(!items[0].append_whitespace);
         assert!(!values(&repl, &rt, "from orders | where s").contains(&"sum".to_string()));
         assert!(values(&repl, &rt, "from orders | summarize s").contains(&"sum".to_string()));

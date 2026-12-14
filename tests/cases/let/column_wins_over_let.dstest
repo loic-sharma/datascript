@@ -13,4 +13,4 @@ error[DS2003]: cannot compare `real` with `string`
   |                                                        |
   |                                                        this is `real` (column `amount` was read from orders.csv)
   |
-  = help: convert the string first, e.g. `amount == toreal("y")`, or convert the other side with `tostring()`
+  = help: convert the string first, e.g. `amount == to_real("y")`, or convert the other side with `to_string()`

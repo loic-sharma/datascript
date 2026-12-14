@@ -68,7 +68,7 @@ fn cannot_add() -> (Diagnostic, SourceMap) {
             "this is `string` (column `price` was read from products.csv)",
         )
         .secondary(find(&sources, f, "1", 0), "this is `long`")
-        .help("if `price` holds numbers, convert it first: `toreal(price) + 1`");
+        .help("if `price` holds numbers, convert it first: `to_real(price) + 1`");
     (d, sources)
 }
 

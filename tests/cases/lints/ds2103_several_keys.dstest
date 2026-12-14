@@ -3,12 +3,12 @@
 mode: check
 schema: t(x: long, y: real, s: string, ts: datetime, b: bool)
 ---- query
-from t | sort by x, y desc, s nulls last, strlen(strcat(s, "-", s, "-", s, "-", s, "-", s))
+from t | sort by x, y desc, s nulls last, length(concat(s, "-", s, "-", s, "-", s, "-", s))
 ---- expected
 warning[DS2103]: `sort` key without `asc` or `desc`
   --> query:1:18
   |
-1 | from t | sort by x, y desc, s nulls last, strlen(strcat(s, "-", s, "-", s, "-", s, "-", s))
+1 | from t | sort by x, y desc, s nulls last, length(concat(s, "-", s, "-", s, "-", s, "-", s))
   |                  ^          -             ------------------------------------------------- this key has no direction either
   |                  |          |
   |                  |          this key has no direction either

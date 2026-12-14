@@ -3,7 +3,7 @@
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| summarize revenue = sum(amount), avg_ = sum(amount) / count(), count() by month = startofmonth(timestamp)
+| summarize revenue = sum(amount), avg_ = sum(amount) / count(), count() by month = start_of_month(timestamp)
 | sort by month asc;
 from '../../../data/orders.csv'
 | where customer_id in ('c-001', 'c-019')

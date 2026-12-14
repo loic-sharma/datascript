@@ -255,7 +255,7 @@ test.describe("M4-33 CodeMirror IDE: completion, hover & signature help", () => 
       await page.keyboard.press("Enter");
       await expect(scriptEditor).toContainText("| where region");
 
-      await page.keyboard.type(" == 'EMEA'\n| extend n = strlen(");
+      await page.keyboard.type(" == 'EMEA'\n| extend n = length(");
       await expect(sigTooltip).toBeVisible();
       await expect(page.getByTestId("cm-signature-active-param")).toHaveText(
         "source: string",

@@ -1,0 +1,17 @@
+# D-084: `day_of_week` returns an integer 1..7 so it groups cleanly in `summarize`.
+mode: run
+---- query
+from '../../../data/orders.csv'
+| summarize orders = count() by dow = day_of_week(timestamp)
+| sort by dow asc
+---- expected
+dow  | orders
+long | long
+-----+-------
+   1 |      1
+   2 |     14
+   3 |      9
+   4 |      8
+   5 |      9
+   6 |      3
+   7 |      6

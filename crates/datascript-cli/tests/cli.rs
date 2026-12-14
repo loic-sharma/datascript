@@ -1721,7 +1721,7 @@ fn statement_with_json_keeps_line_number_and_skips_failing_sibling() {
     );
 
     // Selecting statement 2 succeeds even when statement 1 fails at runtime.
-    let mixed = "from 'orders.csv' | take 1 | extend z = 1 / (tolong(amount) - tolong(amount));\n\
+    let mixed = "from 'orders.csv' | take 1 | extend z = 1 / (to_long(amount) - to_long(amount));\n\
                  from 'orders.csv' | take 1 | project order_id";
     ds().args(["run", "-e", mixed, "--statement", "2", "--format", "csv"])
         .assert()

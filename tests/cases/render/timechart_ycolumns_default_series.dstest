@@ -4,7 +4,7 @@ mode: run
 ---- query
 from '../../data/orders.csv'
 | where customer_id == "c-042"
-| summarize revenue = sum(amount), n = count() by customer_id, month = startofmonth(timestamp)
+| summarize revenue = sum(amount), n = count() by customer_id, month = start_of_month(timestamp)
 | extend label = "x"
 | sort by month asc
 | render timechart with (ycolumns = revenue)

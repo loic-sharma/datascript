@@ -1,0 +1,38 @@
+# Old KQL `startof*` function names give DS1004 with a machine-applicable fix (D-077).
+mode: check
+schema: 'orders.csv'(timestamp: datetime)
+---- query
+from 'orders.csv'
+| project a = startofday(timestamp), b = startofweek(timestamp), c = startofmonth(timestamp), d = startofyear(timestamp)
+---- expected
+error[DS1004]: unknown function `startofday`
+  --> query:2:15
+  |
+2 | | project a = startofday(timestamp), b = startofweek(timestamp), c = startofmonth(timestamp), d = startofyear(timestamp)
+  |               ^^^^^^^^^^ no function named `startofday`
+  |
+  = help: `startofday` is KQL's name; DataScript calls it `start_of_day`
+
+error[DS1004]: unknown function `startofweek`
+  --> query:2:42
+  |
+2 | | project a = startofday(timestamp), b = startofweek(timestamp), c = startofmonth(timestamp), d = startofyear(timestamp)
+  |                                          ^^^^^^^^^^^ no function named `startofweek`
+  |
+  = help: `startofweek` is KQL's name; DataScript calls it `start_of_week`
+
+error[DS1004]: unknown function `startofmonth`
+  --> query:2:70
+  |
+2 | | project a = startofday(timestamp), b = startofweek(timestamp), c = startofmonth(timestamp), d = startofyear(timestamp)
+  |                                                                      ^^^^^^^^^^^^ no function named `startofmonth`
+  |
+  = help: `startofmonth` is KQL's name; DataScript calls it `start_of_month`
+
+error[DS1004]: unknown function `startofyear`
+  --> query:2:99
+  |
+2 | | project a = startofday(timestamp), b = startofweek(timestamp), c = startofmonth(timestamp), d = startofyear(timestamp)
+  |                                                                                                   ^^^^^^^^^^^ no function named `startofyear`
+  |
+  = help: `startofyear` is KQL's name; DataScript calls it `start_of_year`

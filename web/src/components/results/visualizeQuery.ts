@@ -20,7 +20,7 @@ export interface VisualizeRewriteResult {
 const NUMERIC_TYPES = new Set(["int", "long", "real", "decimal"]);
 // Scalar types accepted on chart axes (D-075, `LANGUAGE.md §6.2`).
 // `dynamic` is rejected on chart axes and series (`DS5002`) — users convert fields with
-// `tostring(...)`/`tolong(...)`/`toreal(...)` first — though `render card` accepts `dynamic`.
+// `to_string(...)`/`to_long(...)`/`to_real(...)` first — though `render card` accepts `dynamic`.
 // `guid` remains projection-only until M2-10.
 const TYPED_COLUMN_TYPES = new Set([
   "string",

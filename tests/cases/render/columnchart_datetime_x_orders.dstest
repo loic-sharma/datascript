@@ -2,7 +2,7 @@
 mode: run
 ---- query
 from '../../data/orders.parquet'
-| summarize revenue = sum(amount) by month = startofmonth(timestamp)
+| summarize revenue = sum(amount) by month = start_of_month(timestamp)
 | render columnchart
 ---- expected
 month                | revenue

@@ -38,7 +38,7 @@ fn ints(array: &ArrayRef) -> Result<ArrayRef> {
     })
 }
 
-/// `sum` or `sumif` of integers or timespans, failing on overflow.
+/// `sum` or `sum_if` of integers or timespans, failing on overflow.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CheckedSum {
     name: String,
@@ -583,15 +583,15 @@ mod tests {
     }
 
     #[test]
-    fn checked_sum_distinguishes_sum_and_sumif() {
+    fn checked_sum_distinguishes_sum_and_sum_if() {
         let span = Span::new(FileId(0), 0, 5);
         let sum = checked_sum("sum", DataType::Int64, "long", span);
-        let sumif = checked_sum("sumif", DataType::Int64, "long", span);
+        let sum_if = checked_sum("sum_if", DataType::Int64, "long", span);
 
         assert_eq!(sum.name(), "ds_sum");
-        assert_eq!(sumif.name(), "ds_sumif");
-        assert_ne!(sum, sumif);
-        assert_ne!(hash_of(&sum), hash_of(&sumif));
+        assert_eq!(sum_if.name(), "ds_sum_if");
+        assert_ne!(sum, sum_if);
+        assert_ne!(hash_of(&sum), hash_of(&sum_if));
     }
 
     fn sum_acc(what: &str, ret: DataType, ty: &'static str, span: Span) -> SumAccumulator {
@@ -639,21 +639,21 @@ mod tests {
             .unwrap();
         assert_eq!(empty_merged.evaluate().unwrap(), ScalarValue::Int64(None));
 
-        // `DurationMicrosecond` `sumif`: partial states serialize as `Int64` and evaluate back as
+        // `DurationMicrosecond` `sum_if`: partial states serialize as `Int64` and evaluate back as
         // `DurationMicrosecond`.
         let dur_ty = DataType::Duration(TimeUnit::Microsecond);
-        let mut d1 = sum_acc("`sumif`", dur_ty.clone(), "timespan", span);
+        let mut d1 = sum_acc("`sum_if`", dur_ty.clone(), "timespan", span);
         d1.update_batch(&[Arc::new(DurationMicrosecondArray::from(vec![
             Some(1_500_000),
             None,
         ]))])
         .unwrap();
-        let mut d2 = sum_acc("`sumif`", dur_ty.clone(), "timespan", span);
+        let mut d2 = sum_acc("`sum_if`", dur_ty.clone(), "timespan", span);
         d2.update_batch(&[Arc::new(DurationMicrosecondArray::from(vec![Some(
             2_500_000,
         )]))])
         .unwrap();
-        let mut d_merged = sum_acc("`sumif`", dur_ty.clone(), "timespan", span);
+        let mut d_merged = sum_acc("`sum_if`", dur_ty.clone(), "timespan", span);
         d_merged
             .merge_batch(&states_to_arrays(&[
                 d1.state().unwrap(),
@@ -687,16 +687,16 @@ mod tests {
         let diag = ErrorContext { scans: vec![] }.diagnostic(span, &err);
         assert_eq!(diag.code, DS4003);
 
-        // Cross-partition overflow on timespan `sumif`.
-        let mut t1 = sum_acc("`sumif`", dur_ty.clone(), "timespan", span);
+        // Cross-partition overflow on timespan `sum_if`.
+        let mut t1 = sum_acc("`sum_if`", dur_ty.clone(), "timespan", span);
         t1.update_batch(&[Arc::new(DurationMicrosecondArray::from(vec![Some(
             i64::MIN + 5,
         )]))])
         .unwrap();
-        let mut t2 = sum_acc("`sumif`", dur_ty.clone(), "timespan", span);
+        let mut t2 = sum_acc("`sum_if`", dur_ty.clone(), "timespan", span);
         t2.update_batch(&[Arc::new(DurationMicrosecondArray::from(vec![Some(-10)]))])
             .unwrap();
-        let mut t_merged = sum_acc("`sumif`", dur_ty, "timespan", span);
+        let mut t_merged = sum_acc("`sum_if`", dur_ty, "timespan", span);
         let err = t_merged
             .merge_batch(&states_to_arrays(&[
                 t1.state().unwrap(),
@@ -704,7 +704,7 @@ mod tests {
             ]))
             .unwrap_err();
         let runtime = find_cause::<RuntimeError>(&err).expect("RuntimeError");
-        assert_eq!(runtime.what, "`sumif`");
+        assert_eq!(runtime.what, "`sum_if`");
         assert_eq!(runtime.ty, "timespan");
         assert_eq!(runtime.fail, Fail::Overflow);
     }

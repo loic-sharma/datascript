@@ -1,0 +1,30 @@
+# Old KQL aggregate function names give DS1004 with a machine-applicable fix (D-077).
+mode: check
+schema: 'orders.csv'(customer_id: string, amount: real, qty: long)
+---- query
+from 'orders.csv'
+| summarize a = countif(qty > 1), b = sumif(amount, qty > 1), c = dcount(customer_id)
+---- expected
+error[DS1004]: unknown function `countif`
+  --> query:2:17
+  |
+2 | | summarize a = countif(qty > 1), b = sumif(amount, qty > 1), c = dcount(customer_id)
+  |                 ^^^^^^^ no function named `countif`
+  |
+  = help: `countif` is KQL's name; DataScript calls it `count_if`
+
+error[DS1004]: unknown function `sumif`
+  --> query:2:39
+  |
+2 | | summarize a = countif(qty > 1), b = sumif(amount, qty > 1), c = dcount(customer_id)
+  |                                       ^^^^^ no function named `sumif`
+  |
+  = help: `sumif` is KQL's name; DataScript calls it `sum_if`
+
+error[DS1004]: unknown function `dcount`
+  --> query:2:67
+  |
+2 | | summarize a = countif(qty > 1), b = sumif(amount, qty > 1), c = dcount(customer_id)
+  |                                                                   ^^^^^^ no function named `dcount`
+  |
+  = help: `dcount` is KQL's name; DataScript calls it `count_distinct`

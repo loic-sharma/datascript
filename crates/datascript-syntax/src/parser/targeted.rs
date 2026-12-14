@@ -150,7 +150,9 @@ const JOIN_KIND_ALIASES: &[(&str, &str)] = &[
 
 /// Functions whose arguments are conditions and never named, so `iff(x = 1, ...)` is a mistyped
 /// comparison, not a named argument.
-pub(super) const PREDICATE_FUNCTIONS: &[&str] = &["case", "countif", "iff", "iif", "sumif"];
+pub(super) const PREDICATE_FUNCTIONS: &[&str] = &[
+    "case", "count_if", "countif", "iff", "iif", "sum_if", "sumif",
+];
 
 /// Rewrites quoted in help text are only shown when they stay this short.
 const MAX_SNIPPET: usize = 48;
@@ -1522,9 +1524,9 @@ impl Parser<'_> {
         let token = self.tokens[op];
         let end = self.tokens[op + len - 1].end();
         let written = self.source(token.start, end).to_string();
-        let function = if len == 3 { "isnotnull" } else { "isnull" };
+        let function = if len == 3 { "is_not_null" } else { "is_null" };
         let mut operand = self.source(lhs_start, token.start).trim_end().to_string();
-        // `(a + 1) is null` becomes `isnull(a + 1)`, not `isnull((a + 1))`.
+        // `(a + 1) is null` becomes `is_null(a + 1)`, not `is_null((a + 1))`.
         let first = self.tokens.partition_point(|t| t.start < lhs_start);
         if self.tokens[first].kind == L_PAREN
             && self.matching_close(first) == Some(op - 1)

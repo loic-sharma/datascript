@@ -1,0 +1,27 @@
+# D-084: a Sunday date through every week function, and explicit `"sunday"` / `"monday"` week starts.
+mode: run
+---- query
+from '../../../data/orders.csv'
+| where order_id == 'o-0001'
+| extend
+    sun = datetime(2024-03-03T12:00:00Z),
+    sat = datetime(2024-03-02T12:00:00Z),
+    mon = datetime(2024-03-04T12:00:00Z)
+| project
+    dow = day_of_week(sun),
+    woy = datetime_part('week_of_year', sun),
+    sow_mon = start_of_week(sun),
+    sow_mon_explicit = start_of_week(sun, 'Monday'),
+    eow_mon = end_of_week(sun),
+    eow_prev_mon = end_of_week(sun, -1, 'monday'),
+    sow_sun = start_of_week(sun, 'sunday'),
+    sow_prev_sun = start_of_week(sun, -1, 'sunday'),
+    eow_sun = end_of_week(sun, 'Sunday'),
+    eow_prev_sun = end_of_week(sun, -1, 'sunday'),
+    diff_sun_sat = datetime_diff('week', sun, sat),
+    diff_mon_sun = datetime_diff('week', mon, sun)
+---- expected
+dow  | woy  | sow_mon              | sow_mon_explicit     | eow_mon                     | eow_prev_mon                | sow_sun              | sow_prev_sun         | eow_sun                     | eow_prev_sun                | diff_sun_sat | diff_mon_sun
+long | long | datetime             | datetime             | datetime                    | datetime                    | datetime             | datetime             | datetime                    | datetime                    | long         | long
+-----+------+----------------------+----------------------+-----------------------------+-----------------------------+----------------------+----------------------+-----------------------------+-----------------------------+--------------+-------------
+   7 |    9 | 2024-02-26T00:00:00Z | 2024-02-26T00:00:00Z | 2024-03-03T23:59:59.999999Z | 2024-02-25T23:59:59.999999Z | 2024-03-03T00:00:00Z | 2024-02-25T00:00:00Z | 2024-03-09T23:59:59.999999Z | 2024-03-02T23:59:59.999999Z |            0 |            1

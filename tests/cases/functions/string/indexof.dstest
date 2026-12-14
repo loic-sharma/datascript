@@ -1,9 +1,9 @@
-# `indexof` is 0-based in characters, -1 when absent, with optional start, length and occurrence.
+# `index_of` is 0-based in characters, -1 when absent, with optional start, length and occurrence.
 mode: run
 ---- query
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
-| project a = indexof('abcabc', 'c'), b = indexof('abcabc', 'z'), c = indexof('abcabc', 'b', 2), d = indexof('abcabc', 'c', 0, 2), e = indexof('abcabc', 'bc', 0, -1, 2), f = indexof('héllo', 'l'), g = indexof('abc', 'c', -1), h = indexof('abc', 'a', 0, -1, 0)
+| project a = index_of('abcabc', 'c'), b = index_of('abcabc', 'z'), c = index_of('abcabc', 'b', 2), d = index_of('abcabc', 'c', 0, 2), e = index_of('abcabc', 'bc', 0, -1, 2), f = index_of('héllo', 'l'), g = index_of('abc', 'c', -1), h = index_of('abc', 'a', 0, -1, 0)
 ---- expected
 a    | b    | c    | d    | e    | f    | g    | h
 long | long | long | long | long | long | long | long

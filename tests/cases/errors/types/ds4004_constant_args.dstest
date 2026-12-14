@@ -8,7 +8,7 @@ let part = 'fortnight';
 from 'orders.csv'
 | where order_id matches regex '(o-'
 | extend
-    a = trim('[', order_id),
+    a = trim(order_id, '['),
     b = extract('a{2,1}', 0, order_id),
     c = datetime_part(part, timestamp),
     d = datetime_diff('Weeks', timestamp, timestamp),
@@ -26,10 +26,10 @@ error[DS4004]: `(o-` is not a valid regular expression
   = note: unclosed group (regexes use Rust `regex` syntax)
 
 error[DS4004]: `[` is not a valid regular expression
-  --> query:5:14
+  --> query:5:24
   |
-5 |     a = trim('[', order_id),
-  |              ^^^ this pattern does not compile
+5 |     a = trim(order_id, '['),
+  |                        ^^^ this pattern does not compile
   |
   = note: unclosed character class (regexes use Rust `regex` syntax)
 
@@ -47,7 +47,7 @@ error[DS4004]: `fortnight` is not a datetime part
 7 |     c = datetime_part(part, timestamp),
   |                       ^^^^ not one of the parts
   |
-  = note: the parts are "year", "quarter", "month", "week_of_year", "week", "day", "dayofyear", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"
+  = note: the parts are "year", "quarter", "month", "week_of_year", "week", "day", "day_of_year", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"
 
 error[DS4004]: `Weeks` is not a datetime part
   --> query:8:23
@@ -56,7 +56,7 @@ error[DS4004]: `Weeks` is not a datetime part
   |                       ^^^^^^^ not one of the parts
   |
   = help: did you mean `'week'`?
-  = note: the parts are "year", "quarter", "month", "week_of_year", "week", "day", "dayofyear", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"
+  = note: the parts are "year", "quarter", "month", "week_of_year", "week", "day", "day_of_year", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"
 
 error[DS4004]: `QQ` is not a datetime format specifier
   --> query:9:36

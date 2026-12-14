@@ -1,13 +1,13 @@
-# `sumif` of timespans checks for overflow (DS4003), even alongside `sum`.
+# `sum_if` of timespans checks for overflow (DS4003), even alongside `sum`.
 mode: run
 ---- query
 from '../../../data/orders.csv'
-| summarize ok = sum(1h), total = sumif(50000000d, isnotnull(amount))
+| summarize ok = sum(1h), total = sum_if(50000000d, is_not_null(amount))
 ---- expected
-error[DS4003]: the result of `sumif` does not fit in a `timespan`
+error[DS4003]: the result of `sum_if` does not fit in a `timespan`
   --> query:2:35
   |
-2 | | summarize ok = sum(1h), total = sumif(50000000d, isnotnull(amount))
-  |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this overflowed
+2 | | summarize ok = sum(1h), total = sum_if(50000000d, is_not_null(amount))
+  |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this overflowed
   |
   = note: datetimes and timespans are counted in microseconds and hold about ±292,000 years

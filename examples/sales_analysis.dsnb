@@ -41,7 +41,7 @@ let orders = '../tests/data/orders.parquet';
 let customers = '../tests/data/customers.csv';
 
 let enriched_orders = from orders
-| where isnotnull(amount)
+| where is_not_null(amount)
 | join kind = inner customers on customer_id;
 ```
 
@@ -62,7 +62,7 @@ Break down completed order volume and revenue by customer country.
 
 ```ds
 from enriched_orders
-| where isnotnull(country)
+| where is_not_null(country)
 | summarize orders = count(), revenue = sum(amount) by country
 | sort by revenue desc, country asc
 ```

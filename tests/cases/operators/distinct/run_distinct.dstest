@@ -4,7 +4,7 @@ order: any
 ---- query
 from '../../../data/customers.csv'
 | distinct country
-| where isnotnull(country) and country startswith 'D';
+| where is_not_null(country) and country startswith 'D';
 from '../../../data/customers.csv'
 | project country
 | where country == 'DE'

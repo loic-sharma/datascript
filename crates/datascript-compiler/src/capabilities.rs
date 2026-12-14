@@ -234,14 +234,14 @@ mod tests {
     fn restricted() {
         let catalog = FunctionCatalog::builtin();
         let caps = Capabilities {
-            functions: FunctionSupport::Only(["strlen".to_string()].into()),
+            functions: FunctionSupport::Only(["length".to_string()].into()),
             join_kinds: [JoinKind::Inner].into(),
             formats: [SourceFormat::Csv].into(),
             describe: false,
             deviations: [Deviation::IntegerOverflowUnchecked].into(),
         };
-        assert!(caps.supports_function(catalog, "strlen"));
-        assert!(!caps.supports_function(catalog, "tolower"));
+        assert!(caps.supports_function(catalog, "length"));
+        assert!(!caps.supports_function(catalog, "to_lower"));
         assert!(!caps.supports_join(JoinKind::FullOuter));
         assert!(!caps.supports_format(SourceFormat::Parquet));
         assert!(!caps.supports_describe());

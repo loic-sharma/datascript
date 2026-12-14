@@ -90,7 +90,7 @@ export function hasSnippetPlaceholders(template: string): boolean {
 
 /**
  * Converts an LSP snippet template (as emitted by `datascript_compiler::ide::complete`, e.g.
- * `strlen($0)`, `let ${1:name} = $0`, `read_csv('$1')`) into CodeMirror 6's `snippet()` format,
+ * `length($0)`, `let ${1:name} = $0`, `read_csv('$1')`) into CodeMirror 6's `snippet()` format,
  * escaping any literal `{` or `}` outside placeholders.
  */
 export function lspSnippetToCmSnippet(template: string): string {

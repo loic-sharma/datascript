@@ -1,9 +1,9 @@
-# `strcat` joins the string forms of its arguments; a null adds nothing.
+# `concat` joins the string forms of its arguments; a null adds nothing.
 mode: run
 ---- query
 from '../../../data/orders.csv'
 | where order_id == 'o-0001'
-| project a = strcat(order_id, '/', customer_id), b = strcat('n=', 42, ' r=', 1.5, ' ', true), c = strcat('x', string(null), 'y'), d = strcat(timestamp)
+| project a = concat(order_id, '/', customer_id), b = concat('n=', 42, ' r=', 1.5, ' ', true), c = concat('x', string(null), 'y'), d = concat(timestamp)
 ---- expected
 a            | b               | c      | d
 string       | string          | string | string

@@ -1,0 +1,46 @@
+# Old KQL string function names give DS1004 with a machine-applicable fix (D-077).
+mode: check
+schema: 'orders.csv'(customer_id: string)
+---- query
+from 'orders.csv'
+| project a = strlen(customer_id), b = strcat(customer_id, '!'), c = tolower(customer_id), d = toupper(customer_id), e = indexof(customer_id, '-')
+---- expected
+error[DS1004]: unknown function `strlen`
+  --> query:2:15
+  |
+2 | | project a = strlen(customer_id), b = strcat(customer_id, '!'), c = tolower(customer_id), d = toupp...
+  |               ^^^^^^ no function named `strlen`
+  |
+  = help: `strlen` is KQL's name; DataScript calls it `length`
+
+error[DS1004]: unknown function `strcat`
+  --> query:2:40
+  |
+2 | | project a = strlen(customer_id), b = strcat(customer_id, '!'), c = tolower(customer_id), d = toupp...
+  |                                        ^^^^^^ no function named `strcat`
+  |
+  = help: `strcat` is KQL's name; DataScript calls it `concat`
+
+error[DS1004]: unknown function `tolower`
+  --> query:2:70
+  |
+2 | ..._id), b = strcat(customer_id, '!'), c = tolower(customer_id), d = toupper(customer_id), e = indexof(...
+  |                                            ^^^^^^^ no function named `tolower`
+  |
+  = help: `tolower` is KQL's name; DataScript calls it `to_lower`
+
+error[DS1004]: unknown function `toupper`
+  --> query:2:96
+  |
+2 | ...customer_id, '!'), c = tolower(customer_id), d = toupper(customer_id), e = indexof(customer_id, '-')
+  |                                                     ^^^^^^^ no function named `toupper`
+  |
+  = help: `toupper` is KQL's name; DataScript calls it `to_upper`
+
+error[DS1004]: unknown function `indexof`
+  --> query:2:122
+  |
+2 | ...customer_id, '!'), c = tolower(customer_id), d = toupper(customer_id), e = indexof(customer_id, '-')
+  |                                                                               ^^^^^^^ no function named `indexof`
+  |
+  = help: `indexof` is KQL's name; DataScript calls it `index_of`

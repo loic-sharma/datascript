@@ -114,13 +114,13 @@ fn m1_function_set_is_registered() {
     // LANGUAGE.md §7, without the functions marked M2.
     let m1 = [
         "count",
-        "countif",
+        "count_if",
         "sum",
-        "sumif",
+        "sum_if",
         "avg",
         "min",
         "max",
-        "dcount",
+        "count_distinct",
         "percentile",
         "stdev",
         "variance",
@@ -128,39 +128,39 @@ fn m1_function_set_is_registered() {
         "iff",
         "case",
         "coalesce",
-        "isnull",
-        "isnotnull",
-        "isempty",
-        "isnotempty",
-        "tostring",
-        "toint",
-        "tolong",
-        "toreal",
-        "tobool",
-        "todatetime",
-        "totimespan",
-        "strlen",
-        "tolower",
-        "toupper",
+        "is_null",
+        "is_not_null",
+        "is_empty",
+        "is_not_empty",
+        "to_string",
+        "to_int",
+        "to_long",
+        "to_real",
+        "to_bool",
+        "to_datetime",
+        "to_timespan",
+        "length",
+        "to_lower",
+        "to_upper",
         "trim",
         "substring",
-        "strcat",
+        "concat",
         "replace_string",
-        "indexof",
+        "index_of",
         "extract",
         "now",
         "ago",
         "bin",
-        "startofday",
-        "startofweek",
-        "startofmonth",
-        "startofyear",
-        "endofday",
-        "endofweek",
-        "endofmonth",
-        "endofyear",
+        "start_of_day",
+        "start_of_week",
+        "start_of_month",
+        "start_of_year",
+        "end_of_day",
+        "end_of_week",
+        "end_of_month",
+        "end_of_year",
         "datetime_part",
-        "dayofweek",
+        "day_of_week",
         "format_datetime",
         "datetime_diff",
         "abs",
@@ -183,51 +183,138 @@ fn m1_function_set_is_registered() {
 }
 
 #[test]
+fn method_flags_match_d077() {
+    let mut actual: Vec<&str> = catalog()
+        .iter()
+        .filter(|f| f.method)
+        .map(|f| f.name)
+        .collect();
+    actual.sort_unstable();
+    let mut expected = vec![
+        // String.
+        "to_lower",
+        "to_upper",
+        "length",
+        "trim",
+        "substring",
+        "replace_string",
+        "index_of",
+        // Conversions.
+        "to_string",
+        "to_int",
+        "to_long",
+        "to_real",
+        "to_bool",
+        "to_datetime",
+        "to_timespan",
+        // Null/empty predicates.
+        "is_null",
+        "is_not_null",
+        "is_empty",
+        "is_not_empty",
+        // Math.
+        "abs",
+        "round",
+        "floor",
+        "ceiling",
+        "sqrt",
+        "pow",
+        "log",
+        "log10",
+        "exp",
+        // Datetime.
+        "bin",
+        "start_of_day",
+        "start_of_week",
+        "start_of_month",
+        "start_of_year",
+        "end_of_day",
+        "end_of_week",
+        "end_of_month",
+        "end_of_year",
+        "day_of_week",
+        "format_datetime",
+    ];
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn kinds() {
     assert_eq!(def("sum").kind, FunctionKind::Aggregate);
     assert_eq!(def("count").kind, FunctionKind::Aggregate);
-    assert_eq!(def("strlen").kind, FunctionKind::Scalar);
+    assert_eq!(def("length").kind, FunctionKind::Scalar);
     assert_eq!(def("iff").kind, FunctionKind::Scalar);
 }
 
 #[test]
 fn lookup_suggests_close_names() {
-    let unknown = catalog().lookup("strln").unwrap_err();
-    assert_eq!(unknown.suggestions.single(), Some("strlen"));
+    let unknown = catalog().lookup("lengt").unwrap_err();
+    assert_eq!(unknown.suggestions.single(), Some("length"));
     assert_eq!(unknown.equivalent, None);
-    let unknown = catalog().lookup("Strlen").unwrap_err();
-    assert_eq!(unknown.suggestions.single(), Some("strlen"));
+    let unknown = catalog().lookup("Length").unwrap_err();
+    assert_eq!(unknown.suggestions.single(), Some("length"));
     let unknown = catalog().lookup("frobnicate").unwrap_err();
     assert!(unknown.suggestions.is_empty());
 }
 
 #[test]
 fn lookup_knows_names_from_other_languages() {
-    for (foreign, ours) in [
-        ("len", "strlen"),
-        ("LOWER", "tolower"),
-        ("concat", "strcat"),
-        ("count_distinct", "dcount"),
-        ("if", "iff"),
-        ("ifnull", "coalesce"),
-        ("todouble", "toreal"),
-        ("ceil", "ceiling"),
+    for (foreign, ours, is_kql) in [
+        ("len", "length", false),
+        ("char_length", "length", false),
+        ("LOWER", "to_lower", false),
+        ("countdistinct", "count_distinct", false),
+        ("if", "iff", false),
+        ("ifnull", "coalesce", false),
+        ("todouble", "to_real", false),
+        ("ceil", "ceiling", false),
+        ("countif", "count_if", true),
+        ("sumif", "sum_if", true),
+        ("dcount", "count_distinct", true),
+        ("isnull", "is_null", true),
+        ("isnotnull", "is_not_null", true),
+        ("isempty", "is_empty", true),
+        ("isnotempty", "is_not_empty", true),
+        ("strlen", "length", true),
+        ("strcat", "concat", true),
+        ("tolower", "to_lower", true),
+        ("toupper", "to_upper", true),
+        ("indexof", "index_of", true),
+        ("tostring", "to_string", true),
+        ("toint", "to_int", true),
+        ("tolong", "to_long", true),
+        ("toreal", "to_real", true),
+        ("tobool", "to_bool", true),
+        ("todatetime", "to_datetime", true),
+        ("totimespan", "to_timespan", true),
+        ("startofday", "start_of_day", true),
+        ("startofweek", "start_of_week", true),
+        ("startofmonth", "start_of_month", true),
+        ("startofyear", "start_of_year", true),
+        ("endofday", "end_of_day", true),
+        ("endofweek", "end_of_week", true),
+        ("endofmonth", "end_of_month", true),
+        ("endofyear", "end_of_year", true),
+        ("dayofweek", "day_of_week", true),
     ] {
-        assert_eq!(
-            catalog().lookup(foreign).unwrap_err().equivalent,
-            Some(ours),
-            "{foreign}"
-        );
+        let err = catalog().lookup(foreign).unwrap_err();
+        assert_eq!(err.equivalent, Some(ours), "{foreign}");
+        assert_eq!(err.is_kql_name, is_kql, "{foreign}");
     }
 }
 
 #[test]
 fn signature_display() {
     let lines = |name| def(name).signature_lines();
-    assert_eq!(lines("strlen"), ["strlen(source: string) -> long"]);
+    assert_eq!(lines("length"), ["length(source: string) -> long"]);
     assert_eq!(
         lines("substring"),
         ["substring(source: string, start: integer[, length: integer]) -> string"]
+    );
+    assert_eq!(
+        lines("trim"),
+        ["trim(source: string[, regex: string]) -> string"]
     );
     assert_eq!(lines("now"), ["now([offset: timespan]) -> datetime"]);
     assert_eq!(lines("count"), ["count() -> long"]);
@@ -243,7 +330,7 @@ fn signature_display() {
         lines("coalesce"),
         ["coalesce(value: T, value: T, ...) -> T"]
     );
-    assert_eq!(lines("strcat"), ["strcat(value: any, ...) -> string"]);
+    assert_eq!(lines("concat"), ["concat(value: any, ...) -> string"]);
     assert_eq!(
         lines("sum"),
         [
@@ -260,24 +347,48 @@ fn signature_display() {
         ]
     );
     assert_eq!(
-        lines("indexof"),
+        lines("index_of"),
         [
-            "indexof(source: string, lookup: string[, start: integer[, length: integer[, \
+            "index_of(source: string, lookup: string[, start: integer[, length: integer[, \
              occurrence: integer]]]) -> long"
+        ]
+    );
+    assert_eq!(
+        lines("day_of_week"),
+        ["day_of_week(date: datetime) -> long"]
+    );
+    assert_eq!(
+        lines("start_of_week"),
+        [
+            "start_of_week(date: datetime[, offset: integer]) -> datetime",
+            "start_of_week(date: datetime, week_start: string) -> datetime",
+            "start_of_week(date: datetime, offset: integer, week_start: string) -> datetime",
         ]
     );
 }
 
 #[test]
 fn fixed_and_same_as_arg_returns() {
-    assert_eq!(returns("strlen", &[String]), Long);
+    assert_eq!(returns("length", &[String]), Long);
     assert_eq!(returns("count", &[]), Long);
     assert_eq!(returns("now", &[]), DateTime);
     assert_eq!(returns("now", &[TimeSpan]), DateTime);
     assert_eq!(returns("min", &[String]), String);
     assert_eq!(returns("max", &[DateTime]), DateTime);
     assert_eq!(returns("take_any", &[Bool]), Bool);
-    assert_eq!(returns("toint", &[String]), Int);
+    assert_eq!(returns("to_int", &[String]), Int);
+    assert_eq!(returns("day_of_week", &[DateTime]), Long);
+    assert_eq!(returns("trim", &[String]), String);
+    assert_eq!(returns("trim", &[String, String]), String);
+    assert_eq!(returns("start_of_week", &[DateTime]), DateTime);
+    assert_eq!(returns("start_of_week", &[DateTime, Long]), DateTime);
+    assert_eq!(returns("start_of_week", &[DateTime, String]), DateTime);
+    assert_eq!(
+        returns("start_of_week", &[DateTime, Long, String]),
+        DateTime
+    );
+    assert_eq!(returns("end_of_week", &[DateTime, String]), DateTime);
+    assert_eq!(returns("end_of_week", &[DateTime, Long, String]), DateTime);
 }
 
 #[test]
@@ -286,15 +397,15 @@ fn sum_of_integers_is_long() {
     assert_eq!(returns("sum", &[Int]), Long);
     assert_eq!(returns("sum", &[Long]), Long);
     assert_eq!(returns("sum", &[Real]), Real);
-    assert_eq!(returns("sumif", &[Int, Bool]), Long);
-    assert_eq!(returns("sumif", &[Real, Bool]), Real);
+    assert_eq!(returns("sum_if", &[Int, Bool]), Long);
+    assert_eq!(returns("sum_if", &[Real, Bool]), Real);
     assert_eq!(returns("avg", &[Long]), Real);
     assert_eq!(returns("stdev", &[Int]), Real);
 }
 
 #[test]
 fn integer_math_is_long() {
-    // D-021: like `-x`, these give `long` for an `int`, so `abs(toint(-2147483648))` fits.
+    // D-021: like `-x`, these give `long` for an `int`, so `abs(to_int(-2147483648))` fits.
     for name in ["abs", "round", "floor", "ceiling"] {
         assert_eq!(returns(name, &[Int]), Long, "{name}");
         assert_eq!(returns(name, &[Long]), Long, "{name}");
@@ -329,7 +440,7 @@ fn functions_with_null_arguments() {
         ("abs", &[Null]),
         ("round", &[Null]),
         ("sum", &[Null]),
-        ("sumif", &[Null, Bool]),
+        ("sum_if", &[Null, Bool]),
         ("min", &[Null]),
         ("max", &[Null]),
         ("take_any", &[Null]),
@@ -347,8 +458,8 @@ fn functions_with_null_arguments() {
     assert_eq!(returns("bin", &[Null, Int]), Long);
     assert_eq!(returns("abs", &[Null]), Null);
     assert_eq!(returns("avg", &[Null]), Real);
-    assert_eq!(returns("strlen", &[Null]), Long);
-    assert_eq!(returns("tostring", &[Null]), String);
+    assert_eq!(returns("length", &[Null]), Long);
+    assert_eq!(returns("to_string", &[Null]), String);
     assert_eq!(returns("iff", &[Null, Null, String]), String);
     assert_eq!(returns("coalesce", &[Null, Null, Real]), Real);
     let resolved = def("ago").resolve(&[Null]).unwrap();
@@ -379,10 +490,10 @@ fn decimal_arguments() {
     );
     assert_eq!(returns("iff", &[Bool, Decimal, Decimal]), Decimal);
     assert_eq!(returns("iff", &[Bool, Decimal, Null]), Decimal);
-    assert_eq!(returns("isnull", &[Decimal]), Bool);
-    assert_eq!(returns("tostring", &[Decimal]), String);
+    assert_eq!(returns("is_null", &[Decimal]), Bool);
+    assert_eq!(returns("to_string", &[Decimal]), String);
     assert_eq!(returns("take_any", &[Decimal]), Decimal);
-    assert_eq!(returns("dcount", &[Decimal]), Long);
+    assert_eq!(returns("count_distinct", &[Decimal]), Long);
 }
 
 #[test]
@@ -423,19 +534,19 @@ fn null_arguments_take_the_parameter_type() {
     let resolved = def("iff").resolve(&[Bool, Null, Long]).unwrap();
     assert_eq!(resolved.return_type, Long);
     assert_eq!(resolved.arg_types, [Bool, Long, Long]);
-    let resolved = def("strlen").resolve(&[Null]).unwrap();
+    let resolved = def("length").resolve(&[Null]).unwrap();
     assert_eq!(resolved.arg_types, [String]);
     assert_eq!(returns("coalesce", &[Null, String]), String);
     // Nothing gives `T` a type: the binder reports DS2009 if the context needs one.
     assert_eq!(returns("iff", &[Bool, Null, Null]), Null);
     assert_eq!(returns("sum", &[Null]), Null);
-    assert_eq!(returns("isnull", &[Null]), Bool);
+    assert_eq!(returns("is_null", &[Null]), Bool);
 }
 
 #[test]
 fn error_arguments_short_circuit() {
     // An argument with an error never causes a second error...
-    assert_eq!(returns("strlen", &[Error]), Long);
+    assert_eq!(returns("length", &[Error]), Long);
     assert_eq!(returns("iff", &[Error, Long, Long]), Long);
     assert_eq!(returns("iff", &[Bool, Error, String]), Error);
     assert_eq!(returns("sum", &[Error]), Error);
@@ -443,7 +554,7 @@ fn error_arguments_short_circuit() {
     assert_eq!(returns("bin", &[Error, TimeSpan]), DateTime);
     assert_eq!(returns("bin", &[Error, Error]), Error);
     // ...but arity does not depend on types.
-    arity_error("strlen", &[Error, Error]);
+    arity_error("length", &[Error, Error]);
 }
 
 #[test]
@@ -461,8 +572,8 @@ fn arity_errors() {
     arity_error("case", &[Bool, Long]);
     arity_error("case", &[Bool, Long, Bool, Long]);
     arity_error("coalesce", &[Long]);
-    arity_error("strcat", &[]);
-    assert_eq!(returns("strcat", &[Long, String, Bool]), String);
+    arity_error("concat", &[]);
+    assert_eq!(returns("concat", &[Long, String, Bool]), String);
     assert_eq!(returns("case", &[Bool, Long, Long]), Long);
 }
 
@@ -470,12 +581,14 @@ fn arity_errors() {
 fn describe_accepted() {
     let d = |name| ArityError::describe_accepted(def(name));
     assert_eq!(d("count"), "no arguments");
-    assert_eq!(d("strlen"), "1 argument");
+    assert_eq!(d("length"), "1 argument");
     assert_eq!(d("iff"), "3 arguments");
     assert_eq!(d("now"), "0 or 1 arguments");
+    assert_eq!(d("trim"), "1 or 2 arguments");
     assert_eq!(d("substring"), "2 or 3 arguments");
-    assert_eq!(d("indexof"), "2 to 5 arguments");
-    assert_eq!(d("strcat"), "at least 1 argument");
+    assert_eq!(d("start_of_week"), "1 to 3 arguments");
+    assert_eq!(d("index_of"), "2 to 5 arguments");
+    assert_eq!(d("concat"), "at least 1 argument");
     assert_eq!(d("coalesce"), "at least 2 arguments");
     assert_eq!(d("case"), "an odd number of arguments, at least 3");
 }
@@ -506,8 +619,8 @@ fn swapped_arguments_are_suggested() {
         "the arguments may be in the wrong order: `datetime_part('year', timestamp)`"
     );
     assert!(d.help[0].suggestion.is_some());
-    // No swap makes `strlen(long)` valid.
-    assert_eq!(arg_error("strlen", &[Long]).swap_with, None);
+    // No swap makes `length(long)` valid.
+    assert_eq!(arg_error("length", &[Long]).swap_with, None);
 }
 
 #[test]
@@ -526,8 +639,8 @@ fn conversion_help_only_when_the_conversion_gives_a_value() {
 #[test]
 fn arity_diagnostic_extra_arguments() {
     let args = operands(&["a", "b", "c"]);
-    let d = arity_error("strlen", &[String, String, String]).diagnostic(def("strlen"), call(&args));
-    assert_eq!(d.message, "`strlen` takes 1 argument, found 3");
+    let d = arity_error("length", &[String, String, String]).diagnostic(def("length"), call(&args));
+    assert_eq!(d.message, "`length` takes 1 argument, found 3");
     let primary = d.primary.unwrap();
     assert_eq!((primary.span.start, primary.span.end), (110, 121));
     assert_eq!(primary.message, "these 2 arguments are not expected");
@@ -542,7 +655,7 @@ fn arity_diagnostic_extra_arguments() {
     assert_eq!(
         d.help[0].message,
         "`count()` counts rows; to count the rows where `1h` is not null, use \
-         `countif(isnotnull(1h))`"
+         `count_if(is_not_null(1h))`"
     );
 
     let args = operands(&["s", "0", "1", "2"]);
@@ -564,11 +677,11 @@ fn arity_diagnostic_repeated_group() {
 
 #[test]
 fn arg_type_error_points_at_the_argument() {
-    let e = arg_error("strlen", &[Long]);
+    let e = arg_error("length", &[Long]);
     assert_eq!(
         e,
         ArgTypeError {
-            function: "strlen",
+            function: "length",
             index: 0,
             found: Long,
             expected: Expected::OneOf(vec![TypeClass::Exact(String)]),
@@ -576,20 +689,20 @@ fn arg_type_error_points_at_the_argument() {
         }
     );
     let args = operands(&["order_id"]);
-    let d = e.diagnostic(def("strlen"), call(&args));
+    let d = e.diagnostic(def("length"), call(&args));
     assert_eq!(d.code, codes::DS2006);
     assert_eq!(
         d.message,
-        "argument `source` of `strlen` must be `string`, found `long`"
+        "argument `source` of `length` must be `string`, found `long`"
     );
     let primary = d.primary.unwrap();
     assert_eq!(primary.span.start, 100);
     assert_eq!(primary.message, "this is `long`");
     assert_eq!(
         d.help[0].message,
-        "convert it first if that is what you meant: `tostring(order_id)`"
+        "convert it first if that is what you meant: `to_string(order_id)`"
     );
-    assert_eq!(d.notes, ["signature: `strlen(source: string) -> long`"]);
+    assert_eq!(d.notes, ["signature: `length(source: string) -> long`"]);
 }
 
 #[test]
@@ -643,6 +756,7 @@ fn made_up(signatures: Vec<Signature>) -> FunctionDef {
     FunctionDef {
         name: "f",
         kind: FunctionKind::Scalar,
+        method: false,
         signatures,
         doc: "",
         examples: Vec::new(),
@@ -785,9 +899,9 @@ fn arg_type_error_for_class_constraint() {
     );
     assert_eq!(
         d.help[0].message,
-        "convert it first if that is what you meant: `toreal(price)`"
+        "convert it first if that is what you meant: `to_real(price)`"
     );
-    let e = arg_error("countif", &[Long]);
+    let e = arg_error("count_if", &[Long]);
     assert_eq!(e.expected, Expected::OneOf(vec![TypeClass::Exact(Bool)]));
     arg_error("min", &[Dynamic]);
 }

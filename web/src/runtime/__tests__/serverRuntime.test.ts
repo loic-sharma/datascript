@@ -518,10 +518,10 @@ describe("ServerRuntime — IDE endpoints (POST /api/complete, /api/hover, /api/
       items: [
         { label: "amount", kind: "column", detail: "real" },
         {
-          label: "strlen",
+          label: "length",
           kind: "function",
-          detail: "strlen(source: string) -> long",
-          insertText: "strlen($0)",
+          detail: "length(source: string) -> long",
+          insertText: "length($0)",
           snippet: true,
         },
       ],

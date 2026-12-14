@@ -53,8 +53,8 @@ error[DS0105]: `IS NOT NULL` is SQL, not DataScript
 1 | from 'orders.csv' | where (amount + 1) IS NOT NULL and amount > 2
   |                                        ^^^^^^^^^^^ this is SQL's null test
   |
-  = help: test for null with `isnotnull(...)`: `isnotnull(amount + 1)`
+  = help: test for null with `is_not_null(...)`: `is_not_null(amount + 1)`
 
 with the machine-applicable fixes applied:
-    from 'orders.csv' | where isnotnull(amount + 1) and amount > 2
+    from 'orders.csv' | where is_not_null(amount + 1) and amount > 2
 which parses without errors

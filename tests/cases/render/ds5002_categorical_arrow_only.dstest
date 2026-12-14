@@ -16,7 +16,7 @@ error[DS5002]: `columnchart` needs a non-`dynamic` column for the x-axis, but th
 3 | | render columnchart;
   |          ^^^^^^^^^^^ no column for the x-axis
   |
-  = help: convert a `dynamic` column with `extend` (e.g. `tostring(...)`), or add a column before `render`
+  = help: convert a `dynamic` column with `extend` (e.g. `to_string(...)`), or add a column before `render`
   = note: the result's columns: props: dynamic, duration_ms: long
 
 error[DS5002]: `columnchart` needs a non-`dynamic` column for the x-axis, but the result has none
@@ -25,7 +25,7 @@ error[DS5002]: `columnchart` needs a non-`dynamic` column for the x-axis, but th
 7 | | render columnchart
   |          ^^^^^^^^^^^ no column for the x-axis
   |
-  = help: convert a `dynamic` column with `extend` (e.g. `tostring(...)`), or add a column before `render`
+  = help: convert a `dynamic` column with `extend` (e.g. `to_string(...)`), or add a column before `render`
   = note: the result's columns: props: dynamic
 
 error[DS5002]: `columnchart` needs a numeric column for the y-axis, but the result has none

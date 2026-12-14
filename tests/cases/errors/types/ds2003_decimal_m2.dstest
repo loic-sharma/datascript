@@ -14,7 +14,7 @@ error[DS2003]: cannot add `decimal` and `real`
   |                           |
   |                           this is `decimal`
   |
-  = help: `decimal` values do not mix with other types yet; convert first: `toreal(decimal(null))`
+  = help: `decimal` values do not mix with other types yet; convert first: `to_real(decimal(null))`
 
 error[DS2003]: cannot compare `decimal` with `real`
   --> query:2:27
@@ -24,7 +24,7 @@ error[DS2003]: cannot compare `decimal` with `real`
   |                           |
   |                           this is `decimal`
   |
-  = help: `decimal` values do not mix with other types yet; convert first: `toreal(decimal(null))`
+  = help: `decimal` values do not mix with other types yet; convert first: `to_real(decimal(null))`
 
 error[DS2006]: argument `x` of `round` must be a number, found `decimal`
   --> query:3:33
@@ -32,5 +32,5 @@ error[DS2006]: argument `x` of `round` must be a number, found `decimal`
 3 | from 'orders.csv' | where round(decimal(null)) > 0
   |                                 ^^^^^^^^^^^^^ this is `decimal`
   |
-  = help: convert it first if that is what you meant: `toreal(decimal(null))`
+  = help: convert it first if that is what you meant: `to_real(decimal(null))`
   = note: signature: `round(x: T[, digits: integer]) -> long or real`, where T is a number
